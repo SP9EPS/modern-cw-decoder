@@ -1,0 +1,151 @@
+{
+  "suite": "gate-v1",
+  "decoder": "neural:cw-v1-s-v7",
+  "cells": [
+    {
+      "cond": "awgn",
+      "snr_db": -6.0,
+      "cer": 0.012195121951219513,
+      "call_acc": 0.8571428571428571
+    },
+    {
+      "cond": "awgn",
+      "snr_db": 0.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "awgn",
+      "snr_db": 6.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "awgn",
+      "snr_db": 20.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "hand",
+      "snr_db": -6.0,
+      "cer": 0.0880503144654088,
+      "call_acc": 0.6
+    },
+    {
+      "cond": "hand",
+      "snr_db": 0.0,
+      "cer": 0.019230769230769232,
+      "call_acc": 0.9166666666666666
+    },
+    {
+      "cond": "hand",
+      "snr_db": 6.0,
+      "cer": 0.037037037037037035,
+      "call_acc": 0.75
+    },
+    {
+      "cond": "hand",
+      "snr_db": 20.0,
+      "cer": 0.027472527472527472,
+      "call_acc": 0.8461538461538461
+    },
+    {
+      "cond": "qsb",
+      "snr_db": -6.0,
+      "cer": 0.2422360248447205,
+      "call_acc": 0.16666666666666666
+    },
+    {
+      "cond": "qsb",
+      "snr_db": 0.0,
+      "cer": 0.03488372093023256,
+      "call_acc": 0.7692307692307693
+    },
+    {
+      "cond": "qsb",
+      "snr_db": 6.0,
+      "cer": 0.02027027027027027,
+      "call_acc": 0.8181818181818182
+    },
+    {
+      "cond": "qsb",
+      "snr_db": 20.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrm",
+      "snr_db": -6.0,
+      "cer": 0.02158273381294964,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrm",
+      "snr_db": 0.0,
+      "cer": 0.006802721088435374,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrm",
+      "snr_db": 6.0,
+      "cer": 0.051094890510948905,
+      "call_acc": 0.9166666666666666
+    },
+    {
+      "cond": "qrm",
+      "snr_db": 20.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrn",
+      "snr_db": -6.0,
+      "cer": 0.03496503496503497,
+      "call_acc": 0.8
+    },
+    {
+      "cond": "qrn",
+      "snr_db": 0.0,
+      "cer": 0.0196078431372549,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrn",
+      "snr_db": 6.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "qrn",
+      "snr_db": 20.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "rx",
+      "snr_db": -6.0,
+      "cer": 0.027972027972027972,
+      "call_acc": 0.8461538461538461
+    },
+    {
+      "cond": "rx",
+      "snr_db": 0.0,
+      "cer": 0.006329113924050633,
+      "call_acc": 0.8888888888888888
+    },
+    {
+      "cond": "rx",
+      "snr_db": 6.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    },
+    {
+      "cond": "rx",
+      "snr_db": 20.0,
+      "cer": 0.0,
+      "call_acc": 1.0
+    }
+  ],
+  "false_chars_per_min": 0.0
+}

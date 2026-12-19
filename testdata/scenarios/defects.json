@@ -1,0 +1,349 @@
+[
+ {
+  "id": "rc2-bare-repeat-after-agn-is-the-callers",
+  "source": "RC-2 rest (r5-fixes-2026-12.md): the caller repeats his report after the run station's AGN; it goes to the run station",
+  "status": "known_wrong",
+  "finding": "RC-2",
+  "ref": "RC-2 (testdata/scenarios/REFERENCES.md), crates/cw-lang/src/sender.rs",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "AGN "
+   },
+   {
+    "t": 16,
+    "ch": 0,
+    "words": "5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    },
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    }
+   }
+  },
+  "current": {
+   "areas": {
+    "caller": {
+     "call": "S52AB",
+     "report": null
+    },
+    "run": {
+     "call": "DL1ABC",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ },
+ {
+  "id": "spec18-caller-after-a-lost-cq-is-not-the-run-station",
+  "source": "SPEC §18 ograniczenie: the CQ call died in decoding, the caller after a 2 s pause becomes the run station",
+  "status": "known_wrong",
+  "finding": "SPEC18-lost-cq",
+  "ref": "SPEC §18 (testdata/scenarios/REFERENCES.md, SPEC18-lost-cq), crates/cw-lang/src/sender.rs",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST "
+   },
+   {
+    "t": 3,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 3.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": null
+    }
+   }
+  },
+  "current": {
+   "areas": {
+    "run": {
+     "call": "S52AB"
+    }
+   }
+  }
+ },
+ {
+  "id": "spec18-own-free-cq-then-own-call-is-not-recognised",
+  "source": "SPEC §18 ograniczenie (punkt D, T38.6b): own free CQ, pause 2 s, SP9XYZ TEST sent by hand is not the operator's run",
+  "status": "known_wrong",
+  "finding": "SPEC18-own-cq",
+  "ref": "testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-2, SPEC18-own-cq)",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST "
+   },
+   {
+    "t": 3.8,
+    "ch": 0,
+    "words": "SP9XYZ TEST "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "SP9XYZ"
+    }
+   }
+  },
+  "current": {
+   "areas": {
+    "run": {
+     "call": null
+    }
+   }
+  }
+ },
+ {
+  "id": "spec18-rtty-cq-cq-test-line-break-then-dl1abc",
+  "source": "SPEC §18 świadoma cena (RTTY, T38.6b poprawka 3): CQ CQ TEST, line break, DL1ABC DL1ABC gives run ?",
+  "status": "known_wrong",
+  "finding": "SPEC18-rtty-cq-cq",
+  "ref": "testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-1, SPEC18-rtty-cq-cq)",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ CQ TEST "
+   },
+   {
+    "t": 2,
+    "ch": 0,
+    "line_break": true
+   },
+   {
+    "t": 2.1,
+    "ch": 0,
+    "words": "DL1ABC DL1ABC 5NN 14 "
+   },
+   {
+    "t": 2.1,
+    "call": "DL1ABC"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  },
+  "current": {
+   "areas": {
+    "run": {
+     "call": null
+    },
+    "caller": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "i5-swap-is-off-after-the-next-cq",
+  "source": "invariant I5 scene (SPEC, Stan zamiany: a swap ends with the first transmission of the next QSO)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "swap": true
+   },
+   {
+    "t": 12,
+    "ch": 0,
+    "words": "CQ TEST OK1AA TEST "
+   },
+   {
+    "t": 12.8,
+    "call": "OK1AA"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "OK1AA"
+    }
+   }
+  }
+ },
+ {
+  "id": "own-call-with-p-suffix-is-the-operator",
+  "source": "b5c2344 (SPEC §18, „Znak operatora”): SP9XYZ/P in the configuration and SP9XYZ sent is one operator; own CQ TEST SP9XYZ TEST is his run",
+  "status": "ok",
+  "own_call": "SP9XYZ/P",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST SP9XYZ TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "SP9XYZ"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "SP9XYZ"
+    }
+   }
+  }
+ },
+ {
+  "id": "t573-spdx-confirmation-r-after-a-serial-is-not-the-field",
+  "source": "T57.3 (eksploracja-zawody-2026-12-16.md, znalezisko 3): SP DX, the run station sends 5NN 14 and the other station answers `R 5NN 15 TU`; `R` (mazowieckie in the list) is only the confirmation (fixed by T57.3: the confirmation `R` after the field does not vote)",
+  "status": "ok",
+  "format": "catalogue:spdx",
+  "own_call": "SP9XYZ",
+  "zones": false,
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "SP9XYZ "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 14 "
+   },
+   {
+    "t": 9.5,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "R 5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "report": "5NN",
+    "field": "14",
+    "seen": 1,
+    "alts": []
+   }
+  }
+ },
+ {
+  "id": "t573-spdx-confirmation-r-after-a-province-is-not-the-field",
+  "source": "T57.3: the same with a province as the field (`M`, małopolskie) and a serial in the answer (fixed by T57.3: the confirmation `R` after the field does not vote)",
+  "status": "ok",
+  "format": "catalogue:spdx",
+  "own_call": "SP9XYZ",
+  "zones": false,
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "SP9XYZ "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "SP9XYZ 5NN M "
+   },
+   {
+    "t": 9.5,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "R 5NN 015 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "report": "5NN",
+    "field": "M",
+    "seen": 1,
+    "alts": []
+   }
+  }
+ }
+]

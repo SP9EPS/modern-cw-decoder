@@ -1,0 +1,1126 @@
+device_default | （默认）
+refresh | 刷新
+start | 开始
+stop | 停止
+record | 录音
+recording | 录音中
+context | 上下文
+context_tip | 用语言模型修正已结束的发射；被修正的字符带下划线，原始结果在鼠标悬停时显示
+context_needs_neural | 上下文只能与神经网络解码器一起使用
+context_rolling | 实时修正
+context_rolling_tip | 上下文在发射进行中就修正文本，最多向前12秒，而不是等发射结束。仅限Ragchew区域。仍可能变化的文本以淡色显示。
+context_rolling_general_only | 仅在Ragchew区域有效；Contest和DX中关闭
+context_rolling_needs_context | 请先开启上下文
+context_rolling_inactive | 仅在上下文生效时有效（见上）
+context_rolling_iq | 解码IQ文件时不使用
+context_rolling_hint | 淡色显示的文本末尾仍可能变化。
+context_rolling_weight_fixed | 开启“实时修正”时固定为 0.3
+context_rolling_no_lm | 未找到 {}：使用常规语言模型并且不使用单词加分进行实时修正。
+context_rolling_no_words | 未找到 {}：不使用单词加分进行实时修正。
+context_missing_file | 程序旁边和工作文件夹中都没有 {}
+tnc_port | TNC 端口
+tnc_hint | 例如 COM16
+tut_title | 首次启动：第 {} 步，共 {} 步
+tut_call_head | 你的呼号
+tut_call_text | 输入你的呼号。程序在空中听到它时会提醒你。可以跳过，稍后在顶部栏输入。
+tut_audio_head | 音频输入
+tut_audio_text | 选择电台所接的输入，并确认能听到声音。
+tut_check | 检查电平
+tut_check_stop | 结束检查
+tut_check_help | 监听持续到这一步结束。电台信号到来时电平表应点亮；峰值请保持在 -6 dBFS 以下。如果一直不亮，请换一个输入，或在系统中调高其音量。
+tut_mode_head | 工作模式
+tut_mode_text | 单个：程序解码一个信号，即设定频率上的信号。全部：波段内的每个信号。
+app:tut_where | 各项位置：接收信号的文字在转录区（窗口中部），列表中的呼号在“呼号”面板，自己呼号的警报是顶部栏下方的横幅，快捷键在鼠标悬停“设置”时显示。
+web:tut_where | 各项位置：接收信号的文字在转录区（窗口中部），列表中的呼号在“呼号”面板，自己呼号的警报是顶部栏下方的横幅，快捷键在“设置”的“外观”选项卡中。
+tut_areas_head | 工作区
+tut_areas_text | Ragchew、Contest 和 DX 是三个工作区。每个区都有自己的设置（上下文、文字大小、侧边卡片、瀑布图高度），切换时文字不会清除。在下面选择，或按 Ctrl+1、Ctrl+2、Ctrl+3。
+tut_area_ragchew | Ragchew 用于闲聊。上下文使用语言模型和呼号库。侧边卡片显示通联笔记（姓名、QTH、报告），此区默认开启。
+tut_area_contest | Contest 用于比赛交换。可从目录中选择比赛，或自定义交换格式（区域、序号、任意，或文件中的列表）。侧边卡片显示交换内容（CALL、RST、ZONE、NR、FIELD），上下文会优先匹配交换字段。
+tut_area_dx | DX 用于远征电台。可输入其呼号（可选）：上下文会优先匹配该呼号、固定用语和“UP n”。侧边卡片跟踪 DX 电台自身的信号：每小时通联速率和已通联的电台。它不解码大群呼叫（pile-up）。
+tut_marks_head | 读取不确定的字符
+tut_marks_text | 解码器标示它对每个字符的把握程度；把握足够的字符显示为普通文字。下面一行包含所有标记，请从左往右读。
+tut_marks_example | 示例（为展示每种标记而虚构）：在 CQ DE SP9ABC? 中，9 的置信度为 45%（灰色）；A 是上下文对 H 的修正（橙色下划线，第一次读取结果在提示框中）；B 以 58% 读取，次选 8 为 37%（紫色下划线，上标 8）；? 无法读取（置信度低于 30%）。
+tut_marks_grey | 灰色（9）：解码器对该字符不确定，置信度低于灰色阈值（默认 60%）。
+tut_marks_q | ? ：置信度低于问号阈值（默认 30%），该字符无法辨认，程序不进行猜测。
+tut_marks_orange | 橙色下划线（A）：发射结束后，上下文修改了这个字符。将鼠标移上去可看到第一次读取的结果。
+tut_marks_purple | 紫色下划线加小上标（B 和 8）：解码器的次选。选“在文本中”时显示上标字符；选“悬停时”只在提示框中显示（“B 58% · 8 37%”）；选“关闭”则不显示。
+tut_next | 下一步
+tut_back | 上一步
+tut_done | 完成
+tut_skip | 跳过教程
+tut_skip_tip | 关闭教程；已输入的内容会保留
+tut_show_again | 再次显示教程
+about_line | Modern CW Decoder，版本 {}
+tnc_ports_none | 未找到串口；仍可手动输入名称。
+tnc_ports_failed | 无法获取端口列表（{}）；仍可手动输入名称。
+tnc_tip | 供 N1MM 的 CW Reader 窗口使用的解码文本（TNC 引擎，一对 com0com 端口）；留空 = 关闭
+tnc_single_only | TNC 端口只在单信号模式下工作
+port_open | 端口已打开
+model_dir_missing | 程序旁边和工作文件夹中都没有文件夹 {}/{}
+model_missing | 缺少模型 {}：改用经典解码器
+custom | 手动交换
+unverified | （未核实）
+not_in_catalogue | {}（不在目录中）
+catalogue_error | 竞赛目录不可用：{}
+list_file_hint | 含列表的文件
+dx_call_hint | DX 呼号
+profile_reminder | 配置：{}
+settings_unreadable | 设置：{}；已使用默认值{}
+settings_backup_note | \s（旧文件：settings.json.bak）
+settings_save_error | 保存设置：{}
+time | 时间：{} s
+overruns | 溢出：{}
+clear | 清除
+uncertain_lt | 不确定 <
+unreadable_for | 显示“?”的阈值
+marks_off_context | 不会出现标记 √ 和 ≈：设置中已关闭上下文。
+marks_off_lm | 不会出现标记 √ 和 ≈：缺少语言模型文件（lm-v1.json）。
+marks_off_classic | 不会出现标记 √ 和 ≈：经典解码器不使用呼号库（请选择神经网络模型）。
+marks_off_book | 不会出现标记 √ 和 ≈：未找到呼号库（{}）。
+marks_off_book_unreadable | 不会出现标记 √ 和 ≈：无法读取呼号库 {}：{}。
+show_qso_notes | 显示 QSO 笔记
+show_qso_notes_tip | 文本旁边的通联笔记卡片（姓名、QTH、报告）；卡片隐藏时也会收集数据
+mode_single | 单个
+mode_multi | 全部
+mode_tip | 所选频率上的一个信号、每个检测到的信号，或 RTTY（Ctrl+M：单个/多个，Ctrl+Y：RTTY）
+status_mode | 信号：{}
+on_top_label | 置顶
+on_top_tip | 完整窗口保持在其他窗口上方（Ctrl+T）。不是指栏：栏始终置顶。
+on_top_bar_tip | 栏始终置顶；Ctrl+. 返回完整窗口
+calls_header | 呼号
+none | 无
+call_matches | 匹配：{}
+col_hz | =
+col_wpm | =
+col_text | 文本
+revised_fragment | 已修正的片段
+alert_exact | ⚑ 你的呼号
+alert_near | ⚑ 可能是你的呼号
+alert_partial | ⚑ 你的呼号的一部分
+alert_dismiss | 关闭
+alert_line | =
+alerts_header | 警报
+alert_hist_tip | 点击，将转录滚动到此处
+tab_mycall | 我的呼号与警报
+tab_session | 会话
+session_log_label | 写入会话日志
+session_log_tip | 每次在实时输入上运行解码器，都会留下一个含文本、UTC 时间、标记和警报的文件。
+session_audio_label | 磁盘上的会话存档：同时录音
+session_audio_help | 每个 {} 分钟的 WAV 文件，8 kHz，16 位：约每小时 58 MB。它在后台自动运行；栏上的“录音”按钮按需录音。
+session_dir_label | 会话文件夹
+session_dir_hint | =
+session_keep_label | 删除早于以下天数的日期
+session_keep_help | 0 = 从不。只删除会话文件夹中的日期文件夹（八位数字）。
+session_help | 文件中含有其他电台的呼号：未经同意请勿公开。
+marked | 已标记（Ctrl+B）
+marked_no_log | 已标记（会话日志已关闭）
+mark_title | 解码错误
+mark_prompt | 实际发送的内容：
+mark_ok | 保存
+mark_margin_tip | 已标记为解码错误
+mark_btn | 标记错误
+mark_btn_tip | Ctrl+B：将最后 15 秒标记为解码错误。长按、右键单击或 Ctrl+Shift+B：输入实际发送的内容。
+no_text_yet | 还没有文本。
+my_call_invite | 我的呼号
+my_call_tip | 你的呼号（用于警报）；点击修改，Enter 保存，Esc 取消
+my_call_label | 我的呼号
+my_call_hint | 例如 BG1ABC
+my_call_help | 留空则关闭警报。程序在所有接收信号的文本中查找你的呼号。
+my_call_invalid | 不是呼号：警报已关闭
+alert_near_label | 与我的呼号相差一个错误的呼号也报警
+alert_partial_label | 我的呼号的一部分也报警（例如 BG1?）
+alert_attention_label | 窗口在后台时让任务栏闪烁
+alert_sound_label | 警报声音
+alert_volume_label | 音量
+alert_device_label | 输出设备
+alert_test | 测试
+alert_sound_help | 请选择与你收听电台不同的设备，或保持关闭。
+sound_error | 警报声音
+channel_label | =
+click_listen_tip | 点击：只解码这个信号
+menu_listen | 在此解码
+menu_copy_freq | 复制频率
+meter_tip | 调整电平，使峰值保持在 −6 dBFS 以下
+overload | 过载
+wf_range_label | 瀑布图对比度
+wf_range_tip | 瀑布图对比度（dB）。开启自动时，它只是对自动范围的偏移。
+rule_unknown | 请在规则中查看 CW 解码器是否改变组别
+rule_rtty | 规则仅针对 CW 解码器核对过；请查看该竞赛的 RTTY 规则
+rule_stamp | 截至 {}；规则会变化。
+rule_stamp_no_date | 规则会变化。
+rule_source | 规则：{}
+rule_multi_warn | 多信号模式 = 规则中的多通道解码器
+card_exchange | 交换信息
+card_call | 呼号
+card_rst | =
+card_zone | 分区
+card_serial | 序号
+card_field | 字段
+card_power | 功率
+card_state | 州/省
+card_exchange_none | 等待交换信息（报告和字段）
+card_exchange_call_hint | 请输入你的呼号
+card_previous | 之前
+card_copy_tip | 点击：复制
+card_zone_warn | 分区与该呼号所属国家不符（cty.dat）
+card_dx | =
+card_dx_call | DX 呼号
+card_dx_listens | 收听：{}（{}）
+card_dx_listens_none | 尚未听到 UP/DN
+card_dx_rate | 速率：{} QSO/h
+card_dx_worked | 已通联
+card_dx_free | 现在呼叫
+card_dx_suggest | 将 {} 设为 DX 电台？
+card_dx_suggest_btn | 设置
+card_dx_tip | 针对 DX 电台自身的信号（它的发射频率）工作。不会解码 pile-up，也不知道该电台在哪个频率收听。
+ago_s | {} 秒前
+ago_min | {} 分钟前
+card_notes | QSO 笔记
+card_notes_tip | 自动提取：请核对。字段可手动修改；修改不会被覆盖。
+notes_copy | 复制笔记
+notes_new | 新 QSO
+notes_history | 之前的 QSO
+notes_edited_tip | 已手动编辑
+sender_me | 我
+no_text | =
+compact_back_tip | 返回完整窗口（Ctrl+.）
+compact_btn | 栏
+compact_back_btn | 窗口
+app:compact_tip | 将程序缩成始终置顶的窄栏（Ctrl+.）；同一按钮可恢复完整窗口。
+web:compact_tip | 栏（Ctrl+.）：浏览器允许时为独立的置顶窗口，否则页面折叠成一条栏
+ws_ragchew | =
+ws_contest | =
+ws_dx | =
+ws_learn | 学习
+ws_learn_name | 实时学习
+learn_unit_chars | 字符
+learn_unit_words | 单词
+learn_lag | 延迟
+learn_show_all | 全部显示
+learn_mask | 遮罩
+learn_keybar | 点和划
+learn_keybar_tip | 显示最近几秒电键图样的条带，与声音同步：点、划和空白的真实长度，不显示字母。需要神经网络解码器；使用实时声音时约落后半秒。
+stations_title | 电台
+stations_tip | 只显示频率、速度和信号强度：不显示其他电台的文字，以免提示答案。点击一行即可用该电台练习。
+stations_level | 级别
+stations_level_beginner | 初级
+stations_level_intermediate | 中级
+stations_level_advanced | 高级
+stations_levels_tip | 级别决定你能轻松抄收的最高速度：10、18 或 28 WPM。速度和最低强度（dB）可手动调整。
+stations_max_wpm | 最高速度
+stations_min_snr | 最低强度
+field_note | 请输入 {} 到 {} 之间的数字；当前使用 {}。
+stations_ok | =
+stations_borderline | 临界
+stations_hard | 太难
+stations_why_tempo | {} WPM，上限 {}
+stations_why_strength | 强度 {} dB，阈值 {} dB
+stations_why_ok | 速度和强度都在你的级别范围内
+stations_why_unknown | 速度或强度尚无读数（字符太少）
+stations_none | 暂无电台，正在等待信号。
+glossary | AR|电文结束\nSK|通联结束\nBT|电文各部分之间的分隔\nKN|请发，仅限被呼叫的电台\nCT|开始发送，注意\nAS|请稍等\nBK|插入，交还给你\nQRG|准确频率\nQRL|频率有人使用；你在忙吗？\nQRM|其他电台的干扰\nQRN|天电噪声\nQRO|大功率\nQRP|小功率\nQRQ|请发快一点\nQRS|请发慢一点\nQRT|结束工作\nQRV|我准备好了\nQRX|请等待，我会再次呼叫\nQRZ|谁在呼叫我？\nQSB|信号衰落\nQSK|全break-in，在自己的符号间隙也能收听\nQSL|确认；已收到\nQSO|两个电台之间的通联\nQSY|换频\nQTH|所在位置\nCQ|对所有电台的通用呼叫\nDE|来自，这里是\nK|请发，任何人都可回复\nR|收到，明白\nTU|谢谢\nTNX|谢谢\nTKS|谢谢\nFB|太好了\nOM|老朋友（男性业余无线电爱好者）\nYL|女性业余无线电爱好者\nXYL|妻子\nHI|笑声\nHR|这里\nUR|你的；你是\nES|和\nWX|天气\nPWR|功率\nRIG|电台设备\nANT|天线\nAGN|再一次，请重复\nPSE|请\nRPT|重复\nCFM|确认\nNR|编号\nSRI|抱歉\nOP|操作员\nCUL|回头见\nGM|早上好\nGA|下午好；也表示请发\nGE|晚上好\nGN|晚安\nGL|祝你好运\nDX|远方电台，远距离\nTEST|竞赛\nHW|你收我怎么样？\nRST|报告：可读度、强度、音调\n5NN|报告599（N代表9）\n599|最佳报告：清晰可读、信号很强、音调完美\n73|致以最诚挚的问候\n88|爱与亲吻
+learn_tip | [ 和 ] 将延迟增减 1，R 显示全部
+learn_monitor | 监听
+learn_monitor_tip | 将接收到的声音稍有延迟地从本电脑的输出播放。请使用耳机：用扬声器时麦克风会听到它们，声音会产生啸叫。适用于声卡和 SDR 输入。
+learn_file_nosound | 文件没有监听声音：遮罩会隐藏听不到的文字。把延迟设为 0 或关闭遮罩即可查看。
+learn_replay_quiet | 监听已关闭：文字已返回，但没有声音。
+learn_volume | 音量
+learn_output | 输出
+learn_replay_tip | 重播最近 {} 秒；期间实时声音静音
+learn_replay_word | 上一个单词
+learn_pause | 暂停
+learn_resume | 继续
+learn_live | 实时
+learn_speed | 速度
+learn_speed_tip | 重播速度：声音速度的100、75、50或35 %，音调不变。实时声音始终以原速播放。
+learn_behind_tip | 声音比实时信号落后 {} 秒
+learn_monitor_error | 没有声音输出：{}
+app:ws_tip | 工作区：Ctrl+1 Ragchew，Ctrl+2 Contest，Ctrl+3 DX，Ctrl+4 学习
+web:ws_tip | 工作区：Ragchew、Contest、DX 或 学习
+ws_divider | =
+ws_general | 通用
+ws_no_context | 上下文无法工作：需要神经网络模型和语言模型文件，因此此工作区不使用上下文解码
+alt_label | 字符的备选读法
+alt_off | 关
+alt_hover | 悬停时
+alt_inline | 在文本中
+alt_min_label | 从以下概率起显示
+alt_max_label | 适用于置信度低于以下值的字符
+sort_newest | 最新
+sort_surest | 最可靠
+sort_tip | 点击更改顺序
+chip_tip | {} Hz，置信度最低 {}，平均 {}\n首次听到 {}，最后一次 {}
+call_place | {} · CQ 分区 {}
+copied | 已复制
+call_click_tip | 点击复制
+new_paragraphs_tip | 跳到末尾（End）
+copy_all | 全部复制
+row_tip | 点击查看该信号的全部文本
+settings_title | 设置
+settings_tip | 设置（Ctrl+,）
+sc_start_stop | Ctrl+Shift+Enter 开始/停止
+sc_about | Ctrl+F1 关于
+sc_clear | Ctrl+Backspace 清除文本
+sc_settings | Ctrl+, 设置
+sc_area | Ctrl+1/2/3/4 或 Alt+1/2/3/4 工作区：Ragchew / Contest / DX / 学习
+sc_learn_lag | [ / ] 学习区的延迟
+sc_learn_show | R 在学习区显示全部
+sc_learn_replay | , 在学习区重播最近几秒的声音
+sc_learn_word | W 在学习区从上一个单词重播
+sc_learn_pause | P 在学习区暂停或继续声音
+sc_learn_live | L 在学习区回到实时声音
+sc_learn_speed | S 学习区重播速度（100、75、50、35 %）
+sc_bar | Ctrl+. 栏（小窗口，系统允许时置顶）
+sc_mode | Ctrl+M 单个信号 / 全部信号
+sc_rtty | Ctrl+Y CW / RTTY
+sc_on_top | Ctrl+T 完整窗口始终置顶
+sc_mark | Ctrl+B 将最后 15 秒标记为解码错误
+sc_mark_text | Ctrl+Shift+B 同上，并输入真实文本
+sc_tune | 方向键 ←/→ 频率 -/+ {} Hz（“全部”模式下无效）
+sc_tune_big | Shift+方向键 ←/→ -/+ {} Hz
+sc_end | End 到文本末尾
+sc_sdr_dial | PgUp/PgDn SDR 频率 +/- 1 kHz（Shift：10 kHz）
+sc_text_size | Ctrl +/-/0 文字大小
+tab_audio | 音频
+tab_decoder | 解码器
+tab_context | 上下文
+tab_text | 外观
+tab_n1mm | =
+tab_rig | 电台
+rig_source | 电台频率来源
+rig_source_off | 关闭
+rig_source_manual | 手动输入
+rig_source_rigctld | =
+rig_source_flrig | =
+rig_addr | rigctld 位置
+rig_addr_tip | 主机:端口；默认 127.0.0.1:4532（本机）
+rig_addr_remote | 这是本机以外的位置：能连上它的都可以与电台通信。
+rig_manual | 电台频率（kHz）
+rig_display | 电台显示的是
+rig_display_signal | 在音调处听到的信号
+rig_display_carrier | 载波（BFO）
+rig_pitch | 电台监听音调
+rig_tune | 点击可调谐电台
+rig_tune_tip | 仅在你明确要求时；瀑布图调谐将在之后加入。
+rig_axis_rf | 瀑布图坐标轴使用电台 kHz
+rig_status_qrg | =
+rig_status_stale | {}（已过期）
+rig_status_tx | =
+rig_status_error | 电台：未连接
+menu_tune_radio | 在此调谐电台
+menu_tune_sdr | 在此调谐接收机
+rig_tuning | 正在调谐电台…
+rig_refuse_off | 瀑布图调谐已关闭（设置，电台）
+rig_refuse_source | 未连接电台（设置，电台）
+rig_refuse_stale | 电台没有最新频率
+rig_refuse_tx | 电台正在发射：不调谐
+rig_refuse_ptt | 电台未报告是否在发射：不调谐
+rig_refuse_range | 超出电台范围，或该模式无法转换
+rig_tune_failed | 电台未能调谐（{}）
+spots_title | 日志软件的呼号提示（telnet）
+spots_enable | 向本机上的日志软件提供呼号提示
+spots_tip | 日志软件（如N1MM Logger+）像连接DX集群一样连接此端口，获得本程序解码出的呼号。只有本机上的程序可以连接。
+spots_port | 端口
+spots_port_tip | 127.0.0.1上的TCP端口。在日志软件的Telnet设置中填写127.0.0.1和此端口，并用任意呼号登录。
+spots_provisional | 解码器两次读到同一呼号后，才会发给日志软件（减少错误提示）。
+spots_category | 解码器的呼号提示相当于skimmer或DX集群：比赛中除非规则另有说明，只应在Assisted组别使用。
+spots_no_call | 呼号提示等待中：请输入你的呼号（标签页“{}”）
+spots_no_qrg | 呼号提示在等待电台频率：请在上方设置来源
+spots_bar | 呼号提示→日志软件：已连接{}个日志软件，已发送{}条
+spots_busy | 呼号提示：端口{}已被其他程序占用
+spots_fill_address | 输入{}
+spots_copy_command | 复制命令
+spots_bridge_no_spots | 呼号提示：桥在运行但没有呼号提示功能（请用--spots-port启动）
+spots_bar_wait | 呼号提示：等待中
+spots_bar_short | 呼号提示：{}个日志软件，已发送{}
+spots_wait_live | 呼号提示在等待实时CW接收（开始）
+spots_no_bridge | 呼号提示：上方地址没有桥响应
+spots_bridge_help | 页面把呼号交给本机上的桥，由桥提供给日志软件。1) 用下面的命令启动桥。2) 在上方栏中输入它的地址（通常为 http://127.0.0.1:8765）。
+spots_busy_help | 其他程序（DX集群客户端、第二个解码器）占用了端口{}。请在此选择另一个端口，并在日志软件中也使用它。
+spots_failed | 呼号提示：无法监听端口{}（{}）
+spots_howto | 在日志软件中添加DX集群（Telnet）连接：127.0.0.1:{}，并用任意呼号登录。
+input_device | 输入设备
+wav_file | WAV 文件
+app:drop_hint | 也可以把 WAV 文件或 IQ 录音（连同它的 .xattr 文件）拖到窗口上。
+web:drop_hint | 也可以把 WAV 文件或 IQ 录音（连同它的 .xattr 文件）拖到页面上。
+mode_rtty | =
+rtty_heading | =
+rtty_shift | 频移
+rtty_baud | 波特率
+rtty_reverse | 互换 mark 与 space
+rtty_usos | 空格后回到字母（USOS）
+rtty_usos_tip | 空格后接收机回到字母；对明确发送字母切换的发射方请关闭
+status_rtty_baud | =
+afc | 自动调谐（AFC）
+capture_range | 捕获范围
+decoder_multi_label | “多个”模式的解码器（单独选择）
+max_channels | 最大通道数
+models_dir | 模型文件夹
+context_files | 上下文文件
+lm_path | 语言模型
+scp_path | 呼号库（MASTER.SCP）
+cty_path | 国家与分区（cty.dat）
+lm_weight | 语言模型权重
+call_bonus | 已知呼号加分
+text_size | 文字大小
+theme_label | 主题
+theme_dark | 深色
+theme_light | 浅色
+theme_system | 跟随系统
+rx_divider | — 接收机：{} · {} —
+card_alt | 或：{}
+marks_off_book_status | 呼号库：无
+marks_off_book_short | 不会出现标记 √ 和 ≈：未找到呼号库（工具提示说明了查找位置）。
+marks_off_book_unreadable_short | 不会出现标记 √ 和 ≈：无法读取呼号库（详情见工具提示）。
+input_locked_hint | 请先停止解码器，再更改输入设备和通道。
+text_time_label | 在转录中显示时间
+assisted_tag | =
+wf_brightness_label | 瀑布图亮度
+wf_brightness_tip | 仅影响画面：调暗瀑布图（夜间用）。不改变解码。
+wf_auto_label | 自动
+wf_auto_tip | 自动范围：噪声保持暗色，信号更亮，不会过亮。此时对比度作为微调。不改变解码。
+wf_orient_label | 瀑布图方向
+wf_orient_vertical | 直立
+wf_orient_horizontal | 横向
+shortcuts_heading | 键盘快捷键
+tnc_state_closed | 端口已关闭
+tnc_state_off | 关
+tnc_state_connected | 已连接到 {}
+tnc_state_disconnected | 已断开
+tnc_state_error | 错误：{}
+app:tnc_connect | 连接
+web:tnc_connect | 连接 TNC 端口
+tnc_disconnect | 断开
+tnc_button_tip | 断开会立即关闭端口，直到你点击“连接”才会再次打开
+app:tnc_help | 程序把解码文本写入 N1MM 作为 TNC 读取的串口。创建一对虚拟端口（com0com），在此输入其中一个，把另一个作为 CW Reader 端口交给 N1MM。
+web:tnc_help | 页面把解码文本写入 N1MM 作为 TNC 读取的串口（一对虚拟端口，例如 com0com）。不会从端口读取任何内容。
+input_label | 输入：{} {} Hz
+input_file | 文件
+model_label | 模型：{}
+model_classic | 经典
+tnc_status | =
+interface_error | 界面
+engine_error | 引擎
+no_wpm | =
+wpm_unit | =
+profile_tip | 上下文配置；点击更改
+rec_interrupted | 录音中断：{}
+zone_mismatch | 分区 {} 与 {} 不符（该国分区：{}）
+note_no_contest | 竞赛“{}”不在目录中；使用手动设置
+note_catalogue | 竞赛目录：{}；使用手动设置
+note_list_missing | 缺少列表文件“{}”
+note_list_error | 交换列表：{}；使用“任意”
+note_bad_dx_call | “{}”看起来不像呼号；不带呼号的 DX 配置
+catalogue_missing | 缺少 contests.json
+tnc_open_error | TNC 端口 {}：{}
+tnc_write_error | N1MM 已关闭端口 {}；正在等待其恢复
+tnc_not_answering | N1MM 未从 TNC 端口 {} 接收文本。请启动 N1MM，并检查端口对的另一个端口是否设置为 CW Reader。解码仍在继续；我会自动连接。
+tnc_previous_busy | TNC 端口 {}：上一个连接仍在使用，正在等待另一端（N1MM）
+exch_zone | 分区
+exch_serial | 序列号
+exch_list | 来自文件的列表
+exch_any | 任意
+dec_classic | 经典
+dec_small | 神经网络（推荐）
+dec_large | 神经网络（大）
+language_label | 语言
+about_btn | 关于
+about_tip | 程序、作者和许可的信息（Ctrl+F1）
+about_author | 作者
+about_contact | 联系方式
+about_license | 许可
+about_license_link | Apache-2.0（LICENSE 文件）
+about_repo | 代码库
+about_coffee | 请我喝杯咖啡
+about_scp_label | 呼号数据库
+about_scp_release | ，版本 {}
+about_scp_missing | ，未加载
+about_data_label | 致谢
+about_rbn | 开发解码器时使用了 Reverse Beacon Network（{}）的数据。
+record_tip | 立即把输入音频录成 WAV 文件（按需）。磁盘上的自动会话存档在设置的“会话”选项卡中开启。
+card_seen | 听到 {} 次
+device_locked_tip | 请先停止解码器，再更改输入设备。
+advanced | 高级
+decoder_label | 解码器
+mode_multi_help | 全部：程序解码波段内的每个信号（辅助模式）。在许多竞赛中这属于 Assisted 组别：请查看规则。
+marking_label | 可疑字符的标记
+marking_off | 关
+marking_soft | 轻微
+marking_strong | 明显
+marking_custom | 自定义阈值
+marking_tip | 可疑字符显示为灰色，非常可疑的显示为“?”。确切阈值在“高级”部分。
+dim_label | 淡化低置信度的发送
+dim_tip | 字符平均置信度低于0.7的已结束发送会以淡色显示。文本、警报、电台列表和日志数据都不会改变。
+dim_inactive_tip | 仅适用于CW的神经网络解码器。经典解码器和RTTY的置信度范围不同，因此这两种模式不会淡化。
+dim_row_tip | 该发送置信度低（平均{}）
+dim_hint | 被淡化的行左侧带有一个半实心圆。
+dim_multi_tip | 在“全部”模式下不会淡化：该模式显示的是信道，而不是发送。
+marks_off_status | 标记 √ ≈ 未启用
+tnc_port_list_tip | 检测到的串口（打开时刷新）。也可以直接输入名称。
+ctx_area_general | Ragchew 工作区使用通用语言模型和呼号库。竞赛（Contest）和 DX 呼号在栏上切换工作区后设置。
+tune_step_label | 方向键和滚轮的调谐步进
+tune_step_tip | Shift 加方向键或滚轮为五步。
+open_wav | 打开 WAV…
+browse | 浏览…
+input_channel_label | 输入通道
+channel_left | 左
+channel_right | 右
+channel_mix | 混合
+input_channel_tip | 立体声输入中解码哪个通道；“混合”把所有通道混在一起。更改在下次开始时生效。
+history_label | 文本历史长度（字符）
+history_tip | 通道超过这个字符数（约多 1000 个）时，最旧的文本会被丢弃；关闭的通道一小时后消失。
+chips_max_label | 列表中的呼号数量
+chip_fade_label | 呼号淡出时间（秒）
+chip_fade_tip | 呼号在最后一次听到 60 秒后开始变灰，过了这段时间就完全淡出。
+session_segment_label | 会话 WAV 文件的长度（分钟）
+alert_watch_exact | ⚑ 监视的呼号 {}
+alert_watch_near | ⚑ 可能是监视的呼号 {}
+alert_watch_partial | ⚑ 监视的呼号 {} 的一部分
+watch_label | 监视的呼号
+watch_hint | 例如 3Y0J, ZL7DX
+watch_help | 对列表中的每个呼号发出与你自己呼号相同的警报（相同的种类、横幅和声音）。DX 工作区的 DX 呼号在该工作区开启期间与列表一起监视。
+watch_invalid | 不是呼号：{}
+theme_contrast | 高对比度
+safe_colors_label | 色觉障碍者也能辨认的颜色
+safe_colors_tip | 良好、警告和错误的亮度不同，并使用无需区分红绿也能分开的色调（Okabe-Ito 调色板）。
+wf_span_label | 瀑布图范围
+wf_span_full | 整个波段
+wf_span_wide | 宽 CW
+wf_span_cw | 窄 CW
+wf_span_wide_any | 宽
+wf_span_narrow_any | 窄
+cleared | 已清除
+undo | 撤销
+undo_tip | 恢复被清除的文本、呼号和卡片（10 秒内）
+zone_inline | {} ≠ {}（分区：{}）
+theme_night | 夜间
+rtty_mark | =
+rtty_tones | =
+tone_out_of_band | 音调超出频带
+rtty_fit_note | Mark 已移到 {} Hz，使两个音调都落在 100–3900 Hz 内
+cw_tone_range | 音调超出 {}–{} Hz 范围，保持 {} Hz
+wf_out_of_range | 超出范围
+wf_station_far | {} Hz 处有电台，超出范围
+iq_run_decode | 解码所选范围
+iq_run_from | 从
+iq_run_to | 到
+iq_run_time_tip | 要解码的区段的起止时间：秒、m:ss 或 h:mm:ss。留空：整段录音。
+iq_run_stop | 停止
+iq_run_stats | 正在读取电平…
+iq_run_scan | 正在查找信号 {}%
+iq_run_decoding | 正在解码 {}%
+iq_run_done | 已解码 {} 条信号
+iq_run_aborted | 已停止：已解码 {} / {} 条信号
+iq_run_failed | 解码失败：{}
+iq_run_bad_time | 时间无效（例如 1:30）
+iq_run_play | 播放
+iq_run_pause | 暂停
+iq_run_from_cursor | 从光标处
+iq_run_speed_tip | 播放速度
+iq_run_whole | 全部
+iq_run_wait | 等待解码
+iq_run_decode_tip | 在所选区段中查找信号并解码，与多信号模式相同。在图像上按住 Shift 拖动可选择区段和频带。
+iq_run_no_model | 缺少解码模型
+iq_listen_label | 正在收听: {} kHz
+iq_listen_off | 停止收听
+iq_listen_volume | 音量
+iq_listen_pitch | 音调
+iq_listen_width | 带宽
+iq_listen_tip | 单击信号线或表格行中的 kHz 即可收听该信号的声音，一次一个。若播放已停止或不是 1×，则从该电台开头以 1× 开始。关闭：再次点击同一信号、按 Esc 或点“停止收听”。
+iq_listen_paused | 仅在1×速度时有声音
+iq_listen_no_device | 无声音: {}
+afc_on | AFC 开
+afc_off | AFC 关
+no_file_dialog | 此系统上文件对话框没有打开。请把 WAV 文件拖到程序窗口上。
+iq_title | IQ 录音
+iq_name | 文件
+iq_size | 大小
+iq_duration | 时长
+iq_rate | 采样率
+iq_format | 格式
+iq_center | 中心频率
+iq_start | 开始
+iq_unknown | 未知
+iq_decode | 解码
+iq_decode_ok | 支持此采样率
+iq_decode_no | 无法解码：采样率必须是 4000 Hz 的倍数，范围 16000–384000 Hz（仍可显示频段）
+iq_center_tip | 文件没有给出。请输入中心频率：7048（kHz）、7.048 MHz 或 7048000 Hz。频带的无线电频率将据此显示。
+iq_center_bad | 频率超出 1 kHz – 6 GHz
+iq_close | 关闭文件
+iq_notes | 备注
+iq_rate_range | 采样率 {} Hz：只能显示 1–2000 kHz 的文件
+iq_empty | 文件中没有采样
+iq_soon | IQ 录音的解码功能即将推出。
+iq_length_page | {}（页面：仅前 {}；浏览器上限 256 MiB，程序读取整个文件）
+iq_used | 使用：{}
+iq_src_xattr | =
+iq_src_name | 文件名
+iq_src_header | 文件头
+iq_center_not_number | 这不是数字
+iq_center_hint_mhz | 读作 {}。是想输入 MHz 吗？请加上“MHz”。
+iq_center_hint_high | {} 超过 30 MHz。确定是 kHz 吗？
+iq_center_help | 请输入 kHz，例如 7048（也可以写“7.048 MHz”）。按 Enter 确认。
+iq_note_wrapped | 文件头中的数据大小已溢出（文件超过 4 GiB）；改用文件长度
+iq_note_trailing | 已忽略最后一个完整帧之后的字节：{}
+iq_note_unquoted | .xattr 文件中“{}”的值没有加引号
+iq_note_line | .xattr 文件中有一行无法理解：{}
+iq_note_rate | 采样率：文件头为 {}，.xattr 文件为 {}
+iq_note_start | 起始时间相差 {}（来源：{} 与 {}）
+iq_note_center | 中心频率相差 {}（来源：{} 与 {}）
+iq_note_more | ……另有 {} 条
+iq_note_xattr_large | .xattr 文件大于 1 MiB，未使用
+iq_note_xattr_utf8 | .xattr 文件不是 UTF-8 文本，未使用
+iq_decode_low | 不可用：采样率太低（{}）；解码器至少需要 16 kHz（仍可显示频带）
+iq_header_long | {}：文件头超过 1 MiB，页面无法读取。程序可以打开此文件。
+iq_busy | {}：现在无法打开，上一个输入源还在停止。请稍后再试。
+iq_only_dump | {} 是录音的说明文件（.xattr），不是录音。请连同 WAV 文件一起选择。
+iq_status | IQ 文件：{}（{}）
+open_wav_tip | 打开 WAV 文件或 IQ 录音（24 位、采样率高于 48 kHz，或带有录音程序的标记）。48 kHz 以内的普通 16 位立体声作为声音打开，并提供“作为 IQ 打开”；录音可以连同它的 .xattr 文件一起选择。
+card_to | 发给 {}
+file_divider | — 文件：{} —
+note_0 | 呼号
+note_1 | 姓名
+note_2 | =
+note_3 | =
+note_4 | 电台
+note_5 | 功率
+note_6 | 天线
+note_7 | 天气
+note_8 | 年龄
+text_size_label | 文字大小
+side_toggle | 卡片
+side_toggle_tip | 显示或隐藏文本上方的卡片（笔记、交换信息、DX）
+channel_filter | 转录通道
+all_channels | 所有通道
+record_audio | 录音
+save_recording | 保存 WAV
+recording_limit | 录音已在 64 MiB 上限处保存。
+receiver | 接收机
+decoder_neural | 神经网络（推荐）
+decoder_classic | 经典
+wav_label | WAV 文件
+wav_progress | 播放进度
+wav_failed | 无法打开 {}：{}。支持 16 位、24 位或 32 位浮点的 WAV 文件，单声道或立体声。
+wf_title | 音频频谱
+transcript_title | 解码文本
+cw_tuning | CW 调谐
+rtty_empty | 启动 RTTY 解码器，即可从所选来源读取文本。
+app_title | =
+download | 下载 .txt
+mode_label | 模式
+mode_fixed | 固定频率
+freq_label | 频率
+simd_on | =
+simd_off | 无 SIMD
+state_idle | 已停止
+state_loading | 正在加载模型…
+state_starting | 正在启动音频输入…
+state_running | 正在收听
+state_stopping | 正在停止…
+loaded | 模型已在 {} ms 内加载
+privacy | 音频在此浏览器内处理，不会发送到任何地方。
+text_empty | 解码文本将显示在这里。
+err_unsupported | 此浏览器不支持：{}。请在电脑上使用最新的 Chrome 或 Edge，并通过 HTTPS 或 http://localhost 打开页面。
+err_secure | 安全上下文（HTTPS 或 localhost）
+err_denied | 未允许访问麦克风。请在网站设置中允许后重试。
+err_no_device | 未找到输入设备“{}”。请刷新列表并选择其他设备。
+err_rate | 浏览器以 {} Hz 启动了音频，解码器不支持。
+err_start | 无法启动：{}
+err_worker | 解码器错误：{}
+err_load | 无法加载解码器或模型：{}
+warn_processing | 浏览器开启了音频处理（{}）；请在设备设置中关闭，它会损坏 CW 信号。
+warn_echo | 回声消除
+warn_noise | 降噪
+warn_agc | 自动增益
+input_channels_info | 设备提供 {} 个声道。所选声道：{}。
+setup_title | 设置
+settings_close | 关闭
+channel_mode_label | 通道模式
+bar_one | 单个
+bar_many | 全部
+tab_rtty_none | 此选项卡没有 RTTY 的设置。
+session_web_help | 会话日志由你自己下载；页面从不自行写入磁盘。
+status_baud | =
+call_none | 我的呼号
+journal_btn | 下载日志
+journal_tip | 会话日志（JSONL，SPEC §12.5）：字符、UTC 时间、标记和警报；不含音频
+journal_none | 还没有日志：请启动解码器
+journal_full | 会话日志已达到 20 MB，不再增长：新事件不会写入（请下载并开始新会话）。
+mark_line | ⚑ 解码错误 {}
+shortcuts_title | 键盘快捷键
+contest_label | 竞赛
+contest_none | 手动交换
+alert_sound_web | 声音在此浏览器标签页中播放（点击开启；默认关闭）。
+alert_none | 无警报
+mycall_title_mark | =
+call_tip | 点击：复制
+copied_call | 已复制 {}
+new_tip | 滚动到底部（End 键）
+wf_aria | 瀑布图：点击调谐，滚轮每次改变频率 {} Hz（按 Shift 为 {} Hz）
+tnc_test | 发送测试
+tnc_state_open | 端口已打开
+tnc_no_serial | 此浏览器没有 Web Serial（请在电脑上使用 Chrome 或 Edge）：不会向 N1MM 发送文本。
+tnc_format_tip | ASCII，行以 CRLF 结尾
+tnc_error_open | TNC 端口：无法打开：{}
+tnc_error_write | TNC 端口：写入错误：{}。已暂停写入；点击“连接”以恢复。
+tnc_lost | TNC 端口已断开。
+tnc_stalled | N1MM 未从 TNC 端口接收文本。请启动 N1MM，并检查端口对的另一个端口是否设置为 CW Reader。解码仍在继续；我会自动连接。
+tnc_forget | 清除端口权限
+tnc_forget_done | 已清除的端口权限：{}
+tnc_forget_unsupported | 此浏览器无法清除端口权限；请在浏览器设置（网站设置、串行端口）中删除。
+tnc_port_busy | 浏览器仍在使用 TNC 端口。请关闭此标签页（或重新加载页面），然后重新启动 N1MM。
+tnc_dropped | 有 {} 个字符未送达 N1MM（解码器中的文本是完整的）
+tnc_title | N1MM（TNC 端口）
+ws_label | 工作区
+context_loading | 正在加载上下文数据…
+context_error | 上下文不可用：{}
+scp_label | 你自己的 MASTER.SCP 文件（可选）
+scp_loaded | 呼号库：文件 {}
+context_ready | 上下文：语言模型已加载（{} ms），呼号库：{}
+book_bundled | 内置
+book_file | 来自文件
+book_none | 无
+exchange_label | 交换信息
+dx_call_label | DX 呼号
+install | 安装应用
+offline_ready | 已可离线使用。
+update_ready | 页面有新版本。
+update_now | 更新
+unreadable_lt | 显示“?”的阈值
+mode_select_help | 关：设定频率上的一个信号。开：调谐跟随信号。波段内的每个信号是栏上的“全部”。
+track_help | 调谐在捕获范围内跟随信号（“音频”选项卡的“高级”）。
+adv_audio_empty | 捕获范围在“跟踪信号”模式下起作用（“解码器”选项卡的“高级”）。
+history_page_hint | 0 = 不限（默认 4000，与程序相同）
+side_aria | 侧边栏
+
+
+rule_assisted | CW 解码器视为辅助；请参加 Assisted 组别。
+rule_multi_forbidden | 除 Unlimited 组别外禁止使用多通道解码器；同时显示多个信号的程序（多信号模式）属于多通道解码器。
+rule_allowed_all | 所有组别均允许使用辅助。
+rule_allowed_no_classic | 除 Classic 叠加组别（禁止）外，所有组别均允许使用辅助。
+state_file | 正在播放文件
+state_capture_stopped | 声卡接收已停止；点击开始可恢复
+zone_hint | {}: CQ分区 {}?
+area_run | CQ 电台（Run）
+area_caller | 呼叫电台（QSO）
+per_channel_cards | 每个通道一张卡片（全部）
+per_channel_cards_tip | 多信号模式：每个频道有自己的交换卡片，不同频道的词不会混在同一张卡片上；关闭：与以前一样只有一张卡片。横向瀑布图只有在此开启时才显示各频道的呼号
+card_channels | 通道卡片
+card_follow | 跟随最新
+card_follow_tip | 卡片跟随最后发射的信道（点击一行即固定该行的卡片）
+rev_raw | 原始: {}
+rev_other | 其他: {}
+listen_only | 我没有呼号（仅收听）
+listen_only_tip | 关闭栏中的“我的呼号”提示和交换卡旁的提示
+wf_look_label | 瀑布图外观
+wf_look_classic | 经典
+wf_look_ice | 冰蓝
+wf_look_magma | 岩浆
+wf_look_neon | 霓虹
+wf_look_amber | 琥珀 CRT
+wf_look_phosphor | 绿色荧光
+wf_look_viridis | =
+wf_look_aurora | 极光
+wf_look_paper | 纸张
+wf_look_ridges | 山脊
+wf_anim_head | 动画
+wf_scroll_label | 滚动
+wf_scroll_smooth | 平滑
+wf_scroll_stepped | 逐行
+wf_image_label | 图像
+wf_image_smooth | 平滑
+wf_image_sharp | 锐利像素
+wf_fade_label | 旧行淡出
+wf_bloom_label | 辉光（bloom）
+wf_edge_label | 电台按键时边缘闪光
+wf_labels_label | 音调旁的呼号标签
+wf_preset_label | 现成设置
+wf_preset_calm | 平静
+wf_preset_live | 活跃
+wf_preset_crt | =
+wf_panel_button | 瀑布图
+wf_panel_tip | 瀑布图设置面板：外观、动画、对比度、范围、方向。不会挡住窗口的其他部分。
+wf_panel_title | 瀑布图设置
+wf_panel_close | 关闭面板
+tut_panel_head | 瀑布图设置
+tut_panel_where | 瀑布图下方工具条最右边的「瀑布图」按钮会打开一个面板，里面有瀑布图的全部设置。它不会挡住窗口的其他部分：你可以继续点击、输入和滚动。
+tut_panel_now | 每次更改立即生效，设置与「设置」中的「外观」标签页相同。瀑布图有十种外观；「纸张」是白天用的浅色背景。
+tut_panel_presets | 现成的动画设置：「平静」（平滑滚动，轻微淡出）、「活跃」（辉光，电台按键时边缘闪光）、「Retro CRT」（逐行、锐利像素、强淡出）。设置只改变动画，不改变外观。
+side_split_aria | 更改侧边栏宽度
+tut_about | 版本、作者和许可证在“设置”的最后一个标签页“关于”中（Ctrl+F1）。
+tut_panel_esc | 面板可用标题栏中的 ✕ 关闭，或在键盘焦点位于面板内时按 Esc 关闭。
+tut_rtty_head | RTTY（电传打字）
+tut_rtty_text | 本程序也能接收 RTTY（电传打字）。用栏中的“RTTY”按钮或 Ctrl+Y 开启。
+sc_copy_call | Ctrl+Shift+C 复制最新的呼号
+pick_input_btn | 选择输入
+audio_settings_btn | 音频设置
+decoder_settings_btn | 解码器设置
+close_error_btn | 关闭（Esc）
+state_load_failed | 加载失败
+no_input_hint | 未找到音频输入。请连接声卡或电台接口，然后按“刷新”。
+level_status | 电平：{}
+level_quiet | 太小
+level_good | 正常
+level_loud | 太大
+level_quiet_tip | 请提高电台的输出电平或声卡的输入电平。
+level_loud_tip | 请降低电台的输出电平或声卡的输入电平，使峰值保持在 −6 dBFS 以下。
+tnc_closed_word | 已关闭
+tnc_forget_hint | N1MM 提示端口正在使用时可用：页面会关闭它没有用到的端口。下次连接时需要重新选择端口。
+tnc_forget_none | 页面没有保留其他端口
+tnc_state_busy | 浏览器仍在使用端口
+tnc_waiting_word | 等待 N1MM
+bar_stopped | ■ 已停止 · Ctrl+Shift+Enter
+bar_no_input | 输入无信号
+bar_keyboard | 键盘：解码器
+card_dx_listen_caption | 收听
+new_paragraphs | ↓ 新（{}）
+copy_all_tip | 复制含时间的全部文本，每段一行
+uncertain_tip | 置信度低于此值的字符显示为灰色
+unreadable_tip | 置信度低于此值的字符显示为 ?
+thr_hint | 请输入 0 到 1 的阈值（逗号或句点），或输入百分数，例如 60 = 0.60。
+thr_percent | 已将 {} 当作百分数：该栏现为 {}。
+thr_refused | 数值“{}”被拒绝（允许 0–1 或 1–100%）：保持 {}。
+bridge_bad_address | 桥接地址无效：请输入例如 http://127.0.0.1:8799。
+storage_blocked | 浏览器不会记住设置（网站存储被阻止或已满）：重新加载页面后将恢复默认值。
+input_short | 没有音频输入，请选择输入设备
+input_stream_error | 音频输入
+stream_overrun | 过载，部分采样丢失；请关闭其他程序
+stream_busy | 正忙，可能被其他程序占用
+stream_permission | 没有权限；请检查系统的麦克风设置
+retry_load | 重试
+sc_wf_speed | + / − 瀑布图速度
+wf_speed_label | 速度
+wf_speed_unit | 行/秒
+wf_speed_tip | 瀑布图显示时，+ 和 − 更改速度
+card_swap | 交换
+card_swap_tip | 交换本次通联中的 CQ 电台与呼叫电台（按键 X）
+card_swapped | 已手动交换（X 撤销）
+card_swapped_touch | 已手动交换（⇄ 撤销）
+sc_swap | X 交换 CQ 电台与呼叫电台（竞赛）
+wav_why_empty | 文件为空（0 B）
+wav_why_not_wav | 这不是 WAV 文件
+wav_why_truncated | 文件被截断
+wav_why_format | 不支持的采样格式（例如 8 位）
+wav_why_other | 其他错误（{}）
+file_pause | 暂停
+file_resume | 继续
+file_back | −10 秒
+file_fwd | +10 秒
+file_back_tip | 向后 10 秒
+file_fwd_tip | 前进 10 秒
+wav_why_no_audio | 文件中没有音频
+files_extra | 一次只播放一个文件：另外 {} 个未打开。
+iq_center_hint_hz | 是想输入 Hz 吗？{} = {}。请加上“Hz”。
+iq_decode_soon | （IQ 录音解码将在以后提供）
+iq_open_as_audio | 作为音频打开
+iq_open_as_audio_tip | 将此文件作为声音（左声道）播放并按音频解码，而不是按 IQ 录音处理。
+iq_open_as_iq | 作为 IQ 打开
+iq_open_as_iq_tip | 此文件有两个声道。如果它是 IQ 录音（I 和 Q），请在 IQ 面板中打开；中心频率来自文件，或需要手动输入。
+iq_offer_note | 此文件有两个声道：状态栏提供“作为 IQ 打开”。
+iq_why_audio | 如果这是声卡录音，请使用“作为音频打开”。
+iq_why_chosen | 应您的要求已作为 IQ 打开。
+iq_why_marks | 已作为 IQ 打开：录音程序留下了标记（.xattr 文件或文件名）。
+iq_why_rate | 因采样率而作为 IQ 打开（{} 高于 48 kHz）。
+iq_why_bits | 已作为 IQ 打开：24 位立体声通常是 IQ 录音。
+wav_rate | 不支持 {} Hz 的采样率（支持：8、12、16、22.05、44.1、48、88.2、96、176.4、192 kHz）
+rate_hint | 声卡运行在 {} Hz；48 kHz 就够了，还能降低负载（Windows：声音 → 设备 → 属性 → 高级）
+wide_building | 正在准备瀑布图：{} %
+wide_cancel | 中止
+wide_cancel_tip | 中止图像准备（Esc）。已完成的部分会保留。
+wide_cancelled | 已中止：图像只显示已完成的部分（{} %）。
+wide_failed | 无法准备瀑布图：{}
+wide_detail | 更精细的图像：{} %
+wide_plane_label | 电平
+wide_plane_mean | 平均
+wide_plane_peak | 峰值
+wide_plane_tip | 平均值显示占用情况和微弱的稳定信号；峰值显示短促的发射和咔嗒声。
+wide_na_iq | 不适用于 IQ 文件
+wide_only_iq | 仅适用于 IQ 文件
+wide_mode_iq | IQ 文件只能在“{}”模式下使用。
+wide_follow | 跟随播放
+wide_follow_tip | 视图跟随播放标记。移动视图会关闭跟随，缩放时间不会；点击“到标记”可重新开启。
+wide_to_cursor | 到标记
+wide_zoom_t | 时间
+wide_zoom_f | 频段
+wide_whole | 整个文件
+wide_zt_in | 放大时间
+wide_zt_out | 缩小时间
+wide_zf_in | 放大频率
+wide_zf_out | 缩小频率
+wide_gap_tip | 录音缺口：{} 秒
+wide_pad_tip | 录音边缘的零值：{} 秒
+wide_center_unknown | 中心频率未知：坐标轴显示距中心的 kHz。
+wide_unusable_tip | 超出录音的可用频带
+wide_info_button | IQ 文件
+wide_title | IQ 文件的瀑布图（射频视图）
+wide_info_tip | 显示或隐藏已打开文件的信息。
+wide_map_tip | 整个文件。点击或拖动可移动视图。
+wide_view_tip | 点击：标记移到此处。拖动：移动。滚轮：时间。Shift+滚轮：频率。Ctrl+滚轮：缩放时间。Ctrl+Shift+滚轮：缩放频带。双击：整个文件。Shift+拖动：选择要解码的范围。
+sc_wide_keys | IQ 文件：方向键移动视图，+ 和 − 缩放时间，[ 和 ] 缩放频带，0 显示整个文件，Home 到开头，End 到标记，空格 播放 / 暂停
+wide_mem_note | 索引仅保存在内存中（无法使用缓存文件夹）。
+wide_busy_note | 另一个窗口正在为此文件建立索引；此索引仅保存在内存中。
+iq_run_no_context | 本页面解码 IQ 文件时不使用上下文；程序则按其“上下文”设置执行。
+iq_run_band_clear | 取消选择：整段录音和整个频带
+iq_run_no_n1mm | 回放只显示在此窗口，不会发送到 N1MM 或 TNC 端口
+iq_run_band_khz | =
+iq_run_band_hz | =
+wf_snap_to | =
+listen_device_label | 收听输出设备
+listen_device_help | IQ 录音中某条轨迹的声音从这里输出，与警报设备分开设置。系统默认输出常常是电台的 USB 编解码器：开启 VOX 时声音会进入发射机，请选择扬声器或耳机。
+listen_device_web_none | 此浏览器无法选择收听输出设备：声音会输出到系统默认设备。如果那是电台的 USB 编解码器且电台开启了 VOX，请在系统中更改输出。
+iq_listen_offset | 正在收听: 偏移 {} kHz
+iq_listen_on_device | 输出设备：{}
+iq_listen_underruns | 声音中断：{}
+iq_listen_err_no_output | 没有音频输出
+iq_listen_err_device | 收听输出设备“{}”不可用
+iq_listen_err_file | 无法读取文件以收听：{}
+iq_listen_gesture | 浏览器已阻止声音：再次点击即可开启
+iq_listen_mute | 静音
+iq_listen_unmute | 取消静音
+iq_listen_pause_note | 播放已暂停：继续播放后声音恢复
+iq_listen_pitch_raised | 音调已提高到 {} Hz：该滤波器的最低要求
+iq_listen_hover | 点击：声音
+wide_view_tip_track | 点击电台的线：收听该电台的声音。
+iq_listen_no_rf | 此行没有对应的轨迹。请在图像中点击轨迹线。
+row_tip_iq | 点击可查看此信号的文字并收听；再次点击关闭声音
+rig_source_bridge | 经中继连接电台 (rigctld, flrig)
+rig_bridge_addr | 中继的位置
+rig_bridge_here | 这个页面的来源
+tab_sdr | SDR
+sdr_source | 信号源
+sdr_src_card | 声卡或文件
+sdr_src_sdr | SDR 接收机
+sdr_receiver | 接收机
+sdr_demo | 演示（模拟接收机）
+sdr_no_helper | 程序旁边没有 SDR 辅助程序。请按 SDR.md 安装 SoapySDR 和辅助程序。
+sdr_no_device | 辅助程序没有发现 SDR 接收机。请连接后点击“刷新”。
+sdr_dial | 频率 (kHz)
+sdr_dial_tip | 接收机的频率，与电台相同：位于频率 + 700 Hz 的信号听起来是 700 Hz 的音调。输入 kHz，或加上单位（7.03 MHz）。
+sdr_dial_bad | 不是频率：请输入 kHz，例如 7030。
+sdr_dial_unit | {} Hz？请加上单位（Hz、kHz 或 MHz）以确认。
+sdr_rate | 采样率
+sdr_rate_tip | 越宽覆盖的频段越多，占用的处理器也越多。整个 CW 频段用 96 kS/s 就够了。
+sdr_gain | 增益 (dB)
+sdr_gain_keep | 保持接收机原设置
+sdr_device_agc | 接收机 AGC（驱动支持时）
+sdr_follow_rig | 跟随电台频率（panadapter）
+sdr_follow_rig_tip | SDR 频率跟随“电台”页中电台的频率，点击瀑布图会调谐电台。需要与电台建立连接。
+sdr_audio_agc | 音频电平控制（AGC）
+sdr_antenna | 天线
+sdr_helper | 辅助程序
+sdr_helper_default | （程序旁边）
+sdr_driver_head | 驱动设置（键=值）
+sdr_driver_warn | 偏置器（bias-T）会在天线接口上加直流电压：只用于需要它的有源天线。程序不会自行打开它，每次启动后它都是关闭的。
+sdr_driver_confirm | 我明白，打开
+sdr_driver_later | 驱动设置需要 SoapySDR 辅助程序；此版本暂不支持。
+sdr_link_connecting | 正在连接
+sdr_link_running | 正在接收
+sdr_link_stuck | 无响应
+sdr_link_reconnecting | 设备丢失，正在重新打开
+sdr_link_ended | 已结束
+sdr_lost | 丢失帧数：{}
+sdr_rf | 音调 {} Hz = 射频 {} kHz
+sdr_rec | 录制 IQ
+sdr_rec_stop | 停止 IQ
+sdr_rec_state | IQ：{} MB
+sdr_rec_tip | 把接收机的原始数据流写入录音文件夹中的 WAV 文件（每次更改中心频率后换新文件）。之后可用“打开 WAV”打开。
+sdr_status | SDR {} · {} kS/s · {}
+sdr_overload_tip | SDR 输入过载：请降低增益。
+sdr_mode | 模式
+sdr_mode_receiver | 接收机（单个信号）
+sdr_mode_band | 频段（全部信号）
+sdr_mode_tip | 接收机在设定频率上解码一个信号，像电台一样。频段扫描整个数据流，找出信号并逐个解码；点击某个信号即可收听。
+sdr_max_tracks | 同时解码的信号数
+sdr_rtty | 同时解码RTTY
+sdr_rtty_tip | 170 Hz 的双音信号（mark 为低的音，不自动反转）按 RTTY（45.45、50、75 波特）解码，而不是 CW，其 spot 标为 RTTY。下次启动生效；处理量稍多。
+band_centre | 中心（kHz）
+band_centre_tip | 接收机覆盖的数据流中心。在 96 kS/s 下，可看到两侧约 45 kHz 以内的信号。
+band_status | 找到 {} 个 · 解码 {} 个
+band_listening | 正在收听：{} kHz
+band_listen_stop | 停止
+band_click_tip | 点击图像或表中的信号即可收听。
+band_volume | 音量
+band_empty | 还没有信号。信号被键控几秒后会列入表中。
+band_col_freq | 频率（kHz）
+band_col_snr | SNR
+band_col_state | 状态
+band_col_text | 解码文本
+band_state_decoding | 解码中
+band_state_ended | 已结束
+band_state_skipped | 没有空闲解码器
+band_state_shed | 已替换
+band_state_broken | 已中断
+sdr_page_use | 通过桥接程序接收 SDR
+sdr_page_tip | 本机上的 SDR 接收机；页面从桥接程序 `cw-cli bridge --sdr` 读取其音频，自己不打开任何设备。
+sdr_page_help | 在本机上运行：cw-cli bridge --sdr（不填地址时，页面在自己的服务器上查找桥接程序）。页面在接收机频率上解码一个信号；“频段”模式（所有信号）在程序中。
+sdr_page_no_bridge | 此地址上没有 SDR 桥接程序响应：请运行 cw-cli bridge --sdr 并检查地址。
+sdr_page_no_sdr | 此桥接程序没有 SDR：请用 --sdr 启动。
+sdr_page_failed | 无法设置 SDR：{}
+learn_unit_blind | 盲抄
+learn_unit_blind_tip | 盲抄：文本一直隐藏，直到按下 R（全部显示）或播放重播；静默之后也不会自动显示。
+learn_tone | 自选音调
+learn_tone_tip | 无论电台发射的音调是多少，都以所选音调播放；只能听到其周围的窄带（类似 CW 滤波器）。适用于实时声音、重播和慢速重播。解码器收到的声音保持不变。
+learn_loop | 循环
+learn_loop_tip | 循环：用所选速度和音调反复播放最后选定的片段（5、10、20 秒或从最后一个词开始）。文字在按 R 之前保持隐藏。结束：同一按钮、O、Esc 或“实时”。
+learn_loop_hidden | 片段的文字已隐藏。按 R 按声音的节奏显示。
+sc_learn_loop | O 在学习区循环最后的片段（结束：O、Esc 或 L）
+learn_quiz | 测验
+learn_quiz_tip | 测验：一次交换结束且全文已显示后，询问该电台发送的是哪个呼号（选项 1 到 4，Esc 关闭）。不保存任何内容。盲抄模式下以及重播或循环期间不会出题。
+quiz_title | 这个电台发送的是哪个呼号？
+quiz_right | 正确。
+quiz_wrong | 不对。呼号是 {}。
+quiz_chosen | 你选了 {}。
+quiz_close | 关闭（Esc）
+sc_learn_quiz | 1-4 在学习区回答测验（Esc 关闭）
+learn_origin | 来源
+learn_origin_tip | 在已显示的呼号下方显示国家、CQ分区以及前缀和后缀的划分。仅限不含?且至少读到两次的呼号。
+learn_origin_hint | 国家提示
+learn_origin_hint_tip | 当呼号的字母仍是圆点时，只显示其所属国家（不显示字母）。盲听模式下不可用。
+learn_origin_line | {}：{} · CQ分区 {} · 前缀 {} + 后缀 {}
+learn_origin_hint_line | 国家：{}
+learn_repeats | 重复
+learn_repeats_tip | 当电台反复发送同一内容（CQ循环、信标）时，会显示“第N次”，重复内容的文字保持隐藏，直到按下“全部显示”(R)。
+learn_repeat_line | 第{}次
+learn_repeat_held_line | 第{}次 — 按R显示
+learn_trace | 速度与强度曲线
+learn_trace_tip | 在文字下方显示两条细线：该电台在最近一次发送期间的速度（WPM）和强度（dB）。点击曲线即从该处播放声音。
+learn_trace_legend | 速度 {}–{} WPM（粗线）· 强度 {}–{} dB（细线）
+learn_trace_hover | {} 秒：{} WPM，{} dB。点击从此处播放。
+learn_hand | 操作员的手法
+learn_hand_tip | 在文字下方,根据点的长度显示该电台击键的均匀程度。“均匀”表示电子键或桨键(点的长度几乎不变),“手动”表示手工操作的电键(点的长度有起伏)。它只说明击键方式,不说明发送的内容,也不评价好坏。
+learn_hand_even_line | 操作员的手法:均匀 · 点的波动 {} %
+learn_hand_manual_line | 操作员的手法:手动 · 点的波动 {} %
+learn_auto | 自动速度
+learn_auto_tip | 把声音放慢到你能读的速度（“电台”卡片的最大WPM除以电台速度），并通过剪掉超过1.5秒的静音来追回延迟（前后各保留0.35秒）。延迟达到30秒后停止减速，直到降到24秒以下。此时速度按钮不可用；“实时”仍需手动。
+learn_farns | =
+learn_farns_tip | Farnsworth：重播时把字符之间和单词之间的间隔拉长到1.5、2或3倍；字符本身的速度和音调不变。对重播、循环和暂停之后有效，对实时声音无效。字符边界来自解码器的键控轨迹；不确定时声音原样播放。启用自动速度时不可用。
+learn_aids | 辅助
+stations_collapse | 折叠“电台”卡片
+stations_expand | 展开“电台”卡片
+stations_no_pick | 未选择电台
+learn_slow_off | 无法减速：重放以原速播放
+radar_title | 雷达
+radar_tip | 所收片段中的电台，CW 和 RTTY。显示听到的内容，不判断谁回应了谁。
+radar_collapse | 折叠雷达卡片
+radar_expand | 展开雷达卡片
+radar_summary | 电台：{}
+radar_live | 刚刚读到
+radar_recent | 不久前读到
+radar_old | 一段时间前读到
+radar_stopped | 已停止
+radar_closed | 已消失
+radar_phase_cq | =
+radar_phase_exchange | 交换
+radar_phase_repeat | 请求重复
+radar_phase_closing | 可能结束
+radar_phase_none | 未识别阶段
+radar_fact | 事实
+radar_guess | 推测
+radar_src_words | 根据词语
+radar_src_automaton | 根据交换
+radar_src_station | 根据词语和已知呼号
+radar_ongoing | 现在
+radar_call_unsure | 呼号尚不确定
+radar_doubt | {}/{} 个字符不确定
+radar_level_tip | 信号电平和速度
+sap_own_tempo | 你的速度
+sap_own_tempo_tip | 你能轻松抄收的速度（WPM）。接近该速度的电台得分更高。10、18 或 28 WPM，或自定义值。
+sap_strategy | 策略
+sap_strategy_easy | 轻松通联
+sap_strategy_fast | 快速通联
+sap_strategy_quiet | 竞争少
+sap_strategy_tip | 最看重什么：轻松＝速度接近你的速度，快速＝刚结束的 CQ，竞争少＝重复呼叫且听不到回应的 CQ。
+sap_group_window | 可呼叫
+sap_group_prepare | 准备
+sap_group_watch | 观察
+sap_points | {} 分
+sap_no_points | 无评分
+sap_why | 原因
+sap_care | 注意
+sap_note | 分数表示你的偏好，而不是通联的概率。“可呼叫”是 8 秒内刚结束的 CQ；通联结束只是推测。
+sap_parts | 组成（权重×值）
+sap_c_phase | 阶段
+sap_c_tempo | 速度
+sap_c_quality | 接收
+sap_c_cq | 重复 CQ
+sap_c_call | 呼号
+sap_r_cq_ended | CQ 刚结束
+sap_r_cq_going | 正在发 CQ
+sap_r_ending | 可能正在结束通联
+sap_r_exchange | 正在交换
+sap_r_repeat | 请求重复
+sap_r_tempo_ok | {} WPM，接近你的速度
+sap_r_tempo_fast | 较快：{} WPM
+sap_r_tempo_slow | 较慢：{} WPM
+sap_r_strong | 信号强（{} dB）
+sap_r_weak | 信号弱（{} dB）
+sap_r_text_clean | 文本清晰
+sap_r_cq_repeat | 连续 {} 次 CQ，未听到交换
+sap_r_call_sure | 呼号可靠
+sap_r_call_unsure | 呼号不确定
+sap_r_call_none | 尚无呼号
+sap_r_doubt | {} 个可疑字符
+sap_r_no_data | 测量太少
+sap_q_title | 下一批电台
+sap_q_empty | 暂无推荐
+sap_q_pinned | 已固定
+sap_q_lost | 已固定的电台消失了
+sap_q_next | 下一个
+sap_q_pin | 固定
+sap_q_unpin | 取消固定
+sap_q_skip | 跳过
+sap_q_listen | 监听
+sap_q_back | 返回
+sap_q_tip | 按下方分数列出最佳的三个推荐。已固定的电台会保留到消失。不会向电台或日志发送任何内容；“监听”只会移动本程序的音调。
+sc_sap_next | N 下一个推荐（竞赛）
+sc_sap_pin | F 固定或取消固定所选电台（竞赛）
+sc_sap_skip | K 跳过所选电台直到其下一次CQ（竞赛）
+sc_sap_listen | H 监听所选电台（程序音调，不控制电台）（竞赛）
+sc_sap_back | B 返回上一个选择（竞赛）
+fc_setting | 结束预测（实验）
+fc_setting_tip | 对于已显示至少三个从交换结束到收尾结束的先前周期的电台，显示“收尾预计 A–B 秒后结束”。这是推测，仅在生成的会话上测量过；仅限 CW；默认关闭。
+fc_label | 收尾预计 {} 秒后结束
+fc_tip | 根据该电台此前 {} 个周期（从交换结束到收尾结束）作出的推测。出现重复、CQ、速度变化或时间已过时消失。
+mg_title | 魔法选区
+mg_hint | 在瀑布图上拖动以选取一部分，或按 Z 选取调谐点附近最近 6 秒。
+mg_sel | {} 秒，{} - {} Hz
+mg_confirm | 重新解码
+mg_play | 播放
+mg_stop | 停止
+mg_tone | 用我的音调
+mg_tone_tip | 无论电台音调如何，都用学习区设置的音调播放所选部分。
+mg_original | 原始解码
+mg_reread | 所选部分的重新解码
+mg_reading | 解码中...
+mg_empty | (无内容)
+mg_close | 关闭
+mg_keys | 方向键移动，Shift+方向键调整大小，Enter 解码，空格播放，S 速度，Esc 关闭
+mg_ref_time | 选区时长为 0.5 到 20 秒。
+mg_ref_band | 带宽为 40 到 1000 Hz，且低于 3900 Hz。
+mg_ref_expired | 该部分已移出缓冲区（保留 5 分钟）。
+mg_ref_nosound | 那里还没有声音。
+mg_no_monitor | 选区需要实时声音（实时输入、演示或正在播放的文件）。
+sc_magnify | Z 魔法选区：选取瀑布图的一部分，试听并重新解码（方向键移动，Shift+方向键调整大小，Enter、空格、S、Esc）
+sc_file_pause | 空格 暂停或继续播放中的 WAV 文件
+file_pause_tip | 暂停或继续文件（空格）
+start_file_tip | 开始：文件将从 {} 继续
+radar_idle | 未在接收。请按“开始”。
+rx_stopped | 已停止
+rx_file | 正在播放文件
+rx_overload | 过载
+rx_waiting | 等待信号
+rx_receiving | 接收中
+rx_stopped_tip | 当前没有在接收。点击开始即可开始接收。
+rx_file_tip | 正在播放文件：文字来自录音，而非电台。
+rx_overload_tip | 输入峰值在最近2秒内超过了−1 dBFS。请降低输入电平或射频增益，否则信号会失真。
+rx_waiting_tip | 已有10秒没有解码出任何字符：没有信号、信号太弱无法读取，或调谐不准。
+rx_receiving_tip | 接收中：最近10秒内已解码出文字。
+sap_window_left | 还剩{}秒
+sap_settings | 评分设置
+bar_next | 下一个：{}
+card_exchange_contest_hint | 请在设置中选择比赛（“上下文”标签页）
+learn_panel_sound | 声音
+learn_panel_show | 显示面板（选择会被记住）
+learn_panel_hide | 隐藏面板
+transcript_label | 转写文本
+learn_rows_label | 学习行

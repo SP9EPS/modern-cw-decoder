@@ -1,0 +1,39 @@
+# Public .gitignore: written by tools/export/export.py (change the export script, not this file).
+
+# build output and local data
+/target
+/data
+/web/dist/
+/ModernCwDecoder/
+/ModernCwDecoder*.zip
+/verify/
+/SELFTEST.txt
+/selfcheck.txt
+/SHA256SUMS.txt
+out/
+
+# the callsign book is downloaded by tools/scp/update.py into data/scp/ and is not part of the repository
+/databases/MASTER.SCP
+
+# Python and editors
+__pycache__/
+.venv/
+*.egg-info/
+.vscode/
+.idea/
+
+# binary artifacts
+*.pt
+*.cwex
+*.wav
+!testdata/**/*.wav
+
+# model files unpacked from the zip models/v7/modern-cw-model-v7.zip by tools/models/unpack.py
+# (the zip and its SHA256SUMS.txt are committed; the unpacked files are not)
+/models/cw-v1-s-v7/
+/models/cw-v1-s-v6/
+/models/lm-v1.json
+/models/lm-contest-v1.json
+/models/lm-dx-v1.json
+/models/lm-ragchew-v1.json
+/models/lm-ragchew-open-v1.json

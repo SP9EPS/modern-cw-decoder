@@ -1,0 +1,134 @@
+# Short words (1-3 characters) for the plain text and the conversation templates of `train-v10-draft`
+# (T47.9, M47 section 3b). One entry per line: `WORD weight`; `#` lines are comments. Written for this
+# repository (no outside list). Weights follow ordinary English frequency roughly (A, I, THE, TO high);
+# the CW short forms have small weights, because in ordinary text they are rare.
+#
+# This list OVERLAPS on purpose with `plain_words.txt` (the `stress-v1` cell `text-plain`, the 500 most
+# common English words): A, I, AM, TO, THE ... are in both. The model never saw these as separate words
+# followed by a space, and that is the class of error being trained away (M47 section 3b, the cost: a
+# model trained on `train-v10` is no longer tested on `text-plain` words that are all outside its
+# training; the result of that cell is then reported split into words of this list and the others).
+# `train_plain_words.txt` (the long training words) stays untouched and DISJOINT from `plain_words.txt`.
+#
+# One-letter words
+A 120
+I 100
+U 20
+# Two-letter words
+AM 25
+WE 22
+IT 30
+DO 20
+IS 40
+MY 20
+TO 90
+IN 60
+ON 30
+AT 30
+OF 80
+OR 20
+IF 18
+SO 22
+NO 20
+UP 12
+ME 18
+HE 25
+BE 35
+AN 20
+AS 35
+BY 25
+GO 12
+US 12
+OK 8
+# Three-letter words
+THE 120
+AND 70
+FOR 40
+YOU 35
+ARE 30
+NOT 28
+BUT 25
+HAS 15
+HAD 18
+WAS 35
+CAN 20
+NOW 14
+HOW 14
+TOO 8
+ALL 20
+ANY 8
+OUR 12
+OUT 14
+DAY 10
+NEW 10
+ONE 18
+TWO 8
+WHO 10
+WHY 6
+HIS 14
+HER 12
+HIM 6
+SHE 10
+YES 6
+YET 4
+GOT 6
+GET 10
+SEE 10
+SAY 6
+SAW 3
+LET 6
+PUT 4
+RUN 3
+OLD 6
+BIG 4
+FEW 3
+OWN 3
+OFF 6
+OIL 2
+ICE 2
+SUN 4
+SKY 3
+SEA 3
+CAR 4
+BOX 2
+CUP 2
+HAT 2
+KEY 6
+FAN 2
+FIT 2
+LOW 4
+HOT 5
+WET 3
+DRY 3
+MAY 8
+TRY 6
+USE 10
+WAY 10
+MAN 8
+MEN 4
+# CW short forms and abbreviations
+R 8
+K 6
+N 3
+ES 12
+UR 14
+HR 10
+HW 6
+FB 8
+OM 8
+GM 6
+GA 6
+GE 5
+GN 4
+TU 8
+73 8
+88 1
+RST 8
+RIG 8
+ANT 8
+WX 8
+PSE 6
+TNX 8
+AGN 6
+CUL 3
+VY 6

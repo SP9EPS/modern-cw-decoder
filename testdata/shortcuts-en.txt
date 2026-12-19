@@ -1,0 +1,35 @@
+Ctrl+Shift+Enter Start/Stop
+Ctrl+F1 about
+Ctrl+Backspace clear the text
+Ctrl+, settings
+Ctrl+1/2/3/4 or Alt+1/2/3/4 work area: Ragchew / Contest / DX / Learn
+Ctrl+. bar (small window, on top where the system allows)
+Ctrl+M one signal / all signals
+Ctrl+Y CW / RTTY
+Ctrl+B mark the last 15 s as decoded wrongly
+Ctrl+Shift+B the same, typing the real text
+Ctrl+Shift+C copy the newest callsign
+X swap the run station and the caller (Contest)
+Arrows ←/→ frequency -/+ 10 Hz (not in the "All" mode)
+Shift+Arrows ←/→ -/+ 50 Hz
+PgUp/PgDn SDR frequency +/- 1 kHz (Shift: 10 kHz)
+End to the end of the text
+Ctrl +/-/0 text size
+[ / ] reveal delay in the Learn area
+R show all text in the Learn area
+, repeat the last seconds of sound in the Learn area
+W repeat from the last word in the Learn area
+P pause or resume the sound in the Learn area
+L back to the live sound in the Learn area
+O loop the last fragment in the Learn area (end: O, Esc or L)
+1-4 answer the quiz in the Learn area (Esc closes it)
+S speed of the replay in the Learn area (100, 75, 50, 35 %)
+N next proposal (Contest)
+F pin or unpin the chosen station (Contest)
+K skip the chosen station until its next CQ (Contest)
+H listen to the chosen station (tone of the program, no radio) (Contest)
+B back to the previous choice (Contest)
++ / − waterfall speed
+Z magic selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc)
+Space pause or resume the WAV file that plays
+IQ file: arrows move the view, + and − zoom the time, [ and ] the band, 0 whole file, Home start, End marker, Space play / pause

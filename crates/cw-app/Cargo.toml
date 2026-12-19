@@ -1,0 +1,45 @@
+[package]
+name = "cw-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cw-rtty = { workspace = true }
+cw-rig = { workspace = true }
+cw-spots = { workspace = true }
+cw-core = { workspace = true }
+cw-lang = { workspace = true }
+cw-engine = { workspace = true }
+cw-iq = { workspace = true }
+cw-sdr = { workspace = true }
+cw-decode = { workspace = true }
+cw-sim = { workspace = true }
+cw-audio = { workspace = true }
+cw-stretch = { workspace = true }
+rtrb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+serialport = { workspace = true }
+rfd = { workspace = true }
+
+# Windows only: `GetUserDefaultLocaleName`, the language of the system at the first start (src/syslang.rs; SPEC §13)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+cw-testkit = { workspace = true }
+
+# As the workspace, except `unsafe_code`: `deny` instead of `forbid`, because the one call into Windows that reads the
+# language of the system (src/syslang.rs, `allow(unsafe_code)` on that one function; decision 2026-11-30) must be
+# allowed. Everything else in the crate stays without `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

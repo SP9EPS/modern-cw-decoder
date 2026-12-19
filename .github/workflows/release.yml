@@ -1,0 +1,77 @@
+name: Release
+
+# A version tag (v*) builds the Windows package with tools/package-windows.ps1 and publishes it as a GitHub Release.
+# The package: ModernCwDecoder-windows-x64.zip (cw-app.exe, cw-cli.exe, the model, the context files) and SHA256SUMS.txt.
+
+on:
+  push:
+    tags: ["v*"]
+
+# least privilege: only the release job may write (to create the release)
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # python runs tools/models/unpack.py and tools/scp/update.py (the callsign book download) in the package script
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # one download of the callsign book per day (tools/scp/update.py also keeps its own 24 h interval)
+      - name: Day of the run
+        id: day
+        shell: bash
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the callsign book
+        uses: actions/cache@v4
+        with:
+          path: data/scp
+          key: scp-windows-${{ steps.day.outputs.day }}
+
+      - name: Unpack the model
+        shell: pwsh
+        run: python tools/models/unpack.py
+
+      # the release profile of the programs: thin LTO, the files that go to users (docs/build-windows.md)
+      - name: Build the programs
+        shell: pwsh
+        run: cargo build --profile dist --locked -p cw-app -p cw-cli --features cw-cli/audio
+
+      # assembles ModernCwDecoder\ and ModernCwDecoder-windows-x64.zip, then verifies the package from a clean folder
+      - name: Assemble and verify the package
+        shell: pwsh
+        # -SkipSdr: the runner has no SoapySDR, so the release has no cw-sdr-soapy.exe (a local package has it)
+        run: ./tools/package-windows.ps1 -SkipSdr
+
+      - name: Checksum of the package
+        shell: pwsh
+        run: |
+          $zip = "ModernCwDecoder-windows-x64.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+
+      - name: Publish the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+                ModernCwDecoder-windows-x64.zip SHA256SUMS.txt)
+          # a tag with a dash (v1.2.0-rc1) is a pre-release
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"

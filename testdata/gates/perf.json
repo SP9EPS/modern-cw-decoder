@@ -1,0 +1,14 @@
+{
+  "audio_s": 120.0,
+  "channels": 1,
+  "core_percent": 0.7411501599999999,
+  "core_percent_per_channel": 0.7411501599999999,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "decoder": "neural",
+  "max_channels_open": 1,
+  "model": "models/cw-v1-s-v3",
+  "model_name": "cw-v1-s-v3",
+  "peak_memory_mib": 31.22265625,
+  "realtime_factor": 134.92542455903944,
+  "wall_s": 0.889380192
+}

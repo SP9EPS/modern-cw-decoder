@@ -1,0 +1,67 @@
+{
+  "note": "T39.65 vectors of the Auto scale. Generator: tools/web/test-waterfall-auto.mjs (makeRow) and the program test the_auto_scale_*; expected values are the smoothed levels of the history after `rows` rows and the mean units of the newest row (contrast at its default). Read by both.",
+  "tolerance_db": 0.05,
+  "tolerance_unit": 0.01,
+  "scenarios": [
+    {
+      "name": "wide",
+      "note": "noise over the whole band (a wideband receiver)",
+      "filter": null,
+      "noiseDb": -40,
+      "deadDb": -40,
+      "toneDb": -10,
+      "rows": 72,
+      "expected": {
+        "floor": -41.6065,
+        "peak": -33.0123,
+        "active": -41.5972,
+        "toneUnit": 1,
+        "noiseUnit": 0.1467,
+        "deadUnit": 0.146,
+        "firstFloor": -41.5332
+      }
+    },
+    {
+      "name": "narrow",
+      "note": "noise only in columns 9..58 (270 to 660 Hz), the rest 45 dB lower (a filter of 330 Hz)",
+      "filter": [
+        9,
+        58
+      ],
+      "noiseDb": -40,
+      "deadDb": -85,
+      "toneDb": -10,
+      "rows": 72,
+      "expected": {
+        "floor": -85.7998,
+        "peak": -35.8736,
+        "active": -41.1027,
+        "toneUnit": 1,
+        "noiseUnit": 0.1324,
+        "deadUnit": 0,
+        "firstFloor": -85.8646
+      }
+    },
+    {
+      "name": "narrower",
+      "note": "noise only in columns 22..48 (about 200 Hz wide)",
+      "filter": [
+        22,
+        48
+      ],
+      "noiseDb": -40,
+      "deadDb": -85,
+      "toneDb": -10,
+      "rows": 72,
+      "expected": {
+        "floor": -86.1941,
+        "peak": -37.2215,
+        "active": -41.099,
+        "toneUnit": 1,
+        "noiseUnit": 0.0792,
+        "deadUnit": 0,
+        "firstFloor": -86.1434
+      }
+    }
+  ]
+}

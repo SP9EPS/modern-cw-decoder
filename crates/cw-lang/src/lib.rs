@@ -1,0 +1,58 @@
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+//! Decoding with context: CTC prefix beam search with a pluggable scorer.
+
+pub mod alert;
+pub mod autopace;
+pub mod beam;
+pub mod callposterior;
+pub mod calls;
+pub mod calltracker;
+pub mod card;
+pub mod contest;
+pub mod cty;
+pub mod dictionary;
+pub mod dxwatch;
+pub mod error;
+pub mod exchange;
+pub mod exchtracker;
+pub mod forecast;
+pub mod glossary;
+pub mod hand;
+pub mod invariants;
+pub mod keybar;
+pub mod magnify;
+pub mod ngram;
+pub mod origin;
+pub mod over;
+pub mod owncall;
+pub mod phrase;
+pub mod profile;
+pub mod qso;
+pub mod qsofsm;
+pub mod qsonotes;
+pub mod quiz;
+pub mod radar;
+pub mod repeat;
+pub mod reveal;
+pub mod roles;
+pub mod sap;
+pub(crate) mod sender;
+pub mod station_grade;
+pub mod trace;
+pub mod txgate;
+pub mod wordfeed;
+pub mod words;
+pub mod workspace;
+pub mod zonecheck;
+
+pub use beam::{beam_search, ctc_log_prob, Hypothesis, LengthScorer, NullScorer, Scorer};
+pub use callposterior::{Calibration, CallPosterior, PosteriorConfig};
+pub use calls::{CallBook, CallScorer, CombinedScorer, MemoryScorer};
+pub use calltracker::{CallCandidate, CallStatus, CallTracker, TrackerConfig};
+pub use contest::{Catalogue, ContestEntry};
+pub use dictionary::{WordList, WordListStats, WordScorer};
+pub use error::LangError;
+pub use exchange::{ExchangeFormat, ExchangeScorer};
+pub use ngram::{NgramModel, NgramScorer};
+pub use phrase::DxScorer;
+pub use profile::{valid_call, ContextProfile};

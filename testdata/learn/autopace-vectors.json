@@ -1,0 +1,69 @@
+{
+  "comment": "Hand-written vectors of the automatic pace (M49, T49.16). Both editions must give these plans: cw_lang::autopace (Rust test `autopace_vectors`) and web/autopace.js (tools/web/test-autopace.mjs). A step is {reading: wpm} or {plan: {...input...}, expect: {speed, seek, live}}; max_wpm is 10 unless a step says otherwise. Times are stream seconds; null = none.",
+  "cases": [
+    {
+      "name": "a fast station is slowed from the live edge",
+      "steps": [
+        {"reading": 25}, {"reading": 25},
+        {"plan": {"mode": "live", "heard": null, "head": 50, "speed": 1, "gap": null}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"reading": 25},
+        {"plan": {"mode": "live", "heard": null, "head": 50, "speed": 1, "gap": null}, "expect": {"speed": 0.4, "seek": 49.9, "live": false}}
+      ]
+    },
+    {
+      "name": "a slower station is left alone and the sound goes back to live at a delay of half a second",
+      "steps": [
+        {"reading": 8}, {"reading": 8}, {"reading": 8},
+        {"plan": {"mode": "live", "heard": null, "head": 50, "speed": 1, "gap": null}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 49.4, "head": 50, "speed": 1, "gap": null}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 49.7, "head": 50, "speed": 1, "gap": null}, "expect": {"speed": null, "seek": null, "live": true}}
+      ]
+    },
+    {
+      "name": "a closed silence is cut to 0.35 s before the next element",
+      "steps": [
+        {"reading": 25}, {"reading": 25}, {"reading": 25},
+        {"plan": {"mode": "replay", "heard": 10.2, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 13.0}}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.35, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 13.0}}, "expect": {"speed": null, "seek": 12.65, "live": false}},
+        {"plan": {"mode": "replay", "heard": 12.7, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 13.0}}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.5, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 11.4}}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.5, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 11.6}}, "expect": {"speed": null, "seek": 11.25, "live": false}}
+      ]
+    },
+    {
+      "name": "an open silence is known up to 1.2 s before the live edge",
+      "steps": [
+        {"reading": 25}, {"reading": 25}, {"reading": 25},
+        {"plan": {"mode": "replay", "heard": 10.5, "head": 21.2, "speed": 0.4, "gap": {"from": 10.0, "to": null}}, "expect": {"speed": null, "seek": 19.65, "live": false}},
+        {"plan": {"mode": "replay", "heard": 19.5, "head": 21.2, "speed": 0.4, "gap": {"from": 10.0, "to": null}}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.5, "head": 11.5, "speed": 0.4, "gap": {"from": 10.0, "to": null}}, "expect": {"speed": null, "seek": null, "live": false}}
+      ]
+    },
+    {
+      "name": "the limit of the delay switches the slowing off at 30 s and on below 24 s",
+      "steps": [
+        {"reading": 25}, {"reading": 25}, {"reading": 25},
+        {"plan": {"mode": "replay", "heard": 9.0, "head": 40.0, "speed": 0.4, "gap": null}, "expect": {"speed": 1.0, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 12.0, "head": 40.0, "speed": 1.0, "gap": null}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 17.0, "head": 40.0, "speed": 1.0, "gap": null}, "expect": {"speed": 0.4, "seek": null, "live": false}}
+      ]
+    },
+    {
+      "name": "a pause and a loop are left to the learner",
+      "steps": [
+        {"reading": 25}, {"reading": 25}, {"reading": 25},
+        {"plan": {"mode": "paused", "heard": 10.35, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 13.0}}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "looping", "heard": 10.35, "head": 40, "speed": 0.4, "gap": {"from": 10.0, "to": 13.0}}, "expect": {"speed": null, "seek": null, "live": false}}
+      ]
+    },
+    {
+      "name": "a new speed that differs by one step is not taken, by two steps it is",
+      "steps": [
+        {"reading": 20}, {"reading": 20}, {"reading": 20},
+        {"plan": {"mode": "replay", "heard": 10.0, "head": 12.0, "speed": 1.0, "gap": null}, "expect": {"speed": 0.5, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.0, "head": 12.0, "speed": 0.5, "gap": null, "max_wpm": 11}, "expect": {"speed": null, "seek": null, "live": false}},
+        {"plan": {"mode": "replay", "heard": 10.0, "head": 12.0, "speed": 0.5, "gap": null, "max_wpm": 12}, "expect": {"speed": 0.6, "seek": null, "live": false}}
+      ]
+    }
+  ]
+}

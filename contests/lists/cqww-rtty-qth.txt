@@ -1,0 +1,73 @@
+# CQ WW RTTY DX Contest: QTH sent after the CQ zone by continental US and Canadian stations (48 states + DC, 14 call areas, NT and PE).
+# Source (read 2026-12-15): https://www.cqwwrtty.com/rules.htm (2026 rules, IV.C): 48 continental states and DC with
+# the official US Postal Service abbreviations; the 14 Canadian call areas as the rules write them:
+# NB NS QC ON MB SK AB BC NWT NF LB NU YT PEI. NT and PE (the ARRL spellings of NWT and PEI) are accepted too.
+# Alaska and Hawaii are country multipliers only and send the zone alone.
+# United States
+AL
+AZ
+AR
+CA
+CO
+CT
+DC
+DE
+FL
+GA
+ID
+IL
+IN
+IA
+KS
+KY
+LA
+ME
+MD
+MA
+MI
+MN
+MS
+MO
+MT
+NE
+NV
+NH
+NJ
+NM
+NY
+NC
+ND
+OH
+OK
+OR
+PA
+RI
+SC
+SD
+TN
+TX
+UT
+VT
+VA
+WA
+WV
+WI
+WY
+
+# Canada
+AB
+BC
+LB
+MB
+NB
+NF
+NS
+NT
+NU
+NWT
+ON
+PE
+PEI
+QC
+SK
+YT

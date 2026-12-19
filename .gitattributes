@@ -1,0 +1,7 @@
+*.onnx binary
+*.f32 binary
+*.wav binary
+*.png binary
+*.ttf binary
+*.gz binary
+testdata/shortcuts-*.txt text eol=lf

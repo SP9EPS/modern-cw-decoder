@@ -1,0 +1,1146 @@
+// Decoder worker: owns the wasm decoder; receives audio blocks over a MessagePort and sends back
+// events, text for the serial port, levels and statistics. Messages from the page:
+//   {type:'init', base, simd?}               load the wasm (SIMD variant when supported and not refused) and the model
+//   {type:'context', scp?}                   load the language model (and a callsign book, text) for decoding with context
+//   {type:'book', scp?}                      load the callsign book alone (RTTY: the marks √ ≈ of the callsign chips, T52.4); answered by `bookLoaded`
+//   {type:'start', config, port}             create a session; `port` carries the audio blocks
+//   {type:'mode', config}                    change mode or frequency while running
+//   {type:'setcontext', config}              change the decoding context (the profile) of the running session; the session, its text and its cards go on
+//   {type:'stop', keepRecording?}            finish the session (a recording goes on when `keepRecording`: the receiver is being replaced; the commands for a running
+//                                            session that arrive until the next `start` are held and run on the new session)
+//   {type:'alert', call, near, partial}      change the own callsign of the alarm while running
+//   {type:'watch', calls, quiet}             change the watched callsigns of the alarm while running (`quiet`: the DX callsign, one alarm)
+//   {type:'afc', on}                         switch the automatic tuning on or off while running (no channel is closed)
+//   {type:'checkcall', id, call}             is it a callsign (the rule of the alarm)? answered by `callchecked`
+//   {type:'scprelease', seq, scp?}              the callsign book the decoding would use and its release, for the About tab; answered by `scprelease`
+//   {type:'view', view}                      the cards' work area, exchange and DX callsign
+//   {type:'note', field, text} / {type:'newqso'} / {type:'clearcards'} / {type:'undoclear'}   the notes card (the last clear can be taken back)
+//   {type:'learn', learn}                   the settings of the Learn area (M49): {on, unit, lag, channel, clear?}; `{type:'learnshow'}` reveals all text
+//   {type:'learnat', t} / {type:'learnword', upto}   the text at the stream time of a replay (null = live) / the start of the newest word (answer: {type:'learnword', start})
+//   {type:'forecast', on}                   the forecast of the end of a QSO on the Radar card (M50, T50.5; off by default)
+//   {type:'sap', sap}                       Smart S&P (M50): {own_wpm, strategy}; {type:'sapaction', action, id}: an action on the queue "Next Best Station" (answer: {type:'sapresult', id, result})
+//   {type:'quizanswer', i} / {type:'quizdismiss'}   the quiz after an exchange (T49.12): the answer 0 to 3 / close the question; the question comes as {type:'quiz', json} (`null` = none)
+//   {type:'swaproles', channel}              the roles of the exchange on the card swap (X or the button); `channel` is the picked card or none
+//   {type:'catalogue', id}                   load the contest catalogue, answered by `catalogue`
+//   {type:'mark', kind, text, t?}            the operator marks the present moment (Ctrl+B), or the stream time `t` (Ctrl+Shift+B: the time the window was opened)
+//   {type:'journal', id}                     the session journal (event log) so far or of the last session, answered by `journal`
+//   {type:'contrast', db}                    dynamic range of the waterfall colours
+//   {type:'tune', id, kind, ...}             tuning arithmetic of the waterfall (click, wheel), answered by `tuned`
+// Messages to the page: journal, journalfull, loaded, contextLoaded, bookLoaded, started, events, spectrum, cards, catalogue, tnc, level, channels, tuned, stopped, error.
+
+// a module with one v128 instruction: valid only where WebAssembly SIMD is supported
+const SIMD_PROBE = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11,
+]);
+const HEADER = 2; // see capture-processor.js
+const LEVEL_EVERY_MS = 100;
+const CHANNELS_EVERY_MS = 500;
+
+let glue = null;
+let assets = null;
+let model = null;
+let modelReady = null;
+let session = null;
+// the text of the Learn area of the last session, all revealed (T49.19): "Show all" after Stop posts it once
+let stoppedReveal = null;
+let learnJson = null; // the settings of the Learn area (M49); a new session gets the last ones
+let port = null;
+let simd = false;
+let stats = null;
+let contrastDb = 45;
+const RECORDING_LIMIT = 64 * 1024 * 1024;
+let recordingBytes = null;
+let lastJournal = null; // {bytes, full} of the last finished session
+// While the receiver is replaced (from `stop` with `keepRecording` until the next `start` ends) the commands for a
+// running session wait here and run on the new session: none of them is lost or answered with "no session".
+let holding = false;
+let held = [];
+const HOLDABLE = new Set(['mode', 'setcontext', 'record', 'alert', 'watch', 'afc', 'view', 'mark', 'note', 'newqso', 'clearcards', 'undoclear', 'swaproles', 'learn', 'learnshow']);
+
+const post = (message, transfer) => self.postMessage(message, transfer || []);
+
+// The time stretch of the slow replay of the Learn area (T49.5): the monitor worklet sends pieces of the sound over a port of its own and gets the
+// stretched sound back. The stretcher is `cw_stretch::Stretcher`, the code the program runs.
+//
+// Farnsworth (T49.20) goes before the stretcher: `cw_stretch::Farnsworth` lengthens the gaps of the plan the session makes from the key stretches
+// (`WebSession.farnsworth_plan`) and the stretcher, if the speed is below 1, slows what it gives. The answer then says where the output is in the
+// source by `marks` (`[output sample, source sample, source per output sample, ...]`) instead of the one `src0` and `r`.
+let stretcher = null;
+let farnsworth = null;
+let stretchGen = -1;
+let farnsVersion = -1;
+function onStretchPort(port) {
+  port.onmessage = (e) => {
+    const m = e.data;
+    if (!glue || !glue.WebStretcher || (m.farns && !glue.WebFarnsworth)) {
+      port.postMessage({ gen: m.gen, failed: true });
+      return;
+    }
+    const fresh = m.start >= 0 || stretchGen !== m.gen;
+    if (fresh || (m.r < 0.999) !== !!stretcher) {
+      if (stretcher) stretcher.free();
+      stretcher = m.r < 0.999 ? new glue.WebStretcher(m.r, m.farns ? 0 : m.start >= 0 ? m.start : 0) : null;
+    }
+    if (fresh || !!m.farns !== !!farnsworth) {
+      if (farnsworth) farnsworth.free();
+      farnsworth = m.farns ? new glue.WebFarnsworth() : null;
+      farnsVersion = -1;
+    }
+    stretchGen = m.gen;
+    if (farnsworth && session && session.farnsworth_version() !== farnsVersion) {
+      farnsVersion = session.farnsworth_version();
+      farnsworth.set_plan(session.farnsworth_plan());
+    }
+    if (!farnsworth) {
+      const src0 = stretcher.source_pos();
+      const out = stretcher.push(m.samples);
+      port.postMessage({ gen: m.gen, out, src0, r: m.r }, [out.buffer]);
+      return;
+    }
+    const mid = farnsworth.push_at(m.src, m.samples);
+    const r = stretcher ? m.r : 1;
+    const fo0 = stretcher ? stretcher.source_pos() : farnsworth.out_len() - mid.length;
+    const out = stretcher ? stretcher.push(mid) : mid;
+    // output sample k is at about fo0 + k * r of the output of Farnsworth; its marks map that to the source
+    const fm = out.length > 0 ? farnsworth.marks(fo0, fo0 + out.length * r) : [];
+    const marks = new Float64Array((fm.length / 3) * 3);
+    for (let i = 0; i < fm.length; i += 3) {
+      marks[i] = (fm[i] - fo0) / r;
+      marks[i + 1] = fm[i + 1];
+      marks[i + 2] = fm[i + 2] ? 0 : r;
+    }
+    port.postMessage({ gen: m.gen, out, marks, r }, [out.buffer]);
+  };
+}
+
+let assetBase = './dist/';
+
+async function init({ base, simd: allowSimd }) {
+  const t0 = performance.now();
+  assetBase = base;
+  simd = allowSimd !== false && WebAssembly.validate(SIMD_PROBE);
+  const dir = `${base}${simd ? 'pkg-simd' : 'pkg'}/`;
+  glue = await import(`${dir}cw_web.js`);
+  await glue.default({ module_or_path: new URL(`${dir}cw_web_bg.wasm`, self.location.href) });
+  // the default model is named once, in tools/web/build.sh, which writes it into build-id.js
+  await import(`${base}build-id.js`);
+  model = self.CW_MODEL || null;
+  assets = new glue.WebAssets();
+  const cty = await fetchOptional(`${base}data/cty.dat`, 'text');
+  if (cty) assets.set_cty(cty);
+  post({ type: 'loaded', ms: Math.round(performance.now() - t0), simd, model, version: glue.version(), geometry: JSON.parse(glue.waterfall_geometry()) });
+  // the model is read when the page starts (2 MB, the same file Start needs): a missing file is the state of the page
+  // ("Loading failed", Start off; T39.44), not a surprise at Start. The page's Start waits for the same read.
+  loadModel().catch((err) => post({ type: 'error', where: 'model', message: String(err && err.message ? err.message : err) }));
+}
+
+function loadModel() {
+  if (!modelReady) {
+    modelReady = fetchModel().catch((err) => {
+      modelReady = null;
+      throw err;
+    });
+  }
+  return modelReady;
+}
+
+async function fetchModel() {
+  if (!model) throw new Error('dist/build-id.js names no model: run tools/web/build.sh');
+  const modelDir = `${assetBase}models/${model}/`;
+  const [meta, onnx] = await Promise.all([
+    fetch(`${modelDir}model.json`).then((r) => {
+      if (!r.ok) throw new Error(`model.json: HTTP ${r.status}`);
+      return r.text();
+    }),
+    fetch(`${modelDir}model-stream.onnx`).then((r) => {
+      if (!r.ok) throw new Error(`model-stream.onnx: HTTP ${r.status}`);
+      return r.arrayBuffer();
+    }),
+  ]);
+  assets.set_model(meta, new Uint8Array(onnx));
+}
+
+let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean}
+let lmTexts = { standard: null, ragchew: null }; // the language models once read (the assets hold the one in use)
+let bundledScp = false; // the callsign book in the assets is the bundled one (not a file of the person)
+let wordsSet = false; // the word lists of the "revise as it goes" configuration are in the assets (T48.10)
+// Fetches a file of the context data; a missing optional file gives null.
+async function fetchOptional(url, as) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    return as === 'text' ? await r.text() : await r.arrayBuffer();
+  } catch {
+    return null; // not there (offline, not cached): the feature works without it
+  }
+}
+
+// The language model and the word lists of the "revise as it goes" configuration (T48.10), when `rolling` is wanted: the ragchew model
+// (3.4 MB) in place of `lm-v1`, and `scowl-60.txt` (0.76 MB) with `cw-abbrev.txt`. A missing file is not an error: without the model the
+// page keeps `lm-v1` (and the segments), without the word list the configuration has no word bonus; the page is told what is missing.
+async function loadContext({ scp, rolling }) {
+  if (!assets) throw new Error('the decoder is not loaded');
+  const userScp = typeof scp === 'string' && scp.length > 0;
+  const wantRolling = rolling === true;
+  if (contextLoaded && contextLoaded.userScp === userScp && !userScp && contextLoaded.rolling === wantRolling) {
+    post({ type: 'contextLoaded', ms: 0, lmBytes: 0, cached: true, rolling: contextLoaded.files });
+    return;
+  }
+  const t0 = performance.now();
+  let files = null; // {lm: boolean, words: boolean} with `rolling`
+  if (wantRolling) {
+    if (lmTexts.ragchew === null) lmTexts.ragchew = await fetchOptional(`${assetBase}models/lm-ragchew-open-v1.json`, 'text');
+    // the lists stay in the assets once read (there is no way to take them out), so they are fetched only until they are there: a
+    // later failed fetch must not report them missing while the library still uses them
+    if (!wordsSet) {
+      const words = await fetchOptional(`${assetBase}data/scowl-60.txt`, 'text');
+      if (words) {
+        const abbrev = await fetchOptional(`${assetBase}data/cw-abbrev.txt`, 'text');
+        assets.set_words(words);
+        if (abbrev) assets.set_abbrev(abbrev);
+        wordsSet = true;
+      }
+    }
+    files = { lm: lmTexts.ragchew !== null, words: wordsSet };
+  }
+  if (!files || !files.lm) {
+    if (lmTexts.standard === null) {
+      const lmResponse = await fetch(`${assetBase}models/lm-v1.json`);
+      if (!lmResponse.ok) throw new Error(`lm-v1.json: HTTP ${lmResponse.status}`);
+      lmTexts.standard = await lmResponse.text();
+    }
+  }
+  const lm = files && files.lm ? lmTexts.ragchew : lmTexts.standard;
+  assets.set_lm(lm);
+  let book = 'none';
+  if (userScp) {
+    assets.set_scp(new TextEncoder().encode(scp));
+    bundledScp = false;
+    book = 'file';
+  } else {
+    const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
+    if (bundled) {
+      assets.set_scp(new Uint8Array(bundled));
+      bundledScp = true;
+      book = 'bundled';
+    }
+  }
+  const cty = await fetchOptional(`${assetBase}data/cty.dat`, 'text');
+  if (cty) assets.set_cty(cty);
+  contextLoaded = { userScp, rolling: wantRolling, files };
+  post({ type: 'contextLoaded', ms: Math.round(performance.now() - t0), lmBytes: lm.length, book, cty: !!cty, rolling: files });
+}
+
+// RTTY has no context (no language model, no revisions) but the callsign book gives its callsign chips the marks √ ≈ (T52.4): the book alone
+// is read here, a callsign book of the person or the bundled one, as `loadContext` does, and neither the language model nor `cty.dat`. A missing
+// bundled file is not an error: the chips have no marks.
+async function loadBook({ scp }) {
+  if (!assets) throw new Error('the decoder is not loaded');
+  const userScp = typeof scp === 'string' && scp.length > 0;
+  let book = 'none';
+  if (userScp) {
+    assets.set_scp(new TextEncoder().encode(scp));
+    bundledScp = false;
+    contextLoaded = null; // the book of a later `loadContext` may not be the one that is cached
+    book = 'file';
+  } else if (bundledScp) {
+    book = 'bundled'; // read before, by this function or by `loadContext`: not fetched again
+  } else {
+    const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
+    if (bundled) {
+      assets.set_scp(new Uint8Array(bundled));
+      bundledScp = true;
+      book = 'bundled';
+    }
+  }
+  post({ type: 'bookLoaded', book });
+}
+
+// Spots for the logger (M41, T41.7d): the page says which callsign the spots are for and what the radio says; they are kept here so that a
+// session that starts later gets them, and the spots the session makes go to the page (which hands them to the bridge).
+let spotsNode = null;
+let spotsRadioJson = 'null';
+let sessionAnchor = null;
+
+function applySpots(withNode) {
+  if (!session) return;
+  if (withNode) session.set_spots(spotsNode ? JSON.stringify({ node: spotsNode, start_unix: sessionAnchor ?? Date.now() / 1000 }) : 'null');
+  session.set_spots_radio(spotsRadioJson);
+}
+
+function spotsMessage(m) {
+  if (m.type === 'spots') {
+    spotsNode = m.node || null;
+    applySpots(true);
+  } else {
+    spotsRadioJson = m.radio || 'null';
+    applySpots(false);
+  }
+}
+
+let lastTracks = ''; // the last list of tracks sent to the page (T39.67)
+
+function emit(json, bytes, rows) {
+  if (session) {
+    const cards = session.take_cards();
+    if (cards) post({ type: 'cards', json: cards });
+    const spots = session.take_spots();
+    if (spots) post({ type: 'spots', json: spots });
+    const learn = session.take_learn();
+    if (learn) post({ type: 'learn', json: learn });
+    postQuiz();
+    const keyruns = session.take_keyruns();
+    if (keyruns) post({ type: 'keyruns', json: keyruns });
+    const stations = session.take_stations();
+    if (stations) post({ type: 'stations', json: stations });
+    const radar = session.take_radar();
+    if (radar) post({ type: 'radar', json: radar });
+    postTrace();
+    postHand();
+  }
+  if (json && json !== '[]') post({ type: 'events', json });
+  if (rows && rows.length > 0) post({ type: 'spectrum', db: rows }, [rows.buffer]);
+  if (session && rows && rows.length > 0) {
+    // the confirmed tracks, for the click that snaps to one (T39.67): sent when the list changed
+    // the exact frequencies (the program decides the 30 Hz limit with the same numbers); the list is sent when one moved by 0.1 Hz
+    const hz = Array.from(session.track_freqs());
+    const key = hz.map((x) => x.toFixed(1)).join(',');
+    if (key !== lastTracks) {
+      lastTracks = key;
+      post({ type: 'tracks', hz });
+    }
+  }
+  if (bytes && bytes.length > 0) post({ type: 'tnc', bytes }, [bytes.buffer]);
+}
+
+async function start({ config, port: p }) {
+  if (!glue || !assets) throw new Error('the decoder is not loaded');
+  if (session) throw new Error('a session is already running');
+  try {
+    if (!config.decoder || config.decoder === 'neural') await loadModel();
+    session = new glue.WebSession(JSON.stringify(config), assets);
+    stoppedReveal = null;
+    if (learnJson) session.set_learn(learnJson);
+    if (sapJson) session.set_sap(sapJson);
+    if (forecastOn) session.set_forecast(true);
+    sessionAnchor = config.anchor_unix_s ?? null;
+  } catch (err) {
+    p.close();
+    holding = false;
+    held = [];
+    throw err;
+  }
+  lastJournal = null;
+  // spots must never break the start of a session: a refusal is reported and the session goes on without them
+  try {
+    applySpots(true);
+  } catch (err) {
+    post({ type: 'error', where: 'spots', message: String(err && err.message ? err.message : err) });
+  }
+  session.set_contrast_db(contrastDb);
+  stats = { fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  port = p;
+  port.onmessage = onAudio;
+  post({ type: 'started' });
+  // what was asked while the receiver was replaced goes to the new session, in the order it was asked
+  holding = false;
+  const waiting = held;
+  held = [];
+  for (const m of waiting) await handle(m);
+}
+
+function onAudio(e) {
+  const buffer = e.data;
+  if (!(buffer instanceof ArrayBuffer) || !session) return;
+  const block = new Float32Array(buffer);
+  const samples = block.subarray(HEADER);
+  if (recordingBytes !== null) recordAudio(samples);
+  const t0 = performance.now();
+  let json;
+  try {
+    json = session.push_audio(samples);
+  } catch (err) {
+    post({ type: 'error', where: 'audio', message: String(err && err.message ? err.message : err) });
+    port.postMessage(buffer, [buffer]);
+    return;
+  }
+  const spent = performance.now() - t0;
+  stats.busyMs += spent;
+  stats.calls++;
+  stats.maxCallMs = Math.max(stats.maxCallMs, spent);
+  stats.audioS += (block.length - HEADER) / stats.rate;
+  stats.dropped = block[0];
+  stats.level = Math.max(stats.level, session.level_dbfs());
+  emit(json, session.take_tnc_bytes(), session.take_spectrum_db());
+  postLevels(block[0]);
+  // the buffer goes back to the pool of the worklet
+  port.postMessage(buffer, [buffer]);
+}
+
+/** The level and the channel list for the page, at their own pace (the audio path and the playback of an IQ run share it). */
+function postLevels(dropped) {
+  const now = performance.now();
+  if (now - stats.lastLevel >= LEVEL_EVERY_MS) {
+    stats.lastLevel = now;
+    post({
+      type: 'level',
+      db: stats.level,
+      dropped,
+      streamTime: session.stream_time_s(),
+      busyMs: stats.busyMs,
+      audioS: stats.audioS,
+      calls: stats.calls,
+      maxCallMs: stats.maxCallMs,
+    });
+    stats.level = -120;
+    if (!stats.fullSent && session.journal_full()) {
+      stats.fullSent = true;
+      post({ type: 'journalfull' });
+    }
+  }
+  if (now - stats.lastChannels >= CHANNELS_EVERY_MS) {
+    stats.lastChannels = now;
+    post({ type: 'channels', json: session.channels_json() });
+  }
+}
+
+function recordAudio(samples) {
+  const pcm = new DataView(new ArrayBuffer(samples.length * 2));
+  for (let i = 0; i < samples.length; i++) {
+    pcm.setInt16(i * 2, Math.round(Math.max(-32768, Math.min(32767, samples[i] * 32768))), true);
+  }
+  recordingBytes += pcm.byteLength;
+  post({ type: 'recordedAudio', bytes: pcm.buffer }, [pcm.buffer]);
+  if (recordingBytes >= RECORDING_LIMIT) endRecording(true);
+}
+
+function endRecording(full = false) {
+  recordingBytes = null;
+  post({ type: 'recordingEnded', full });
+}
+
+function mode({ config }) {
+  if (!session) throw new Error('no session');
+  emit(session.set_mode(JSON.stringify(config)), session.take_tnc_bytes(), session.take_spectrum_db());
+}
+
+function contextSettings({ config }) {
+  if (!session) throw new Error('no session');
+  emit(session.set_context(JSON.stringify(config), assets), session.take_tnc_bytes(), session.take_spectrum_db());
+}
+
+function viewSettings({ view }) {
+  if (!session) return;
+  session.set_view(JSON.stringify(view));
+}
+
+// Smart S&P (M50, T50.3): the own speed and the strategy; kept for the next session. The queue "Next Best Station" (T50.4): an action carries the
+// key of the moment it was pressed; the answer is {type:'sapresult', id, result}. Nothing of it is sent to a radio.
+let sapJson = null;
+let forecastOn = false;
+function postRadar() {
+  if (!session) return;
+  const radar = session.take_radar();
+  if (radar) post({ type: 'radar', json: radar });
+}
+function forecastSetting({ on }) {
+  forecastOn = !!on;
+  if (!session) return;
+  session.set_forecast(forecastOn);
+  postRadar();
+}
+function sapSettings({ sap }) {
+  sapJson = JSON.stringify(sap);
+  if (!session) return;
+  session.set_sap(sapJson);
+  postRadar();
+}
+function sapAction({ action, id }) {
+  if (!session) {
+    post({ type: 'sapresult', id, result: { outcome: 'cancelled' } });
+    return;
+  }
+  const result = JSON.parse(session.sap_action(JSON.stringify(action)));
+  post({ type: 'sapresult', id, result });
+  postRadar();
+}
+
+// the Learn area (M49): the delay, the unit, the mask; "show all"
+function learnSettings({ learn }) {
+  if (learn && learn.clear) stoppedReveal = null; // the text was cleared: nothing of the last session is shown again
+  learnJson = JSON.stringify(learn);
+  if (session) session.set_learn(learnJson);
+  postQuiz();
+  postHand();
+}
+// the question of the quiz after an exchange (T49.12) when it changed; `null` in the JSON takes it off the screen
+// the class of the hand of the operator under the last row (T49.17) when it changed; `null` in the JSON takes it away
+function postHand() {
+  if (!session) return;
+  const hand = session.take_hand();
+  if (hand) post({ type: 'hand', json: hand });
+}
+function postTrace() {
+  if (!session) return;
+  const trace = session.take_trace();
+  if (trace) post({ type: 'trace', json: trace });
+}
+function postQuiz() {
+  if (!session) return;
+  const quiz = session.take_quiz();
+  if (quiz) post({ type: 'quiz', json: quiz });
+}
+function quizAnswer({ i }) {
+  if (session) session.quiz_answer(i);
+  postQuiz();
+}
+function quizDismiss() {
+  if (session) session.quiz_dismiss();
+  postQuiz();
+}
+function learnShow() {
+  if (session) session.learn_show_all();
+  else if (stoppedReveal) {
+    post({ type: 'learn', json: stoppedReveal });
+    stoppedReveal = null;
+  }
+}
+// the sound of the Learn area is a replay or a pause at stream time `t` (T49.4): the text shows what the sound has reached; null = live
+function learnAt({ t }) {
+  if (!session) return;
+  session.set_learn_time(typeof t === 'number' ? t : NaN);
+  const learn = session.take_learn();
+  if (learn) post({ type: 'learn', json: learn });
+  postQuiz();
+  postTrace();
+  postHand();
+}
+// "from the last word": the stream time of the first letter of the newest word that began by `upto` (null = now), null when there is none
+function learnWord({ upto }) {
+  const start = session ? session.learn_word_start(typeof upto === 'number' ? upto : NaN) : NaN;
+  post({ type: 'learnword', start: Number.isFinite(start) ? start : null });
+}
+
+function journalRequest({ id }) {
+  if (session) post({ type: 'journal', id, bytes: session.journal_bytes(), full: session.journal_full() });
+  else if (lastJournal) post({ type: 'journal', id, bytes: lastJournal.bytes, full: lastJournal.full });
+  else post({ type: 'journal', id, bytes: null, full: false });
+}
+
+function markSettings({ kind, text, t }) {
+  if (!session) return;
+  if (typeof t === 'number' && Number.isFinite(t)) session.mark_at(kind, text || '', t);
+  else session.mark(kind, text || '');
+}
+
+// the roles of the exchange on the card swap (T38.19): the cards go out at once, not with the next block of audio
+function swapSettings({ channel }) {
+  if (!session) return;
+  session.swap_exchange_roles(channel ?? undefined);
+  const cards = session.take_cards();
+  if (cards) post({ type: 'cards', json: cards });
+}
+
+function noteSettings(m) {
+  if (!session) return;
+  if (m.type === 'note') session.edit_note(m.field, m.text);
+  else if (m.type === 'newqso') session.new_qso();
+  else if (m.type === 'undoclear') session.undo_clear_cards();
+  else session.clear_cards();
+}
+
+// the contest catalogue and the list files it names, made into entries by the decoder
+async function loadCatalogue({ id }) {
+  if (!glue) throw new Error('the decoder is not loaded');
+  const r = await fetch(`${assetBase}contests/contests.json`);
+  if (!r.ok) throw new Error(`contests.json: HTTP ${r.status}`);
+  const text = await r.text();
+  const lists = {};
+  for (const name of JSON.parse(glue.contest_list_names(text))) {
+    const l = await fetch(`${assetBase}contests/${name}`);
+    if (l.ok) lists[name] = await l.text();
+  }
+  post({ type: 'catalogue', id, json: glue.contest_catalogue(text, JSON.stringify(lists)) });
+}
+
+function alertSettings({ call, near, partial }) {
+  if (session) session.set_alert(call, near, partial);
+}
+
+function afcSettings({ on }) {
+  if (session) session.set_afc(on === true);
+}
+
+/** The radio was retuned (T40.11): every tone moved by `delta` Hz; the channels follow, nothing is closed. */
+function shiftTracks({ delta }) {
+  if (session && Number.isFinite(delta)) session.shift_tracks(delta);
+}
+
+/** The radio's PTT (T40.9): the operator transmits (true) or does not; what is decoded in between is the own transmission. */
+function transmitting({ on }) {
+  if (session) session.set_transmitting(Boolean(on));
+}
+
+function watchSettings({ calls, quiet }) {
+  if (session) session.set_watch(JSON.stringify({ calls, quiet: quiet || [] }));
+}
+
+// The About tab's question on the callsign book (T-R10): the file the user chose, else the copy that comes with the page.
+// Touches no session; the release is read by the same wasm code that reads the book.
+async function scpRelease({ seq, scp }) {
+  if (!glue) throw new Error('the decoder is not loaded');
+  let bytes = null;
+  let source = 'none';
+  if (typeof scp === 'string' && scp.length > 0) {
+    bytes = new TextEncoder().encode(scp);
+    source = 'file';
+  } else {
+    const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
+    if (bundled) {
+      bytes = new Uint8Array(bundled);
+      source = 'bundled';
+    }
+  }
+  let release = null;
+  if (bytes) {
+    const book = new glue.WebAssets();
+    book.set_scp(bytes);
+    release = book.scp_release() ?? null;
+    book.free();
+  }
+  post({ type: 'scprelease', seq, loaded: bytes !== null, source, release });
+}
+
+function checkCall({ id, call }) {
+  if (!glue) throw new Error('the decoder is not loaded');
+  try {
+    post({ type: 'callchecked', id, ok: true, call: glue.check_my_call(call) });
+  } catch {
+    post({ type: 'callchecked', id, ok: false, call: '' });
+  }
+}
+
+function contrast({ db }) {
+  contrastDb = db;
+  if (session) session.set_contrast_db(db);
+}
+
+// The arithmetic of the waterfall (the code of the desktop window), answered to the page.
+function tune(m) {
+  if (!glue) throw new Error('the decoder is not loaded');
+  const hz = m.kind === 'click' ? glue.waterfall_click_freq(m.frac) : (m.step ? glue.waterfall_wheel_freq_by(m.freq, m.delta, m.step) : glue.waterfall_wheel_freq(m.freq, m.delta, !!m.shift));
+  post({ type: 'tuned', id: m.id, hz });
+}
+
+/** Ends the session; a recording goes on into the next session when `keepRecording` (a swap of the receiver). */
+function stop(keepRecording = false) {
+  if (!keepRecording) {
+    // a plain stop also ends the wait of a swap that failed: nothing is held for a session that will not come
+    holding = false;
+    held = [];
+  }
+  if (!session) {
+    // a recording that outlived a failed swap ends here and is saved by the page
+    if (recordingBytes !== null && !keepRecording) endRecording();
+    post({ type: 'stopped' });
+    return;
+  }
+  const s = session;
+  session = null;
+  if (recordingBytes !== null && !keepRecording) endRecording();
+  if (port) {
+    port.onmessage = null;
+    port.close();
+    port = null;
+  }
+  emit(s.finish(), s.take_tnc_bytes(), s.take_spectrum_db());
+  lastTracks = '';
+  post({ type: 'tracks', hz: [] });
+  post({
+    type: 'level',
+    db: -120,
+    dropped: stats.dropped,
+    streamTime: s.stream_time_s(),
+    busyMs: stats.busyMs,
+    audioS: stats.audioS,
+    calls: stats.calls,
+    maxCallMs: stats.maxCallMs,
+  });
+  lastJournal = { bytes: s.journal_bytes(), full: s.journal_full() };
+  const lastCards = s.take_cards();
+  if (lastCards) post({ type: 'cards', json: lastCards });
+  // the readings that `finish` closed (`emit` ran with no session, so it did not take their spots)
+  const lastSpots = s.take_spots();
+  if (lastSpots) post({ type: 'spots', json: lastSpots });
+  // the learning view with its tail revealed by `finish` (M49)
+  const lastLearn = s.take_learn();
+  if (lastLearn) post({ type: 'learn', json: lastLearn });
+  // the text of the Learn area all revealed, kept here (not on the page) for "Show all" after Stop (T49.19: the program can show it too)
+  s.set_learn_time(NaN);
+  s.learn_show_all();
+  stoppedReveal = s.take_learn() || null;
+  const lastQuiz = s.take_quiz();
+  if (lastQuiz) post({ type: 'quiz', json: lastQuiz });
+  s.free();
+  post({ type: 'stopped' });
+}
+
+// The commands run one after another: `start` awaits the model, and a `stop` or `mode` that arrives
+// meanwhile must see the session that `start` made, and `checkcall` must wait for `init` (see PROMPT below).
+let queue = Promise.resolve();
+
+async function handle(m) {
+  if (holding && HOLDABLE.has(m.type)) {
+    held.push(m);
+    return;
+  }
+  try {
+    if (m.type === 'init') await init(m);
+    else if (m.type === 'stretchport') onStretchPort(m.port);
+    else if (m.type === 'context') await loadContext(m);
+    else if (m.type === 'book') await loadBook(m);
+    else if (m.type === 'start') await start(m);
+    else if (m.type === 'mode') mode(m);
+    else if (m.type === 'setcontext') contextSettings(m);
+    else if (m.type === 'stop') {
+      if (m.keepRecording === true) holding = true;
+      stop(m.keepRecording === true);
+    }
+    else if (m.type === 'record') {
+      if (!m.enabled) endRecording();
+      else if (session) recordingBytes = 0;
+    }
+    else if (m.type === 'contrast') contrast(m);
+    else if (m.type === 'alert') alertSettings(m);
+    else if (m.type === 'watch') watchSettings(m);
+    else if (m.type === 'afc') afcSettings(m);
+    else if (m.type === 'shift') shiftTracks(m);
+    else if (m.type === 'tx') transmitting(m);
+    else if (m.type === 'spots' || m.type === 'spotsradio') spotsMessage(m);
+    else if (m.type === 'view') viewSettings(m);
+    else if (m.type === 'mark') markSettings(m);
+    else if (m.type === 'swaproles') swapSettings(m);
+    else if (m.type === 'learn') learnSettings(m);
+    else if (m.type === 'forecast') forecastSetting(m);
+    else if (m.type === 'sap') sapSettings(m);
+    else if (m.type === 'sapaction') sapAction(m);
+    else if (m.type === 'learnshow') learnShow();
+    else if (m.type === 'learnat') learnAt(m);
+    else if (m.type === 'learnword') learnWord(m);
+    else if (m.type === 'quizanswer') quizAnswer(m);
+    else if (m.type === 'quizdismiss') quizDismiss();
+    else if (m.type === 'journal') journalRequest(m);
+    else if (m.type === 'note' || m.type === 'newqso' || m.type === 'clearcards' || m.type === 'undoclear') noteSettings(m);
+    else if (m.type === 'catalogue') await loadCatalogue(m);
+    else if (m.type === 'checkcall') checkCall(m);
+    else if (m.type === 'scprelease') await scpRelease(m);
+    else if (m.type === 'tune') tune(m);
+    else if (m.type === 'iqprobe') iqProbe(m);
+    else if (m.type === 'magnify') await magnifyJob(m);
+    else if (m.type.startsWith('iqlisten')) iqListenMessage(m);
+    else if (m.type.startsWith('iqrun')) iqRunMessage(m);
+    else if (m.type.startsWith('wide')) wideMessage(m);
+  } catch (err) {
+    post({ type: 'error', where: m.type, message: String(err && err.message ? err.message : err) });
+  }
+}
+
+
+// The wide-band view of an IQ file (T43.3d): the index of the file is kept here (`WebWideIndex`, in memory) and built in slices so
+// that the page stays answerable. Messages from the page: `wideopen {bytes, name, xattr}`, `widecancel` (the build stops, what is ready
+// stays), `wideclose`, `widerender {id, tag?, t0, t1, f0, f1, pxT, pxF, plane}` (the picture of a view; a short view that the stored
+// levels do not draw finely enough gets its detail step by step, `widedetail`, and a second `widegrid`), `widecall {id, request}`
+// (the rules of the view, `wide_call`). Messages to the page: `wideprogress {extent, done}`, `wideerror {message}`, `widegrid`,
+// `widedetail {id, done, total}`, `widecalled {id, answer}`. `wideopen` carries the number of the file (`epoch`); every message about the
+// file carries it back, so that the page drops what a file that closed still sends.
+let wide = null; // {idx, epoch, building, detail, pendingMap}
+let wideGen = 0;
+const WIDE_SLICE_MS = 40;
+
+function wideDrop() {
+  wideGen += 1;
+  iqRunEnd();
+  if (wide) {
+    try {
+      wide.idx.free();
+    } catch (_) {
+      // already freed
+    }
+    wide = null;
+  }
+}
+
+function widePostGrid(idx, id, tag, detail) {
+  const epoch = wide ? wide.epoch : undefined;
+  const ok = idx.grid_w() > 0;
+  const codes = ok ? idx.grid_codes() : new Uint8Array(0);
+  const floor = ok ? idx.grid_floor() : new Float32Array(0);
+  const peak = ok ? idx.grid_peak() : new Float32Array(0);
+  const occ = ok && tag === 'map' ? idx.grid_occupancy() : null; // the map is a strip of time: how busy every row is
+  post({ type: 'widegrid', epoch, id, tag, ok, w: idx.grid_w(), h: idx.grid_h(), exact: idx.grid_exact(), detail: !!detail, codes, floor, peak, occ }, occ ? [codes.buffer, floor.buffer, peak.buffer, occ.buffer] : [codes.buffer, floor.buffer, peak.buffer]);
+}
+
+function wideMessage(m) {
+  try {
+    wideHandle(m);
+  } catch (err) {
+    post({ type: 'wideerror', epoch: m.epoch ?? (wide ? wide.epoch : undefined), message: String(err && err.message ? err.message : err) });
+  }
+}
+
+function wideHandle(m) {
+  if (m.type === 'wideclose') {
+    iqListenStop();
+    return wideDrop();
+  }
+  if (m.type === 'widecall') return post({ type: 'widecalled', id: m.id, answer: glue.wide_call(m.request) });
+  if (m.type === 'wideopen') return wideOpen(m);
+  if (m.type === 'widecancel') {
+    if (wide) wide.building = false;
+    if (wide) post({ type: 'wideprogress', epoch: wide.epoch, extent: wide.idx.extent(), done: false });
+    return undefined;
+  }
+  if (m.type === 'widerender' && wide) return wideRender(m);
+  return undefined;
+}
+
+function wideOpen(m) {
+  wideDrop();
+  const gen = wideGen;
+  let idx;
+  try {
+    idx = new glue.WebWideIndex(new Uint8Array(m.bytes), m.name, m.xattr ? new Uint8Array(m.xattr) : undefined, NaN);
+  } catch (err) {
+    post({ type: 'wideerror', epoch: m.epoch, message: String(err && err.message ? err.message : err) });
+    return;
+  }
+  const epoch = m.epoch;
+  wide = { idx, epoch, building: true, detail: 0, pendingMap: null };
+  const tick = () => {
+    if (gen !== wideGen || !wide || !wide.building) return;
+    const t0 = performance.now();
+    let done = false;
+    while (!done && performance.now() - t0 < WIDE_SLICE_MS) {
+      done = idx.step(1 << 17);
+      if (idx.error()) break;
+    }
+    const err = idx.error();
+    if (err) {
+      post({ type: 'wideerror', epoch, message: err });
+      return;
+    }
+    post({ type: 'wideprogress', epoch, extent: idx.extent(), done });
+    if (done) wide.building = false;
+    else setTimeout(tick, 0);
+  };
+  tick();
+}
+
+function wideFlushMap() {
+  if (!wide || !wide.pendingMap) return;
+  const pm = wide.pendingMap;
+  wide.pendingMap = null;
+  wideRender(pm);
+}
+
+function wideRender(m) {
+  const idx = wide.idx;
+  if (m.tag === 'map' && wide.detail > 0) {
+    wide.pendingMap = m; // a render would drop the detail that is being computed: the map waits for it
+    return;
+  }
+  wide.detail += 1;
+  const mine = wide.detail;
+  const ok = idx.render(m.t0, m.t1, m.f0, m.f1, m.pxT, m.pxF, m.plane);
+  widePostGrid(idx, m.id, m.tag, false);
+  if (m.tag === 'map') {
+    wide.detail -= 1;
+    return;
+  }
+  if (!ok || idx.grid_exact() || !idx.detail_begin(m.t0, m.t1, m.f0, m.f1, m.pxT, m.pxF, m.plane)) {
+    wide.detail = 0;
+    wideFlushMap();
+    return;
+  }
+  const gen = wideGen;
+  const step = () => {
+    if (gen !== wideGen || !wide || wide.detail !== mine) return;
+    const t0 = performance.now();
+    let done = false;
+    while (!done && performance.now() - t0 < WIDE_SLICE_MS) done = idx.detail_step(64);
+    if (idx.error()) {
+      // the detail failed: the map that waited for it is drawn now (it must not wait for ever)
+      wide.detail = 0;
+      wideFlushMap();
+      return;
+    }
+    if (done) {
+      widePostGrid(idx, m.id, m.tag, true);
+      wide.detail = 0;
+      wideFlushMap();
+      return;
+    }
+    const [d, t] = idx.detail_progress();
+    post({ type: 'widedetail', epoch: wide.epoch, id: m.id, done: d, total: t });
+    setTimeout(step, 0);
+  };
+  step();
+}
+
+// ---------- the decoding of an IQ file for the page (T43.5) ----------
+// The job (`WebIqJob`: scan, then decode of the tracks) works in slices on the index that `wideopen` built; its events go, in the order of
+// the file's time, through a session that has no audio of its own, as the program plays them (`cw-app/src/iqrun.rs`). Messages from
+// the page: `iqrunstart {config, from, to, bandLo, bandHi, at?, playing?}` (NaN = unlimited), `iqrunplay {on, speed}`, `iqrunseek {t}`, `iqrunstop`.
+// To the page: `started` (the session), `iqrunstate {state}` (the job's), `iqruntracks {tracks}`, `iqrunpos {t, start, end, until, playing,
+// finished}`, `iqrunreset` (the session was made anew: a jump back), then the usual `events`, `cards`, `level`, `channels`, `stopped`.
+const IQ_SLICE_MS = 30;
+const IQ_REPLAN_S = 2;
+let iqrun = null; // {job, config, gen, timer, state, last, t, playing, speed, planAt, tracksSent, doneSent, span}
+let iqGen = 0;
+
+// Listening to a track (T43.8): `iqlisten {bb, t, pitch, width}` makes a `WebListener` (a new one each time: a jump or a new setting),
+// `iqlistenread {n}` is answered with `iqlistenaudio {samples (Float32Array), t (file time of the first sample), finished}`, `iqlistenstop`.
+let listener = null;
+
+function iqListenStop() {
+  const l = listener;
+  listener = null;
+  if (l) {
+    try {
+      l.free();
+    } catch (_) {
+      // already freed
+    }
+  }
+}
+
+function iqListenMessage(m) {
+  if (m.type === 'iqlistenstop') return iqListenStop();
+  if (m.type === 'iqlisten') {
+    iqListenStop();
+    if (!wide || wide.building) throw new Error('the index of the file is not ready');
+    listener = new glue.WebListener(wide.idx, m.bb, m.t, m.pitch, m.width);
+    return undefined;
+  }
+  if (m.type === 'iqlistenread') {
+    if (!listener) return undefined;
+    const t = listener.position_s();
+    const samples = listener.read(Math.max(1, Math.min(m.n | 0, 16000)));
+    post({ type: 'iqlistenaudio', samples, t, finished: listener.finished(), gen: m.gen }, [samples.buffer]);
+  }
+  return undefined;
+}
+
+function iqRunMessage(m) {
+  if (m.type === 'iqrunstart') return iqRunStart(m);
+  if (m.type === 'iqrunstop') return iqRunStop();
+  if (!iqrun) return undefined;
+  if (m.type === 'iqrunplay') {
+    iqrun.playing = m.on !== false;
+    if (Number.isFinite(m.speed) && m.speed > 0) iqrun.speed = m.speed;
+    iqrun.last = performance.now();
+    iqRunTick();
+  }
+  if (m.type === 'iqrunseek') iqRunSeek(m.t);
+  return undefined;
+}
+
+// "Magic selection" (T50.7): the sound of a selection is made (`cw_stretch::magnify`, the code of the program) and the selection is read again by a session of
+// its own. The session works on slices of one second and lets the worker take its other messages between them, so the live audio of the main decoder is not
+// held up; it never touches `session`. A newer request ends an older one (the answer of the older one is dropped by the page as well, by its number).
+let magnifyNo = 0;
+async function magnifyJob(m) {
+  // only a new reading ends an older one: a request for the sound alone (a new speed or tone) leaves the reading that runs alone
+  const mine = m.config ? ++magnifyNo : magnifyNo;
+  const rate = 8000;
+  try {
+    if (!glue || !assets || !glue.magnify_render) throw new Error('the decoder is not loaded');
+    if (m.play) {
+      const audio = glue.magnify_render(m.samples, m.lead, m.len, m.fLo, m.fHi, m.tone ?? NaN, m.speed);
+      post({ type: 'magnified', id: m.id, audio }, [audio.buffer]);
+    }
+    if (!m.config) return;
+    if (!m.config.decoder || m.config.decoder === 'neural') await loadModel();
+    const sess = new glue.WebSession(JSON.stringify(m.config), assets);
+    try {
+      const a = m.lead / rate - 0.05;
+      const b = (m.lead + m.len) / rate + 0.05;
+      let text = '';
+      const take = (json) => {
+        for (const e of JSON.parse(json)) if (e.type === 'char' && e.time_s >= a && e.time_s <= b) text += e.text;
+      };
+      for (let at = 0; at < m.samples.length; at += rate) {
+        if (mine !== magnifyNo) return;
+        take(sess.push_audio(m.samples.subarray(at, Math.min(m.samples.length, at + rate))));
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      take(sess.finish());
+      post({ type: 'magnified', id: m.id, text: text.split(/\s+/).filter(Boolean).join(' ') });
+    } finally {
+      sess.free();
+    }
+  } catch (err) {
+    post({ type: 'magnified', id: m.id, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function iqRunSession(config) {
+  session = new glue.WebSession(JSON.stringify(config), assets);
+  session.set_contrast_db(contrastDb);
+  stats = { fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  lastTracks = '';
+}
+
+async function iqRunStart(m) {
+  if (!glue || !assets) throw new Error('the decoder is not loaded');
+  if (session || iqrun) throw new Error('a session is already running');
+  if (!wide || wide.building) throw new Error('the index of the file is not ready');
+  const config = m.config;
+  if (!config.decoder || config.decoder === 'neural') await loadModel();
+  const job = new glue.WebIqJob(wide.idx, assets, JSON.stringify(config), m.from, m.to, m.bandLo, m.bandHi);
+  iqRunSession(config);
+  lastJournal = null;
+  iqGen += 1;
+  iqrun = {
+    job, config, gen: iqGen, timer: 0, state: null, last: performance.now(), t: Number.isFinite(m.at) ? m.at : NaN, playing: m.playing === true, speed: 1,
+    planAt: -Infinity, tracksSent: false, finishedSent: false, span: null, jobDone: false,
+  };
+  post({ type: 'started' });
+  iqRunTick();
+}
+
+function iqRunTick() {
+  const r = iqrun;
+  if (!r || r.gen !== iqGen) return;
+  clearTimeout(r.timer);
+  r.timer = 0;
+  try {
+    iqRunWork(r);
+  } catch (err) {
+    post({ type: 'error', where: 'iqrun', message: String(err && err.message ? err.message : err) });
+    iqRunEnd();
+    return;
+  }
+  if (iqrun === r && !(r.jobDone && (!r.playing || r.finishedSent))) r.timer = setTimeout(iqRunTick, r.jobDone ? 40 : 0);
+}
+
+function iqRunWork(r) {
+  const t0 = performance.now();
+  if (!r.jobDone) {
+    do {
+      r.state = JSON.parse(r.job.step(1 << 17));
+    } while ((r.state.phase === 'scan' || r.state.phase === 'decode') && performance.now() - t0 < IQ_SLICE_MS);
+    r.jobDone = r.state.phase === 'done' || r.state.phase === 'failed';
+    post({ type: 'iqrunstate', state: r.state });
+    if (!r.tracksSent && r.state.decoding > 0) {
+      r.tracksSent = true;
+      post({ type: 'iqruntracks', tracks: JSON.parse(r.job.tracks()) });
+    }
+    if (r.jobDone && r.state.phase === 'done' && r.state.decoding > 0 && r.tracksSent) post({ type: 'iqruntracks', tracks: JSON.parse(r.job.tracks()) });
+  }
+  const now = performance.now();
+  const dt = Math.max(0, (now - r.last) / 1000);
+  r.last = now;
+  if (now - r.planAt >= IQ_REPLAN_S * 1000 || (r.jobDone && !r.planned)) {
+    r.planAt = now;
+    if (r.job.replan(r.config.max_channels || 8)) {
+      r.span = JSON.parse(r.job.plan_span());
+      // a revision that came late has a time the playback has passed: the session starts anew and the plan plays up to the point again
+      if (r.job.take_stale()) iqRunResetSession(r);
+    }
+    if (r.jobDone) r.planned = true;
+  }
+  let finished = false;
+  if (r.span) {
+    if (!Number.isFinite(r.t)) r.t = r.span[0];
+    const until = Math.min(r.job.playable_until(), r.span[1]);
+    if (r.playing) r.t = Math.max(r.t, Math.min(r.t + dt * r.speed, until));
+    r.until = until;
+    const tt = Math.min(r.t, until);
+    const t1 = performance.now();
+    const json = r.job.play_into(session, tt);
+    stats.busyMs += performance.now() - t1;
+    stats.calls++;
+    stats.audioS = Math.max(0, tt - r.span[0]);
+    stats.level = -120;
+    emit(json, session.take_tnc_bytes(), null);
+    postLevels(0);
+    finished = r.jobDone && r.job.finished();
+    if (finished && r.playing) r.playing = false;
+  }
+  if (r.span || r.jobDone) {
+    post({ type: 'iqrunpos', t: Number.isFinite(r.t) ? r.t : null, start: r.span ? r.span[0] : null, end: r.span ? r.span[1] : null, until: r.until ?? null, playing: r.playing, finished });
+    if (finished) r.finishedSent = true;
+  }
+}
+
+function iqRunResetSession(r) {
+  const old = session;
+  session = null;
+  try {
+    old.finish();
+  } finally {
+    old.free();
+  }
+  iqRunSession(r.config);
+  r.job.rewind();
+  r.finishedSent = false;
+  post({ type: 'iqrunreset' });
+}
+
+function iqRunSeek(t) {
+  const r = iqrun;
+  if (!r || !Number.isFinite(t)) return;
+  // a jump back: the session starts anew and the plan plays up to the point again
+  if (r.span && Number.isFinite(r.t) && t < r.t) iqRunResetSession(r);
+  r.t = t;
+  r.last = performance.now();
+  iqRunTick();
+}
+
+/** Ends the run: the job stops, nothing more is posted; the session is the caller's (`iqRunStop`). */
+function iqRunEnd() {
+  const r = iqrun;
+  iqrun = null;
+  iqGen += 1;
+  if (!r) return;
+  clearTimeout(r.timer);
+  try {
+    r.job.abort();
+  } catch (_) {
+    // ended
+  }
+  try {
+    r.job.free();
+  } catch (_) {
+    // already freed
+  }
+}
+
+function iqRunStop() {
+  iqListenStop();
+  const had = !!iqrun;
+  iqRunEnd();
+  if (had || session) stop(false);
+}
+
+// What a file is, by its header (T43.2): `header` is the start of the file, `size` its length, `xattr` the text of its dump or null.
+// The answer is JSON (`cw_iq::info::Probe`): an IQ recording to open, a refusal, or "audio" (the page's WAV reader judges it; the
+// answer may say what is wrong with the WAV file and whether it can be opened as IQ). `asIq`: "Open as IQ".
+function iqProbe(m) {
+  const json = glue.iq_probe(new Uint8Array(m.header), m.size, m.name, m.xattr ?? undefined, m.asIq === true);
+  post({ type: 'iqprobe', json });
+}
+
+// The answers that need only the loaded wasm (the tuning arithmetic, the callsign rule) do not wait behind a slow
+// load of the language model or the catalogue: they touch no session, so they cannot race with `start` or `stop`.
+const PROMPT = new Set(['magnify', 'iqlisten', 'iqlistenread', 'iqlistenstop', 'iqrunplay', 'iqrunseek', 'iqrunstop', 'tune', 'checkcall', 'scprelease', 'iqprobe', 'wideopen', 'wideclose', 'widecancel', 'widerender', 'widecall']);
+
+self.onmessage = (e) => {
+  const m = e.data;
+  if (PROMPT.has(m.type) && glue) {
+    void handle(m);
+    return;
+  }
+  queue = queue.then(() => handle(m));
+};

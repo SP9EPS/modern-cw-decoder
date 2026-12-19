@@ -1,0 +1,31 @@
+// GPU variant: training on a machine with an NVIDIA card (task T0.7).
+// Needs NVIDIA drivers and NVIDIA Container Toolkit on the host.
+{
+  "name": "modern-cw-decoder (GPU)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": "../.."
+  },
+  "remoteUser": "vscode",
+  "runArgs": ["--gpus", "all"],
+  "remoteEnv": {
+    "TORCH_INDEX_URL": "https://download.pytorch.org/whl/cu124"
+  },
+  "postCreateCommand": "TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 bash .devcontainer/post-create.sh",
+  "mounts": [
+    "source=cw-target,target=${containerWorkspaceFolder}/target,type=volume"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "ms-python.python",
+        "vadimcn.vscode-lldb"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "${containerWorkspaceFolder}/.venv/bin/python"
+      }
+    }
+  }
+}

@@ -1,0 +1,86 @@
+name: Pages
+
+# Builds the web page with tools/web/build.sh (profile dist) and publishes the web/ folder to GitHub Pages.
+# Runs on a push to main and on demand. The browser tests are in web-tests.yml (nightly).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# least privilege: the build job only reads the repository; the deploy job gets the Pages permissions
+permissions:
+  contents: read
+
+# one deployment at a time; a deployment in progress is finished, not cancelled
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      # the wasm-bindgen CLI must be exactly the version of the wasm-bindgen crate in Cargo.lock (build.sh checks it)
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm
+        run: |
+          v="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $0); print; exit}' Cargo.lock)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the wasm-bindgen CLI
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ steps.wasm.outputs.version }}
+
+      - name: Install the wasm-bindgen CLI
+        if: steps.cli-cache.outputs.cache-hit != 'true'
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.wasm.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+
+      - name: Day of the run
+        id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      # the callsign book is not in this repository: build.sh downloads it (SCP_SOURCE=site). One download per day,
+      # kept in this cache; the SCP server is asked gently (tools/scp/update.py keeps its own 24 h interval too)
+      - name: Cache the callsign book
+        uses: actions/cache@v4
+        with:
+          path: data/scp
+          key: scp-${{ steps.day.outputs.day }}
+
+      - name: Build the page
+        run: bash tools/web/build.sh
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

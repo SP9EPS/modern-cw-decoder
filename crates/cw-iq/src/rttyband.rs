@@ -1,0 +1,319 @@
+//! RTTY in the live band (T44.19): the scout ([`RttyScout`]) finds pairs of tones in the wide spectrum; every pair found is
+//! converted to audio ([`Ddc`], the pair centred on [`PITCH_HZ`]) and decoded by [`cw_rtty::RttyDecoder`]s of the usual baud rates
+//! until the one that frames best is chosen. Off by default ([`crate::live::LiveConfig::rtty`]); [`crate::live::LiveBand`] owns one
+//! [`RttyBand`] when it is on, keeps CW detections away from the tones of a pair and counts the RTTY tracks in its budget.
+
+use crate::ddc::Ddc;
+use crate::error::IqError;
+use crate::rttyscout::{RttyFind, RttyScout};
+use cw_core::decoder::DecodedChar;
+use cw_rtty::{Decision, RttyChar, RttyConfig, RttyDecoder};
+use std::collections::BTreeMap;
+
+/// Track numbers of RTTY tracks start here (CW track numbers stay far below).
+pub const RTTY_ID_BASE: u32 = 0x4000_0000;
+/// Centre of the pair in the converted audio, Hz.
+pub const PITCH_HZ: f64 = 2000.0;
+/// Width of the converter's filter, Hz (wide enough for 170 Hz shift at 75 Bd).
+pub const WIDTH_HZ: f64 = 800.0;
+/// Baud rates tried until one is chosen.
+pub const BAUDS: [f64; 3] = [45.45, 50.0, 75.0];
+/// Audio seconds after which the baud rate is chosen.
+pub const DECIDE_S: f64 = 10.0;
+/// A lower baud rate wins unless a higher one frames better by more than this fraction.
+pub const BAUD_MARGIN: f64 = 0.05;
+/// A CW detection this close to the middle of a pair (half the shift plus this many Hz) belongs to the RTTY signal.
+pub const CW_KEEP_OUT_HZ: f64 = 40.0;
+/// What the scout's SNR of a pair (the weaker tone's mean power over the floor, a tone is on half the time and smeared by the
+/// keying) is raised by to be compared with the mean peak-to-floor ratio of CW tracks: the same level of a tone in a bin reads this much lower
+/// (calibrated on synthetic stations, `tests/rttyband.rs`). Only the order of tracks for the shared budget depends on it.
+pub const SNR_OFFSET_DB: f64 = 11.0;
+/// How far before its confirmation a track is decoded from, seconds.
+pub const LEAD_S: f64 = 8.0;
+/// The finds are looked at every this many rows of the spectrum.
+const REFRESH_ROWS: u64 = 16;
+
+/// The decoding of one pair.
+pub struct RttyTrack {
+    /// Track number.
+    pub id: u32,
+    /// Number of the find.
+    pub find: u32,
+    /// Baseband frequency of the middle of the pair, Hz.
+    pub bb_hz: f64,
+    /// Shift, Hz.
+    pub shift_hz: f64,
+    /// The weaker tone over the floor when found, dB.
+    pub snr: f64,
+    /// First frame fed.
+    pub f0: u64,
+    /// First frame not yet fed.
+    pub fed: u64,
+    /// Gain of the converter.
+    pub gain: f64,
+    ddc: Ddc,
+    decs: Vec<RttyDecoder>,
+    /// Characters of the decoders until one is chosen.
+    held: Vec<Vec<RttyChar>>,
+    chosen: Option<usize>,
+    audio_s: f64,
+}
+
+impl RttyTrack {
+    /// The baud rate once chosen.
+    pub fn baud(&self) -> Option<f64> {
+        self.chosen.map(|i| BAUDS[i])
+    }
+}
+
+/// What a step of a track produced.
+pub struct Step {
+    /// Characters in stream time (seconds).
+    pub chars: Vec<DecodedChar>,
+    /// The baud rate when it was chosen in this step.
+    pub chosen: Option<f64>,
+}
+
+/// What the scout saw, in the order of the rows (so the outcome does not depend on how the input was cut).
+#[derive(Clone, Debug)]
+pub enum Note {
+    /// A pair was confirmed.
+    Appeared {
+        /// Track number.
+        id: u32,
+        /// The find.
+        find: RttyFind,
+        /// The frame at the end of the row.
+        at: u64,
+    },
+    /// A pair is gone.
+    Vanished {
+        /// Track number.
+        id: u32,
+        /// The frame at the end of the row.
+        at: u64,
+    },
+}
+
+/// The RTTY part of a band.
+pub struct RttyBand {
+    scout: RttyScout,
+    hop: u64,
+    n: u64,
+    finds: Vec<RttyFind>,
+    ids: BTreeMap<u32, u32>,
+    /// What happened since the last [`RttyBand::take_notes`].
+    notes: Vec<Note>,
+    /// Finds waiting for a free slot or the level: `(track number) -> (find, frame it was confirmed at)`.
+    pub pending: BTreeMap<u32, (RttyFind, u64)>,
+    /// Tracks decoded now by track number.
+    pub tracks: BTreeMap<u32, RttyTrack>,
+    next_id: u32,
+}
+
+impl RttyBand {
+    /// For a scout (see [`RttyScout::new`]) of rows of `n` frames `hop` frames apart.
+    pub fn new(scout: RttyScout, n: usize, hop: usize) -> Self {
+        RttyBand {
+            scout,
+            hop: hop as u64,
+            n: n as u64,
+            finds: Vec::new(),
+            ids: BTreeMap::new(),
+            notes: Vec::new(),
+            pending: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            next_id: RTTY_ID_BASE,
+        }
+    }
+
+    /// A new scout after a gap or a retune (the tracks must have been ended).
+    pub fn restart(&mut self, scout: RttyScout) {
+        self.scout = scout;
+        self.finds.clear();
+        self.ids.clear();
+        self.notes.clear();
+        self.pending.clear();
+        self.tracks.clear();
+    }
+
+    /// One row of the spectrum.
+    pub fn push_row(&mut self, start_frame: u64, power: &[f32]) {
+        self.scout.push_row(start_frame, power);
+        if !(start_frame / self.hop).is_multiple_of(REFRESH_ROWS) {
+            return;
+        }
+        let at = start_frame + self.n;
+        let now = self.scout.finds();
+        for f in &self.finds {
+            if !now.iter().any(|g| g.id == f.id) {
+                if let Some(id) = self.ids.remove(&f.id) {
+                    self.notes.push(Note::Vanished { id, at });
+                }
+            }
+        }
+        for f in &now {
+            if !self.ids.contains_key(&f.id) {
+                self.next_id += 1;
+                self.ids.insert(f.id, self.next_id);
+                self.notes.push(Note::Appeared {
+                    id: self.next_id,
+                    find: *f,
+                    at,
+                });
+            }
+        }
+        self.finds = now;
+    }
+
+    /// Takes what the scout saw.
+    pub fn take_notes(&mut self) -> Vec<Note> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// The pairs confirmed now: `(track number, weaker tone over the floor in dB, middle in baseband Hz)`.
+    pub fn listing(&self) -> Vec<(u32, f64, f64)> {
+        self.finds
+            .iter()
+            .filter_map(|f| {
+                self.ids
+                    .get(&f.id)
+                    .map(|&id| (id, f.snr_db + SNR_OFFSET_DB, f.center_bb_hz))
+            })
+            .collect()
+    }
+
+    /// Whether baseband frequency `bb_hz` lies on a pair (a CW detection there is the RTTY signal's).
+    pub fn covers(&self, bb_hz: f64) -> bool {
+        self.finds
+            .iter()
+            .any(|f| (bb_hz - f.center_bb_hz).abs() <= f.shift_hz / 2.0 + CW_KEEP_OUT_HZ)
+    }
+
+    /// Starts decoding a find from frame `f0`.
+    pub fn open(
+        &mut self,
+        id: u32,
+        f: &RttyFind,
+        f0: u64,
+        sample_rate: u32,
+        gain: f64,
+    ) -> Result<(), IqError> {
+        let ddc = Ddc::new(sample_rate, f.center_bb_hz, PITCH_HZ, WIDTH_HZ, gain)?;
+        let mut decs = Vec::new();
+        for &baud in &BAUDS {
+            let cfg = RttyConfig {
+                center_hz: PITCH_HZ,
+                shift_hz: f.shift_hz,
+                baud,
+                reverse: false,
+                usos: true,
+            };
+            decs.push(
+                RttyDecoder::new(&cfg, Decision::Plain)
+                    .map_err(|e| IqError::Invalid(format!("RTTY decoder: {e}")))?,
+            );
+        }
+        self.tracks.insert(
+            id,
+            RttyTrack {
+                id,
+                find: f.id,
+                bb_hz: f.center_bb_hz,
+                shift_hz: f.shift_hz,
+                snr: f.snr_db + SNR_OFFSET_DB,
+                f0,
+                fed: f0,
+                gain,
+                ddc,
+                decs,
+                held: vec![Vec::new(); BAUDS.len()],
+                chosen: None,
+                audio_s: 0.0,
+            },
+        );
+        Ok(())
+    }
+
+    /// Feeds `frames` (starting at frame `at`) to track `id`.
+    pub fn feed(&mut self, id: u32, at: u64, frames: &[(f32, f32)], fs: f64) -> Step {
+        let mut step = Step {
+            chars: Vec::new(),
+            chosen: None,
+        };
+        let Some(t) = self.tracks.get_mut(&id) else {
+            return step;
+        };
+        let mut audio = Vec::new();
+        t.ddc.process(frames, &mut audio);
+        t.fed = at + frames.len() as u64;
+        t.run(&audio, &mut step, t.f0 as f64 / fs, false);
+        step
+    }
+
+    /// Ends track `id`: flushes the converter and the decoders.
+    pub fn close(&mut self, id: u32, fs: f64) -> Step {
+        let mut step = Step {
+            chars: Vec::new(),
+            chosen: None,
+        };
+        let Some(mut t) = self.tracks.remove(&id) else {
+            return step;
+        };
+        let mut audio = Vec::new();
+        t.ddc.finish(&mut audio);
+        let t0 = t.f0 as f64 / fs;
+        t.run(&audio, &mut step, t0, true);
+        step
+    }
+}
+
+impl RttyTrack {
+    /// Runs `audio` through the decoders; `end` = the stream ended, so the baud rate is chosen now and the rest is flushed.
+    fn run(&mut self, audio: &[f32], step: &mut Step, t0: f64, end: bool) {
+        self.audio_s += audio.len() as f64 / 8000.0;
+        for (i, d) in self.decs.iter_mut().enumerate() {
+            if self.chosen.is_some_and(|c| c != i) {
+                continue;
+            }
+            let mut out = Vec::new();
+            d.process(audio, &mut out);
+            if end {
+                d.flush(&mut out);
+            }
+            self.held[i].extend(out);
+        }
+        if self.chosen.is_none() && (self.audio_s >= DECIDE_S || end) {
+            let mut best = 0usize;
+            let mut best_score = f64::MIN;
+            for (i, d) in self.decs.iter().enumerate() {
+                let s = d.stats();
+                let total = (s.frames + s.framing_errors) as f64;
+                let score = if total > 0.0 {
+                    s.frames as f64 / total
+                } else {
+                    0.0
+                };
+                if i == 0 || score > best_score + BAUD_MARGIN {
+                    best = i;
+                    best_score = score;
+                }
+            }
+            self.chosen = Some(best);
+            step.chosen = Some(BAUDS[best]);
+        }
+        if let Some(c) = self.chosen {
+            for ch in self.held[c].drain(..) {
+                if let Some(mut d) = ch.decoded() {
+                    d.time_s += t0;
+                    step.chars.push(d);
+                }
+            }
+            for (i, h) in self.held.iter_mut().enumerate() {
+                if i != c {
+                    h.clear();
+                }
+            }
+        }
+    }
+}

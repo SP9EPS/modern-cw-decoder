@@ -1,0 +1,227 @@
+[
+ {
+  "id": "zone-addressee-evidence-is-a-quiet-note",
+  "source": "owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU); was zone-strong-evidence-warns (the addressee inference gave a warning)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "zone": "-",
+    "hint": true,
+    "evidence": "addressee"
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "zone-weak-evidence-is-a-quiet-note",
+  "source": "owner decision 2026-11-30: the caller was heard once only, so no warning, a note `S52AB · zones 15`",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB",
+    "zone": "-",
+    "hint": true,
+    "evidence": "addresseeonce"
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "zone-run-station-of-a-cq-warns",
+  "source": "owner decision 2026-12-01 (strong evidence narrower): the run station known from its CQ and heard lately, a wrong own zone warns",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST K3LR TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "K3LR"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "K3LR",
+    "role": "run",
+    "evidence": "runcq",
+    "zone": "bad"
+   }
+  }
+ },
+ {
+  "id": "zone-sender-named-after-de-warns",
+  "source": "owner decision 2026-12-01 (strong evidence narrower): the sender gave his callsign after DE",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9XYZ DE S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB",
+    "evidence": "named",
+    "zone": "bad"
+   }
+  }
+ },
+ {
+  "id": "zone-doubled-callsign-is-a-quiet-note",
+  "source": "owner decision 2026-12-01 (strong evidence narrower): RC-5 probe q2, the run station repeats the weak caller's callsign (was a warning)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB",
+    "evidence": "doubled",
+    "zone": "-",
+    "hint": true
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "zone-near-miss-callsign-does-not-renew-the-run-station",
+  "source": "owner decision 2026-12-01 (strong evidence narrower): RC-5 probe p6, DL1ABD (one letter off) does not make DL1ABC fresh, so the run station's report is a note",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 40,
+    "ch": 0,
+    "words": "DL1ABD "
+   },
+   {
+    "t": 60,
+    "ch": 0,
+    "words": "OK1AA 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "evidence": "runstale",
+    "zone": "-"
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ }
+]

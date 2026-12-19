@@ -1,0 +1,584 @@
+{
+ "comment": "The centre frequency typed for an IQ file that has none (T43.2): text -> how it is read (state: empty, not_number, out_of_range, needs_unit, valid), Hz and the question (hint), and for a needs_unit one the number read as Hz (a whole number of 100000 or more without a unit, not in an amateur band: Hz meant?), and for a valid one the line shown beside the field for a recording of 96 kHz. Read by cw_iq::info::parse_center_input and center_readout (crates/cw-iq/src/info.rs) and by web/iq-info.js parseCenterInput and centerReadout (tools/web/test-iq-info.mjs). The page's readout uses a point for the decimal mark; the editions replace it by the mark of the language. enter_cases: text -> what Enter in the field makes of it (null = the text stays), read back as the same frequency with the same question (cw_iq::info::confirm_center_text, web/iq-info.js confirmCenterText). line: the line shown under the field (the readout; for a maybe_mhz question only `= <centre>`, cw_iq::info::center_line_for, centerLineFor).",
+ "rate": 96000,
+ "cases": [
+  {
+   "text": "7048",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": " 7048 ",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "14025,3",
+   "state": "valid",
+   "hz": 14025300,
+   "hint": null,
+   "readout": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz",
+   "line": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz"
+  },
+  {
+   "text": "14025.3",
+   "state": "valid",
+   "hz": 14025300,
+   "hint": null,
+   "readout": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz",
+   "line": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz"
+  },
+  {
+   "text": "14 025,3",
+   "state": "valid",
+   "hz": 14025300,
+   "hint": null,
+   "readout": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz",
+   "line": "= 14025.3 kHz (20 m) ± 48 kHz → 13977.3–14073.3 kHz"
+  },
+  {
+   "text": "14 025",
+   "state": "valid",
+   "hz": 14025000,
+   "hint": null,
+   "readout": "= 14025 kHz (20 m) ± 48 kHz → 13977–14073 kHz",
+   "line": "= 14025 kHz (20 m) ± 48 kHz → 13977–14073 kHz"
+  },
+  {
+   "text": "14 025 kHz",
+   "state": "valid",
+   "hz": 14025000,
+   "hint": null,
+   "readout": "= 14025 kHz (20 m) ± 48 kHz → 13977–14073 kHz",
+   "line": "= 14025 kHz (20 m) ± 48 kHz → 13977–14073 kHz"
+  },
+  {
+   "text": "7 048",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7048 kHz",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7048KHZ",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7,048 MHz",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7.048 mhz",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7048000 Hz",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7048000hz",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "7.048",
+   "state": "valid",
+   "hz": 7048,
+   "hint": "maybe_mhz",
+   "readout": "= 7.048 kHz ± 48 kHz → 0–55.048 kHz",
+   "line": "= 7.048 kHz"
+  },
+  {
+   "text": "7,048",
+   "state": "valid",
+   "hz": 7048,
+   "hint": "maybe_mhz",
+   "readout": "= 7.048 kHz ± 48 kHz → 0–55.048 kHz",
+   "line": "= 7.048 kHz"
+  },
+  {
+   "text": "99.9",
+   "state": "valid",
+   "hz": 99900,
+   "hint": "maybe_mhz",
+   "readout": "= 99.9 kHz ± 48 kHz → 51.9–147.9 kHz",
+   "line": "= 99.9 kHz"
+  },
+  {
+   "text": "100.5",
+   "state": "valid",
+   "hz": 100500,
+   "hint": null,
+   "readout": "= 100.5 kHz ± 48 kHz → 52.5–148.5 kHz",
+   "line": "= 100.5 kHz ± 48 kHz → 52.5–148.5 kHz"
+  },
+  {
+   "text": "50313",
+   "state": "valid",
+   "hz": 50313000,
+   "hint": null,
+   "readout": "= 50313 kHz (6 m) ± 48 kHz → 50265–50361 kHz",
+   "line": "= 50313 kHz (6 m) ± 48 kHz → 50265–50361 kHz"
+  },
+  {
+   "text": "50.313 MHz",
+   "state": "valid",
+   "hz": 50313000,
+   "hint": null,
+   "readout": "= 50313 kHz (6 m) ± 48 kHz → 50265–50361 kHz",
+   "line": "= 50313 kHz (6 m) ± 48 kHz → 50265–50361 kHz"
+  },
+  {
+   "text": "30000",
+   "state": "valid",
+   "hz": 30000000,
+   "hint": null,
+   "readout": "= 30000 kHz ± 48 kHz → 29952–30048 kHz",
+   "line": "= 30000 kHz ± 48 kHz → 29952–30048 kHz"
+  },
+  {
+   "text": "1",
+   "state": "valid",
+   "hz": 1000,
+   "hint": null,
+   "readout": "= 1 kHz ± 48 kHz → 0–49 kHz",
+   "line": "= 1 kHz ± 48 kHz → 0–49 kHz"
+  },
+  {
+   "text": "7048.",
+   "state": "valid",
+   "hz": 7048000,
+   "hint": null,
+   "readout": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz",
+   "line": "= 7048 kHz (40 m) ± 48 kHz → 7000–7096 kHz"
+  },
+  {
+   "text": "3573.5",
+   "state": "valid",
+   "hz": 3573500,
+   "hint": null,
+   "readout": "= 3573.5 kHz (80 m) ± 48 kHz → 3525.5–3621.5 kHz",
+   "line": "= 3573.5 kHz (80 m) ± 48 kHz → 3525.5–3621.5 kHz"
+  },
+  {
+   "text": "6000000",
+   "state": "needs_unit",
+   "hz": 6000000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "6 GHz",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "6000001",
+   "state": "needs_unit",
+   "hz": 6000001,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "0.1",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "0",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "0.5 MHz",
+   "state": "valid",
+   "hz": 500000,
+   "hint": null,
+   "readout": "= 500 kHz ± 48 kHz → 452–548 kHz",
+   "line": "= 500 kHz ± 48 kHz → 452–548 kHz"
+  },
+  {
+   "text": "999 Hz",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7000000 MHz",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "",
+   "state": "empty",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "   ",
+   "state": "empty",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": " \t",
+   "state": "empty",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "-7000",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "+7000",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "1e3",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7,0,0",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7.0.0",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7 04",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7 0480",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "1 2 3",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "NaN",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "Infinity",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "abc",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "seven",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": ".",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": ",5",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "kHz",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7048 k",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7048 kHz x",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "﻿7048",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7048﻿",
+   "state": "not_number",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "50100",
+   "state": "valid",
+   "hz": 50100000,
+   "hint": null,
+   "readout": "= 50100 kHz (6 m) ± 48 kHz → 50052–50148 kHz",
+   "line": "= 50100 kHz (6 m) ± 48 kHz → 50052–50148 kHz"
+  },
+  {
+   "text": "144050",
+   "state": "valid",
+   "hz": 144050000,
+   "hint": null,
+   "readout": "= 144050 kHz (2 m) ± 48 kHz → 144002–144098 kHz",
+   "line": "= 144050 kHz (2 m) ± 48 kHz → 144002–144098 kHz"
+  },
+  {
+   "text": "40000",
+   "state": "valid",
+   "hz": 40000000,
+   "hint": "above30_mhz",
+   "readout": "= 40000 kHz ± 48 kHz → 39952–40048 kHz",
+   "line": "= 40000 kHz ± 48 kHz → 39952–40048 kHz"
+  },
+  {
+   "text": "137",
+   "state": "valid",
+   "hz": 137000,
+   "hint": null,
+   "readout": "= 137 kHz (2200 m) ± 48 kHz → 89–185 kHz",
+   "line": "= 137 kHz (2200 m) ± 48 kHz → 89–185 kHz"
+  },
+  {
+   "text": "475",
+   "state": "valid",
+   "hz": 475000,
+   "hint": null,
+   "readout": "= 475 kHz (630 m) ± 48 kHz → 427–523 kHz",
+   "line": "= 475 kHz (630 m) ± 48 kHz → 427–523 kHz"
+  },
+  {
+   "text": "200000.5",
+   "state": "valid",
+   "hz": 200000500,
+   "hint": "above30_mhz",
+   "readout": "= 200000.5 kHz ± 48 kHz → 199952.5–200048.5 kHz",
+   "line": "= 200000.5 kHz ± 48 kHz → 199952.5–200048.5 kHz"
+  },
+  {
+   "text": "3528000",
+   "state": "needs_unit",
+   "hz": 3528000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "14025000",
+   "state": "needs_unit",
+   "hz": 14025000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "3 528 000",
+   "state": "needs_unit",
+   "hz": 3528000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "100000",
+   "state": "needs_unit",
+   "hz": 100000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "7048000",
+   "state": "needs_unit",
+   "hz": 7048000,
+   "hint": null,
+   "readout": null
+  },
+  {
+   "text": "3528000 kHz",
+   "state": "valid",
+   "hz": 3528000000,
+   "hint": null,
+   "readout": "= 3528000 kHz ± 48 kHz → 3527952–3528048 kHz",
+   "line": "= 3528000 kHz ± 48 kHz → 3527952–3528048 kHz"
+  },
+  {
+   "text": "3528000 Hz",
+   "state": "valid",
+   "hz": 3528000,
+   "hint": null,
+   "readout": "= 3528 kHz (80 m) ± 48 kHz → 3480–3576 kHz",
+   "line": "= 3528 kHz (80 m) ± 48 kHz → 3480–3576 kHz"
+  },
+  {
+   "text": "6000000001",
+   "state": "out_of_range",
+   "hz": null,
+   "hint": null,
+   "readout": null
+  }
+ ],
+ "enter_cases": [
+  {
+   "text": "7,048 MHz",
+   "enter": "7048"
+  },
+  {
+   "text": "7.048",
+   "enter": "7.048"
+  },
+  {
+   "text": "14 025,3",
+   "enter": "14025.3"
+  },
+  {
+   "text": "430 MHz",
+   "enter": "430000"
+  },
+  {
+   "text": "1296 MHz",
+   "enter": "1296000"
+  },
+  {
+   "text": "433,92 MHz",
+   "enter": "433920"
+  },
+  {
+   "text": "100 MHz",
+   "enter": null
+  },
+  {
+   "text": "70,2 MHz",
+   "enter": "70200"
+  },
+  {
+   "text": "40 MHz",
+   "enter": null
+  },
+  {
+   "text": "3528000",
+   "enter": null
+  },
+  {
+   "text": "seven",
+   "enter": null
+  },
+  {
+   "text": "14025 kHz",
+   "enter": "14025"
+  },
+  {
+   "text": "1296,5 MHz",
+   "enter": "1296500"
+  },
+  {
+   "text": "100,5 MHz",
+   "enter": null
+  },
+  {
+   "text": "145.5 MHz",
+   "enter": "145500"
+  }
+ ]
+}

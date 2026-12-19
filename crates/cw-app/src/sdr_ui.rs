@@ -1,0 +1,886 @@
+//! The SDR source in the window (T44.10, M44, mode "Receiver"): starting and stopping it, the strip under the top bar (dial, bands,
+//! state, recording), the "SDR" tab of the settings, and the rule that keeps the waterfall honest after the dial moves. The
+//! logic that does not need a window is in `sdr.rs`.
+
+use crate::app::CwApp;
+use crate::sdr::{self, DeviceLine, DialError, Row, SdrSettings};
+use crate::settings_ui::field_label;
+use crate::strings::{fill, s as txt};
+use cw_engine::{EngineEvent, Worker};
+use cw_sdr::LinkState;
+use std::time::Instant;
+
+/// The tone the signal under a click lands on after "Tune radio here" (the page's number too).
+pub const SDR_LISTEN_TONE_HZ: f64 = 600.0;
+
+/// What the window keeps for the SDR besides the settings and the run.
+#[derive(Default)]
+pub struct SdrUi {
+    /// The text of the dial field; `None` = show the dial of the settings.
+    pub dial_edit: Option<String>,
+    /// What is wrong with the typed dial, or what to confirm.
+    pub dial_note: Option<String>,
+    /// The devices the helper listed at the last refresh.
+    pub devices: Vec<DeviceLine>,
+    /// Why the helper could not list them (the text for the person), or why the last start failed.
+    pub note: Option<String>,
+    /// The driver setting typed (bias tee and the like); never stored, never applied at a start.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub driver_text: String,
+    /// The confirmation of the driver setting.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub driver_ok: bool,
+}
+
+/// The text of a failure of the SDR for the person: the keys of `sdr.rs` become the words of the language.
+pub fn failure_text(key: &str) -> String {
+    match key {
+        sdr::HELPER => txt().sdr_no_helper.to_string(),
+        "no-device" => txt().sdr_no_device.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The word for the state of the link.
+pub fn link_text(s: LinkState) -> &'static str {
+    match s {
+        LinkState::Connecting => txt().sdr_link_connecting,
+        LinkState::Running => txt().sdr_link_running,
+        LinkState::NotResponding => txt().sdr_link_stuck,
+        LinkState::Reconnecting => txt().sdr_link_reconnecting,
+        LinkState::Ended => txt().sdr_link_ended,
+    }
+}
+
+/// The colour of the status of the SDR in the bar ("name · rate · link"): the dim text colour of the other status chips while the
+/// link runs (the simulator included: its name says "Demo"), the warning colour only when the link is not running (connecting,
+/// not responding, reconnecting, ended). A state at rest in orange would weaken the warnings (U24, the same fault as the reminder).
+pub fn status_colour(theme: &crate::theme::Theme, link: LinkState) -> egui::Color32 {
+    if link == LinkState::Running {
+        theme.text_dim
+    } else {
+        theme.warn
+    }
+}
+
+/// What a typed dial means, or the note to show.
+pub fn read_dial(text: &str) -> Result<f64, String> {
+    sdr::parse_dial(text).map_err(|e| match e {
+        DialError::Empty | DialError::NotNumber | DialError::OutOfRange => {
+            txt().sdr_dial_bad.to_string()
+        }
+        DialError::NeedsUnit(hz) => fill(txt().sdr_dial_unit, &[&format!("{hz:.0}")]),
+    })
+}
+
+/// `Mbytes` of a frame count of raw IQ (`f32` pairs).
+fn megabytes(frames: u64) -> u64 {
+    frames * 8 / 1_000_000
+}
+
+impl CwApp {
+    /// Whether the signal comes live from a receiver (the sound card or the SDR) and not from a file.
+    pub(crate) fn live_source(&self) -> bool {
+        self.capture.is_some() || self.sdr.is_some()
+    }
+
+    /// Opens the SDR source of the settings and starts the engine on it. A failure is the banner; nothing is left running.
+    pub(crate) fn start_sdr(&mut self) {
+        self.error_closed = None;
+        self.iq_offer = None;
+        let (source, run) = match sdr::open(&self.extra.sdr, self.exe_dir.as_deref(), true) {
+            Ok(x) => x,
+            Err(e) => {
+                self.ui_error = Some(failure_text(&e));
+                return;
+            }
+        };
+        let rate = cw_sdr::rx::AUDIO_RATE;
+        self.input_name = if run.name.is_empty() {
+            txt().sdr_demo.to_string()
+        } else {
+            run.name.clone()
+        };
+        let mut cfg = self.current_settings().to_engine_config(rate);
+        cfg.decoder = self.effective_decoder();
+        cfg.rtty = self.effective_rtty();
+        self.rtty_sent = cfg.rtty.clone();
+        self.afc_sent = cfg.afc;
+        self.keyruns_sent = false;
+        let source = self.tap_source(source, rate);
+        match Worker::spawn(cfg, source) {
+            Ok((worker, events)) => {
+                self.wide_detach();
+                self.state = self.fresh_state();
+                self.configure_alerts();
+                self.utc_anchor = crate::app::system_unix_s();
+                self.sent_freq_hz = self.freq_hz;
+                self.worker = Some(worker);
+                self.events = Some(events);
+                self.source_rate = Some(rate);
+                self.start_session(rate);
+                self.capture = None;
+                self.sdr = Some(run);
+                self.sdr_ui.dial_edit = None;
+                self.sdr_ui.note = None;
+                self.iq_offer = None;
+                self.ui_error = None;
+            }
+            Err(e) => {
+                // no engine reads the tap: the monitor of the Learn area has nothing to play (as in the sound-card start)
+                self.monitor = None;
+                self.ui_error = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Ends the SDR: closes the recording and drops the run (the engine's source, and with it the receiver and the helper, ends
+    /// with the worker).
+    pub(crate) fn stop_sdr(&mut self) {
+        if let Some(run) = self.sdr.take() {
+            run.handle.record_stop();
+        }
+    }
+
+    /// The text of what stopped the SDR by itself (the source ended on an error), for the banner.
+    pub(crate) fn sdr_end_note(&mut self) {
+        if let Some(run) = &self.sdr {
+            let e = run.handle.status(Instant::now()).error;
+            if !e.is_empty() {
+                self.ui_error = Some(e);
+            }
+        }
+    }
+
+    /// Once per frame: reads the state of the receiver four times a second and asks for the next frame in time.
+    pub(crate) fn sdr_tick(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.sdr.as_mut() else { return };
+        run.poll(Instant::now(), false);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(sdr::POLL_S));
+        // a recording that stopped on its own (a write error) says why and is forgotten
+        if let Some(v) = &run.rec {
+            let s = v.state();
+            if !s.error.is_empty() {
+                self.ui_error = Some(s.error);
+                run.rec = None;
+                run.handle.record_stop();
+            }
+        }
+    }
+
+    /// Whether a row of the engine's spectrum goes to the picture. With an SDR a row whose audio is not entirely on one axis is left
+    /// out, and the first row of a new axis clears the picture, so that no row of the waterfall is on an axis that is not its own.
+    pub(crate) fn sdr_row_gate(&mut self, ev: &EngineEvent) -> bool {
+        let EngineEvent::Spectrum { time_s, .. } = ev else {
+            return true;
+        };
+        let Some(run) = self.sdr.as_mut() else {
+            return true;
+        };
+        match run.row(*time_s) {
+            Row::Drop => false,
+            Row::Accept { fresh, .. } => {
+                if fresh {
+                    let speed = self.extra.wf_speed_now();
+                    self.state.waterfall = crate::waterfall::WfHistory::with_speed(speed);
+                    self.state.tracks = cw_engine::waterfall::TrackFinder::default();
+                }
+                true
+            }
+        }
+    }
+
+    /// Moves the dial (the strip, the band buttons, the field).
+    pub(crate) fn sdr_set_dial(&mut self, dial_hz: f64) {
+        if self.extra.sdr.mode == sdr::MODE_BAND {
+            self.band_set_centre(dial_hz);
+            self.sdr_ui.dial_edit = None;
+            self.sdr_ui.dial_note = None;
+            return;
+        }
+        self.extra.sdr.dial_hz = dial_hz;
+        if let Some(run) = self.sdr.as_mut() {
+            run.set_dial(dial_hz);
+        }
+        self.sdr_ui.dial_edit = None;
+        self.sdr_ui.dial_note = None;
+    }
+
+    /// "Tune radio here" with an SDR in the receiver mode: the dial moves so that the signal under the click lands on the listening tone
+    /// (`dial + tone - 600 Hz`, as the page does); the decoder's tracks and window follow by the same step, as after a radio tuning.
+    pub(crate) fn sdr_tune_here(&mut self, audio_hz: f64) {
+        let Some(run) = self.sdr.as_ref() else { return };
+        if self.extra.sdr.mode == sdr::MODE_BAND {
+            return;
+        }
+        let step = audio_hz - SDR_LISTEN_TONE_HZ;
+        let target = run.handle.dial_hz() + step;
+        if !(100_000.0..=60_000_000.0).contains(&target) {
+            self.rig_note = Some((txt().rig_refuse_range.to_string(), Instant::now()));
+            return;
+        }
+        self.sdr_set_dial(target);
+        if self.worker.is_some() {
+            self.send(cw_engine::worker::Command::ShiftTracks(-step));
+        }
+        self.freq_hz -= step;
+        self.sent_freq_hz -= step;
+    }
+
+    /// Starts or stops the recording of the raw IQ stream.
+    pub(crate) fn toggle_sdr_recording(&mut self) {
+        let Some(run) = self.sdr.as_mut() else { return };
+        if run.rec.is_some() {
+            run.handle.record_stop();
+            run.rec = None;
+            return;
+        }
+        let dir = crate::recording::recordings_dir();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .ok();
+        let mut xattr = std::collections::BTreeMap::new();
+        xattr.insert("source".to_string(), "cw-app sdr".to_string());
+        let cfg = cw_sdr::record::RecorderConfig {
+            dir,
+            sample_rate: run.rate,
+            center_hz: run.status.settings.center_hz,
+            start_unix: now,
+            name: Box::new(|unix, center| {
+                // YYYYMMDDTHHMMSSZ_<Hz>_iq.wav, the name the recorder of the project uses
+                let stamp = crate::recording::utc_stamp(unix as u64).replace('-', "T");
+                format!("{stamp}Z_{:.0}_iq.wav", center)
+            }),
+            xattr,
+        };
+        match run.handle.record_start(cfg) {
+            Ok(v) => run.rec = Some(v),
+            Err(e) => self.ui_error = Some(e),
+        }
+    }
+
+    /// The strip under the top bar while an SDR runs: the dial and the bands, the radio frequency of the tuned tone, the state of the
+    /// receiver, the overload light and the recording.
+    pub(crate) fn sdr_strip(&mut self, ui: &mut egui::Ui) {
+        let Some(run) = self.sdr.as_ref() else { return };
+        let (status, rate, name, rec) = (
+            run.status.clone(),
+            run.rate,
+            run.name.clone(),
+            run.rec.as_ref().map(|v| v.state()),
+        );
+        let comma = crate::strings::lang().decimal_comma();
+        let mut set: Option<f64> = None;
+        let mut toggle_rec = false;
+        ui.horizontal_wrapped(|ui| {
+            // a label moves to the next row as a whole instead of breaking in the middle
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label(txt().sdr_dial);
+            let shown = self
+                .sdr_ui
+                .dial_edit
+                .clone()
+                .unwrap_or_else(|| sdr::dial_text(self.extra.sdr.dial_hz, comma));
+            let mut text = shown;
+            let field = ui
+                .add(egui::TextEdit::singleline(&mut text).desired_width(90.0))
+                .on_hover_text(txt().sdr_dial_tip);
+            if field.has_focus() || field.changed() {
+                self.sdr_ui.dial_edit = Some(text.clone());
+            }
+            // Enter or a click elsewhere takes what was typed (the page does the same); Escape drops it
+            if field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                match read_dial(&text) {
+                    Ok(hz) => set = Some(hz),
+                    Err(note) => self.sdr_ui.dial_note = Some(note),
+                }
+            } else if field.lost_focus() {
+                self.sdr_ui.dial_edit = None;
+            }
+            if ui
+                .small_button("−")
+                .on_hover_text("−1 kHz (PgDn, Shift: −10 kHz)")
+                .clicked()
+            {
+                set = Some(self.extra.sdr.dial_hz - 1000.0);
+            }
+            if ui
+                .small_button("+")
+                .on_hover_text("+1 kHz (PgUp, Shift: +10 kHz)")
+                .clicked()
+            {
+                set = Some(self.extra.sdr.dial_hz + 1000.0);
+            }
+            for (band, hz) in sdr::BANDS {
+                if ui.small_button(band).clicked() {
+                    set = Some(hz);
+                }
+            }
+            if let Some(n) = &self.sdr_ui.dial_note {
+                ui.colored_label(self.theme.warn, n);
+            }
+            ui.separator();
+            let tone_rf = sdr::rf_of_tone(self.extra.sdr.dial_hz, self.freq_hz);
+            ui.label(fill(
+                txt().sdr_rf,
+                &[
+                    &format!("{:.0}", self.freq_hz),
+                    &sdr::dial_text(tone_rf, comma),
+                ],
+            ));
+            ui.separator();
+            let who = if name.is_empty() {
+                "Demo".to_string()
+            } else {
+                name
+            };
+            let colour = status_colour(&self.theme, status.link);
+            ui.colored_label(
+                colour,
+                fill(
+                    txt().sdr_status,
+                    &[&who, &format!("{}", rate / 1000), link_text(status.link)],
+                ),
+            );
+            if status.overload {
+                ui.colored_label(self.theme.error, txt().overload)
+                    .on_hover_text(txt().sdr_overload_tip);
+            }
+            let lost = status.counters.lost_frames + status.counters.ring_drops;
+            if lost > 0 {
+                ui.colored_label(self.theme.warn, fill(txt().sdr_lost, &[&lost.to_string()]));
+            }
+            ui.separator();
+            let label = if rec.is_some() {
+                txt().sdr_rec_stop
+            } else {
+                txt().sdr_rec
+            };
+            if ui.button(label).on_hover_text(txt().sdr_rec_tip).clicked() {
+                toggle_rec = true;
+            }
+            if let Some(r) = &rec {
+                ui.label(fill(
+                    txt().sdr_rec_state,
+                    &[&megabytes(r.frames).to_string()],
+                ));
+            }
+        });
+        if let Some(hz) = set {
+            self.sdr_set_dial(hz);
+        }
+        if toggle_rec {
+            self.toggle_sdr_recording();
+        }
+    }
+
+    /// The tab "SDR" of the settings.
+    pub(crate) fn tab_sdr(&mut self, ui: &mut egui::Ui) {
+        let locked = self.worker.is_some() || self.band.is_some();
+        let before = self.extra.sdr.clone();
+        ui.horizontal(|ui| {
+            field_label(ui, txt().sdr_source);
+            let mut on = self.extra.sdr.use_sdr;
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.selectable_value(&mut on, false, txt().sdr_src_card);
+                ui.selectable_value(&mut on, true, txt().sdr_src_sdr);
+            });
+            self.extra.sdr.use_sdr = on;
+        });
+        if locked {
+            ui.weak(txt().device_locked_tip);
+        }
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_mode).on_hover_text(txt().sdr_mode_tip);
+                let mode = &mut self.extra.sdr.mode;
+                ui.selectable_value(
+                    mode,
+                    sdr::MODE_RECEIVER.to_string(),
+                    txt().sdr_mode_receiver,
+                );
+                ui.selectable_value(mode, sdr::MODE_BAND.to_string(), txt().sdr_mode_band);
+            });
+            if self.extra.sdr.mode == sdr::MODE_BAND {
+                ui.horizontal(|ui| {
+                    field_label(ui, txt().sdr_max_tracks);
+                    ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
+                });
+                ui.checkbox(&mut self.extra.sdr.rtty, txt().sdr_rtty)
+                    .on_hover_text(txt().sdr_rtty_tip);
+            }
+        });
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_receiver);
+                let shown = if self.extra.sdr.device == sdr::DEMO {
+                    txt().sdr_demo.to_string()
+                } else if self.extra.sdr.label.is_empty() {
+                    self.sdr_ui
+                        .devices
+                        .first()
+                        .map_or_else(|| txt().sdr_src_sdr.to_string(), |d| d.name.clone())
+                } else {
+                    self.sdr_ui
+                        .devices
+                        .iter()
+                        .find(|d| d.label == self.extra.sdr.label)
+                        .map_or_else(|| self.extra.sdr.label.clone(), |d| d.name.clone())
+                };
+                egui::ComboBox::from_id_salt("sdr-device")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.extra.sdr.device == sdr::DEMO, txt().sdr_demo)
+                            .clicked()
+                        {
+                            self.extra.sdr.device = sdr::DEMO.into();
+                        }
+                        for d in self.sdr_ui.devices.clone() {
+                            let on = self.extra.sdr.device == sdr::HELPER
+                                && self.extra.sdr.label == d.label;
+                            if ui.selectable_label(on, &d.name).clicked() {
+                                self.extra.sdr.device = sdr::HELPER.into();
+                                self.extra.sdr.label = d.label.clone();
+                            }
+                        }
+                    });
+                // the receiver is open while the decoder runs, and a second helper on it would fight for it: the whole row is locked
+                if ui.button(txt().refresh).clicked() {
+                    match sdr::list_devices(&self.extra.sdr, self.exe_dir.as_deref()) {
+                        Ok(list) if list.is_empty() => {
+                            self.sdr_ui.devices.clear();
+                            self.sdr_ui.note = Some(txt().sdr_no_device.to_string());
+                        }
+                        Ok(list) => {
+                            self.sdr_ui.devices = list;
+                            self.sdr_ui.note = None;
+                        }
+                        Err(e) => {
+                            self.sdr_ui.devices.clear();
+                            self.sdr_ui.note = Some(failure_text(&e));
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(n) = &self.sdr_ui.note {
+            ui.colored_label(self.theme.warn, n);
+        }
+        // the dial
+        ui.horizontal(|ui| {
+            let band = self.extra.sdr.mode == sdr::MODE_BAND;
+            ui.label(if band {
+                txt().band_centre
+            } else {
+                txt().sdr_dial
+            });
+            let comma = crate::strings::lang().decimal_comma();
+            let mut text = self
+                .sdr_ui
+                .dial_edit
+                .clone()
+                .unwrap_or_else(|| sdr::dial_text(self.extra.sdr.dial_hz, comma));
+            let r = ui
+                .add(egui::TextEdit::singleline(&mut text).desired_width(100.0))
+                .on_hover_text(txt().sdr_dial_tip);
+            if r.has_focus() || r.changed() {
+                self.sdr_ui.dial_edit = Some(text.clone());
+            }
+            if r.lost_focus() {
+                match read_dial(&text) {
+                    Ok(hz) => self.sdr_set_dial(hz),
+                    Err(note) => {
+                        self.sdr_ui.dial_note = Some(note);
+                        self.sdr_ui.dial_edit = None;
+                    }
+                }
+            }
+            if let Some(n) = &self.sdr_ui.dial_note {
+                ui.colored_label(self.theme.warn, n);
+            }
+        });
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_rate).on_hover_text(txt().sdr_rate_tip);
+                for r in sdr::RATES {
+                    ui.selectable_value(&mut self.extra.sdr.rate, r, format!("{}", r / 1000));
+                }
+                ui.label("kS/s");
+            });
+        });
+        ui.horizontal(|ui| {
+            field_label(ui, txt().sdr_gain);
+            let mut set = self.extra.sdr.gain_db.is_some();
+            if ui.checkbox(&mut set, "").changed() {
+                self.extra.sdr.gain_db = set.then_some(30.0);
+            }
+            match self.extra.sdr.gain_db.as_mut() {
+                Some(g) => {
+                    ui.add(egui::Slider::new(g, 0.0..=60.0));
+                }
+                None => {
+                    ui.weak(txt().sdr_gain_keep);
+                }
+            }
+        });
+        // a live preference (not a change of the input device): it can be switched while the SDR runs, as on the page
+        if self.extra.sdr.mode != sdr::MODE_BAND {
+            // it needs a link to a radio: without one the box is greyed (the hover text says what it needs)
+            let linked = self.rig.is_some();
+            ui.add_enabled(
+                linked,
+                egui::Checkbox::new(&mut self.extra.sdr.follow_rig, txt().sdr_follow_rig),
+            )
+            .on_hover_text(txt().sdr_follow_rig_tip)
+            .on_disabled_hover_text(txt().sdr_follow_rig_tip);
+        }
+        ui.checkbox(&mut self.extra.sdr.device_agc, txt().sdr_device_agc);
+        ui.checkbox(&mut self.extra.sdr.audio_agc, txt().sdr_audio_agc);
+        egui::CollapsingHeader::new(txt().advanced)
+            .id_salt("sdr-advanced")
+            .default_open(self.advanced_open)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    field_label(ui, txt().sdr_antenna);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.extra.sdr.antenna)
+                            .desired_width(120.0),
+                    );
+                });
+                // a path of the helper is a developer's override (debug builds only): a settings file must never name a program to run
+                #[cfg(debug_assertions)]
+                ui.horizontal(|ui| {
+                    field_label(ui, txt().sdr_helper);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.extra.sdr.helper_path)
+                            .hint_text(txt().sdr_helper_default)
+                            .desired_width(260.0),
+                    );
+                });
+                // the driver setting (bias tee) has no effect yet (the helper takes none): it is not shown in a release, so that no
+                // switch says "switch it on" and does nothing (T44.14); it comes back with the helper that takes it (T44.8)
+                #[cfg(debug_assertions)]
+                {
+                    ui.separator();
+                    ui.label(txt().sdr_driver_head);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sdr_ui.driver_text)
+                            .hint_text("key=value")
+                            .desired_width(200.0),
+                    );
+                    ui.colored_label(self.theme.warn, txt().sdr_driver_warn);
+                    ui.checkbox(&mut self.sdr_ui.driver_ok, txt().sdr_driver_confirm);
+                    ui.weak(txt().sdr_driver_later);
+                }
+            });
+        if self.extra.sdr != before {
+            self.extra.sdr = self.extra.sdr.clone().sanitized();
+        }
+        // a change of the gain or the AGC reaches a running receiver
+        if let Some(run) = &self.band {
+            if self.extra.sdr.gain_db != before.gain_db {
+                if let Some(g) = self.extra.sdr.gain_db {
+                    run.command(cw_sdr::Command::Gain(g));
+                }
+            }
+            if self.extra.sdr.device_agc != before.device_agc {
+                run.command(cw_sdr::Command::Agc(self.extra.sdr.device_agc));
+            }
+        }
+        if let Some(run) = &self.sdr {
+            if self.extra.sdr.gain_db != before.gain_db {
+                if let Some(g) = self.extra.sdr.gain_db {
+                    run.handle.command(cw_sdr::Command::Gain(g));
+                }
+            }
+            if self.extra.sdr.device_agc != before.device_agc {
+                run.handle
+                    .command(cw_sdr::Command::Agc(self.extra.sdr.device_agc));
+            }
+        }
+    }
+}
+
+/// Whether the settings ask for the SDR; with another source nothing of the SDR is touched (threshold U1c).
+pub fn sdr_wanted(s: &SdrSettings) -> bool {
+    s.use_sdr && s.mode != sdr::MODE_BAND
+}
+
+/// Whether the settings ask for the band mode of the SDR.
+pub fn band_wanted(s: &SdrSettings) -> bool {
+    s.use_sdr && s.mode == sdr::MODE_BAND
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use crate::settings::Settings;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    /// U24/U12: the status of the SDR at rest is not a warning in any palette and stays readable (4.5:1); every state of the link
+    /// that is not running keeps the warning colour.
+    #[test]
+    fn the_sdr_status_at_rest_is_not_a_warning_in_any_palette() {
+        use crate::theme::{contrast_ratio, Theme};
+        for t in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let c = status_colour(&t, LinkState::Running);
+            let r = contrast_ratio(c, t.bg_panel);
+            eprintln!("sdr status at rest: {r:.2}:1 (dark={})", t.dark);
+            assert_ne!(c, t.warn);
+            assert!(r >= 4.5, "{c:?} on {:?}", t.bg_panel);
+            for s in [
+                LinkState::Connecting,
+                LinkState::NotResponding,
+                LinkState::Reconnecting,
+                LinkState::Ended,
+            ] {
+                assert_eq!(status_colour(&t, s), t.warn);
+            }
+        }
+    }
+
+    fn app_in(dir: &str, settings: Settings) -> CwApp {
+        let d = std::env::temp_dir().join(format!("cw-app-sdr-{}-{dir}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        CwApp::with_settings(settings, d.join("settings.json"))
+    }
+
+    fn sdr_settings() -> Settings {
+        let mut s = Settings::default();
+        s.sdr.use_sdr = true;
+        s
+    }
+
+    fn pump(app: &mut CwApp, ms: u64) {
+        let ctx = egui::Context::default();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(ms) {
+            app.drain_while_hidden(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_sdr_starts_feeds_the_picture_follows_the_dial_and_stops_clean() {
+        let mut app = app_in("life", sdr_settings());
+        app.start();
+        assert!(app.worker.is_some(), "{:?}", app.ui_error);
+        assert!(app.sdr.is_some() && app.capture.is_none());
+        assert!(app.live_source());
+        let t0 = Instant::now();
+        while app.state.waterfall.version() == 0 && t0.elapsed() < Duration::from_secs(10) {
+            pump(&mut app, 50);
+        }
+        assert!(
+            app.state.waterfall.version() > 0,
+            "no row reached the picture"
+        );
+        let before = app.state.waterfall.version();
+        // the dial moves: the picture starts over on the new axis (its history is new), the rows go on
+        app.sdr_set_dial(7_031_000.0);
+        let t1 = Instant::now();
+        while app.sdr.as_ref().unwrap().picture_dial_hz() != Some(7_031_000.0)
+            && t1.elapsed() < Duration::from_secs(10)
+        {
+            pump(&mut app, 50);
+        }
+        let run = app.sdr.as_ref().unwrap();
+        assert_eq!(run.picture_dial_hz(), Some(7_031_000.0));
+        assert!(run.rows_dropped >= 1, "no row straddled the change");
+        assert!(
+            app.state.waterfall.version() < before + 500,
+            "the picture was not started over"
+        );
+        app.stop();
+        assert!(app.worker.is_none() && app.sdr.is_none() && !app.live_source());
+        assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
+    }
+
+    /// A rigctld stand-in: the frequency (the answer to `f`) can be changed through the shared cell, the PTT is off.
+    fn radio_stand_in(freq: std::sync::Arc<std::sync::Mutex<String>>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                let Ok((mut c, _)) = l.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                c.set_nonblocking(false).unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let reply = match line.trim_end() {
+                        "f" => format!("{}\n", freq.lock().unwrap()),
+                        "m" => "CW\n500\n".to_string(),
+                        "t" => "0\n".to_string(),
+                        _ => "RPRT -1\n".to_string(),
+                    };
+                    if c.write_all(reply.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn an_sdr_gives_the_window_its_own_exact_frequency_as_a_source() {
+        let mut app = app_in("qrg", sdr_settings());
+        // no radio at all: the reading is the SDR's, a tone's radio frequency is the dial plus the tone
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        let dial = app.sdr.as_ref().unwrap().handle.dial_hz();
+        let r = app.rig_reading().expect("a reading from the SDR");
+        assert!(!r.stale() && r.typed);
+        assert!((r.state.freq_hz - (dial + SDR_LISTEN_TONE_HZ)).abs() < 1e-6);
+        let rf = cw_rig::audio_to_rf(&r.state, 750.0, &app.rig_convention()).unwrap();
+        assert!((rf - (dial + 750.0)).abs() < 1e-6, "{rf}");
+        assert!(app.rig_status_text().contains("SDR"));
+        // the band mode has no single dial: the SDR is no source of the window then
+        app.extra.sdr.mode = sdr::MODE_BAND.into();
+        assert!(app.rig_reading().is_none());
+        app.extra.sdr.mode = sdr::MODE_RECEIVER.into();
+        app.stop();
+        assert!(app.rig_reading().is_none());
+    }
+
+    #[test]
+    fn the_dial_follows_the_radio_and_the_tracks_move_with_it() {
+        let freq = std::sync::Arc::new(std::sync::Mutex::new("7030000".to_string()));
+        let mut s = sdr_settings();
+        s.rig_source = "rigctld".into();
+        s.rig_addr = radio_stand_in(freq.clone());
+        s.sdr.follow_rig = true;
+        let mut app = app_in("follow", s);
+        let ctx = egui::Context::default();
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        // the signal of the radio (CW display, pitch 600 as the default) lands at the listening tone: dial = displayed - 600
+        let t0 = Instant::now();
+        let want = |app: &CwApp| app.sdr.as_ref().unwrap().handle.dial_hz();
+        while (want(&app) - 7_029_400.0).abs() > 0.5 && t0.elapsed() < Duration::from_secs(10) {
+            app.sync_rig(&ctx);
+            pump(&mut app, 50);
+        }
+        assert!((want(&app) - 7_029_400.0).abs() < 0.5, "{}", want(&app));
+        // the PTT of the radio is read, the reading of the window keeps the SDR's frequency
+        let r = app.rig_reading().unwrap();
+        assert!((r.state.freq_hz - 7_030_000.0).abs() < 0.5);
+        assert_eq!(r.state.ptt, Some(false));
+        assert!(!r.typed, "the PTT is read live from a radio");
+        // the operator turns the knob: the dial goes after it
+        *freq.lock().unwrap() = "7031500".to_string();
+        let t1 = Instant::now();
+        while (want(&app) - 7_030_900.0).abs() > 0.5 && t1.elapsed() < Duration::from_secs(10) {
+            app.sync_rig(&ctx);
+            pump(&mut app, 50);
+        }
+        assert!((want(&app) - 7_030_900.0).abs() < 0.5, "{}", want(&app));
+        // between two moves of the radio the operator's own dial stays
+        app.sdr_set_dial(7_033_000.0);
+        pump(&mut app, 600);
+        app.sync_rig(&ctx);
+        assert!((want(&app) - 7_033_000.0).abs() < 0.5, "{}", want(&app));
+        // the setting off: the dial stays where the operator put it
+        app.extra.sdr.follow_rig = false;
+        *freq.lock().unwrap() = "7040000".to_string();
+        pump(&mut app, 600);
+        app.sync_rig(&ctx);
+        assert!((want(&app) - 7_033_000.0).abs() < 0.5);
+        app.stop();
+    }
+
+    #[test]
+    fn a_missing_helper_is_a_message_and_nothing_runs() {
+        let mut s = sdr_settings();
+        s.sdr.device = sdr::HELPER.into();
+        s.sdr.helper_path = "/nonexistent/cw-sdr-soapy".into();
+        let mut app = app_in("nohelper", s);
+        app.start();
+        assert!(app.worker.is_none() && app.sdr.is_none());
+        assert_eq!(app.ui_error.as_deref(), Some(txt().sdr_no_helper));
+    }
+
+    #[test]
+    fn with_another_source_the_helper_is_never_looked_for() {
+        // U1c: the settings window, with the SDR tab open, a whole session of a file: no look for the helper, no process
+        let mut app = app_in("untouched", Settings::default());
+        sdr::HELPER_TOUCHES.with(|c| c.set(0));
+        app.settings_open = true;
+        app.settings_tab = crate::settings_ui::SettingsTab::Sdr;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.main_layout(ui, app.effective_decoder());
+            });
+            out.textures_delta.clear();
+        }
+        let wav = std::env::temp_dir().join(format!("cw-app-sdr-u1c-{}.wav", std::process::id()));
+        cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000], 8000).unwrap();
+        app.wav_path = wav.to_str().unwrap().into();
+        app.start_file();
+        pump(&mut app, 200);
+        app.stop();
+        std::fs::remove_file(&wav).ok();
+        assert_eq!(sdr::HELPER_TOUCHES.with(Cell::get), 0);
+        assert!(app.sdr.is_none());
+    }
+
+    #[test]
+    fn the_overload_light_of_the_sdr_is_the_overload_of_the_window() {
+        let mut app = app_in("overload", sdr_settings());
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        // a full-scale tone is not what the demo makes (its tones are weak), so the light is lit by the state
+        assert!(!app.overload_now());
+        app.sdr.as_mut().unwrap().status.overload = true;
+        assert!(app.overload_now());
+        app.stop();
+    }
+
+    #[test]
+    fn the_strip_and_the_tab_draw_for_a_running_sdr() {
+        let mut app = app_in("draw", sdr_settings());
+        app.start();
+        pump(&mut app, 300);
+        app.settings_open = true;
+        app.settings_tab = crate::settings_ui::SettingsTab::Sdr;
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.main_layout(ui, app.effective_decoder());
+        });
+        out.textures_delta.clear();
+        app.stop();
+    }
+}

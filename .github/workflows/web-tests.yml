@@ -1,0 +1,84 @@
+name: Web tests
+
+# The browser and Node tests of the web page (tools/web/test-all.sh, about 20 minutes), every night and on demand.
+# The tests need the built page (build.sh) and Playwright with Chromium.
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+# least privilege: the jobs only read the repository
+permissions:
+  contents: read
+
+concurrency:
+  group: web-tests
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm
+        run: |
+          v="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $0); print; exit}' Cargo.lock)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the wasm-bindgen CLI
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ steps.wasm.outputs.version }}
+
+      - name: Install the wasm-bindgen CLI
+        if: steps.cli-cache.outputs.cache-hit != 'true'
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.wasm.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+
+      - name: Day of the run
+        id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the callsign book
+        uses: actions/cache@v4
+        with:
+          path: data/scp
+          key: scp-${{ steps.day.outputs.day }}
+
+      - name: Build the page
+        run: bash tools/web/build.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # the tests require('playwright') from tools/web (there is no package.json): install it outside the
+      # repository and point NODE_PATH at it for the later steps
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" playwright@1
+          echo "NODE_PATH=$RUNNER_TEMP/playwright/node_modules" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium
+
+      # the bridge tests (radio, SDR, spots) run against target/release/cw-cli; without it test-all.sh reports them as SKIPPED
+      - name: Build the bridge
+        run: cargo build --release --locked -p cw-cli
+
+      # two tests at a time (each starts its own server and browser); test-long-read runs alone at the end
+      - name: Run the web tests
+        run: bash tools/web/test-all.sh --jobs 2

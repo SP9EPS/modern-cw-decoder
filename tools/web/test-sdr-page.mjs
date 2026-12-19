@@ -1,0 +1,167 @@
+// T44.12: the SDR on the page: the switch and the fields of the Audio tab, the way from the receiver of `cw-cli bridge --sdr` (the simulator `sim`) to the
+// decoder, the RF axis from the dial, the dial typed and set by a click on the waterfall, the overload banner and the refusals (no SDR on the bridge, no
+// bridge). Needs the Rust bridge: SDR_BRIDGE_BIN=<cw-cli> (default target/release/cw-cli or target/debug/cw-cli that has `--sdr`); without one the test says so
+// and passes. usage: node tools/web/test-sdr-page.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { start, root } from './harness.mjs';
+import { openSettings, closeSettings } from './ui.mjs';
+
+const candidates = [process.env.SDR_BRIDGE_BIN, path.join(root, 'target/release/cw-cli'), path.join(root, 'target/release/cw-cli.exe'), path.join(root, 'target/debug/cw-cli'), path.join(root, 'target/debug/cw-cli.exe')].filter(Boolean);
+const BIN = candidates.find((b) => fs.existsSync(b) && /--sdr\b/.test(spawnSync(b, ['bridge', '--help'], { encoding: 'utf8' }).stdout ?? ''));
+if (!BIN) {
+  console.log('SKIP sdr page: no cw-cli with `bridge --sdr` (set SDR_BRIDGE_BIN)');
+  process.exit(0);
+}
+
+const t = await start('sdr-page');
+const { check } = t;
+const until = (page, fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+const origin = new URL(t.server.url).origin;
+
+async function bridge(extra) {
+  const child = spawn(BIN, ['bridge', '--port', '0', '--allow-origin', origin, ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => {
+      out += d;
+      const h = /127\.0\.0\.1:(\d+)\/api\/rig/.exec(out);
+      if (h) resolve(Number(h[1]));
+    });
+    child.on('exit', () => reject(new Error('the bridge did not start')));
+  });
+  const url = `http://127.0.0.1:${port}`;
+  return { url, state: () => fetch(`${url}/api/sdr/state`).then((r) => r.json()), close: () => new Promise((r) => (child.once('exit', r), child.kill())) };
+}
+
+const sdr = await bridge(['--sdr']);
+const plain = await bridge([]);
+try {
+  const page = await t.open({ width: 1200, height: 700 });
+  await openSettings(page, 'audio');
+  check('the Audio tab has the SDR switch, off at first, and no fields', (await page.isVisible('#sdr-use')) && !(await page.isChecked('#sdr-use')) && !(await page.isVisible('#sdr-dial')));
+  await page.check('#sdr-use');
+  check('the switch shows the address, the dial and the status', (await page.isVisible('#sdr-bridge')) && (await page.isVisible('#sdr-dial')) && (await page.isVisible('#sdr-status')));
+  check('with no address the page looks on its own server: no SDR there', await until(page, () => document.getElementById('sdr-status').textContent.length > 0), await page.textContent('#sdr-status'));
+  await page.fill('#sdr-bridge', sdr.url);
+  await page.dispatchEvent('#sdr-bridge', 'change');
+  check('the status names the receiver, the rate and the link', await until(page, () => /^SDR Demo · 96 kS\/s · /.test(document.getElementById('sdr-status').textContent)), await page.textContent('#sdr-status'));
+  check('the dial field shows the receiver\'s dial', await until(page, () => document.getElementById('sdr-dial').value === '7030,000'), await page.inputValue('#sdr-dial'));
+  check('the settings give the command with the address of the page', (await page.textContent('#sdr-command')).includes(`--sdr --allow-origin ${origin}`), await page.textContent('#sdr-command'));
+  // the gain and the AGC: the controls follow the bridge, a change reaches it (one key per request)
+  // no raw key of a text table may be on the screen (the gain texts were missing once: the labels read "sdr_gain")
+  const raw = await page.evaluate(() => [...document.querySelectorAll('#sdr-details *, #sdr-strip *')].filter((e) => e.offsetParent !== null && e.children.length === 0).map((e) => e.textContent.trim()).filter((s) => /^[a-z]+(_[a-z0-9]+)+$/.test(s)));
+  check('no raw text key is shown in the SDR fields', raw.length === 0, JSON.stringify(raw));
+  check('the gain and the AGC are on the Audio tab', (await page.isVisible('#sdr-gain-on')) && (await page.isVisible('#sdr-agc')));
+  const st0 = await sdr.state();
+  check('the gain switch follows the bridge (off while the receiver keeps its own gain)', (await page.isChecked('#sdr-gain-on')) === (typeof st0.gain_db === 'number'), JSON.stringify(st0));
+  await page.check('#sdr-gain-on');
+  await page.fill('#sdr-gain', '42');
+  await page.dispatchEvent('#sdr-gain', 'change');
+  check('a gain set on the page reaches the receiver', await (async () => { for (let i = 0; i < 50; i += 1) { if (Math.round((await sdr.state()).gain_db) === 42) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })(), JSON.stringify(await sdr.state()));
+  check('and the readout says so', (await page.textContent('#sdr-gain-out')).includes('42'), await page.textContent('#sdr-gain-out'));
+  await page.check('#sdr-agc');
+  check('the AGC switch reaches the receiver', await (async () => { for (let i = 0; i < 50; i += 1) { if ((await sdr.state()).agc === true) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })(), JSON.stringify(await sdr.state()));
+  await page.uncheck('#sdr-agc');
+  check('and switches off again', await (async () => { for (let i = 0; i < 50; i += 1) { if ((await sdr.state()).agc === false) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })());
+  await closeSettings(page);
+
+  // the run
+  await page.click('#run-btn');
+  check('Start receives the SDR: the bar says so and the audio is 8 kHz', await until(page, () => document.getElementById('status-input').textContent.includes('SDR Demo 7030.000 kHz') && document.getElementById('status-input').textContent.includes('8000')), await page.textContent('#status-input'));
+  check('the waterfall fills from the receiver', await until(page, () => (window.__cwTest.waterfallInfo()?.rows ?? 0) > 20));
+  check('the status time runs (a live capture)', await until(page, () => /[1-9]/.test(document.getElementById('status-time').textContent.replace(/[^0-9]/g, ''))));
+  check('the state is "receiving", not a file', !(await page.textContent('#status-state')).toLowerCase().includes('plik'), await page.textContent('#status-state'));
+  const labels = await page.evaluate(() => window.__cwTest.axisLabels());
+  check('the axis is in radio kHz around the dial', labels.length > 2 && labels.every((l) => Math.abs(Number(l) - 7030.5) < 4), JSON.stringify(labels));
+
+  // the strip under the bar: the dial, steps, bands (a jump to another band: the stream cannot cover both)
+  check('the strip shows the receiver (not in the warning colour while the link runs, as in the program), the dial and the RF of the tone', (await page.isVisible('#sdr-strip')) && (await page.textContent('#sdr-strip-name')) === 'SDR Demo' && !(await page.$eval('#sdr-strip-name', (e) => e.classList.contains('warn-text'))) && (await page.inputValue('#sdr-strip-dial')) === '7030,000' && (await page.textContent('#sdr-strip-rf')).includes('RF'), await page.textContent('#sdr-strip-rf'));
+  await page.click('#sdr-plus');
+  check('+ moves the dial by 1 kHz', await until(page, () => document.getElementById('sdr-strip-dial').value === '7031,000'), await page.inputValue('#sdr-strip-dial'));
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  const bridgeDial = async (hz) => { for (let i = 0; i < 60; i += 1) { if (Math.abs((await sdr.state()).dial_hz - hz) < 1) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
+  await page.keyboard.press('PageDown');
+  check('PgDn moves the dial down by 1 kHz', await bridgeDial(7030000) && await until(page, () => document.getElementById('sdr-strip-dial').value === '7030,000'), await page.inputValue('#sdr-strip-dial'));
+  await page.keyboard.press('Shift+PageUp');
+  check('Shift+PgUp moves it up by 10 kHz', await bridgeDial(7040000), JSON.stringify(await sdr.state()));
+  await page.keyboard.press('Shift+PageDown');
+  await page.keyboard.press('PageUp');
+  await page.keyboard.press('PageUp');
+  check('keys pressed faster than the bridge answers add up (-10 +1 +1 kHz)', await bridgeDial(7032000), JSON.stringify(await sdr.state()));
+  await page.keyboard.press('PageDown');
+  await page.keyboard.press('PageDown');
+  check('and back to 7030', await bridgeDial(7030000) && await until(page, () => document.getElementById('sdr-strip-dial').value === '7030,000'), await page.inputValue('#sdr-strip-dial'));
+  await page.fill('#sdr-strip-dial', '7.030');
+  await page.dispatchEvent('#sdr-strip-dial', 'change');
+  check('7.030 is read as megahertz', await until(page, () => document.getElementById('sdr-strip-dial').value === '7030,000'), await page.inputValue('#sdr-strip-dial'));
+  await page.click('#sdr-bands button:has-text("20")');
+  let jumped = false;
+  for (let i = 0; i < 60 && !jumped; i += 1) { jumped = Math.abs((await sdr.state()).dial_hz - 14030000) < 1; if (!jumped) await new Promise((r) => setTimeout(r, 100)); }
+  check('the band button 20 retunes the receiver to 14.030 MHz', jumped, JSON.stringify(await sdr.state()));
+  check('and the stream goes on (the receiver did not end, audio keeps coming)', await until(page, () => document.getElementById('sdr-strip-dial').value === '14030,000') && !(await sdr.state()).ended && await (async () => { const a = (await sdr.state()).audio_end; await new Promise((r) => setTimeout(r, 1200)); return (await sdr.state()).audio_end > a + 4000; })());
+  await page.click('#sdr-bands button:has-text("40")');
+  check('and back to 40 m', await until(page, () => document.getElementById('sdr-strip-dial').value === '7030,000') && await (async () => { for (let i = 0; i < 60; i += 1) { if (Math.abs((await sdr.state()).dial_hz - 7030000) < 1) return !(await sdr.state()).ended; await new Promise((r) => setTimeout(r, 100)); } return false; })());
+  // two quick jumps in a row: the receiver keeps going (the first retune must not meet the dial of the second)
+  await page.click('#sdr-bands button:has-text("20")');
+  await page.click('#sdr-bands button:has-text("15")');
+  check('two quick band jumps do not end the receiver', await until(page, () => document.getElementById('sdr-strip-dial').value === '21030,000') && await (async () => { await new Promise((r) => setTimeout(r, 1500)); const st = await sdr.state(); return !st.ended && Math.abs(st.dial_hz - 21030000) < 1; })(), JSON.stringify(await sdr.state()));
+  await page.click('#sdr-bands button:has-text("40")');
+  for (let i = 0; i < 60 && !(Math.abs((await sdr.state()).dial_hz - 7030000) < 1); i += 1) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 800));
+
+  // a click on the waterfall sets the dial: the signal under it lands on 600 Hz
+  await page.evaluate(() => window.__cwTest.tuneRadio(1200));
+  check('"Tune radio here" sets the dial of the receiver (dial + 1200 - 600 Hz)', await until(page, () => document.getElementById('sdr-dial').value === '7030,600'), await page.inputValue('#sdr-dial'));
+  check('the bridge has the new dial', Math.abs((await sdr.state()).dial_hz - 7030600) < 1, JSON.stringify(await sdr.state()));
+  check('the bar shows the new dial', await until(page, () => document.getElementById('status-input').textContent.includes('7030.600')), await page.textContent('#status-input'));
+  const moved = await page.evaluate(() => window.__cwTest.axisLabels());
+  check('and the axis follows it', moved.every((l) => Math.abs(Number(l) - 7031.1) < 4) && JSON.stringify(moved) !== JSON.stringify(labels), JSON.stringify(moved));
+
+  // the dial typed
+  await openSettings(page, 'audio');
+  check('the switch and the address are locked while the SDR runs', (await page.isDisabled('#sdr-use')) && (await page.isDisabled('#sdr-bridge')) && !(await page.isDisabled('#sdr-dial')));
+  await page.fill('#sdr-dial', '7.04 MHz');
+  await page.dispatchEvent('#sdr-dial', 'change');
+  check('a dial typed with a unit reaches the receiver', (await (async () => { for (let i = 0; i < 50; i += 1) { if (Math.abs((await sdr.state()).dial_hz - 7040000) < 1) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()));
+  await page.fill('#sdr-dial', 'abc');
+  await page.dispatchEvent('#sdr-dial', 'change');
+  check('text that is no frequency is refused in the status line and the receiver stays', (await page.textContent('#status-state')).includes('7030') && Math.abs((await sdr.state()).dial_hz - 7040000) < 1);
+  await closeSettings(page);
+  await page.fill('#sdr-strip-dial', 'abc');
+  await page.press('#sdr-strip-dial', 'Enter');
+  check('a refused frequency is said next to the field and the field gets the dial back', await until(page, () => document.getElementById('sdr-strip-note').textContent.length > 0 && document.getElementById('sdr-strip-dial').value === '7040,000'), `${await page.textContent('#sdr-strip-note')} / ${await page.inputValue('#sdr-strip-dial')}`);
+  await page.fill('#sdr-strip-dial', '7.041');
+  await page.press('#sdr-strip-dial', 'Enter');
+  check('Enter takes the frequency, the note goes and the field gives the keys back', await bridgeDial(7041000) && (await page.textContent('#sdr-strip-note')) === '' && !(await page.evaluate(() => document.activeElement && document.activeElement.id === 'sdr-strip-dial')));
+  await page.keyboard.press('PageDown');
+  check('so PgDn tunes at once', await bridgeDial(7040000));
+
+  await page.click('#run-btn');
+  check('Stop ends the run', await until(page, () => document.getElementById('status-input').textContent === ''));
+  check('the page has no errors (the one 404 is the probe of its own server, which has no SDR)', page.errors.length === 1 && /404/.test(page.errors[0]), JSON.stringify(page.errors));
+
+  // refusals
+  await openSettings(page, 'audio');
+  await page.fill('#sdr-bridge', plain.url);
+  await page.dispatchEvent('#sdr-bridge', 'change');
+  check('a bridge without --sdr says so', await until(page, () => document.getElementById('sdr-status').textContent.includes('--sdr')), await page.textContent('#sdr-status'));
+  await closeSettings(page);
+  await page.click('#run-btn');
+  check('Start on it is refused with the same words and the page stays idle', await until(page, () => !document.getElementById('error-banner').hidden && document.getElementById('error-banner').textContent.includes('--sdr')) && (await page.textContent('#run-btn')) === 'Start', await page.textContent('#error-banner'));
+  await openSettings(page, 'audio');
+  await page.fill('#sdr-bridge', 'http://127.0.0.1:9');
+  await page.dispatchEvent('#sdr-bridge', 'change');
+  check('a bridge that is not there says so', await until(page, () => document.getElementById('sdr-status').textContent.includes('cw-cli bridge --sdr')), await page.textContent('#sdr-status'));
+  // T58.3: an address without http:// is completed (it was asked of the page's own server and answered with a false "this bridge has no SDR")
+  await page.fill('#sdr-bridge', sdr.url.replace('http://', ''));
+  await page.dispatchEvent('#sdr-bridge', 'change');
+  check('an address without http:// finds the bridge and is completed in the field', (await until(page, () => /^SDR Demo · /.test(document.getElementById('sdr-status').textContent))) && (await page.inputValue('#sdr-bridge')) === sdr.url, `${await page.textContent('#sdr-status')} | ${await page.inputValue('#sdr-bridge')}`);
+  await page.uncheck('#sdr-use');
+  check('the switch off hides the fields and the status', !(await page.isVisible('#sdr-dial')) && (await page.textContent('#sdr-status')) === '');
+} finally {
+  await sdr.close();
+  await plain.close();
+}
+await t.finish();

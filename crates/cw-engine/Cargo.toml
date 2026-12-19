@@ -1,0 +1,25 @@
+[package]
+name = "cw-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cw-rtty = { workspace = true }
+cw-core = { workspace = true }
+cw-dsp = { workspace = true }
+cw-classic = { workspace = true }
+cw-decode = { workspace = true }
+cw-lang = { workspace = true }
+thiserror = { workspace = true }
+hound = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+cw-sim = { workspace = true }
+cw-testkit = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,7998 @@
+// Page logic (main thread): controls, audio capture, messages to and from the decoder worker.
+//
+//   getUserMedia -> AudioContext -> AudioWorklet (capture-processor.js)
+//        -- MessagePort (a pool of transferred buffers) --> decoder-worker.js (wasm)
+//   decoder-worker.js -- postMessage --> this file: events, levels, bytes for the serial port
+import { text as tr, LANGUAGES, languageFor, loadLanguage } from './strings.js';
+import { SCP_NAME, SCP_URL, RBN_DOMAIN, RBN_URL, scpLine, splitAtLink } from './about.js';
+import { LearnView, QuizView, panelMark, minRowsPx, LEARN_LOW_H } from './learn.js';
+import { RadarView, QueueView, queueTag, radarFoldMark, readForecastOn, readSapProfile, ownTempoApplies, nextLine, SAP_LEVELS, SAP_WPM_RANGE, SAP_STRATEGIES } from './radar.js';
+import { StationsView, foldMark, readLimits, levelOf, LEVELS, S5_DB, MAX_WPM_RANGE, MIN_SNR_RANGE, clampNum } from './stations.js';
+import { TraceView } from './trace.js';
+import { HandView } from './hand.js';
+import { Pacer } from './autopace.js';
+import { KeyRuns, drawBar, WIDTH_S as KEYBAR_S } from './keybar.js';
+import { Transcript, diffText, dimMeanText, MARKING, markingName, UNREADABLE_BELOW } from './transcript.js';
+import { TncPort } from './tnc.js';
+import { Waterfall } from './waterfall.js';
+import { LOOKS, PRESETS, styleOf } from './waterfall-looks.js';
+import { SPEED_MIN, SPEED_MAX, SPEED_DEFAULT, SPEED_DEFAULT_V, resolveClick } from './waterfall-levels.js';
+import { SideCards, updateSideVisibility, newestCallable } from './cards.js';
+import { LevelClock, levelWord, levelWordForFooter, tncMark, tncLabel } from './levelword.js';
+import { rxState, RX_SYMBOL, recLabel } from './rxstate.js';
+import { initSegmented, roving, syncSegmented } from './segmented.js';
+import { makeWav, openWav } from './wav.js';
+import { HEADER_PROBE_BYTES, confirmCenterText, parseCenterInput, parseCenterKhz, centerLineFor, centerText, centerHasUnit, khzText, splitChosen, skippedFiles, onlyDumpName, refusalText, noteText, readXattrBytes, shortName, wavReason } from './iq-info.js';
+import { SHORTCUTS, shortcutOf, shortcutList } from './shortcuts.js';
+import { MagnifyUi } from './magnify-ui.js';
+import { SpotsLink, spotsNode, spotsRadio } from './spots.js';
+import { RigLink, operatorTransmits, planTune, audioToRf, radioToneOfRf, khzText as rigKhzText, STALE_AFTER_S, DEFAULT_PITCH_HZ, FREQ_MIN_HZ, FREQ_MAX_HZ } from './rig.js';
+import { parseThreshold, parseNumberText, settleNumber, normalizeBridgeBase, oneOf, storageWorks } from './settings.js';
+import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, AUDIO_RATE as SDR_RATE, POLL_MS as SDR_POLL_MS } from './sdr.js';
+import { BAR, BAR_STEPS } from './bar-plan.js';
+import { WidePanel, FOLLOW_AVAILABLE } from './waterfall-wide.js';
+
+const WIDE_FRAGMENT_BYTES = 256 * 1024 * 1024; // the most of a file the page indexes (cw_iq::info::PAGE_FRAGMENT_MAX_BYTES)
+
+const ALLOWED_RATES = [8000, 12000, 16000, 22050, 44100, 48000, 88200, 96000, 176400, 192000];
+const WANTED_RATE = 48000;
+const BLOCK = 2048;
+// the microphone's blocks are BLOCK frames at this rate (about 43 ms); a file plays in blocks of the same length of time (UX38b-6)
+const CAPTURE_RATE = 48000;
+const POOL = 16;
+const HEADER = 2;
+
+const $ = (id) => document.getElementById(id);
+
+// Per-viewer conveniences only: the page works without storage.
+const store = {
+  get(key, fallback) {
+    try {
+      const v = localStorage.getItem(`cw.${key}`);
+      return v === null ? fallback : v;
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(`cw.${key}`, String(value));
+    } catch {
+      // private window, blocked storage or a full one: the page works, but the settings are not kept (the note in Settings says so)
+      storageFailed = true;
+      renderStorageNote();
+    }
+  },
+};
+let storageFailed = false;
+
+/**
+ * A numeric field after the typing: the text is clamped to the range of the field (`min`, `max`, whole numbers) and written back, so the field shows the
+ * value the decoder uses and the storage keeps it; a text that is no number gives `fallback`. Returns the value.
+ */
+function settleField(id, fallback) {
+  const el = $(id);
+  const { value } = settleNumber(el.value, { min: Number(el.min), max: Number(el.max), whole: true, fallback });
+  if (el.value !== String(value)) el.value = String(value);
+  return value;
+}
+
+/** A number as a numeric field of the Learn area shows it: the decimal mark of the language (a comma in Polish), no trailing zeros (T56.4). */
+function fieldNumText(n) {
+  const text = String(Math.round(n * 10) / 10);
+  return DECIMAL_COMMA.has(app.lang) ? text.replace('.', ',') : text;
+}
+
+/**
+ * A numeric field of the Learn area after the typing (T56.4, T56.6): a comma or a point is the decimal mark; the value is clamped to the range of the
+ * field and written back, so the field shows what is used and the storage keeps it; a text that is no number keeps `current`. A text that had to be
+ * clamped or refused gets a visible note (`field_note`) in `noteId`, a good one clears it. Returns the value in force.
+ */
+function settleRangedField(id, noteId, current, whole) {
+  const el = $(id);
+  const lo = Number(el.min);
+  const hi = Number(el.max);
+  const typed = el.value.trim();
+  const { value } = settleNumber(typed, { min: lo, max: hi, whole, fallback: current });
+  const n = parseNumberText(typed);
+  const fine = n !== null && Math.abs(n - value) < 1e-9;
+  el.value = fieldNumText(value);
+  const note = $(noteId);
+  note.hidden = fine;
+  note.textContent = fine ? '' : t('field_note', fieldNumText(lo), fieldNumText(hi), fieldNumText(value));
+  return value;
+}
+
+/** Fills a numeric field from the storage with the value in force (a stored value out of the range, or no number, is mended). */
+function loadField(id, key, fallback) {
+  const el = $(id);
+  el.value = String(settleNumber(store.get(key, String(fallback)), { min: Number(el.min), max: Number(el.max), whole: true, fallback }).value);
+}
+
+/** The address typed in a bridge field, normalised (`http://` added, spaces and a closing slash dropped): `{base, bad}`, see `normalizeBridgeBase`. */
+function bridgeAddress(id) {
+  return normalizeBridgeBase($(id).value);
+}
+
+/** The bridge field after the typing: a good address is written back as it is used (with `http://`) and stored. */
+function settleBridgeField(id, key) {
+  const { base, bad } = bridgeAddress(id);
+  if (!bad) $(id).value = base;
+  store.set(key, bad ? $(id).value.trim() : base);
+}
+
+/** The note in Settings that the settings will not be remembered (storage blocked or full), shown once something shows it is so. */
+function renderStorageNote() {
+  const note = document.getElementById('storage-note');
+  if (note) note.hidden = !storageFailed;
+}
+
+/** An enum-like setting from the storage: a stored value that is no option of the list is replaced by `fallback` and the storage is mended. */
+function storedChoice(id, key, fallback) {
+  const raw = store.get(key, fallback);
+  const value = oneOf(raw, [...$(id).options].map((o) => o.value), fallback);
+  if (value !== raw) store.set(key, value);
+  return value;
+}
+
+const app = {
+  listen: null, // listening to a track of the file (T43.8)
+  lang: 'pl',
+  state: 'idle', // idle | starting | running | stopping
+  pointerFocus: null, // the button the mouse focused last (its Space is the audio file's, T57.1)
+  worker: null,
+  workerReady: null,
+  loaded: null, // {ms, simd, model, version}
+  loadFailed: false, // the model or the decoder did not load: the state says so and Start is off (T39.44)
+  levelClock: new LevelClock(), // when the level was last above the quiet and the silent limits (the words of the level, T39.46)
+  tncUserClosed: false, // the user closed the TNC port: that is not an error (T39.46)
+  waiters: new Map(), // message type -> queue of {resolve, reject}: the worker answers in the order it was asked
+  ctx: null,
+  stream: null,
+  source: null,
+  node: null,
+  wavRun: null,
+  sdrRun: null, // the SDR of the bridge that is received (the same object as `wavRun`: it swaps sessions and stops like a file) or null
+  tracks: [], // the confirmed tracks (Hz) seen in the spectrum, from the decoder (T39.67)
+  textKept: false, // the text of an earlier session stays under a file that was opened over a capture (its cards start fresh)
+  captureStopped: false, // a file was opened over a running capture, which it stopped (L6-U6)
+  wavFile: null, // the file that is opened or plays (a File), else null: Start is the sound card
+  wavResume: null, // the file that was played last: {file, frame, total, rate, ended}; its bar stays, Start goes on from `frame` unless `ended` (T55.6, T62.2)
+  wavScrub: false, // the slider of the file is being dragged: the progress does not move it
+  iq: null, // the IQ recording that is open: {file, xattr, info, centerText} (T43.2), else null
+  iqOffer: null, // a two-channel file that plays as audio and can be opened as IQ: {file, xattr} (T43.2b), else null
+  focusRun: false, // the next time Start can take the focus it gets it (after "Open as audio")
+  iqTyped: null, // the frequency typed for an IQ file that went to audio, for the way back: {file, text} (T43.2b), else null
+  idleWaiters: [], // resolved when the state becomes idle (a new file waits for the old one to end)
+  recording: null,
+  inputLabel: '',
+  rate: 0,
+  level: -120,
+  clipUntil: 0,
+  lastCharT: null, // stream time of the last decoded character that is not a space (the reception state, T51.2)
+  stats: { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 },
+  wavSeconds: null, // the place in the playing file, seconds
+  note: null, // the RTTY tuning note of the status bar
+  fileDivider: null, // the name of a file that starts over a capture (a line in the transcript)
+  inputChannelCount: 0, // channels of the device of the last capture start (T39.63), 0 = not known
+  wavLoaded: null, // a file that openWavFile has read and checked, for startWav
+  wpm: null,
+  rtty: false, // the RTTY receiver is selected (a mode button of the bar, as on the desktop)
+  transcript: null,
+  ws: 'ragchew',
+  offlineReady: false,
+  scpText: '',
+  scpName: '',
+  scpSeq: 0, // the number of the last question about the callsign book; an older answer is ignored
+  scpInfo: null, // the callsign book the About tab shows: {loaded, release}, from the worker
+  contextNote: '',
+  rollingFiles: null, // {lm, words}: which files of the configuration of T48.8 the worker read (T48.10); null before or when not asked for
+  tnc: null,
+  tncMessage: '',
+  tncDroppedShown: false, // the warning about text that did not reach the port is on the warning banner
+  onTnc: null,
+  wf: null,
+  modeBeforeIq: null, // the view and the receiver chosen before an IQ file took the window (syncIqMode)
+  sessionContext: '', // the context (switch and profile) of the running session, see contextKey()
+  contextSeq: 0, // numbers the changes of the context of a running session (the newest wins)
+  sessionDecoder: null, // the decoder of the running session: neural, classic or rtty
+  swapping: false, // the receiver is being replaced in a running session
+  lastReceiver: null, // CW or RTTY: the receiver of the latest session
+  tutorial: null, // {step} while the first-run tutorial is open
+  pendingBeep: null, // the alarm whose beep is played at the end of the batch of events
+  stopRequested: false, // Stop was pressed during that
+  transcriptChannels: new Map(),
+  chList: [], // open channels as last reported: {channel, freq_hz, wpm}
+  channelCalls: new Map(), // channel -> the callsign label at its tone (T39.2): `CQ <call>` or the caller's call
+  tuneSeq: 0,
+  tuneWaiters: new Map(),
+  flash: null,
+  anchorMs: 0,
+  sideCards: null,
+  catalogue: [], // the contests: {id, name, exchange, rule, note, checked, ...}
+  contest: '', // id of the chosen contest or '' for the manual exchange
+  myCall: '',
+  myCallSeq: 0,
+  watchSeq: 0,
+  watchValid: [], // the watched callsigns that passed the check
+  alerts: [], // newest first, at most 20
+  banner: null, // {alert, shownAt}
+  alarmMarks: new Map(), // channel -> until (ms)
+  titleMarked: false,
+  alertCtx: null,
+  shortcutLog: [], // the ids of the shortcuts that did something (read by the tests)
+  tncChosen: false, // a serial port was chosen in this visit (the status bar shows the TNC state only then)
+  keyRuns: new KeyRuns(), // the key-down stretches of the dots-and-dashes bar (T49.6)
+  learnPick: null, // the channel the learner picked on the card of the stations (T49.8); null = the one that spoke last
+  stationsView: null,
+  radarView: null, // the Radar card of the Contest area (M50)
+  queueView: null, // the queue "Next Best Station" of the Radar card (T50.4)
+  sapId: 0,
+  lastRadar: null, // the last list of the Radar (read by the tests)
+  traceView: null,
+  lastTrace: null,
+  handView: null, // the class of the hand of the operator under the last row (T49.17)
+  lastHand: null,
+  quizView: null, // the question of the quiz after an exchange (T49.12)
+  lastQuiz: null, // the last question the session sent (read by the tests)
+  magnify: null, // "Magic selection" (T50.7): `MagnifyUi`, made at the start of the page
+  monitor: null, // the monitor of the running capture (T49.4): {node, view, follow, replaySecs}
+  clearUndo: null, // {taken, until}: what the last Clear took away, for Undo
+  clearUndoTimer: 0,
+  beeps: [], // what was played (read by the tests)
+};
+window.__cw = app; // read by the tests
+app.viewConfig = viewConfig; // the view the decoder gets (tests)
+
+function t(key, ...args) {
+  return tr(app.lang, key, ...args);
+}
+
+/** The list of shortcuts in the settings, with the tuning step of the settings in it. */
+/** A number with the decimal mark of the language: a comma in Polish, a point in English. */
+export function decimalText(n, decimals, lang = app.lang) {
+  const text = Number(n).toFixed(decimals);
+  return DECIMAL_COMMA.has(lang) ? text.replace('.', ',') : text;
+}
+
+/** The value by every slider: `20 pt`, `45,0 dB`, `100 %`, `0,30` (the program shows the same). */
+function renderRangeValues() {
+  $('text-size-out').textContent = `${$('text-size').value} pt`;
+  $('contrast-out').textContent = `${decimalText($('contrast-range').value, 1)} dB`;
+  $('brightness-out').textContent = `${$('wf-brightness').value} %`;
+  $('volume-out').textContent = decimalText($('alert-volume').value, 2);
+}
+
+function renderShortcuts() {
+  $('shortcuts-text').textContent = shortcutList(t, tuneStep());
+  renderWaterfallLabel();
+}
+
+/** The spoken label of the waterfall names the tuning step of the settings. */
+function renderWaterfallLabel() {
+  const step = tuneStep();
+  $('waterfall').setAttribute('aria-label', t('wf_aria', step, Math.round(step * 5 * 100) / 100));
+}
+
+// ---------- language and theme ----------
+
+/** Sets the copies of the waterfall panel from the originals (set by `setupWfPanel`); the language change calls it too. */
+let syncWfPanel = () => {};
+
+function applyLanguage(lang) {
+  app.lang = LANGUAGES.some((l) => l.code === lang) ? lang : 'en';
+  document.documentElement.lang = app.lang === 'zh' ? 'zh-Hans' : app.lang;
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  syncSpanQuick();
+  for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  for (const el of document.querySelectorAll('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria));
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
+  syncSegmented(); // the labels of the button groups
+  syncWfPanel(); // and the copies of them in the waterfall panel
+  app.learnView?.render();
+  app.quizView?.render();
+  app.stationsView?.render();
+  if (app.stationsView) syncStationsFold();
+  syncLearnPanels();
+  app.radarView?.render();
+  if (app.radarView) syncRadarFold();
+  app.traceView?.render();
+  app.handView?.render();
+  renderMonitor();
+  renderFileBar();
+  renderChannelInfo();
+  renderDecoder();
+  syncRolling();
+  renderIq(); // the texts of an open IQ recording follow the language
+  renderListen();
+  void refreshListenDevices(); // the default entry of the list of the listening output
+  showRttyBaud();
+  $('lang-select').value = app.lang;
+  fillAboutTab(); // the texts of the About tab follow the language
+  markTitle(app.titleMarked);
+  renderBar();
+  renderShortcuts();
+  renderRangeValues();
+  refreshThresholds();
+  if (app.sideCards) {
+    app.sideCards.relabel();
+    renderRule();
+  }
+  if (app.transcript) {
+    syncTextButtons(); // the tooltip of the off buttons follows the language
+    syncDim(); // the tooltip of the switch and of the signs follows the language
+    renderNewButton();
+    renderAlertList();
+    renderBanner();
+  }
+}
+
+function applyTheme(theme) {
+  const th = ['dark', 'light', 'system', 'contrast', 'night'].includes(theme) ? theme : 'dark';
+  document.documentElement.dataset.theme = th;
+  $('theme-select').value = th;
+  if (app.wf) app.wf.dirty = true;
+}
+
+/** The colour-blind-safe state colours (the Okabe-Ito set) on or off. */
+function applySafeColors(on) {
+  document.documentElement.dataset.safe = on ? '1' : '0';
+  $('safe-colors').checked = on;
+  if (app.wf) app.wf.dirty = true;
+}
+
+// ---------- banners and status ----------
+
+/** The error banner; `retry` adds the button that loads the page again (S-7: a model that did not load). */
+function showError(message, retry = false) {
+  const el = $('error-banner');
+  el.textContent = message;
+  if (retry) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = t('retry_load');
+    btn.addEventListener('click', () => location.reload());
+    el.append(' ', btn);
+  }
+  // the close button of the program's banner (Esc does the same)
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'banner-close';
+  close.textContent = t('close_error_btn');
+  close.addEventListener('click', clearError);
+  el.append(' ', close);
+  el.hidden = false;
+}
+
+function clearError() {
+  $('error-banner').hidden = true;
+  $('error-banner').textContent = '';
+}
+
+function showWarning(message) {
+  const el = $('warning-banner');
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+/** A short message in the status line (1.5 s unless said otherwise) that the regular updates do not overwrite. */
+function flashStatus(text, ms = 1500) {
+  app.flash = { text, until: Date.now() + ms };
+  renderStatus();
+  setTimeout(renderStatus, ms + 50);
+}
+
+/** Languages that write the decimal comma (the program's `number_text`; the others write a point). */
+export const DECIMAL_COMMA = new Set(['pl', 'de', 'es', 'fr', 'it', 'pt', 'pt-BR', 'ru', 'uk', 'cs', 'nl', 'sv']);
+
+/** A number as it is written in the language of the page, without trailing zeros: `45,45` in Polish, `45.45` in English. */
+export function number(n, lang = app.lang) {
+  const text = String(n);
+  return DECIMAL_COMMA.has(lang) ? text.replace('.', ',') : text;
+}
+
+/** The note about the RTTY tuning ("tone out of band", "mark moved"): its own segment of the status bar, in the warning colour, for six seconds (as the program). */
+const RTTY_NOTE_MS = 6000;
+function noteStatus(text) {
+  app.note = { text, until: Date.now() + RTTY_NOTE_MS };
+  renderStatus();
+  setTimeout(renderStatus, RTTY_NOTE_MS + 50);
+}
+
+/** Drops the note of the status bar (a note about the tuning of the receiver that was left does not belong to the new one). */
+function clearNote() {
+  if (!app.note) return;
+  app.note = null;
+  renderStatus();
+}
+
+function stateText() {
+  if (app.flash && Date.now() < app.flash.until) return app.flash.text;
+  if (app.loadFailed) return t('state_load_failed');
+  if (app.state === 'starting') return t('state_starting');
+  if (app.state === 'stopping') return t('state_stopping');
+  // a file that plays is not the card that listens (L6-U6); after a file over a stopped capture the status says the capture is stopped
+  if (app.state === 'running' && app.wavRun?.paused && !app.sdrRun) return t('file_pause');
+  if (app.state === 'running') return t((app.wavRun && !app.sdrRun) || app.iqRun ? 'state_file' : 'state_running');
+  if (!app.loaded && app.workerReady) return t('state_loading');
+  if (app.captureStopped) return t('state_capture_stopped');
+  return t('state_idle');
+}
+
+/** The RTTY receiver in the status bar: `45,45 Bd · 170 Hz · NOR · Mark 2125 Hz` (the same as `rtty_status_text` of the program). */
+export function rttyStatusText() {
+  const { rtty_shift_hz: shift, rtty_reverse: reverse } = rttySettings();
+  return t('status_baud', number(boundedNumber('rtty-baud', 45.45)), number(shift), reverse ? 'REV' : 'NOR', number(rttyTones().mark));
+}
+
+/** What the reception-state indicator reads now (the same inputs as `rx_inputs` of the program, T51.2). */
+function rxInputs() {
+  const running = app.state === 'running';
+  const t0 = app.stats.streamTime;
+  const heard = app.lastCharT !== null && app.lastCharT <= t0 ? app.lastCharT : -Infinity;
+  return {
+    running,
+    file: running && ((app.wavRun && !app.sdrRun) || Boolean(app.iqRun)),
+    overload: performance.now() < app.clipUntil || Boolean(app.sdrRun && sdrUi.link?.state?.overload),
+    quietS: Math.max(0, t0 - Math.max(heard, 0)),
+    started: t0 > 0,
+  };
+}
+
+/** Draws the reception state and the recording beside it (the first two places of the status bar). */
+function renderRxState() {
+  const state = rxState(rxInputs());
+  const chip = $('status-rx');
+  const text = `${RX_SYMBOL[state]} ${t(`rx_${state}`)}`;
+  if (chip.textContent !== text) {
+    // the symbol in a box of its own: the half circle is drawn by the style at the size of the others (T51.9)
+    const symbol = document.createElement('span');
+    symbol.className = 'rx-sym';
+    symbol.textContent = RX_SYMBOL[state];
+    chip.replaceChildren(symbol, ` ${t(`rx_${state}`)}`);
+  }
+  if (chip.dataset.state !== state) chip.dataset.state = state;
+  const tip = t(`rx_${state}_tip`);
+  if (chip.title !== tip) chip.title = tip;
+  const rec = $('status-rec');
+  const recText = app.recording ? recLabel(app.recording.bytes / 2 / app.recording.rate, t) : '';
+  if (rec.textContent !== recText) rec.textContent = recText;
+  rec.hidden = !recText;
+}
+
+function renderStatus() {
+  const status = $('status-state');
+  const stateLabel = stateText();
+  if (status.textContent !== stateLabel) status.textContent = stateLabel;
+  // the plain states are said by the indicator in front of it (T51.2); a transition, a failure or a note stays here
+  status.hidden = stateLabel === t('state_idle') || stateLabel === t('state_running') || stateLabel === t('state_file');
+  renderRxState();
+  // as the status bar of the desktop window: time, input, model (the baud rate in RTTY), mode, TNC
+  // an IQ file that plays: the place in the file (the last channel of the plan closes after the end of the file: not past it)
+  const iqAt = app.iqRun && app.iqRun.pos && app.iqRun.pos.t !== null ? Math.min(app.iqRun.pos.t, app.wide && app.wide.ext ? app.wide.ext.duration_s : Infinity) : null;
+  // a file that waits after Stop shows its place, not "0,0 s" (T57.1 D4)
+  const seconds = app.state !== 'running' ? (fileWaits() && app.wavSeconds !== null ? app.wavSeconds : 0) : iqAt !== null ? iqAt : app.wavRun && app.wavSeconds !== null ? app.wavSeconds : app.stats.streamTime;
+  $('status-time').textContent = t('time', decimalText(seconds, 1));
+  $('status-input').textContent = app.iqRun && app.iq ? t('iq_status', app.iq.info.name, loc(app.iq.info.rate_text)) : app.state === 'running' && app.rate ? t('input_label', app.inputLabel, app.rate) : app.iq && app.state === 'idle' ? t('iq_status', app.iq.info.name, loc(app.iq.info.rate_text)) : '';
+  $('status-input').title = $('status-input').textContent; // a long name is cut by the bar: the whole of it is here (T55.5)
+  const decoder = $('decoder-select').value;
+  const label = decoder === 'neural' && app.loaded?.model ? t('model_label', app.loaded.model) : t('decoder_' + decoder);
+  $('status-model').textContent = app.rtty ? rttyStatusText()
+    : app.loaded && !app.loadFailed ? `${label} · ${app.loaded.simd ? t('simd_on') : t('simd_off')}` : '';
+  // CW only: the RTTY receiver has no AFC
+  $('status-afc').textContent = app.rtty ? '' : t($('afc-check').checked ? 'afc_on' : 'afc_off');
+  $('status-rig').textContent = rigSource() === 'off' ? '' : rigStatusText();
+  // an open IQ file has the many-signals view only (the single-signal and RTTY modes are inactive there)
+  const iqView = !!app.iq && app.state === 'idle';
+  $('status-mode').textContent = t('status_mode', iqView ? t('bar_many') : app.rtty ? 'RTTY' : $('mode-select').value === 'multi' ? t('bar_many') : t('bar_one'));
+  const note = $('status-note');
+  const noteText = app.note && Date.now() < app.note.until ? app.note.text : '';
+  if (note.textContent !== noteText) note.textContent = noteText;
+  $('status-offline').textContent = app.offlineReady ? t('offline_ready') : '';
+  $('status-overruns').textContent = app.stats.dropped > 0 ? t('overruns', app.stats.dropped) : '';
+  $('context-note').textContent = app.contextNote || '';
+  renderTnc();
+}
+
+function tncStateText() {
+  if (!app.tnc || !app.tnc.supported) return t('tnc_state_off');
+  // the other side of the pair (N1MM) takes nothing: not an error, the page waits and goes on decoding
+  if (app.tnc.state === 'open') return app.tnc.stalled ? t('tnc_waiting_word') : t('tnc_state_open');
+  if (app.tnc.state === 'error') return t('tnc_state_error', app.tncMessage);
+  if (app.tnc.busy) return t('tnc_state_busy');
+  return t('tnc_state_closed');
+}
+
+function renderTnc() {
+  const tnc = app.tnc;
+  if (!tnc) return;
+  const supported = tnc.supported;
+  $('tnc-unsupported').hidden = supported;
+  $('tnc-help').hidden = !supported;
+  // Connect works in the error state too (it releases the old port and asks for a port again)
+  $('tnc-connect-btn').disabled = !supported || tnc.state === 'open' || tnc.connecting;
+  $('tnc-disconnect-btn').disabled = !supported || tnc.state === 'closed';
+  $('tnc-test-btn').disabled = !supported || tnc.state !== 'open';
+  // T12.7: the grants to serial ports are forgotten by the browser on request; older browsers cannot
+  $('tnc-forget-btn').disabled = !supported || !tnc.canForget || tnc.connecting; // not while a port is being chosen: it would forget it
+  $('tnc-forget-btn').title = supported && !tnc.canForget ? t('tnc_forget_unsupported') : '';
+  const el = $('tnc-status');
+  el.textContent = supported ? tncStateText() : '';
+  const waiting = tnc.state === 'open' && tnc.stalled;
+  el.className = supported ? (waiting ? 'waiting' : tnc.state === 'closed' && tnc.busy ? 'busy' : tnc.state) : '';
+  const multi = $('mode-select').value === 'multi';
+  // the long explanation of the waiting state (the banner is not used: N1MM not yet started is the normal order)
+  const note = $('tnc-wait-note');
+  note.hidden = !(supported && waiting);
+  note.textContent = waiting ? t('tnc_stalled') : '';
+  $('tnc-single-only').hidden = !(supported && multi); // in the many-signal mode nothing is sent to the port
+  // as in the program: only once a port was chosen, and in the one-signal mode (the port has one text stream)
+  // the port as the program says it: open, closed while the decoder runs (an error), or idle (T39.46)
+  const show = supported && app.tncChosen && !rttySelected() && !multi;
+  const mark = tncMark(tnc.state === 'open', app.state === 'running' && !app.tncUserClosed, waiting);
+  const statusTnc = $('status-tnc');
+  statusTnc.textContent = show ? tncLabel(mark, '', t) : '';
+  statusTnc.className = show ? `tnc-${mark}` : '';
+  statusTnc.title = show && waiting ? t('tnc_stalled') : '';
+}
+
+function onTncState(s) {
+  $('tnc-forget-result').textContent = ''; // the answer of the last click is stale once the port changes
+  if (s.state === 'open' || s.state === 'error') app.tncChosen = true; // a port was chosen: the status bar names the state from now on
+  if (s.kind === 'open' && s.error) showError(t('tnc_error_open', s.error));
+  else if (s.kind === 'write') {
+    app.tncMessage = s.error;
+    showError(t('tnc_error_write', s.error));
+  } else if (s.kind === 'lost') showError(t('tnc_lost'));
+  else if (s.kind === 'busy') showError(t('tnc_port_busy')); // the close failed: something still holds the port
+  // 'stalled' / 'resumed': the other side (N1MM) does not take the text, or takes it again; the status
+  // bar and the tab say it (no banner on the waterfall), the page goes on decoding
+  renderTnc();
+}
+
+/** The text that did not reach the port while it took nothing (`n` = the sum since the gap began; 0 = the gap is over). */
+function onTncDropped(n) {
+  if (n > 0) {
+    app.tncDroppedShown = true;
+    showWarning(t('tnc_dropped', n));
+  } else if (app.tncDroppedShown) {
+    app.tncDroppedShown = false;
+    showWarning('');
+  }
+}
+
+function renderButtons() {
+  const idle = app.state === 'idle';
+  const run = $('run-btn');
+  const running = app.state === 'running';
+  run.disabled = (!idle && !running) || app.loadFailed;
+  run.dataset.running = String(running);
+  // after Stop in the middle of a file, Start goes on from the place (T57.1 D4)
+  const startTip = fileWaits() ? t('start_file_tip', playbackTime(app.wavResume.frame / app.wavResume.rate)) : '';
+  if (run.title !== startTip) run.title = startTip;
+  if (app.focusRun && !run.disabled) {
+    app.focusRun = false;
+    run.focus();
+  }
+  const runLabel = t(running ? 'stop' : 'start');
+  if (run.textContent !== runLabel) run.textContent = runLabel;
+  $('mark-btn').disabled = !running || !app.worker; // the mark needs a decoder that runs, as its keys do (T59.4)
+  for (const id of ['device-select', 'refresh-btn', 'scp-file', 'input-channel', 'sdr-use', 'sdr-bridge']) {
+    $(id).disabled = !idle;
+  }
+  // a file is opened when stopped, over a file that plays (the new file replaces the old one) and over a running capture (it stops)
+  for (const id of ['open-wav-btn', 'wav-open-btn']) $(id).disabled = !(idle || running);
+  $('wav-open-btn').title = t('open_wav_tip');
+  // a file over a running capture stops the capture and plays (the program does the same)
+  $('open-wav-btn').hidden = false;
+  // the receiver can be changed in a live session too (a new session starts in the background)
+  for (const id of ['decoder-select', 'mode-rtty-btn']) $(id).disabled = !(idle || (running && !app.swapping)) || $(id).dataset.iqLocked !== undefined; // an IQ file keeps the RTTY button inactive (syncModeLocks)
+  if (app.swapping) run.disabled = true; // the receiver is being replaced: Stop waits for it (see stop())
+  for (const id of ['device-select', 'refresh-btn', 'input-channel']) $(id).title = idle ? '' : t('device_locked_tip');
+  // the input is read at the start: while it runs the controls are grey and the Audio tab says why
+  $('input-locked-hint').hidden = idle;
+  $('context-check').disabled = !(idle || (running && !app.swapping)) || $('decoder-select').value !== 'neural' || !!app.iqRun;
+  $('context-check').title = app.iqRun ? t('iq_run_no_context') : '';
+  syncRolling();
+  renderRecordButton();
+  renderFileBar();
+  renderMonitor(); // the note about a file without monitor sound follows the state (T56.5)
+  if (app.tutorial) renderTutorial();
+}
+
+/**
+ * Tells the running session the AFC choice when it differs from the one the session was started with. A switch made
+ * while the page was starting (after the configuration was read) is sent when the state becomes running.
+ */
+function syncAfc() {
+  if (!app.worker || app.state !== 'running' || app.rtty) return;
+  const on = $('afc-check').checked;
+  if (on === app.afcSent) return;
+  app.afcSent = on;
+  app.worker.postMessage({ type: 'afc', on });
+}
+
+/** T61.4: tells the screen reader a row that is finished (the text itself does not speak: it is redrawn at every correction). */
+function announceRow(text) {
+  const region = $('transcript-announce');
+  if (!region || !text) return;
+  const span = document.createElement('span');
+  span.textContent = `${text} `;
+  region.append(span);
+  while (region.children.length > 6) region.firstElementChild.remove();
+}
+
+/** The line of the empty Radar card: waiting for a signal while a receiver runs, "not listening" while none does (T57.1, D7). */
+function syncRadarNone() {
+  const el = $('radar-none');
+  const key = app.state === 'idle' ? 'radar_idle' : 'stations_none';
+  el.dataset.i18n = key;
+  el.textContent = t(key);
+  app.radarView?.render();
+}
+
+function setState(state) {
+  app.state = state;
+  syncRadarNone();
+  if (state === 'idle') app.transcript?.closeAll(); // the rows that were still open are finished: they are told
+  // T59.2: a window of Ctrl+Shift+B left open to the end of the run is saved with what was typed (the worker still has its session)
+  if (state === 'stopping') saveMarkDialog();
+  if (state === 'running') app.lastCharT = null; // a new session counts the silence from its own start (T51.2)
+  // the cards follow the session too: the swap note and the one-line form say what X can take back (CR38-4)
+  if (app.sideCards) app.sideCards.render();
+  if (state === 'running') syncAfc();
+  renderRig(); // the decoder hears at once that a live capture runs, or has ended (the spots)
+  if (state === 'idle') {
+    const waiting = app.idleWaiters;
+    app.idleWaiters = [];
+    for (const resolve of waiting) resolve();
+  }
+  if (state === 'idle') app.quizView?.setData(null); // no session is left to answer the question of the quiz (T49.12)
+  if (state === 'idle') {
+    // the cards of the stations and the Radar are the live picture: after Stop they would still claim "now" and "0 s ago" (T56.6, T57.6)
+    app.stationsView?.setData(null);
+    $('stations-none').hidden = false;
+    app.lastRadar = null;
+    app.radarView?.setData(null);
+    app.queueView?.setData(null);
+  }
+  if (state === 'idle' && app.tutorial) app.tutorial.ownCapture = false; // a later session is not the level check's
+  renderButtons();
+  renderStatus();
+  renderIq(); // the panel of an open IQ file stands only while no source runs
+  updateWfMarkers();
+}
+
+// ---------- level meter (updated from requestAnimationFrame) ----------
+
+/** How many of the four meter segments light for a peak in dBFS (as `segments_for` of the window). */
+function litSegments(db) {
+  return db <= -100 ? 0 : db < -40 ? 1 : db < -20 ? 2 : db < -6 ? 3 : 4;
+}
+
+/**
+ * The bar has dropped the meter and an overload is shown: the word hangs under the right end of the speed read-out, as the program's
+ * (RU5-10, RU6-10). The box of the level read-out is out of the flow then and its static place is the left edge of the bar, so the
+ * word is moved by the distance between that edge and the speed read-out. No change to the layout of the bar (the bar vectors).
+ */
+function anchorClipWord(clipping) {
+  const word = $('clip-indicator');
+  const dropped = clipping && document.querySelector('.topbar.fit-no-meter');
+  const speed = $('speed-readout').getBoundingClientRect();
+  if (!dropped || speed.width === 0) {
+    if (word.style.left) word.style.left = '';
+    return;
+  }
+  const dx = Math.round(speed.right - $('signal-readout').getBoundingClientRect().left);
+  const left = dx > 0 ? `${dx}px` : '';
+  if (word.style.left !== left) word.style.left = left;
+}
+
+/** The key of the word of each level (T39.46). */
+const LEVEL_WORD_KEY = { quiet: 'level_quiet', good: 'level_good', loud: 'level_loud' };
+
+function renderMeter() {
+  const db = app.level;
+  const lit = litSegments(db);
+  const meter = $('level-meter');
+  const segments = meter.children;
+  for (let i = 0; i < segments.length; i++) {
+    segments[i].className = i < lit ? (i === 3 ? 'hot' : 'on') : '';
+  }
+  const tutMeter = $('tut-meter');
+  for (let i = 0; i < tutMeter.children.length; i++) tutMeter.children[i].className = i < lit ? (i === 3 ? 'hot' : 'on') : '';
+  const clipping = performance.now() < app.clipUntil;
+  // the level in words beside the meter (T39.46): the status bar and the compact bar
+  const running = app.state === 'running';
+  const nowS = performance.now() / 1000;
+  app.levelClock.tick(nowS, running, db);
+  const word = levelWord(running, db, clipping, app.levelClock, nowS);
+  const wordText = word ? t('level_status', t(LEVEL_WORD_KEY[word])) : '';
+  const statusLevel = $('status-level');
+  const footerWord = levelWordForFooter(rxState(rxInputs()), word);
+  const footerText = footerWord ? wordText : '';
+  if (statusLevel.textContent !== footerText) statusLevel.textContent = footerText;
+  const levelClass = word === 'quiet' ? 'lv-quiet' : word === 'loud' ? 'lv-loud' : '';
+  statusLevel.className = footerWord ? levelClass : '';
+  const advice = footerWord === 'quiet' ? t('level_quiet_tip') : footerWord === 'loud' ? t('level_loud_tip') : '';
+  if (statusLevel.title !== advice) statusLevel.title = advice;
+  const cbLevel = compactElements().level;
+  if (cbLevel.textContent !== wordText) cbLevel.textContent = wordText;
+  cbLevel.hidden = !wordText;
+  cbLevel.className = levelClass;
+  meter.classList.toggle('clipping', clipping);
+  meter.setAttribute('aria-valuenow', String(Math.round(db)));
+  $('level-db').textContent = db <= -100 ? '-- dBFS' : `${db.toFixed(0)} dBFS`;
+  // the live value is in the tooltip too: a page too narrow for the number beside the meter has no other place for it (RU-17)
+  const tip = `${t('meter_tip')} (${clipping ? t('overload') : $('level-db').textContent})`;
+  if (meter.title !== tip) meter.title = tip;
+  $('clip-indicator').hidden = !clipping;
+  anchorClipWord(clipping);
+  $('level-db').hidden = clipping;
+  $('wpm-readout').textContent = app.wpm === null ? t('no_wpm') : String(Math.round(app.wpm));
+  if (app.banner && Date.now() - app.banner.shownAt >= BANNER_MS) {
+    app.banner = null;
+    renderBanner();
+  }
+  if (app.alarmMarks.size > 0 && Date.now() > Math.min(...app.alarmMarks.values())) updateWfMarkers();
+  if (app.wf) app.wf.draw();
+  requestAnimationFrame(renderMeter);
+}
+
+// ---------- the decoder worker ----------
+
+function ensureWorker() {
+  if (app.worker) return app.workerReady;
+  const worker = new Worker(new URL('./decoder-worker.js', import.meta.url), { type: 'module' });
+  app.worker = worker;
+  worker.onmessage = (e) => onWorkerMessage(e.data);
+  worker.onerror = (e) => {
+    showError(t('err_worker', e.message || 'worker'));
+    for (const list of app.waiters.values()) for (const w of list) w.reject(new Error(e.message || 'worker'));
+    app.waiters.clear();
+    app.wavRun?.rejectBlock?.(new Error(e.message || 'worker'));
+    if (app.recording) saveRecording(false);
+    worker.terminate();
+    app.worker = null;
+    app.workerReady = null;
+    app.loaded = null;
+    spotsState.nodeSent = undefined; // the next worker has no callsign yet (syncSpots sends it)
+    spotsState.radioSent = 'null';
+    if (app.state === 'running' && !app.wavRun) {
+      void teardownAudio().finally(() => setState('idle'));
+    }
+  };
+  app.workerReady = waitFor('loaded').then((m) => {
+    app.loaded = m;
+    setupWaterfall(m.geometry);
+    renderStatus();
+    return m;
+  });
+  app.workerReady.catch(() => {});
+  const noSimd = new URLSearchParams(location.search).has('nosimd');
+  worker.postMessage({ type: 'init', base: './dist/', simd: !noSimd });
+  worker.postMessage({ type: 'contrast', db: Number(store.get('contrast', '45')) });
+  return app.workerReady;
+}
+
+/** Waits for the next message of `type`; waits for the same type are answered in the order they were made. */
+function waitFor(type) {
+  return new Promise((resolve, reject) => {
+    const list = app.waiters.get(type) || [];
+    list.push({ resolve, reject });
+    app.waiters.set(type, list);
+  });
+}
+
+/** Takes the oldest waiter of `type`, or null. */
+function takeWaiter(type) {
+  const list = app.waiters.get(type);
+  const w = list ? list.shift() : null;
+  if (list && list.length === 0) app.waiters.delete(type);
+  return w || null;
+}
+
+function onWorkerMessage(m) {
+  if (m.type === 'magnified') {
+    app.magnify?.onMagnified(m);
+    return;
+  }
+  if (m.type.startsWith('wide')) {
+    if (app.wide) void app.wide.onMessage(m);
+    return;
+  }
+  if (m.type === 'iqlistenaudio') {
+    onListenAudio(m);
+    return;
+  }
+  if (m.type.startsWith('iqrun')) {
+    onIqRunMessage(m);
+    return;
+  }
+  const w = takeWaiter(m.type);
+  if (w) w.resolve(m);
+  switch (m.type) {
+    case 'events':
+      onEvents(JSON.parse(m.json));
+      break;
+    case 'scprelease':
+      if (m.seq !== app.scpSeq) break; // the answer to an older question (the book changed meanwhile)
+      app.scpInfo = m;
+      fillAboutTab();
+      break;
+    case 'tnc':
+      if (app.onTnc) app.onTnc(m.bytes);
+      break;
+    case 'spots':
+      spotsState.link?.push(JSON.parse(m.json));
+      break;
+    case 'learn': {
+      const snap = JSON.parse(m.json);
+      app.learnView?.setSnapshot(snap);
+      app.stationsView?.setSelected(learnPickInForce() ?? (snap ? snap.channel : null));
+      sendTone();
+      break;
+    }
+    case 'quiz': {
+      // the question about the callsign of the exchange that has just ended (T49.12); `null` takes it away
+      const data = JSON.parse(m.json);
+      if (data) app.lastQuiz = data; // read by the tests
+      app.quizView?.setData(data);
+      fitLearnBelow(); // the question takes room above the rows (T56.1)
+      break;
+    }
+    case 'trace': {
+      // speed and strength under the last row (T49.15); `null` takes it away
+      const data = JSON.parse(m.json);
+      app.lastTrace = data; // read by the tests
+      app.traceView?.setData(data);
+      fitLearnBelow();
+      break;
+    }
+    case 'hand': {
+      // the class of the hand of the operator under the last row (T49.17); `null` takes it away
+      const data = JSON.parse(m.json);
+      app.lastHand = data; // read by the tests
+      app.handView?.setData(data);
+      fitLearnBelow();
+      break;
+    }
+    case 'stations': {
+      const data = JSON.parse(m.json);
+      app.stationsView?.setData(data);
+      $('stations-none').hidden = data.rows.length > 0;
+      break;
+    }
+    case 'radar': {
+      // the list of the Contest Radar (M50): rows of the stations of the received slice, from the same code as the program's
+      const data = JSON.parse(m.json);
+      app.lastRadar = data; // read by the tests
+      app.radarView?.setData(data);
+      app.queueView?.setData(data);
+      updateWfMarkers(); // the stations of the queue are marked on the waterfall
+      $('radar-none').hidden = data.rows.length > 0;
+      syncOwnTempo();
+      updateCompact(); // the compact bar names the next station of the queue (T50.10, P5)
+      break;
+    }
+    case 'sapresult':
+      // the answer to an action of the queue (T50.4): "listen" tunes the sound of the page, as a click on the waterfall; nothing goes to a radio
+      if (m.result && m.result.outcome === 'listen' && Number.isFinite(m.result.freq_hz)) listenHere(m.result.freq_hz);
+      break;
+    case 'keyruns':
+      app.keyRuns.add(JSON.parse(m.json));
+      break;
+    case 'started':
+      // a new session counts its stream time and channel ids from 0 again: the stretches of the old one would pin the bar's right edge
+      app.keyRuns.clear();
+      // ... and so would the channel the learner picked on the card of the stations
+      if (app.learnPick !== null) {
+        app.learnPick = null;
+        sendLearn();
+      }
+      app.stationsView?.setData(null);
+      $('stations-none').hidden = false;
+      app.lastRadar = null;
+      app.radarView?.setData(null);
+      app.queueView?.setData(null);
+      $('radar-none').hidden = false;
+      syncRadarNone();
+      syncOwnTempo();
+      break;
+    case 'learnword': {
+      // the start of the newest word the sound has reached: the replay (or the loop) goes on from there (T49.4, T49.11)
+      const loop = !!app.monitor?.wantLoop;
+      if (app.monitor) app.monitor.wantLoop = false;
+      if (m.start !== null) {
+        const t0 = m.start + (app.monitor?.offsetS || 0);
+        if (loop) startLoopCommand({ cmd: 'loopfrom', t: t0 });
+        else {
+          if (app.monitor) app.monitor.replayWord = true;
+          monitorCommand({ cmd: 'replayfrom', t: t0 }, true);
+        }
+      }
+      break;
+    }
+    case 'cards': {
+      const cards = JSON.parse(m.json);
+      if (app.sideCards) app.sideCards.update(cards);
+      // the callsign at each tone of the horizontal waterfall (T39.2); kept, so that a new channel list gets its labels too
+      app.lastCards = cards;
+      app.channelCalls = channelCallLabels(cards);
+      updateWfMarkers();
+      break;
+    }
+    case 'catalogue':
+      onCatalogue(JSON.parse(m.json));
+      break;
+    case 'spectrum':
+      if (app.wf) app.wf.addDb(m.db);
+      break;
+    case 'tracks':
+      app.tracks = m.hz; // the confirmed tracks seen in the spectrum (T39.67)
+      break;
+    case 'recordedAudio':
+      if (app.recording) {
+        app.recording.chunks.push(m.bytes);
+        app.recording.bytes += m.bytes.byteLength;
+        renderRecordButton();
+      }
+      break;
+    case 'recordingEnded':
+      if (app.recording) saveRecording(m.full);
+      break;
+    case 'journalfull':
+      showWarning(t('journal_full'));
+      break;
+    case 'journal':
+    case 'callchecked':
+    case 'tuned': {
+      const waiting = app.tuneWaiters.get(m.id);
+      if (waiting) {
+        app.tuneWaiters.delete(m.id);
+        waiting(m.type === 'tuned' ? m.hz : m);
+      }
+      break;
+    }
+    case 'level':
+      app.level = Math.max(app.level - 3, m.db); // peaks rise at once and fall slowly
+      if (m.db > -1) app.clipUntil = performance.now() + 2000;
+      app.stats = { dropped: m.dropped, streamTime: m.streamTime, busyMs: m.busyMs, audioS: m.audioS, calls: m.calls, maxCallMs: m.maxCallMs };
+      app.transcript?.setNow(m.streamTime); // B2: a pause closes the newest transmission, which is then dimmed by its mean
+      renderStatus();
+      updateCompact();
+      break;
+    case 'channels': {
+      const list = JSON.parse(m.json);
+      app.chList = list;
+      sendTone();
+      // the labels of the tones follow the channels too: the cards may have come before them (T39.36)
+      app.channelCalls = channelCallLabels(app.lastCards ?? null);
+      updateWfMarkers();
+      for (const c of list) rememberChannel(c);
+      renderChannelSelect();
+      // the tempo is the one of the channel nearest the tuning (T23.12), not of the first channel of the list
+      const tuned = readNumber('freq-input', 600);
+      const near = list.filter((c) => c.wpm !== null).sort((a, b) => Math.abs(a.freq_hz - tuned) - Math.abs(b.freq_hz - tuned))[0];
+      app.wpm = near ? near.wpm : null;
+      break;
+    }
+    case 'error': {
+      if (m.where === 'model') {
+        // the model did not load when the page started (T39.44): the state says so and Start stays off
+        app.loadFailed = true;
+        renderButtons();
+        renderStatus();
+        showError(t('err_load', m.message), true);
+        break;
+      }
+      if (m.where === 'iqrun') {
+        // the job or the playback failed: the run ends with the reason
+        if (app.iqRun) {
+          app.iqRun.error = m.message;
+          void stop();
+        }
+        break;
+      }
+      if (m.where === 'catalogue') {
+        console.warn(t('catalogue_error', m.message)); // the manual exchange works without the catalogue
+        break;
+      }
+      // an error that answers `init` or `start` rejects the promise the page waits for
+      const key = ({ init: 'loaded', start: 'started', iqrunstart: 'started', context: 'contextLoaded', book: 'bookLoaded', stop: 'stopped', iqprobe: 'iqprobe' })[m.where];
+      const waiting = key ? takeWaiter(key) : null;
+      if (waiting) {
+        waiting.reject(new Error(m.message));
+      } else {
+        if (m.where === 'audio' && app.wavRun) {
+          app.wavRun.cancelled = true;
+          app.wavRun.rejectBlock?.(new Error(m.message));
+        }
+        showError(t('err_worker', m.message));
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function onEvents(events) {
+  setTimeout(updateCompact, 0);
+  for (const e of events) {
+    if (e.type === 'paragraph') app.transcript.startParagraph(e);
+    else if (e.type === 'char') {
+      if (e.text.trim() !== '') app.lastCharT = e.time_s;
+      app.transcript.addChar(e);
+      app.magnify?.heard.push(e.time_s, app.transcript.freq.get(e.channel) ?? 0, e.text); // the main reading, for "Magic selection" (T50.7)
+    }
+    else if (e.type === 'opened') {
+      rememberChannel(e);
+      renderChannelSelect();
+    }
+    else if (e.type === 'closed') app.transcript.closeChannel(e.channel);
+    else if (e.type === 'sender') app.transcript.setSender(e, t('sender_me'));
+    else if (e.type === 'mycall') onMyCall(e);
+    else if (e.type === 'words') app.transcript.applyWords(e.words, t('call_tip'));
+    else if (e.type === 'revision') app.transcript.applyRevision(e, t('revised_fragment'));
+    else if (e.type === 'settled') app.transcript.settle(e.channel, e.t);
+    else if (e.type === 'zone') {
+      for (const w of e.warnings) app.transcript.addZoneMark({ channel: e.channel, t_end: e.t_end }, t('zone_mismatch', w.zone, w.call, w.allowed.join(', ')));
+    }
+    else if (e.type === 'error') showError(t('err_worker', e.message));
+  }
+  flushBeep();
+}
+
+// ---------- waterfall ----------
+
+function rememberChannel({ channel, freq_hz, wpm }) {
+  app.transcript.setFreq(channel, freq_hz);
+  app.transcriptChannels.set(channel, { freq_hz, wpm });
+}
+
+function renderChannelSelect() {
+  const select = $('channel-select');
+  const multi = !rttySelected() && $('mode-select').value === 'multi';
+  $('channel-field').hidden = !multi;
+  $('per-channel-field').hidden = !multi; // the switch of the cards per channel stands with the controls of the many-signals mode (RU-17)
+  if (!multi) {
+    if (select.value) {
+      select.value = '';
+      app.transcript.filterChannel(null);
+    }
+    return;
+  }
+  const channels = Array.from(app.transcriptChannels, ([channel, { freq_hz, wpm }]) => {
+    const hz = Math.round(freq_hz);
+    return [String(channel), wpm != null ? t('channel_label', hz, Math.round(wpm)) : `${hz} Hz`];
+  });
+  channels.sort((a, b) => Number(a[0]) - Number(b[0]));
+  const options = [['', t('all_channels')], ...channels];
+  if (options.length === select.options.length && options.every(([value, label], i) =>
+    select.options[i].value === value && select.options[i].text === label)) return;
+  const current = select.value;
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  if (channels.some(([value]) => value === current)) select.value = current;
+}
+
+function themeColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n) => cs.getPropertyValue(n).trim();
+  const night = document.documentElement.dataset.theme === 'night';
+  // the labels stand on a dark backing: white in every palette, amber at night (as `Theme::wf_label`)
+  return { panel: v('--bg-panel'), dim: v('--text-dim'), error: v('--error'), alarm: v('--mycall-fg'), text: v('--text'), label: night ? '#e0a872' : '#ffffff', ok: v('--ok'), night };
+}
+
+/** Chooses the span of the picture by the select of the Appearance tab (the quick choice on the picture uses the same). */
+function chooseWfSpan(value) {
+  $('wf-span').value = value;
+  $('wf-span').dispatchEvent(new Event('change'));
+}
+
+/** Shows the chosen span on the quick choice of the picture (`aria-pressed`). */
+function syncWfQuick() {
+  for (const b of document.querySelectorAll('#wf-quick button')) b.setAttribute('aria-pressed', String(b.dataset.span === $('wf-span').value));
+}
+
+/** The class `horizontal` marks the horizontal view on the panel (the styles and the tests read it). */
+function syncWfOrient() {
+  $('wf-panel').classList.toggle('horizontal', $('wf-orient').value === 'horizontal');
+}
+
+function setupWaterfall(geometry) {
+  if (app.wf || !geometry) return;
+  setTuneRange(geometry);
+  app.wf = new Waterfall($('waterfall'), geometry, themeColors);
+  app.wf.rfLabel = rigAxisLabel; // the radio axis (M40): the label function decides on every draw, the key in renderRig marks it dirty
+  initWide();
+  renderBar();
+  app.wf.setSpan($('wf-span').value);
+  app.wf.outOfRange = () => t('wf_out_of_range');
+  // RTTY: the cursor shows the pair a click would set (display only), red when a tone would fall out of band
+  app.wf.preview = (hz) => {
+    if (!rttySelected()) return null;
+    const cur = rttySettings();
+    const space = cur.rtty_reverse ? hz - cur.rtty_shift_hz : hz + cur.rtty_shift_hz;
+    const ok = rttyPairOk(rttyCenterForMark(hz, cur.rtty_shift_hz, cur.rtty_reverse), cur.rtty_shift_hz);
+    return { tones: [hz, space], ok, label: ok ? `M ${hz} Hz` : `M ${hz} Hz - ${t('tone_out_of_band')}` };
+  };
+  app.wf.setBrightness(Number($('wf-brightness').value) / 100);
+  app.wf.setLevels(store.get('wfauto', '1') === '1', Number($('contrast-range').value));
+  app.wf.setOrientation(store.get('wforient', 'vertical') === 'horizontal');
+  applyWfLook();
+  app.wf.onClick = (frac) => {
+    // RTTY: the click puts the mark tone there, as in MMTTY (no snapping, the program does the same)
+    if (rttySelected()) tuneRtty({ mark: Math.round(geometry.hz_at_left + frac * geometry.hz_span) });
+    else if (app.wf.outsideRange(geometry.hz_at_left + frac * geometry.hz_span)) {
+      // the dimmed part (outside 200-3500 Hz): the tuning stays and the status bar says so, as in the program
+      noteToneRefused();
+    } else {
+      // a confirmed track within 30 Hz takes the click; a station out of reach is only mentioned, the click tunes where it was made (T39.67)
+      const at = clickTarget(geometry.hz_at_left + frac * geometry.hz_span);
+      if (at.kind === 'snapped') onWaterfallClick(at.hz);
+      else tuneRequest({ kind: 'click', frac }).then(onWaterfallClick);
+    }
+  };
+  app.wf.hoverNote = (hz) => {
+    if (rttySelected()) return '';
+    const at = clickTarget(hz);
+    if (at.kind === 'far') return t('wf_station_far', at.station);
+    return at.kind === 'snapped' && Math.abs(at.hz - hz) >= 2.5 ? t('wf_snap_to', Math.round(hz), at.hz) : '';
+  };
+  app.wf.onWheel = (delta, shift) => {
+    const step = tuneStep() * (shift ? 5 : 1);
+    if (rttySelected()) {
+      tuneRtty({ center: boundedNumber('rtty-center', 2210) + delta * step });
+      return;
+    }
+    if ($('mode-select').value === 'multi') return;
+    tuneRequest({ kind: 'wheel', freq: readNumber('freq-input', 600), delta, step }).then(setFreq);
+  };
+  app.wf.onContext = (frac, x, y) => openWfMenu(app.wf.g.hz_at_left + frac * app.wf.g.hz_span, x, y);
+  updateWfMarkers();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The radio (M40, T40.11b): the frequency and the transmit state come from the bridge of the page's server (`/api/rig/*`,
+// tools/web/rig-bridge.mjs); the page never opens a socket. The rules are the program's (web/rig.js, `plan_tune` of cw-app).
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** How long a refusal or a failure of tuning stays in the status bar, ms (the program's `RIG_NOTE_SHOWN`). */
+const RIG_NOTE_MS = 6000;
+/** The radio's frequency may differ from the asked one by this much after the read-back, Hz (as the program). */
+const RIG_TOLERANCE_HZ = 1;
+
+const rigState = { link: null, linkBase: null, pending: false, note: null, axisKey: '', txSent: false };
+
+function rigSource() {
+  return $('rig-source').value;
+}
+
+function rigConvention() {
+  // an SDR's reading is the signal at the listening tone, whatever the radio's display shows (the program's `rig_convention`)
+  if (app.sdrRun) return { display: 'signal', pitchHz: LISTEN_TONE_HZ };
+  return radioConvention();
+}
+
+/** What the linked radio's display shows and its pitch (the settings), also while an SDR receives. */
+function radioConvention() {
+  const pitch = Number($('rig-pitch').value);
+  return { display: $('rig-display').value, pitchHz: pitch >= 200 && pitch <= 1500 ? pitch : DEFAULT_PITCH_HZ };
+}
+
+/** What the radio says now: `{state, ageS}` (the typed frequency is always fresh and has no mode or transmit state), or null. */
+function rigReading() {
+  if (app.sdrRun && Number.isFinite(app.sdrRun.dial)) {
+    // the SDR's dial is the frequency of the window (the source "SDR", T44.13); the PTT is the linked radio's, when it is read live
+    const radio = radioReading();
+    const ptt = radio && !radio.typed && radio.ageS <= STALE_AFTER_S && typeof radio.state.ptt === 'boolean' ? radio.state.ptt : false;
+    return { state: { freq_hz: app.sdrRun.dial + LISTEN_TONE_HZ, mode: 'CW', ptt }, ageS: 0 };
+  }
+  return radioReading();
+}
+
+/** The radio itself (typed or through the bridge), whatever an SDR does: `{state, ageS}` or null. */
+function radioReading() {
+  const source = rigSource();
+  if (source === 'manual') {
+    const khz = Number(String($('rig-manual').value).trim().replace(',', '.'));
+    const hz = khz * 1000;
+    return hz >= FREQ_MIN_HZ && hz <= FREQ_MAX_HZ ? { state: { freq_hz: hz, mode: 'CW', ptt: null }, ageS: 0, typed: true } : null;
+  }
+  return source === 'bridge' && rigState.link ? rigState.link.reading() : null;
+}
+
+/** What the radio says now, as one text (the tab and the bar): frequency and mode, "TX" while it transmits, or why there is none. */
+function rigStatusText() {
+  if (rigState.pending) return t('rig_tuning');
+  if (rigState.note && Date.now() < rigState.note.until) return rigState.note.text;
+  const r = rigReading();
+  if (!r) return rigSource() === 'bridge' ? t(bridgeAddress('rig-bridge').bad ? 'bridge_bad_address' : 'rig_status_error') : '';
+  const mode = app.sdrRun ? 'SDR' : ['CW', 'CW-R', 'USB', 'LSB'].includes(r.state.mode) ? r.state.mode : '';
+  let text = t('rig_status_qrg', rigKhzText(r.state.freq_hz), mode).trim();
+  if (rigSource() === 'bridge' && !app.sdrRun && r.ageS > 2) text = t('rig_status_stale', text);
+  if (r.state.ptt === true) text += ` · ${t('rig_status_tx')}`;
+  return text;
+}
+
+function rigNote(text) {
+  rigState.note = { text, until: Date.now() + RIG_NOTE_MS };
+  renderRig();
+  setTimeout(renderRig, RIG_NOTE_MS + 50);
+}
+
+/** The label of an axis tick in radio kHz, or null (the audio label stays): while the QRG is old or a tuning waits, never an old RF axis. */
+function rigAxisLabel(hz) {
+  if ((!$('rig-axis').checked && !app.sdrRun) || rigState.pending) return null;
+  const r = rigReading();
+  if (!r || r.ageS > 2) return null;
+  const f = audioToRf(r.state, hz, rigConvention());
+  return f === null ? null : rigKhzText(f);
+}
+
+/**
+ * Tells the decoder whether the operator transmits (T40.9, the radio's PTT through the bridge): what is decoded then is the own signal
+ * (no alarm, card or chip; the paragraph is labelled as the operator's). Only a change is sent; a lost bridge or a reading older than
+ * 2 s is "not transmitting", so the gate can never stay shut.
+ */
+function syncTx() {
+  const live = app.state === 'running' && !playsFile() && !app.iqRun;
+  const on = rigSource() === 'bridge' && operatorTransmits(live, rigReading());
+  if (on === rigState.txSent) return;
+  rigState.txSent = on;
+  app.worker?.postMessage({ type: 'tx', on });
+}
+
+/** Draws what the radio changed: the status texts and (when its inputs changed) the axis. */
+function renderRig() {
+  void sdrFollowStep();
+  syncTx();
+  syncSpots();
+  const text = rigStatusText();
+  if ($('rig-status').textContent !== text) $('rig-status').textContent = text;
+  renderSpots();
+  renderStatus();
+  const r = rigReading();
+  const key = `${$('rig-axis').checked}|${rigState.pending}|${r ? `${r.state.freq_hz}|${r.state.mode}|${r.ageS > 2}` : ''}|${rigConvention().display}|${rigConvention().pitchHz}`;
+  if (key !== rigState.axisKey) {
+    rigState.axisKey = key;
+    if (app.wf) app.wf.dirty = true;
+  }
+}
+
+/** The fields the source needs, and the link to the bridge (started for the source "bridge", stopped otherwise or when its address changed). */
+function applyRig() {
+  const source = rigSource();
+  $('rig-bridge-field').hidden = source !== 'bridge' && !spotsEnabled();
+  $('rig-manual-field').hidden = source !== 'manual';
+  for (const id of ['rig-conv-field', 'rig-axis-field', 'rig-tune-field']) $(id).hidden = source === 'off';
+  $('rig-tune').disabled = source !== 'bridge';
+  $('sdr-follow-rig').disabled = source !== 'bridge'; // "Follow the radio" needs the radio through the bridge
+  const addr = bridgeAddress('rig-bridge');
+  const base = source === 'bridge' && !addr.bad ? addr.base : null;
+  if (base !== rigState.linkBase) {
+    rigState.link?.stop();
+    rigState.link = null;
+    rigState.linkBase = base;
+    if (base !== null) {
+      rigState.link = new RigLink(base);
+      rigState.link.onChange = renderRig;
+      rigState.link.start();
+    }
+  }
+  applySpots(); // the spots use the same bridge address (and show it while the switch is on)
+}
+
+/**
+ * "Tune radio here" (the operator's action: the menu of the waterfall): the rules of `planTune` decide, a refusal is a note and
+ * nothing is sent. The radio is set through the bridge; on the read-back the page's tones move by the step and the decoder
+ * takes the same step (`shift`), so that no channel is closed and the cards stay (the program does the same).
+ */
+async function tuneRadioHere(hz) {
+  if (app.sdrRun && !sdrFollows()) return tuneSdrHere(hz);
+  if (rigState.pending) return;
+  // with an SDR in front of the radio the click is on the SDR's axis: the tone of the radio's axis that has the same signal
+  const radio = radioReading();
+  let audioHz = hz;
+  if (app.sdrRun && radio) audioHz = radioToneOfRf(radio.state, app.sdrRun.dial + hz, radioConvention()) ?? hz;
+  const plan = planTune({ enabled: $('rig-tune').checked, connected: rigSource() === 'bridge' && !!rigState.link, reading: radio, audioHz, conv: radioConvention() });
+  if (!plan.ok) {
+    rigNote(t({ off: 'rig_refuse_off', noradio: 'rig_refuse_source', stale: 'rig_refuse_stale', tx: 'rig_refuse_tx', ptt: 'rig_refuse_ptt', range: 'rig_refuse_range' }[plan.why]));
+    return;
+  }
+  const before = radio.state.freq_hz;
+  rigState.pending = true;
+  renderRig();
+  try {
+    const got = await rigState.link.tune(plan.targetHz);
+    if (!(Math.abs(got - plan.targetHz) <= RIG_TOLERANCE_HZ)) throw new Error(`${rigKhzText(got)} kHz`);
+    // the tones follow the radio by what it really did (the read-back), not by what was asked
+    const delta = (plan.shiftAudioHz / (plan.targetHz - before)) * (got - before);
+    if (rigState.link.state) {
+      rigState.link.state = { ...rigState.link.state, freq_hz: got };
+      rigState.link.readAt = rigState.link.now();
+    }
+    // with an SDR following the radio the dial's move does the shift (`sdrFollowStep`)
+    if (!sdrFollows()) shiftTonesBy(delta);
+  } catch (e) {
+    rigState.pending = false;
+    rigNote(t('rig_tune_failed', String(e.message ?? e)));
+    return;
+  }
+  rigState.pending = false;
+  renderRig();
+}
+
+/** Whether the SDR dial follows the radio (the SDR as a panadapter of the radio, T44.13): the box is on, an SDR receives and a radio is linked. */
+function sdrFollows() {
+  return $('sdr-follow-rig').checked && !!app.sdrRun && rigSource() === 'bridge' && !!rigState.link;
+}
+
+let sdrFollowBusy = false;
+/** The signal frequency of the radio the dial last followed, and when a refused move may be tried again (ms). */
+let sdrFollowLast = null;
+let sdrFollowRetryAt = 0;
+
+/**
+ * The SDR dial goes after the radio (the program's `sdr_follow_step`): the signal the radio is on lands at the listening tone, and the tones
+ * of the decoder move by the same step. Not while the radio transmits, a tuning from here waits, its reading is old or has no CW mode.
+ */
+async function sdrFollowStep() {
+  if (!sdrFollows()) {
+    sdrFollowLast = null;
+    return;
+  }
+  if (sdrFollowBusy || rigState.pending || Date.now() < sdrFollowRetryAt) return;
+  const radio = radioReading();
+  if (!radio || radio.typed || radio.ageS > STALE_AFTER_S || radio.state.ptt === true) return;
+  const signal = audioToRf(radio.state, radioConvention().pitchHz, radioConvention());
+  if (signal === null) return;
+  // the dial goes after the radio only when the radio moved: between two moves the operator's own dial stays
+  if (sdrFollowLast !== null && Math.abs(sdrFollowLast - signal) < 1) return;
+  const run = app.sdrRun;
+  const target = signal - LISTEN_TONE_HZ;
+  const step = target - run.dial;
+  if (!(target >= 100000 && target <= 60000000)) return;
+  if (Math.abs(step) < 1) {
+    sdrFollowLast = signal;
+    return;
+  }
+  sdrFollowBusy = true;
+  try {
+    if (await setSdrDial(target)) {
+      sdrFollowLast = signal;
+      if (app.sdrRun === run) shiftTonesBy(-step);
+    } else sdrFollowRetryAt = Date.now() + 3000; // a refused move is tried again later, not at every poll
+  } finally {
+    sdrFollowBusy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Spots for the logger (M41, T41.7d): the decoder makes the spots, the page hands them to the bridge (`/api/spots`), which serves the logger.
+// The rules are the program's: a callsign of the operator, a live capture, a fresh radio frequency; the node and the port are the bridge's.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const spotsState = { link: null, linkBase: null, nodeSent: undefined, radioSent: 'null', kind: '' };
+
+/** The bridge of the program's own port when the page is served by it (the default of `cw-cli bridge --port`). */
+const SPOTS_DEFAULT_BRIDGE = 'http://127.0.0.1:8765';
+
+function spotsEnabled() {
+  return $('spots-enable').checked;
+}
+
+/** Whether characters may give spots: a live capture of CW (a file runs faster than the clock; RTTY has no spots). */
+function spotsLive() {
+  return app.state === 'running' && !playsFile() && !app.iqRun && !app.rtty;
+}
+
+/**
+ * What the spots do now: `{kind, text, short}`: `kind` is `off`, `nocall`, `nobridge`, `nospots` (a bridge without spots), `notlive`, `noqrg` or
+ * `running`; `text` is the sentence (the tab, the hover text of the bar), `short` the text of the bar (the same as the program's).
+ */
+function spotsView() {
+  if (!spotsEnabled()) return { kind: 'off', text: '', short: '' };
+  const wait = (kind, text) => ({ kind, text, short: t('spots_bar_wait') });
+  if (!spotsNode(app.myCall)) return wait('nocall', t('spots_no_call', t('tab_mycall')));
+  const link = spotsState.link;
+  if (!link || !link.state) return wait('nobridge', t(bridgeAddress('rig-bridge').bad ? 'bridge_bad_address' : 'spots_no_bridge'));
+  if (!link.ready()) return wait('nospots', t('spots_bridge_no_spots'));
+  if (!spotsLive()) return wait('notlive', t('spots_wait_live'));
+  const r = rigReading();
+  if (!r || r.ageS > STALE_AFTER_S) return wait('noqrg', t('spots_no_qrg'));
+  return { kind: 'running', text: t('spots_bar', link.state.clients, link.state.sent), short: t('spots_bar_short', link.state.clients, link.state.sent) };
+}
+
+/** What the spots say now, as one sentence; empty while the switch is off. */
+function spotsStatusText() {
+  return spotsView().text;
+}
+
+/** Tells the decoder the callsign and the radio the spots are made from; only a change is sent. */
+function syncSpots() {
+  const node = spotsEnabled() ? spotsNode(app.myCall) : null;
+  if (node !== spotsState.nodeSent) {
+    spotsState.nodeSent = node;
+    app.worker?.postMessage({ type: 'spots', node });
+  }
+  const radio = node && spotsLive() ? spotsRadio({ live: true, reading: rigReading(), conv: rigConvention(), tuning: rigState.pending }) : 'null';
+  if (radio !== spotsState.radioSent) {
+    spotsState.radioSent = radio;
+    app.worker?.postMessage({ type: 'spotsradio', radio });
+  }
+}
+
+/** A new decoder (a new worker or a new session) knows nothing yet: the callsign is sent again, the radio is none until the capture runs. */
+function forgetSpotsSent() {
+  spotsState.nodeSent = undefined;
+  spotsState.radioSent = 'null';
+  app.worker?.postMessage({ type: 'spotsradio', radio: 'null' });
+}
+
+/** The command that starts the bridge for this page: the callsign and the page's own address are filled in. */
+function spotsCommand() {
+  const node = spotsNode(app.myCall) ?? '<CALL>';
+  const port = spotsState.link?.state?.port || 7300;
+  const origin = location.origin && location.origin !== 'null' ? location.origin : '<PAGE-ADDRESS>';
+  return `cw-cli bridge --spots-port ${port} --spots-node ${node} --allow-origin ${origin}`;
+}
+
+/** The dot of the small bar: shown while the switch is on, in the warning state while the spots wait; the sentence on hover. */
+function renderSpotsDot(v) {
+  const dot = compactElements().spots;
+  dot.hidden = v.kind === 'off';
+  dot.title = v.text;
+  dot.dataset.state = v.kind === 'running' ? 'ok' : 'wait';
+}
+
+/** Draws the spots: the tab, the bar, the dot of the small bar and the announcement for a screen reader (only a change of the state is announced). */
+function renderSpots() {
+  const v = spotsView();
+  const set = (id, text) => {
+    if ($(id).textContent !== text) $(id).textContent = text;
+  };
+  set('spots-status', v.text);
+  set('status-spots', v.short);
+  $('status-spots').title = v.text;
+  for (const id of ['spots-status', 'status-spots']) $(id).classList.toggle('warn-text', v.kind !== 'running' && v.kind !== 'off');
+  const port = spotsState.link?.state?.port;
+  set('spots-howto', port ? t('spots_howto', port) : '');
+  set('spots-command', spotsCommand());
+  set('spots-fill', t('spots_fill_address', SPOTS_DEFAULT_BRIDGE));
+  renderSpotsDot(v);
+  $('spots-mycall').hidden = v.kind !== 'nocall';
+  $('spots-fill').hidden = !(spotsEnabled() && $('rig-bridge').value.trim() === '');
+  if (v.kind !== spotsState.kind) {
+    spotsState.kind = v.kind;
+    set('spots-announce', v.text);
+  }
+}
+
+/** The switch and the link to the bridge: started while the switch is on (the address is the Radio tab's), stopped otherwise or when the address changed. */
+function applySpots() {
+  const on = spotsEnabled();
+  $('spots-details').hidden = !on;
+  $('rig-bridge-field').hidden = rigSource() !== 'bridge' && !on;
+  $('spots-category').classList.toggle('warn-text', on);
+  const addr = bridgeAddress('rig-bridge');
+  const base = on && !addr.bad ? addr.base : null;
+  if (base !== spotsState.linkBase) {
+    spotsState.link?.stop();
+    spotsState.link = null;
+    spotsState.linkBase = base;
+    if (base !== null) {
+      spotsState.link = new SpotsLink(base);
+      spotsState.link.onChange = renderRig;
+      spotsState.link.start();
+    }
+  }
+  renderRig();
+}
+
+/** The radio moved: the tuned tone and the decoder's channels move by `delta` Hz (the decoder does not close any of them). */
+function shiftTonesBy(delta) {
+  if (!Number.isFinite(delta) || delta === 0) return;
+  if (app.worker && app.state === 'running' && !app.rtty) app.worker.postMessage({ type: 'shift', delta });
+  if ($('mode-select').value !== 'multi') {
+    // the one-signal view: the tone field follows without a new mode message (the decoder moved its target with the step)
+    const f = clampTone(readNumber('freq-input', 600) + delta);
+    $('freq-input').value = String(f);
+    store.set('freq', f);
+  }
+  updateWfMarkers();
+}
+
+function initRig() {
+  $('rig-source').value = ['off', 'manual', 'bridge'].includes(store.get('rig_source', 'off')) ? store.get('rig_source', 'off') : 'off';
+  $('rig-bridge').value = store.get('rig_bridge', '');
+  $('rig-manual').value = store.get('rig_manual', '');
+  $('rig-display').value = store.get('rig_display', 'signal') === 'carrier' ? 'carrier' : 'signal';
+  loadField('rig-pitch', 'rig_pitch', DEFAULT_PITCH_HZ);
+  $('rig-axis').checked = store.get('rig_axis', '0') === '1';
+  $('rig-tune').checked = store.get('rig_tune', '0') === '1';
+  const fields = { 'rig-source': 'rig_source', 'rig-bridge': 'rig_bridge', 'rig-manual': 'rig_manual', 'rig-display': 'rig_display', 'rig-pitch': 'rig_pitch' };
+  for (const [id, key] of Object.entries(fields)) {
+    $(id).addEventListener('change', () => {
+      if (id === 'rig-pitch') settleField(id, Number(store.get(key, String(DEFAULT_PITCH_HZ))));
+      if (id === 'rig-bridge') settleBridgeField(id, key);
+      else store.set(key, $(id).value);
+      applyRig();
+    });
+  }
+  $('spots-enable').checked = store.get('spots_enabled', '0') === '1';
+  $('spots-enable').addEventListener('change', () => {
+    store.set('spots_enabled', $('spots-enable').checked ? '1' : '0');
+    applyRig();
+  });
+  setInterval(syncTx, 500); // a bridge that stops answering must not leave the gate shut (the reading ages without a new one)
+  setInterval(renderRig, 500); // ... and the decoder must hear that the radio frequency is no longer fresh (the spots)
+  $('spots-mycall').addEventListener('click', () => showTab('mycall'));
+  $('spots-fill').addEventListener('click', () => {
+    $('rig-bridge').value = SPOTS_DEFAULT_BRIDGE;
+    store.set('rig_bridge', SPOTS_DEFAULT_BRIDGE);
+    applyRig();
+  });
+  $('spots-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(spotsCommand());
+      flashStatus(t('copied'));
+    } catch {
+      /* no clipboard (an insecure page): the command is on the screen to select */
+    }
+  });
+  $('sdr-follow-rig').checked = store.get('sdr_follow_rig', '0') === '1';
+  for (const [id, key] of [['rig-axis', 'rig_axis'], ['rig-tune', 'rig_tune'], ['sdr-follow-rig', 'sdr_follow_rig']]) {
+    $(id).addEventListener('change', () => {
+      store.set(key, $(id).checked ? '1' : '0');
+      renderRig();
+    });
+  }
+  applyRig();
+}
+
+/** The right-button menu of the waterfall (as on the desktop): listen here, copy the frequency. */
+function openWfMenu(hz, x, y) {
+  const menu = $('wf-menu');
+  menu.dataset.hz = String(hz);
+  // "Tune radio here": not in RTTY (the program has none there either); off until the setting allows a click to tune
+  $('wf-menu-tune').textContent = t(app.sdrRun && !sdrFollows() ? 'menu_tune_sdr' : 'menu_tune_radio');
+  $('wf-menu-tune').hidden = rttySelected() || (rigSource() === 'off' && !app.sdrRun);
+  $('wf-menu-tune').disabled = !$('rig-tune').checked && !app.sdrRun;
+  menu.hidden = false;
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
+  $('wf-menu-listen').focus();
+}
+
+function closeWfMenu() {
+  $('wf-menu').hidden = true;
+}
+
+/** "Listen here": the one-signal view at this frequency (RTTY: the mark tone goes there). */
+export function listenHere(hz) {
+  if (rttySelected()) {
+    tuneRtty({ mark: Math.round(hz) });
+    return;
+  }
+  const at = Math.round(hz / 5) * 5;
+  if (at < tuneRange.min || at > tuneRange.max) {
+    noteToneRefused();
+    return;
+  }
+  onWaterfallClick(at);
+}
+
+/** Says in the status bar that a tone outside the tuning range was refused (typed, clicked in the dimmed part, or "Listen here" there) and which tuning stays. */
+function noteToneRefused() {
+  noteStatus(t('cw_tone_range', tuneRange.min, tuneRange.max, storedFreq()));
+}
+
+function initWfMenu() {
+  $('wf-menu-listen').addEventListener('click', () => {
+    listenHere(Number($('wf-menu').dataset.hz));
+    closeWfMenu();
+  });
+  $('wf-menu-tune').addEventListener('click', () => {
+    const hz = Number($('wf-menu').dataset.hz);
+    closeWfMenu();
+    tuneRadioHere(Math.round(hz));
+  });
+  $('wf-menu-magnify').addEventListener('click', () => {
+    closeWfMenu();
+    app.magnify.toggle();
+  });
+  $('wf-menu-copy').addEventListener('click', async () => {
+    const hz = Math.round(Number($('wf-menu').dataset.hz));
+    closeWfMenu();
+    if (await copyText(String(hz))) flashStatus(t('copied_call', String(hz)));
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('wf-menu').hidden && !$('wf-menu').contains(e.target)) closeWfMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('wf-menu').hidden) closeWfMenu();
+  });
+}
+
+/** What a click at `hz` means with the confirmed tracks and the capture range of the one-signal view (T39.67; the program's `click_target`). */
+function clickTarget(hz) {
+  const capture = $('mode-select').value === 'multi' ? Infinity : Math.min(500, Math.max(10, readNumber('capture-input', 100)));
+  return resolveClick(hz, app.tracks, capture, tuneRange.min, tuneRange.max);
+}
+
+/** Asks the decoder for tuning arithmetic (the code the desktop window uses); resolves with Hz. */
+function tuneRequest(msg) {
+  return new Promise((resolve) => {
+    const id = ++app.tuneSeq;
+    app.tuneWaiters.set(id, resolve);
+    app.worker.postMessage({ type: 'tune', id, ...msg });
+  });
+}
+
+/** A click on the waterfall tunes; in the many-signals mode it switches to following that signal. */
+function onWaterfallClick(hz) {
+  if ($('mode-select').value === 'multi') {
+    $('mode-select').value = 'single';
+    store.set('mode', 'single');
+    updateModeFields();
+    renderTnc();
+  }
+  setFreq(hz);
+}
+
+/** The range of the CW tone field, Hz (T39.61): the detector's range. These are the fallbacks; the limits come from the geometry of the decoder (`tune_min_hz`, `tune_max_hz`, the program's `TUNE_MIN_HZ` and `TUNE_MAX_HZ`) once it is loaded. */
+export const TUNE_MIN_HZ = 200;
+export const TUNE_MAX_HZ = 3500;
+const tuneRange = { min: TUNE_MIN_HZ, max: TUNE_MAX_HZ };
+
+/** Takes the limits of the CW tone from the geometry of the waterfall (the fallbacks stay when it has none). */
+function setTuneRange(geometry) {
+  const { tune_min_hz: min, tune_max_hz: max } = geometry || {};
+  if (Number.isFinite(min) && Number.isFinite(max) && min < max) {
+    tuneRange.min = min;
+    tuneRange.max = max;
+  }
+}
+
+/** A CW tone limited to the range of the field (a tuning saved earlier in 300-1500 Hz is inside it; not a number: 600 Hz, as the program's `sanitized`). */
+export function clampTone(hz) {
+  const n = Number.isFinite(hz) ? hz : 600;
+  return Math.min(tuneRange.max, Math.max(tuneRange.min, n));
+}
+
+/** The tuning kept in the storage, as a text: cleaned as the program cleans a saved one (garbage gives 600, outside the range the nearest edge). */
+function storedFreq() {
+  const raw = store.get('freq', '600');
+  return String(clampTone(raw.trim() === '' ? NaN : Number(raw)));
+}
+
+/** Sets the tuning frequency (field, storage, running session, waterfall). */
+function setFreq(hz) {
+  clearNote();
+  const f = clampTone(hz);
+  $('freq-input').value = String(f);
+  store.set('freq', f);
+  sendModeChange();
+  updateWfMarkers();
+}
+
+/**
+ * The callsign label of each channel from the cards per channel (T39.2), as `card_label` of the program: `CQ <call>` when the
+ * station runs, else the caller's call; a call with `?` is not known and gives no label. The cards per channel exist only in
+ * the multi mode with their switch on.
+ */
+function channelCallLabels(cards) {
+  const out = new Map();
+  const known = (x) => typeof x === 'string' && x !== '' && !x.includes('?');
+  // the single mode (T39.36, as the program): one channel follows the best signal, so it is the main track; its label is the
+  // call of the exchange card (the one bank of this mode), at its tone
+  if (!rttySelected() && $('mode-select').value !== 'multi') {
+    // `main_call` is the label of the bank of every work area (cw-web, T39.36)
+    const label = known(cards?.main_call) ? cards.main_call : null;
+    if (label) for (const c of app.chList) out.set(c.channel, label);
+    return out;
+  }
+  // the multi mode: the label of every track is in the cards in every work area (`channel_calls`, cw-web, T39.59), the same
+  // rule as the program's (`CQ <call>`, else the caller)
+  for (const c of cards?.channel_calls ?? []) {
+    if (known(c.call)) out.set(c.channel, c.call);
+  }
+  return out;
+}
+
+// ---------- the look and the animation of the waterfall (T39.22) ----------
+// The page keeps them per viewer, as the other display settings (store); the program keeps them in its settings file.
+
+/** The look of the waterfall as stored: one of `LOOKS`; the default (`classic`) when the stored id is not one of them (T39.27). */
+function wfLookId() {
+  const id = store.get('wflook', 'classic');
+  return LOOKS.some((l) => l.id === id) ? id : 'classic';
+}
+
+/** The fade of the old rows, percent (0 to 100). */
+function wfFade() {
+  return Math.min(100, Math.max(0, Number(store.get('wffade', '0')) || 0));
+}
+
+/** Whether the picture is horizontal (the direction setting, as `wf_orient` of the program). */
+function wfHorizontal() {
+  return store.get('wforient', 'vertical') === 'horizontal';
+}
+
+/** The key of the speed of the current direction (D-4): the horizontal one, or the vertical one of its own. */
+function wfSpeedKey() {
+  return wfHorizontal() ? 'wfspeed' : 'wfspeedv';
+}
+
+/**
+ * The speed of the picture in the current direction, rows or columns a second (T38.16, D-4, T39.64): 1 to 31; the default is 4
+ * columns for the horizontal view and 8 rows for the vertical one. Each direction keeps its own value.
+ */
+function wfSpeed() {
+  const fallback = wfHorizontal() ? SPEED_DEFAULT : SPEED_DEFAULT_V;
+  const n = Math.round(Number(store.get(wfSpeedKey(), String(fallback))));
+  return Number.isFinite(n) ? Math.min(SPEED_MAX, Math.max(SPEED_MIN, n)) : fallback;
+}
+
+/** The speed as the controls show it: its number and the unit (T38.16). */
+function wfSpeedText(n = wfSpeed()) {
+  return `${n} ${t('wf_speed_unit')}`;
+}
+
+/** Changes the speed by `step` (the keys + and -, T38.16): stored, applied at once, and written on the picture for a moment. */
+function stepWfSpeed(step) {
+  const n = Math.min(SPEED_MAX, Math.max(SPEED_MIN, wfSpeed() + step));
+  store.set(wfSpeedKey(), String(n));
+  syncWfLookControls();
+  applyWfLook();
+  if (app.wf) app.wf.showNote(wfSpeedText(n));
+}
+
+/** Gives the waterfall the look, the fade and the animation options of the settings. */
+function applyWfLook() {
+  if (!app.wf) return;
+  app.wf.setLook(styleOf(wfLookId(), wfFade()));
+  app.wf.setSpeed(wfSpeed());
+  app.wf.setAnimation({
+    smoothScroll: store.get('wfscroll', 'stepped') === 'smooth',
+    smoothImage: store.get('wfimage', 'smooth') !== 'sharp',
+    bloom: store.get('wfbloom', '0') === '1',
+    edge: store.get('wfedge', '0') === '1',
+    labels: store.get('wflabels', '1') === '1',
+  });
+}
+
+/** Shows the stored look and animation options in the controls of the Appearance tab. */
+function syncWfLookControls() {
+  $('wf-look').value = wfLookId();
+  $('wf-fade').value = String(wfFade());
+  $('fade-out').textContent = `${wfFade()} %`;
+  $('wf-speed').value = String(wfSpeed());
+  $('speed-out').textContent = wfSpeedText();
+  for (const [group, key, fallback] of [['wf-scroll', 'wfscroll', 'stepped'], ['wf-image', 'wfimage', 'smooth']]) {
+    const now = store.get(key, fallback);
+    for (const b of document.querySelectorAll(`#${group} button`)) b.setAttribute('aria-pressed', String(b.dataset.v === now));
+  }
+  $('wf-bloom').checked = store.get('wfbloom', '0') === '1';
+  $('wf-edge').checked = store.get('wfedge', '0') === '1';
+  $('wf-labels').checked = store.get('wflabels', '1') === '1';
+}
+
+/** A ready set of the animation options (the look is not changed; as `Preset::animation` of the program). */
+function applyWfPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  store.set('wfscroll', p.smoothScroll ? 'smooth' : 'stepped');
+  store.set('wfimage', p.smoothImage ? 'smooth' : 'sharp');
+  store.set('wffade', String(p.fade));
+  store.set('wfbloom', p.bloom ? '1' : '0');
+  store.set('wfedge', p.edge ? '1' : '0');
+  store.set('wflabels', p.labels ? '1' : '0');
+  syncWfLookControls();
+  applyWfLook();
+}
+
+/** The controls of the look and the animation: each change is stored and applies at once. */
+function setupWfLookControls() {
+  $('wf-look').value = wfLookId();
+  $('wf-look').addEventListener('change', () => {
+    store.set('wflook', $('wf-look').value);
+    applyWfLook();
+  });
+  $('wf-speed').addEventListener('input', () => {
+    store.set(wfSpeedKey(), $('wf-speed').value);
+    $('speed-out').textContent = wfSpeedText();
+    applyWfLook();
+  });
+  $('wf-fade').addEventListener('input', () => {
+    store.set('wffade', $('wf-fade').value);
+    $('fade-out').textContent = `${wfFade()} %`;
+    applyWfLook();
+  });
+  for (const group of ['wf-scroll', 'wf-image']) {
+    const key = group === 'wf-scroll' ? 'wfscroll' : 'wfimage';
+    for (const b of document.querySelectorAll(`#${group} button`)) {
+      b.addEventListener('click', () => {
+        store.set(key, b.dataset.v);
+        syncWfLookControls();
+        applyWfLook();
+      });
+    }
+  }
+  for (const [id, key] of [['wf-bloom', 'wfbloom'], ['wf-edge', 'wfedge'], ['wf-labels', 'wflabels']]) {
+    $(id).addEventListener('change', () => {
+      store.set(key, $(id).checked ? '1' : '0');
+      applyWfLook();
+    });
+  }
+  for (const b of document.querySelectorAll('[data-wf-preset]')) b.addEventListener('click', () => applyWfPreset(b.dataset.wfPreset));
+  syncWfLookControls();
+}
+
+// ---------- the settings panel of the waterfall (T39.23) ----------
+// The panel shows copies of the waterfall's controls of the Appearance tab. A copy passes its change to the original control,
+// which does the work and stores the setting; the copies are then set from the originals. So both places are bound to the
+// same settings, and the panel is not modal: it has no backdrop, and the rest of the page stays usable.
+
+/** The panel: its copies of the controls, the button of the picture that opens it, and the stored open state. */
+function setupWfPanel() {
+  const fields = [...document.querySelectorAll('#tab-text > .field')];
+  const first = fields.findIndex((f) => f.querySelector('#contrast-range'));
+  const last = fields.findIndex((f) => f.querySelector('#wf-labels'));
+  if (first < 0 || last < first) return;
+  const body = $('wf-settings-body');
+  const pairs = []; // [original, copy] of every element of the copied fields, in the same order
+  for (const f of fields.slice(first, last + 1)) {
+    const copy = f.cloneNode(true);
+    const origEls = [...f.querySelectorAll('*')];
+    const copyEls = [...copy.querySelectorAll('*')];
+    copyEls.forEach((el, i) => {
+      if (el.id) el.id = `wfp-${el.id}`;
+      if (el.htmlFor) el.htmlFor = `wfp-${el.htmlFor}`;
+      pairs.push([origEls[i], el]);
+    });
+    body.appendChild(copy);
+  }
+  // a copied button group has no keyboard handling of its own: the arrows, Home and End work in the copy as in the original
+  for (const g of body.querySelectorAll('.segmented')) roving(g);
+  const original = new Map(pairs.map(([o, c]) => [c, o]));
+  const panel = $('wf-settings');
+  // a change in a copy is made on the original, which then runs its own handler
+  const proxy = (e) => {
+    const o = original.get(e.target);
+    if (!o) return;
+    if (o.type === 'checkbox') o.checked = e.target.checked;
+    else if ('value' in o) o.value = e.target.value;
+    o.dispatchEvent(new Event(e.type, { bubbles: true }));
+  };
+  panel.addEventListener('input', proxy);
+  panel.addEventListener('change', proxy);
+  panel.addEventListener('click', (e) => {
+    const o = original.get(e.target);
+    if (o && o.tagName === 'BUTTON') o.click();
+  });
+  // the copies follow the originals (a change anywhere, a preset, the span on the picture)
+  const sync = () => {
+    for (const [o, c] of pairs) {
+      if (o.tagName === 'INPUT' && o.type === 'checkbox') c.checked = o.checked;
+      else if (o.tagName === 'INPUT' || o.tagName === 'SELECT') {
+        if (c.value !== o.value) c.value = o.value;
+      } else if (o.tagName === 'OUTPUT') c.textContent = o.textContent;
+      if (o.hasAttribute('aria-pressed')) c.setAttribute('aria-pressed', o.getAttribute('aria-pressed'));
+      // the labels of a copied button group follow the language
+      if (o.tagName === 'BUTTON' && c.textContent !== o.textContent) c.textContent = o.textContent;
+      if (o.classList.contains('segmented') && o.hasAttribute('aria-label') && c.getAttribute('aria-label') !== o.getAttribute('aria-label')) c.setAttribute('aria-label', o.getAttribute('aria-label'));
+    }
+  };
+  syncWfPanel = sync;
+  for (const type of ['input', 'change', 'click']) document.addEventListener(type, () => setTimeout(sync, 0), true);
+  // the button of the audio waterfall's bar and the one of the wide-band view's bar (an open IQ file): the panel is the same
+  const btns = [$('wf-panel-btn'), $('wide-wfpanel-btn')];
+  const shownBtn = () => btns.find((b) => b.offsetParent !== null) || btns[0];
+  // T39.28: the panel opens at the right edge of the window, under the button; its head drags it, and it stays on the screen.
+  // The place is not remembered: each opening starts at the right edge again
+  const EDGE = 4;
+  const MIN_H = 160;
+  const place = (x, y) => {
+    const w = panel.offsetWidth;
+    const left = Math.min(Math.max(EDGE, x), Math.max(EDGE, innerWidth - w - EDGE));
+    // the panel ends above the status bar, which it must not cover
+    const bottom = Math.min(innerHeight, $('status').getBoundingClientRect().top) - EDGE;
+    const top = Math.min(Math.max(EDGE, y), Math.max(EDGE, bottom - MIN_H));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    panel.style.maxHeight = `${Math.max(MIN_H, bottom - top)}px`;
+  };
+  const dock = () => {
+    const r = shownBtn().getBoundingClientRect();
+    place(innerWidth - panel.offsetWidth - EDGE, r.bottom + EDGE);
+  };
+  const head = $('wf-settings-head');
+  let drag = null; // the pointer that drags the panel, and where in the panel it holds it
+  head.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const r = panel.getBoundingClientRect();
+    drag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
+    head.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (drag && e.pointerId === drag.id) place(e.clientX - drag.dx, e.clientY - drag.dy);
+  });
+  const endDrag = (e) => {
+    if (drag && e.pointerId === drag.id) drag = null;
+  };
+  head.addEventListener('pointerup', endDrag);
+  head.addEventListener('pointercancel', endDrag);
+  window.addEventListener('resize', () => {
+    if (panel.hidden) return;
+    const r = panel.getBoundingClientRect();
+    place(r.left, r.top);
+  });
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    for (const b of btns) b.setAttribute('aria-expanded', String(open));
+    store.set('wfpanel', open ? '1' : '0');
+    if (open) {
+      dock();
+      sync();
+    }
+  };
+  for (const b of btns) b.addEventListener('click', () => setOpen(panel.hidden));
+  $('wf-settings-close').addEventListener('click', () => {
+    setOpen(false);
+    shownBtn().focus();
+  });
+  // Esc closes it while the keyboard focus is in it (the panel does not take the focus when it opens)
+  panel.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    setOpen(false);
+    shownBtn().focus();
+  });
+  setOpen(store.get('wfpanel', '0') === '1');
+  sync();
+}
+
+/** The markers of the waterfall: every open channel while running, else the tuning of the field. */
+function updateWfMarkers() {
+  if (!app.wf) return;
+  if (rttySelected()) {
+    // as the desktop window: the mark tone with its label (the one that is tuned) and a thin line at the space tone
+    const { mark, space } = rttyTones();
+    app.wf.setTones([mark, space]); // a narrow span widens so that the tones stay in view
+    const { hz_at_left: left, hz_span: span } = app.wf.g;
+    const inside = (hz) => hz >= left && hz <= left + span;
+    // the labels stand on the outer side of the pair (NOR: the mark is the lower tone and its label goes left), so that the
+    // other tone's line does not cross it; the letters M and S say which line is which without the colour
+    const reverse = rttySettings().rtty_reverse;
+    const markers = [{ hz: mark, label: `M ${Math.round(mark)} Hz`, alarm: false, side: reverse ? 'right' : 'left', rtty: true }];
+    if (inside(space)) markers.push({ hz: space, label: 'S', plain: true, side: reverse ? 'left' : 'right', rtty: true });
+    app.wf.setMarkers(markers.filter((m) => inside(m.hz)), null);
+    app.wf.setFlashHz(null);
+    app.wf.setTuneHz(null);
+    app.wf.setRangeDim(false);
+    return;
+  }
+  app.wf.setTones(null);
+  app.wf.setRangeDim(true);
+  const mode = $('mode-select').value;
+  const markers = [];
+  const running = app.state === 'running' && app.chList.length > 0;
+  if (running) {
+    for (const c of app.chList) {
+      const label = c.wpm === null ? `${Math.round(c.freq_hz)} Hz` : t('channel_label', Math.round(c.freq_hz), Math.round(c.wpm));
+      // `call`: the text of the horizontal view at the right edge (null when no callsign is known)
+      // the Learn area names no callsign on the waterfall: it would give the answer away (T49.19, as the program)
+      const call = app.ws === 'learn' ? null : app.channelCalls.get(c.channel) ?? null;
+      markers.push({ hz: c.freq_hz, label, short: `${Math.round(c.freq_hz)} Hz`, alarm: (app.alarmMarks.get(c.channel) || 0) > Date.now(), channel: c.channel, call, tag: queueTag(app.lastRadar?.sap?.queue, c.channel) });
+    }
+  } else if (mode !== 'multi') {
+    markers.push({ hz: readNumber('freq-input', 600), label: `${Math.round(readNumber('freq-input', 600))} Hz`, alarm: false });
+  }
+  let band = null;
+  if (mode === 'single') {
+    const f = readNumber('freq-input', 600);
+    const cap = readNumber('capture-input', 100);
+    band = { from: f - cap, to: f + cap };
+  }
+  app.wf.setMarkers(markers, band);
+  // the tuned station of the single mode flashes at its edge too, also before its channel opens (T38.18)
+  app.wf.setFlashHz(mode === 'single' ? readNumber('freq-input', 600) : null);
+  // the arrow of a tuning outside the picture stands in every mode with a tuning (single, fixed), as in the program
+  app.wf.setTuneHz(mode !== 'multi' ? readNumber('freq-input', 600) : null);
+}
+
+// ---------- configuration ----------
+
+function readNumber(id, fallback) {
+  const input = $(id);
+  if (input.type === 'text') {
+    // a field written with the decimal mark of the language (`45,45`): a comma or a point is taken
+    const text = String(input.value).trim().replace(',', '.');
+    const n = Number(text);
+    return text !== '' && Number.isFinite(n) ? n : fallback;
+  }
+  return Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : fallback;
+}
+
+function boundedNumber(id, fallback) {
+  const input = $(id);
+  return Math.min(Number(input.getAttribute('max')), Math.max(Number(input.getAttribute('min')), readNumber(id, fallback)));
+}
+
+/** Writes the rate field in the decimal mark of the language (`45,45` in Polish and German, `45.45` in English), as the buttons next to it. */
+function showRttyBaud() {
+  const text = number(boundedNumber('rtty-baud', 45.45));
+  if ($('rtty-baud').value !== text) $('rtty-baud').value = text;
+}
+
+function rttySelected() {
+  return app.rtty;
+}
+
+function rttySettings() {
+  return {
+    freq_hz: boundedNumber('rtty-center', 2210),
+    rtty_shift_hz: boundedNumber('rtty-shift', 170),
+    rtty_baud: boundedNumber('rtty-baud', 45.45),
+    rtty_reverse: $('rtty-reverse').checked,
+    rtty_usos: $('rtty-usos').checked,
+  };
+}
+
+function rttyTones() {
+  const { freq_hz: center, rtty_shift_hz: shift, rtty_reverse: reverse } = rttySettings();
+  const halfShift = (reverse ? -shift : shift) / 2;
+  return { mark: center - halfShift, space: center + halfShift };
+}
+
+/** The step of the arrow keys and the wheel, Hz (1 to 50; Shift gives five steps). */
+export function tuneStep() {
+  return Math.round(boundedNumber('tune-step', 10));
+}
+
+/** The RTTY presets (the same as on the desktop); the free fields are in Advanced. */
+export const RTTY_BAUD_PRESETS = [45.45, 50, 75];
+export const RTTY_SHIFT_PRESETS = [85, 170, 200, 425, 850];
+
+/** The texts of the preset buttons: the shifts in Hz and the rates in Bd, with the decimal mark of the language (as the program). */
+function renderRateLabels() {
+  for (const [id, presets, unit] of [['rtty-shift-preset', RTTY_SHIFT_PRESETS, 'Hz'], ['rtty-baud-preset', RTTY_BAUD_PRESETS, 'Bd']]) {
+    const select = $(id);
+    for (const option of select.options) {
+      const p = Number(option.value);
+      if (!Number.isFinite(p)) continue;
+      const text = `${number(p)} ${unit}`;
+      if (option.textContent !== text) option.textContent = text;
+    }
+  }
+}
+
+/** Shows the preset the typed shift and rate match, or "own". */
+function syncRttyPresets() {
+  for (const [select, input, presets] of [['rtty-shift-preset', 'rtty-shift', RTTY_SHIFT_PRESETS], ['rtty-baud-preset', 'rtty-baud', RTTY_BAUD_PRESETS]]) {
+    const value = boundedNumber(input, presets[0]);
+    const hit = presets.find((p) => Math.abs(p - value) < 0.005);
+    $(select).value = hit === undefined ? 'own' : String(hit);
+    $(select).querySelector('[value="own"]').hidden = hit !== undefined;
+  }
+}
+
+/** The lowest and highest tone the receiver takes, Hz (`RTTY_TONE_MARGIN_HZ` from 0 and from 4000 Hz). */
+export const RTTY_TONE_MIN_HZ = 100;
+export const RTTY_TONE_MAX_HZ = 3900;
+
+/** True when the centre and shift are in range and both tones lie within 100-3900 Hz (as `RttyConfig::tuning_ok`). */
+export function rttyPairOk(center, shift) {
+  const half = shift / 2;
+  return Number.isFinite(center) && Number.isFinite(shift) && center >= 200 && center <= 3800 && shift >= 50 && shift <= 900
+    && center - half >= RTTY_TONE_MIN_HZ && center + half <= RTTY_TONE_MAX_HZ;
+}
+
+/** The centre that is the least moved so that both tones lie within 100-3900 Hz and the centre within 200-3800 Hz, for every shift (as `RttyConfig::fit_center`). */
+export function fitRttyCenterTo(center, shift) {
+  const half = shift / 2;
+  const lo = Math.max(200, RTTY_TONE_MIN_HZ + half);
+  const hi = Math.min(3800, RTTY_TONE_MAX_HZ - half);
+  return lo <= hi ? Math.min(Math.max(center, lo), hi) : center;
+}
+
+/** A stored pair that does not fit: the centre is fitted into 200-3800 Hz with both tones in band (as `RttyConfig::repaired`); shift and rate stay. */
+export function repairedRttyCenter(center, shift) {
+  const half = shift / 2;
+  const lo = Math.max(200, RTTY_TONE_MIN_HZ + half);
+  const hi = Math.min(3800, RTTY_TONE_MAX_HZ - half);
+  return Math.min(Math.max(Number.isFinite(center) ? center : 2210, lo), hi);
+}
+
+/** The centre of the tone pair for a mark tone at `mark` (NOR: the mark is the lower tone, REV: the upper one). */
+export function rttyCenterForMark(mark, shift, reverse) {
+  return reverse ? mark - shift / 2 : mark + shift / 2;
+}
+
+/**
+ * Every tuning change of the RTTY pair goes through here (a click in the waterfall, the wheel, the arrow keys, the mark
+ * field of the bar and of the settings, the free shift field): `{ mark }`, `{ center }` or `{ shift }`. A change that
+ * would put a tone outside 100-3900 Hz is rejected as a whole (nothing is changed or clamped) and the status line says
+ * so. Returns whether it was taken. The program does the same (`CwApp::take_rtty`).
+ */
+export function tuneRtty({ mark, center, shift }) {
+  const cur = rttySettings();
+  const nextShift = shift ?? cur.rtty_shift_hz;
+  // a new shift alone keeps the mark tone where it is and moves the space tone
+  // (the field already holds the new shift, so the mark is read with the shift that is stored)
+  const oldShift = Number(store.get('rtty-shift', '170'));
+  const keptMark =
+    mark === undefined && center === undefined && shift !== undefined ? (cur.rtty_reverse ? cur.freq_hz + oldShift / 2 : cur.freq_hz - oldShift / 2) : mark;
+  const nextCenter = keptMark !== undefined ? rttyCenterForMark(keptMark, nextShift, cur.rtty_reverse) : (center ?? cur.freq_hz);
+  if (!rttyPairOk(nextCenter, nextShift)) {
+    noteStatus(t('tone_out_of_band'));
+    renderDecoder(); // the fields show what is in force again, also the one that has the focus
+    const { mark: kept } = rttyTones();
+    $('rtty-mark').value = String(kept);
+    $('freq-input').value = String(kept);
+    return false;
+  }
+  $('rtty-center').value = nextCenter;
+  $('rtty-shift').value = nextShift;
+  store.set('rtty-center', nextCenter);
+  store.set('rtty-shift', nextShift);
+  renderDecoder();
+  sendModeChange();
+  return true;
+}
+
+/** A shift button: the mark tone stays where it is and the space tone moves; the centre is fitted
+ * only when the pair would not fit, and a note says so when that moved the mark. */
+function pickRttyShift(shift) {
+  const mark = rttyTones().mark;
+  const centre = rttyCenterForMark(mark, shift, rttySettings().rtty_reverse);
+  const fitted = fitRttyCenterTo(centre, shift);
+  $('rtty-center').value = fitted;
+  $('rtty-shift').value = shift;
+  store.set('rtty-center', fitted);
+  store.set('rtty-shift', shift);
+  renderDecoder();
+  sendModeChange();
+  if (Math.abs(fitted - centre) > 0.5) noteStatus(t('rtty_fit_note', Math.round(rttyTones().mark)));
+}
+
+/** The names of the span buttons under the picture: RTTY has no CW in them (T39.34), the same settings as the Appearance tab. */
+function syncSpanQuick() {
+  const names = rttySelected() ? ['wf_span_wide_any', 'wf_span_narrow_any'] : ['wf_span_wide', 'wf_span_cw'];
+  for (const [b, key] of [[document.querySelector('#wf-quick [data-span="wide"]'), names[0]], [document.querySelector('#wf-quick [data-span="cw"]'), names[1]]]) {
+    if (!b) continue;
+    b.dataset.i18n = key;
+    b.textContent = t(key);
+  }
+}
+
+function renderDecoder() {
+  const rtty = rttySelected();
+  syncSpanQuick();
+  fillContestList();
+  for (const id of ['cw-decoder-settings', 'afc-field', 'cw-context', 'cw-tnc', 'speed-readout']) {
+    $(id).hidden = rtty;
+  }
+  // the side panel and the callsign card stay, with the data of the RTTY text (as in the program)
+  updateSideVisibility();
+  $('rtty-settings').hidden = !rtty;
+  $('tab-rtty-note').hidden = !(rtty && ['context', 'n1mm'].includes(app.tab));
+  const { mark, space } = rttyTones();
+  $('rtty-tones').textContent = t('rtty_tones', number(mark), number(space));
+  renderRateLabels();
+  if (document.activeElement !== $('rtty-mark')) $('rtty-mark').value = String(mark);
+  syncRttyPresets();
+  updateModeFields();
+  updateWaterfallHeight();
+  renderChannelSelect();
+  $('decoded-text').dataset.placeholder = t(rtty ? 'rtty_empty' : 'text_empty');
+  renderButtons();
+  renderBar();
+  renderRule();
+  renderStatus();
+  updateWfMarkers();
+  updateCompact();
+}
+
+/** The folder icon of the file button (an inline drawing: no font has to hold a folder, as in the program, which draws it too). */
+const FOLDER_ICON = '<svg class="folder-icon" viewBox="0 0 20 16" width="16" height="13" aria-hidden="true" focusable="false"><path d="M1.5 3.2v10.3h17V5.2H9L7.4 3.2z M1.5 7.2h17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+
+/**
+ * What gives way when the bar does not fit in one row goes in one order, the program's (decisions 1 of review loop 7 and 2 of
+ * review loop 8), at every width: the file button shrinks first (the whole name, then "WAV…", then a folder icon whose name is its title
+ * and `aria-label`), then the level meter goes, then the word of the recording button (only the dot and the time stay), and last the
+ * speed. The first state in which the bar is one row is taken. When none is, the bar has two rows and the first state in which the left
+ * group is one row on its own is taken (the right group has its row, so it takes nothing from the first). The button is never dropped
+ * from 760 px; under 760 px the style sheet hides it (the Audio tab has the button) and nothing here is applied, the bar of a phone
+ * has its own rows. The fit runs again whenever something in the bar changes (`scheduleFit`), so a part that was dropped for a
+ * transient growth comes back, and the widths of what changes with the signal (the level text, the overload word, the time, the
+ * speed) are fixed by the style sheet, so the fit does not flip with the values.
+ */
+export function fitBarOptional() {
+  const bar = $('topbar');
+  const button = $('open-wav-btn');
+  document.body.classList.toggle('level-narrow', window.innerWidth < BAR.levelTextMinPx);
+  fitSettingsButton();
+  setLevelSlot();
+  if (!bar || !button || button.hidden) return;
+  const full = t('open_wav');
+  const form = (kind) => {
+    button.dataset.form = kind;
+    if (kind === 'icon') button.innerHTML = FOLDER_ICON;
+    else button.textContent = kind === 'short' ? 'WAV…' : full;
+    // the tip says what the button opens (a WAV file or an IQ recording)
+    // the whole label stands in the title of the short forms (the names of the bar's measurement and the tests read it from there)
+    // the short forms keep the bare name in the title (the keyboard-focus bubble shows it in one line), the tip goes to the description
+    button.title = kind === 'full' ? t('open_wav_tip') : full;
+    if (kind === 'full') button.removeAttribute('aria-description');
+    else button.setAttribute('aria-description', t('open_wav_tip'));
+    if (kind === 'full') {
+      button.removeAttribute('aria-label');
+    } else {
+      button.setAttribute('aria-label', full);
+    }
+  };
+  // the word of the recording button stays in the accessibility tree whatever the bar shows (a hidden-by-clip span), so the button
+  // needs no `aria-label` of its own: a copy of the word went stale when the button changed (L8-C3)
+  const dot = (on) => bar.classList.toggle('fit-rec-dot', on);
+  $('record-btn').removeAttribute('aria-label');
+  const rowsOf = (group) => {
+    const tops = [...group.children]
+      .filter((el) => el.offsetParent !== null && el.getClientRects().length > 0 && !el.classList.contains('visually-hidden'))
+      .map((el) => el.getBoundingClientRect().top);
+    return tops.length === 0 ? 0 : Math.max(...tops) - Math.min(...tops);
+  };
+  const left = $('bar-main');
+  const right = $('bar-end');
+  const leftWraps = () => rowsOf(left) > 12;
+  const tooMuch = () => {
+    if (leftWraps()) return true;
+    const a = left.getBoundingClientRect();
+    const b = right.getBoundingClientRect();
+    return b.height > 0 && b.top > a.top + 12;
+  };
+  // the order is the data file's (tools/ui/bar.json, generated into bar-plan.js); each step is applied on top of the earlier ones
+  const doStep = {
+    'file-full': () => form('full'),
+    'file-short': () => form('short'),
+    'file-icon': () => form('icon'),
+    'no-meter': () => bar.classList.add('fit-no-meter'),
+    'rec-dot': () => dot(true),
+    'no-tempo': () => bar.classList.add('fit-no-tempo'),
+  };
+  const steps = BAR_STEPS.map((name) => doStep[name]);
+  const reset = () => {
+    bar.classList.remove('fit-no-meter', 'fit-no-tempo');
+    dot(false);
+  };
+  const apply = (n) => {
+    reset();
+    for (let k = 0; k <= n; k++) steps[k]();
+  };
+  if (window.innerWidth < BAR.phoneBelowPx) {
+    reset();
+    form('full');
+    return;
+  }
+  let alone = -1;
+  for (let n = 0; n < steps.length; n++) {
+    apply(n);
+    if (!tooMuch()) return;
+    if (alone < 0 && !leftWraps()) alone = n;
+  }
+  // two rows: the first row holds the left group alone, with as much of it as that row takes
+  apply(alone < 0 ? steps.length - 1 : alone);
+}
+
+let levelSlotKey = '';
+/** Measures the widest text beside the level meter (`-99 dBFS` or the word of an overload) and gives the box of both that width (L8-C1). */
+function setLevelSlot() {
+  const readout = $('signal-readout');
+  if (!readout) return;
+  const key = `${app.lang}|${t('overload')}`;
+  if (key === levelSlotKey) return;
+  const probe = (cls, text) => {
+    const el = document.createElement('span');
+    el.className = cls;
+    el.textContent = text;
+    el.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;min-width:0;left:-9999px;top:0';
+    readout.appendChild(el);
+    const w = el.getBoundingClientRect().width;
+    el.remove();
+    return w;
+  };
+  const w = Math.ceil(Math.max(probe('level-db', '-99 dBFS'), probe('clip', t('overload'))));
+  if (w > 0) {
+    readout.style.setProperty('--level-text-w', `${w}px`);
+    levelSlotKey = key;
+  }
+}
+
+let fitQueued = false;
+/** Fits the bar once in the next frame, whatever number of changes asked for it (the bar's content, its size, the language). */
+export function scheduleFit() {
+  if (fitQueued) return;
+  fitQueued = true;
+  requestAnimationFrame(() => {
+    fitQueued = false;
+    fitting(fitBarOptional);
+  });
+}
+
+let barObserver = null;
+/** Runs the fit with the observer of the bar off, so that the fit's own changes do not ask for another one. */
+function fitting(fn) {
+  if (barObserver) barObserver.disconnect();
+  try {
+    fn();
+  } finally {
+    if (barObserver) {
+      barObserver.takeRecords();
+      barObserver.observe($('topbar'), { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'data-form'] });
+    }
+  }
+}
+
+/** Watches the bar's content (the time of a recording, the word of the button, the overload word, the speed): the fit follows it (L8-C2, C4). */
+export function watchBar() {
+  if (typeof MutationObserver === 'undefined' || barObserver) return;
+  barObserver = new MutationObserver(scheduleFit);
+  barObserver.observe($('topbar'), { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'data-form'] });
+}
+
+/**
+ * On a phone (up to 600 px) the Settings button is a gear: a long word on it (Czech "Nastavení") pushed the bar into a fourth row
+ * and the waterfall down. The name is its label for the screen reader and its tooltip. The program's window is never so narrow, so
+ * it has no such form.
+ */
+function fitSettingsButton() {
+  const b = $('settings-btn');
+  if (!b) return;
+  const full = t('setup_title');
+  const gear = window.innerWidth <= BAR.settingsGearMaxPx;
+  const text = gear ? '⚙' : full;
+  if (b.textContent !== text) b.textContent = text;
+  if (gear) b.setAttribute('aria-label', full);
+  else b.removeAttribute('aria-label');
+}
+
+/** The top bar: mode buttons, the frequency field (the tone-pair centre in RTTY), the callsign. */
+function renderBar() {
+  const rtty = rttySelected();
+  syncOwnTempo();
+  syncContestHint();
+  scheduleFit();
+  const multi = $('mode-select').value === 'multi';
+  $('mode-one-btn').setAttribute('aria-pressed', String(!rtty && !multi));
+  $('mode-many-btn').setAttribute('aria-pressed', String(!rtty && multi));
+  $('mode-rtty-btn').setAttribute('aria-pressed', String(rtty));
+  // in a contest the many-signals mode is the Assisted category: a small tag by the button says so
+  $('assisted-tag').hidden = !(app.ws === 'contest' && !rtty && multi);
+  const freq = $('freq-input');
+  freq.min = rtty ? '100' : String(tuneRange.min);
+  freq.max = rtty ? '3900' : String(tuneRange.max);
+  // typing takes any whole number; the arrows keep the step of 10 Hz (the handler of the field)
+  freq.step = rtty ? '1' : 'any';
+  $('freq-label').textContent = rtty ? t('rtty_mark') : t('freq_label');
+  $('freq-field').dataset.rtty = rtty ? '1' : '0';
+  freq.disabled = !rtty && multi;
+  if (document.activeElement !== freq) freq.value = rtty ? String(rttyTones().mark) : storedFreq();
+  const call = $('bar-call');
+  call.textContent = app.myCall;
+  call.dataset.empty = t('call_none');
+  call.dataset.listen = store.get('listen_only', '0');
+  call.hidden = false; // the prompt of an empty callsign is orange in RTTY as well
+}
+
+/** Ctrl+M: one signal or every signal (from RTTY: one signal); it never passes through RTTY, as the program. */
+export function toggleOneMany() {
+  setChannelMode(!app.rtty && $('mode-select').value !== 'multi' ? 'many' : 'one');
+}
+
+/** Ctrl+Y: CW or RTTY (from RTTY: one signal). */
+export function toggleRtty() {
+  setChannelMode(app.rtty ? 'one' : 'rtty');
+}
+
+/** The receiver (CW decoder or RTTY) can be changed now: idle, or a live session (a new one starts in the background). */
+function canSwitchReceiver() {
+  return !app.swapping && (app.state === 'idle' || (app.state === 'running' && (app.wavRun !== null || app.node !== null)));
+}
+
+/** Chooses the channel mode: one signal, every signal, or the RTTY receiver (the bar buttons, Ctrl+M). */
+function setChannelMode(kind) {
+  const select = $('mode-select');
+  if (kind === 'rtty') {
+    if (app.rtty || !canSwitchReceiver()) return;
+    clearNote();
+    app.rtty = true;
+    store.set('rtty', '1');
+  } else {
+    const wasRtty = app.rtty;
+    if (wasRtty && !canSwitchReceiver()) return;
+    clearNote();
+    app.rtty = false;
+    store.set('rtty', '0');
+    const next = kind === 'many' ? 'multi' : (select.value === 'multi' ? oneOf(store.get('mode1', 'single'), ['fixed', 'single'], 'single') : select.value);
+    if (select.value !== next) {
+      select.value = next;
+      select.dispatchEvent(new Event('change')); // the handler tells a running session
+    } else if (wasRtty) {
+      sendModeChange();
+    }
+    renderDecoder();
+    return;
+  }
+  renderDecoder();
+  sendModeChange();
+}
+
+/** The configuration of a new session: its clock anchor is now. */
+function newSessionConfig(sampleRate) {
+  app.anchorMs = Date.now();
+  app.sessionNo = (app.sessionNo ?? 0) + 1; // stream times and channel numbers start again: an alarm of an earlier session is another transmission
+  app.transcript.beginSession();
+  app.transcriptChannels.clear();
+  app.magnify?.heard.clear(); // the times of the earlier session are not those of this one
+  if (app.magnify?.open) app.magnify.close(); // ... nor are those of a selection (as the program)
+  renderChannelSelect();
+  const config = currentConfig(sampleRate);
+  app.afcSent = config.afc; // what the session that is started now has (a change of the box later is sent by syncAfc)
+  rigState.txSent = false; // a new session starts with an open gate; syncTx sends the PTT if it is on
+  forgetSpotsSent(); // ... and with no spots until the callsign and the radio are told again
+  app.sessionDecoder = config.decoder; // what a running session decodes with (sendModeChange compares)
+  app.sessionContext = contextKey(config);
+  syncRolling(); // a channel of this session is dimmed whole until its first "settled" when it revises as it goes (T48.5)
+  // the text of the other receiver stays; a line tells where one receiver's text ends and the other's begins
+  const kind = config.decoder === 'rtty' ? 'RTTY' : 'CW';
+  if (app.lastReceiver && app.lastReceiver !== kind && !app.transcript.isEmpty()) {
+    const clock = new Date(app.anchorMs).toISOString().slice(11, 19);
+    app.transcript.addMark({ t: app.transcript.lastTime(), clock, text: t('rx_divider', kind, clock), divider: true });
+  }
+  app.lastReceiver = kind;
+  // a file played over a sound-card capture: a line says where it starts (as the receiver line above)
+  if (app.fileDivider) {
+    if (!app.transcript.isEmpty()) {
+      const clock = new Date(app.anchorMs).toISOString().slice(11, 19);
+      app.transcript.addMark({ t: app.transcript.lastTime(), clock, text: t('file_divider', app.fileDivider), divider: true });
+    }
+    app.fileDivider = null;
+  }
+  return config;
+}
+
+function currentConfig(sampleRate) {
+  const decoder = app.rtty ? 'rtty' : $('decoder-select').value;
+  if (decoder === 'rtty') {
+    // the alarm, the callsign chips and the cards read the RTTY text as they read the CW text (no context, no TNC)
+    return { sample_rate: sampleRate, anchor_unix_s: (app.anchorMs || Date.now()) / 1000,
+      my_call: app.myCall || null,
+      ...viewConfig(),
+      alert_near: $('alert-near').checked,
+      alert_partial: $('alert-partial').checked,
+      watch_calls: watchList(app.watchValid),
+      watch_quiet: watchQuiet(app.watchValid),
+      decoder, mode: 'fixed', afc: false, tnc: false, ...rttySettings() };
+  }
+  return {
+    sample_rate: sampleRate,
+    anchor_unix_s: (app.anchorMs || Date.now()) / 1000,
+    my_call: app.myCall || null,
+    ...viewConfig(),
+    alert_near: $('alert-near').checked,
+    alert_partial: $('alert-partial').checked,
+    watch_calls: watchList(app.watchValid),
+    watch_quiet: watchQuiet(app.watchValid),
+    mode: $('mode-select').value,
+    freq_hz: clampTone(readNumber('freq-input', 600)),
+    capture_hz: Math.min(500, Math.max(10, readNumber('capture-input', 100))),
+    max_channels: maxChannelsSetting(),
+    afc: $('afc-check').checked,
+    decoder,
+    context: decoder === 'neural' ? contextConfig() : null,
+    tnc: true,
+  };
+}
+
+/** The exchange of the contest: the one of the chosen contest, else the manual choice. */
+function exchangeFormat() {
+  const entry = app.catalogue.find((c) => c.id === app.contest);
+  return entry ? entry.exchange : $('exchange-select').value;
+}
+
+// ---------- Learn on Air (M49): the settings; the reveal logic is `cw_lang::reveal`, run in the worker ----------
+
+/** The largest delay of each unit, as `cw_lang::reveal::RevealUnit::stored_max_lag` (the blind mode has no delay but keeps the one of the last unit). */
+const LEARN_MAX_LAG = { words: 5, chars: 20, blind: 20 };
+
+/** The settings of the Learn area: what the delay counts, the delay and whether the mask is on (a missing value is the default: 1 word, mask on). */
+function learnSettings() {
+  const stored = store.get('learn_unit', 'words');
+  const unit = stored === 'chars' || stored === 'blind' ? stored : 'words';
+  const lag = Number(store.get('learn_lag', '1'));
+  return { unit, lag: Number.isInteger(lag) ? Math.min(LEARN_MAX_LAG[unit], Math.max(0, lag)) : 1, mask: store.get('learn_mask', '1') !== '0', keybar: store.get('learn_keybar', '1') !== '0', quiz: store.get('learn_quiz', '0') === '1', origin: store.get('learn_origin', '1') !== '0', originHint: store.get('learn_origin_hint', '0') === '1', repeats: store.get('learn_repeats', '1') !== '0', trace: store.get('learn_trace', '1') !== '0', hand: store.get('learn_hand', '1') !== '0', auto: store.get('learn_auto', '0') === '1' };
+}
+
+/** What the session is told (`WebSession.set_learn`): with the mask off the delay is 0, so nothing is hidden. */
+function learnConfig() {
+  const s = learnSettings();
+  const lim = readLimits(store);
+  return { on: app.ws === 'learn', unit: s.unit, lag: s.mask ? s.lag : 0, keys: s.keybar || s.auto, farns: farnsFactor(), quiz: s.quiz, origin: s.origin, origin_hint: s.originHint, repeats: s.repeats, trace: s.trace, hand: s.hand, unreadable_below: UNREADABLE_BELOW, max_wpm: lim.maxWpm, min_snr_db: lim.minSnr, channel: learnPickInForce() };
+}
+
+/** The channel picked on the card of the stations, in the mode with several channels only (as the program); else null. */
+function learnPickInForce() {
+  return $('mode-select').value === 'multi' || app.iqRun ? app.learnPick : null;
+}
+
+/** Tells the running session the settings of the Learn area. */
+function sendLearn() {
+  // also while stopped: the worker keeps the last settings for the next session
+  if (app.worker) app.worker.postMessage({ type: 'learn', learn: learnConfig() });
+}
+
+/** `[` and `]`: the delay one step less or more, within the range of the unit. */
+function learnStepLag(delta) {
+  const s = learnSettings();
+  if (s.unit === 'blind') return; // the blind mode has no delay to step
+  store.set('learn_lag', String(Math.min(LEARN_MAX_LAG[s.unit], Math.max(0, s.lag + delta))));
+  sendLearn();
+  syncLearnControls();
+}
+
+/** The card of the stations shows the stored limits (the level that they are, if any). */
+function syncStationsControls() {
+  const lim = readLimits(store);
+  const level = levelOf(lim);
+  for (const b of $('stations-level').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.level === level));
+  if (document.activeElement !== $('stations-max-wpm')) $('stations-max-wpm').value = fieldNumText(lim.maxWpm);
+  if (document.activeElement !== $('stations-min-snr')) $('stations-min-snr').value = fieldNumText(lim.minSnr);
+}
+
+/**
+ * In a short window the lines under the rows give way (T49.19, the program's `learn_ui::fit_below`): the trace first, then the line of the hand, so
+ * that the rows keep `minRowsPx` (64 px in a window lower than 640 px, as the program) and nothing is cut off at the
+ * bottom of the panel.
+ */
+function fitLearnBelow() {
+  const hand = $('learn-hand');
+  const trace = $('learn-trace');
+  if (app.ws !== 'learn') return;
+  const avail = $('learn-panel').getBoundingClientRect().bottom - $('learn-rows').getBoundingClientRect().top;
+  const h = !hand.hidden ? 22 : 0; // the line (13 px text) and its margin
+  const tr = !trace.hidden ? 48 : 0; // 44 px and its margin
+  const min = minRowsPx(window.innerHeight);
+  const showTrace = tr > 0 && avail - h - tr >= min;
+  const showHand = h > 0 && avail - h >= min;
+  trace.classList.toggle('squeezed', tr > 0 && !showTrace);
+  hand.classList.toggle('squeezed', h > 0 && !showHand);
+}
+
+/** The card of the stations is folded or open as stored (T49.22): the button, its tooltip and the state for assistive technology follow. */
+function syncStationsFold() {
+  const folded = store.get('learn_stations_collapsed', '1') === '1'; // folded by default (T56.7)
+  const [mark, key] = foldMark(folded);
+  const b = $('stations-fold');
+  b.querySelector('.learn-panel-mark').textContent = mark;
+  b.title = t(key);
+  b.setAttribute('aria-expanded', String(!folded));
+  $('learn-stations').classList.toggle('folded', folded);
+}
+
+/** A click on the folded card (the title, the bar with the followed station) opens it; the open card is folded only by its button (T56.7). */
+function toggleStations() {
+  store.set('learn_stations_collapsed', store.get('learn_stations_collapsed', '1') === '1' ? '0' : '1');
+  syncStationsFold();
+  fitLearnBelow();
+}
+
+/**
+ * The panels "Hints" and "Sound" of the Learn area (T56.7; the program's `learn_ui::panel_button`): each is under a button of the first row, folded by
+ * default, the choice is stored (`learn_aids_open`, `learn_sound_open`). The keys of the area do not depend on it: they are the page's, not the controls'.
+ */
+const LEARN_PANELS = [['aids', 'learn-aids-btn', 'learn-aids'], ['sound', 'learn-sound-btn', 'learn-sound']];
+
+/** The labels (keys) that each panel holds; the tooltip of its button lists them (T56.7 review). */
+const LEARN_PANEL_CONTENT = {
+  aids: ['learn_keybar', 'learn_origin', 'learn_repeats', 'learn_trace', 'learn_hand', 'learn_quiz'],
+  sound: ['learn_volume', 'learn_tone', 'learn_farns'],
+};
+
+function syncLearnPanels() {
+  // both panels open from a taller window do not fit beside the rows of a low one: the aids stay, the sound panel folds (the program's `show_learn` does the same)
+  if (window.innerHeight < LEARN_LOW_H && store.get('learn_aids_open', '0') === '1' && store.get('learn_sound_open', '0') === '1') store.set('learn_sound_open', '0');
+  for (const [name, btn, body] of LEARN_PANELS) {
+    const open = store.get(`learn_${name}_open`, '0') === '1';
+    const [mark, key] = panelMark(open);
+    const b = $(btn);
+    b.querySelector('.learn-panel-mark').textContent = mark;
+    b.title = `${t(key)}\n${LEARN_PANEL_CONTENT[name].map((k) => t(k)).join(', ')}`;
+    b.setAttribute('aria-expanded', String(open));
+    $(body).hidden = !open;
+  }
+}
+
+/** The areas that have the Radar card and the queue: Contest and DX (T50.10, P6; the program's `run::radar_area`). */
+function radarArea() {
+  return app.ws === 'contest' || app.ws === 'dx';
+}
+
+/** The own speed is not asked for with the RTTY receiver and no CW row in the list (T50.10, P4). */
+function syncOwnTempo() {
+  const hide = !ownTempoApplies(app.lastRadar?.rows, rttySelected());
+  if ($('sap-tempo-group').hidden !== hide) $('sap-tempo-group').hidden = hide;
+}
+
+/** The hint under the exchange card of RTTY while no contest is chosen (T50.10, P7; the program's `cards::rtty_contest_hint`). */
+function syncContestHint() {
+  $('exchange-contest-hint').hidden = !(app.ws === 'contest' && rttySelected() && app.contest === '');
+}
+
+/** The Radar card is folded or open as stored (M50): the button, its tooltip and the state for assistive technology follow. */
+function syncRadarFold() {
+  const folded = store.get('radar_collapsed', '0') === '1';
+  const [mark, key] = radarFoldMark(folded);
+  const b = $('radar-fold');
+  b.textContent = mark;
+  b.title = t(key);
+  b.setAttribute('aria-label', t(key));
+  b.setAttribute('aria-expanded', String(!folded));
+  $('card-radar').classList.toggle('folded', folded);
+}
+
+/** An action of the queue with the key of the moment it was pressed (`epoch`, `channel`); the worker does it or cancels it (T50.4). */
+function sapAct(kind, channel, epoch) {
+  if (!app.worker) return false;
+  app.sapId += 1;
+  app.worker.postMessage({ type: 'sapaction', id: app.sapId, action: { kind, epoch, channel } });
+  return true;
+}
+
+/** The Radar card of the DX area is the trimmed one (T50.11): the queue only, no station rows, no scoring settings, no keys. */
+function syncRadarTrim() {
+  const trimmed = app.ws === 'dx';
+  const card = $('card-radar');
+  if (card.classList.contains('trimmed') === trimmed) return;
+  card.classList.toggle('trimmed', trimmed);
+  app.queueView?.render(); // the buttons name the keys only where the keys work
+}
+
+/** The keys of the queue act only in the Contest area (T50.11), on a list that has proposals. */
+function sapKey(kind) {
+  if (app.ws !== 'contest' || !app.worker) return false;
+  // a window without the panel of the cards has no queue on the screen: the keys do nothing there (T57.4; `H` retuned with no trace)
+  if ($('sap-queue').getClientRects().length === 0) return false;
+  const q = app.lastRadar?.sap?.queue;
+  if (!q) return false;
+  return sapAct(kind, null, q.epoch);
+}
+
+/** The preferences of Smart S&P go to the worker (kept there for the next session too). */
+function sendSap() {
+  if (app.worker) app.worker.postMessage({ type: 'sap', sap: readSapProfile(store) });
+}
+
+/** The setting of the forecast of the end of a QSO goes to the worker (kept there for the next session too). */
+function sendForecast() {
+  if (app.worker) app.worker.postMessage({ type: 'forecast', on: readForecastOn(store) });
+}
+
+/** The controls of Smart S&P show the stored preferences. */
+function syncSapControls() {
+  const p = readSapProfile(store);
+  for (const b of $('sap-level').querySelectorAll('button')) b.setAttribute('aria-pressed', String(SAP_LEVELS[b.dataset.level] === p.own_wpm));
+  if (document.activeElement !== $('sap-wpm')) $('sap-wpm').value = String(p.own_wpm);
+  $('sap-strategy').value = p.strategy;
+  $('fc-on').checked = readForecastOn(store);
+}
+
+/** The window limit of T57.4 (the same as `@media` in `style.css` and `cards::RADAR_FIRST_MAX_H` of the program). */
+const RADAR_FIRST_QUERY = '(min-width: 900px) and (max-height: 800px)';
+
+/** In a low window the Radar card is moved to the top of the side panel in the document, not only drawn there (`order` in `style.css`):
+ *  the Tab order and screen readers then follow what is seen, as in the program, which draws it first (T57.4 review). */
+function placeRadarCard() {
+  const mq = window.matchMedia(RADAR_FIRST_QUERY);
+  const place = () => {
+    const card = $('card-radar');
+    const before = mq.matches ? $('card-notes') : $('alerts-panel');
+    if (card.nextElementSibling === before) return;
+    const focused = card.contains(document.activeElement) ? document.activeElement : null;
+    before.parentNode.insertBefore(card, before);
+    focused?.focus({ preventScroll: true });
+  };
+  place();
+  mq.addEventListener('change', place);
+}
+
+/** Wires the Radar card (M50): the list, the button that folds it and the preferences of Smart S&P (T50.3). */
+function initRadar() {
+  app.radarView = new RadarView($('radar-list'), t, () => DECIMAL_COMMA.has(app.lang), $('radar-summary'), () => app.state !== 'idle');
+  $('radar-fold').addEventListener('click', () => {
+    store.set('radar_collapsed', store.get('radar_collapsed', '0') === '1' ? '0' : '1');
+    syncRadarFold();
+  });
+  app.queueView = new QueueView($('sap-queue'), t, (kind, channel, epoch) => sapAct(kind, channel, epoch));
+  app.queueView.render();
+  syncRadarFold();
+  syncRadarTrim();
+  placeRadarCard();
+  // T57.4: in a low window the rows list scrolls on its own (style.css), so the keyboard can reach it: a tab stop only while that limit is on
+  const lowMq = window.matchMedia('(min-width: 900px) and (max-height: 800px)');
+  const rowsStop = () => { if (lowMq.matches) $('radar-list').setAttribute('tabindex', '0'); else $('radar-list').removeAttribute('tabindex'); };
+  rowsStop();
+  lowMq.addEventListener('change', rowsStop);
+  // the scoring settings are folded under one line, the state is kept (T50.10, P2)
+  $('sap-settings').open = store.get('radar_settings_open', '0') === '1';
+  $('sap-settings').addEventListener('toggle', () => store.set('radar_settings_open', $('sap-settings').open ? '1' : '0'));
+  for (const b of $('sap-level').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      store.set('sap_own_wpm', String(SAP_LEVELS[b.dataset.level]));
+      sendSap();
+      syncSapControls();
+    });
+  }
+  // leaving the field (or Enter): a tempo out of the range is clamped and the field shows the one in force, the same is stored
+  $('sap-wpm').addEventListener('change', () => {
+    const v = settleField('sap-wpm', readSapProfile(store).own_wpm);
+    store.set('sap_own_wpm', String(v));
+    sendSap();
+    syncSapControls();
+  });
+  $('sap-wpm').addEventListener('input', () => {
+    const v = Number($('sap-wpm').value);
+    if (!Number.isFinite(v) || v < SAP_WPM_RANGE[0] || v > SAP_WPM_RANGE[1]) return;
+    store.set('sap_own_wpm', String(v));
+    sendSap();
+    syncSapControls();
+  });
+  $('sap-strategy').addEventListener('change', () => {
+    const v = $('sap-strategy').value;
+    if (!SAP_STRATEGIES.includes(v)) return;
+    store.set('sap_strategy', v);
+    sendSap();
+  });
+  $('fc-on').addEventListener('change', () => {
+    store.set('radar_forecast', $('fc-on').checked ? '1' : '0');
+    sendForecast();
+  });
+  syncSapControls();
+}
+
+/** Wires the card of the stations: the level buttons set both limits, the two fields correct them. */
+function initStationsControls() {
+  app.handView = new HandView($('learn-hand'), t);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => fitLearnBelow()).observe($('learn-panel'));
+  app.traceView = new TraceView($('learn-trace'), t, (streamTime) => {
+    // exactly from the clicked point of the trace, and the text follows the sound again (T49.15)
+    monitorCommand({ cmd: 'seek', t: streamTime + (app.monitor?.offsetS || 0) }, true);
+  });
+  app.stationsView = new StationsView(
+    $('stations-list'),
+    t,
+    (ch) => {
+      app.learnPick = ch;
+      app.stationsView.setSelected(ch);
+      sendLearn();
+    },
+    () => DECIMAL_COMMA.has(app.lang),
+    $('stations-summary'),
+    $('stations-count'),
+  );
+  $('stations-fold').addEventListener('click', toggleStations);
+  $('stations-summary').addEventListener('click', () => {
+    if (store.get('learn_stations_collapsed', '1') === '1') toggleStations();
+  });
+  syncStationsFold();
+  for (const [name, btn] of LEARN_PANELS) {
+    $(btn).addEventListener('click', () => {
+      const open = store.get(`learn_${name}_open`, '0') !== '1';
+      store.set(`learn_${name}_open`, open ? '1' : '0');
+      // a low window has room for one panel only: opening one folds the other (T56.7 review)
+      if (open && window.innerHeight < LEARN_LOW_H) {
+        for (const [other] of LEARN_PANELS) if (other !== name) store.set(`learn_${other}_open`, '0');
+      }
+      syncLearnPanels();
+      fitLearnBelow();
+      app.learnView?.stickToEnd();
+    });
+  }
+  window.addEventListener('resize', () => {
+    syncLearnPanels();
+    fitLearnBelow();
+  });
+  syncLearnPanels();
+  for (const b of $('stations-level').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      store.set('learn_max_wpm', String(LEVELS[b.dataset.level]));
+      store.set('learn_min_snr', String(S5_DB));
+      $('stations-note').hidden = true;
+      sendLearn();
+      syncStationsControls();
+    });
+  }
+  // a typed value in range is used at once; out of range or no number is settled when the field is left: the field then shows the value in force
+  // and says so (T56.4, T56.6; the comma is a decimal mark)
+  const stationField = (id, key, range, whole, read) => {
+    $(id).addEventListener('input', () => {
+      const n = parseNumberText($(id).value);
+      if (n === null || n < range[0] || n > range[1]) return;
+      store.set(key, String(whole ? Math.round(n) : n));
+      sendLearn();
+      syncStationsControls();
+    });
+    $(id).addEventListener('change', () => {
+      const v = settleRangedField(id, 'stations-note', read(), whole);
+      store.set(key, String(v));
+      sendLearn();
+      syncStationsControls();
+    });
+  };
+  stationField('stations-max-wpm', 'learn_max_wpm', MAX_WPM_RANGE, true, () => readLimits(store).maxWpm);
+  stationField('stations-min-snr', 'learn_min_snr', MIN_SNR_RANGE, false, () => readLimits(store).minSnr);
+  syncStationsControls();
+}
+
+/** The controls of the Learn area show the stored settings (the slider range follows the unit). */
+function syncLearnControls() {
+  const s = learnSettings();
+  const lag = $('learn-lag');
+  const blind = s.unit === 'blind'; // no delay and no mask: the text is hidden until "Show all"
+  lag.max = String(LEARN_MAX_LAG[s.unit]);
+  lag.value = String(s.lag);
+  $('learn-lag-out').textContent = blind ? '\u221e' : String(s.lag);
+  lag.disabled = blind || !s.mask;
+  for (const b of $('learn-unit').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.unit === s.unit));
+  $('learn-mask').checked = s.mask;
+  $('learn-mask').disabled = blind;
+  $('learn-keybar-on').checked = s.keybar;
+  $('learn-keybar').hidden = !s.keybar;
+  $('learn-quiz-on').checked = s.quiz;
+  $('learn-origin-on').checked = s.origin;
+  $('learn-origin-hint').checked = s.originHint;
+  $('learn-origin-hint').disabled = !s.origin || blind;
+  $('learn-repeats-on').checked = s.repeats;
+  $('learn-trace-on').checked = s.trace;
+  $('learn-hand-on').checked = s.hand;
+  $('learn-auto-on').checked = s.auto;
+}
+
+/** Wires the controls of the Learn area (once, from `init`). */
+function initLearnControls() {
+  $('learn-lag').addEventListener('input', () => {
+    store.set('learn_lag', $('learn-lag').value);
+    sendLearn();
+    syncLearnControls();
+  });
+  for (const b of $('learn-unit').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      store.set('learn_unit', b.dataset.unit);
+      const s = learnSettings(); // the delay is clamped to the range of the new unit
+      store.set('learn_lag', String(s.lag));
+      sendLearn();
+      syncLearnControls();
+    });
+  }
+  $('learn-mask').addEventListener('change', () => {
+    store.set('learn_mask', $('learn-mask').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  $('learn-keybar-on').addEventListener('change', () => {
+    store.set('learn_keybar', $('learn-keybar-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  // the quiz after an exchange (T49.12): off until the learner switches it on
+  $('learn-quiz-on').addEventListener('change', () => {
+    store.set('learn_quiz', $('learn-quiz-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  // where the callsigns are from (T49.13): the line under a callsign and the optional hint of the country
+  $('learn-origin-on').addEventListener('change', () => {
+    store.set('learn_origin', $('learn-origin-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  $('learn-origin-hint').addEventListener('change', () => {
+    store.set('learn_origin_hint', $('learn-origin-hint').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  // the repeats of an over (T49.14): counted, and hidden until "Show all"
+  $('learn-repeats-on').addEventListener('change', () => {
+    store.set('learn_repeats', $('learn-repeats-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  // the trace of speed and strength (T49.15)
+  $('learn-trace-on').addEventListener('change', () => {
+    store.set('learn_trace', $('learn-trace-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  // the class of the hand of the operator (T49.17)
+  $('learn-hand-on').addEventListener('change', () => {
+    store.set('learn_hand', $('learn-hand-on').checked ? '1' : '0');
+    sendLearn();
+    syncLearnControls();
+  });
+  $('learn-show-btn').addEventListener('click', () => learnShowAll());
+  initMonitorControls();
+  syncLearnControls();
+}
+
+/** `R` and the button: everything decoded so far is revealed. */
+function learnShowAll() {
+  // while a loop plays its text only stops being hidden and goes on at the pace of the sound (T49.11)
+  const m = app.monitor;
+  if (m && m.view?.looping && m.loopHidden) {
+    m.loopHidden = false;
+    renderMonitor();
+    return;
+  }
+  // after Stop the worker keeps the revealed text of the last session for this (T49.19: the program can show it too)
+  if (app.worker) app.worker.postMessage({ type: 'learnshow' });
+  // the text lets go of the sound: everything is revealed now, until the next replay
+  if (app.monitor) {
+    app.monitor.follow = false;
+    sendLearnTime();
+  }
+}
+
+// ---------- the sound of the Learn area (M49, T49.4) ----------
+// The input is also played with a small delay and kept for five minutes (monitor.js, in an AudioWorklet next to the capture node, which
+// the decoder does not hear: it gets the live audio as before). Replay, pause and "Live" move the play position of the monitor; the text
+// of the area follows the sound while it is not the live sound (`learnat`). Only a sound-card input is monitored on the page; the SDR of
+// the bridge is not (the program does both; docs/web.md).
+
+/** Makes the monitor node (not connected yet); null when this browser cannot (the capture then runs without it: the Learn area has the text only). */
+async function makeMonitor(channel) {
+  try {
+    await app.ctx.audioWorklet.addModule('monitor-processor.js');
+    if (canChooseListenDevice() && listenDeviceId()) await app.ctx.setSinkId(listenDeviceId()).catch(() => {});
+    return new AudioWorkletNode(app.ctx, 'monitor-processor', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: { channel, volume: monitorVolume(), on: monitorOn() },
+    });
+  } catch (err) {
+    app.monitorError = String(err); // read by the tests
+    return null;
+  }
+}
+
+/** Connects the monitor to the input and to the output, in the same moment as the capture node. */
+function attachMonitor(node) {
+  if (!node) {
+    app.monitor = null;
+    renderMonitor();
+    return;
+  }
+  node.port.onmessage = (e) => {
+    if (e.data && e.data.clip && app.monitor?.node === node) app.magnify?.onClip(e.data.clip); // the sound of a selection (T50.7)
+    if (!e.data || !e.data.view || app.monitor?.node !== node) return;
+    app.monitor.view = e.data.view;
+    app.monitor.viewAt = performance.now();
+    renderMonitor();
+    sendLearnTime();
+  };
+  app.source.connect(node);
+  node.connect(app.ctx.destination);
+  app.monitor = { node, view: null, follow: true, replaySecs: 10, replayWord: false, loopHidden: false, wantLoop: false, sentTime: undefined };
+  // the slow replay is stretched by the decoder worker (the code of the program): the worklet talks to it over a port of its own
+  if (app.worker) {
+    const ch = new MessageChannel();
+    node.port.postMessage({ stretchPort: ch.port1 }, [ch.port1]);
+    app.worker.postMessage({ type: 'stretchport', port: ch.port2 }, [ch.port2]);
+  }
+  node.port.postMessage({ cmd: 'speed', speed: learnSpeed() });
+  sendFarns();
+  sendTone();
+  renderMonitor();
+}
+
+/** Ends the monitor with the capture. */
+function releaseMonitor() {
+  const m = app.monitor;
+  if (app.magnify?.open) app.magnify.close(); // the buffer goes: a selection has no sound to cut any more (as the program)
+  app.monitor = null;
+  if (m) {
+    try {
+      m.node.port.postMessage({ stop: true });
+    } catch {
+      /* the port is gone with the node */
+    }
+    m.node.disconnect();
+  }
+  renderMonitor();
+  if (app.worker && app.state !== 'idle') app.worker.postMessage({ type: 'learnat', t: null });
+}
+
+/** The listening switch of the settings: off by default (with speakers the microphone would hear it). */
+function monitorOn() {
+  return store.get('learn_monitor', '0') === '1';
+}
+
+/** The volume of the monitor, 0 to 1. */
+function monitorVolume() {
+  const v = Number(store.get('learn_volume', '0.5'));
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+}
+
+/** The own tone of the listening (T49.10): on by default, 600 Hz; off plays the station at the tone it sends. */
+function toneSettings() {
+  const hz = Number(store.get('learn_tone_hz', '600'));
+  return { on: store.get('learn_tone_on', '1') !== '0', hz: Number.isFinite(hz) ? Math.min(1500, Math.max(200, Math.round(hz))) : 600 };
+}
+
+/** The tone of the station that is followed (the channel whose text the Learn area shows, else the only channel): null when there is none. */
+function learnStationHz() {
+  const list = app.chList || [];
+  const ch = app.learnView && app.learnView.snap ? app.learnView.snap.channel : null;
+  const own = ch === null || ch === undefined ? null : list.find((c) => c.channel === ch);
+  const c = own ?? (list.length === 1 ? list[0] : null);
+  return c && Number.isFinite(c.freq_hz) ? c.freq_hz : null;
+}
+
+/** Tells the monitor which tone the station sends and which tone to play (only when it changed, so a drift of the tuning does not flood the port). */
+function sendTone() {
+  const m = app.monitor;
+  if (!m) return;
+  const s = toneSettings();
+  const station = learnStationHz();
+  const key = `${s.on ? s.hz : ''}|${station === null ? '' : station.toFixed(1)}`;
+  if (m.toneSent === key) return;
+  m.toneSent = key;
+  m.node.port.postMessage({ cmd: 'tone', station, target: s.on ? s.hz : null });
+}
+
+/** The speeds of a replay (T49.5). */
+const LEARN_SPEEDS = [1, 0.75, 0.5, 0.35];
+
+/** The speed chosen for a replay, one of LEARN_SPEEDS (kept; 1 when nothing was chosen). */
+function learnSpeed() {
+  const v = Number(store.get('learn_speed', '1'));
+  return LEARN_SPEEDS.find((s) => Math.abs(s - v) < 0.01) ?? 1;
+}
+
+/** Chooses the speed of a replay; a replay that is playing goes on at it. */
+function setLearnSpeed(v) {
+  store.set('learn_speed', String(v));
+  monitorCommand({ cmd: 'speed', speed: v });
+  renderMonitor();
+}
+
+/** The Farnsworth factors of a replay (T49.20; 1 is off): the gaps between the characters and between the words are made longer. */
+const LEARN_FARNS = [1, 1.5, 2, 3];
+
+/** The factor chosen, one of LEARN_FARNS (kept; 1 when nothing was chosen). */
+function learnFarns() {
+  const v = Number(store.get('learn_farns', '1'));
+  return LEARN_FARNS.find((s) => Math.abs(s - v) < 0.01) ?? 1;
+}
+
+/** The factor in force: only in the Learn area and not with the automatic pace (which has the speed of its own). */
+function farnsFactor() {
+  return app.ws === 'learn' && !learnSettings().auto ? learnFarns() : 1;
+}
+
+/** Chooses the factor; a replay that is playing goes on at it. */
+function setLearnFarns(v) {
+  store.set('learn_farns', String(v));
+  sendLearn();
+  sendFarns();
+  renderMonitor();
+}
+
+/** Tells the monitor the factor when it changed (the decoder worker makes the plan from it: `learnConfig` has it too). */
+function sendFarns() {
+  const m = app.monitor;
+  if (!m) return;
+  const f = farnsFactor();
+  if (m.farnsSent === f) return;
+  m.farnsSent = f;
+  m.node.port.postMessage({ cmd: 'farns', farns: f });
+}
+
+/** Sends a command to the monitor (`follow`: a replay or a pause makes the text follow the sound again). */
+function monitorCommand(cmd, follow = false) {
+  const m = app.monitor;
+  if (!m) return;
+  if (follow) m.follow = true;
+  m.node.port.postMessage(cmd);
+}
+
+/** Tells the decoder which time of the stream the text shows: that of the sound while it is a replay or a pause, else the live text. */
+function sendLearnTime() {
+  const m = app.monitor;
+  if (!m || !app.worker) return;
+  const heard = m.view && m.view.heardS !== null ? m.view.heardS - (m.offsetS || 0) : null;
+  const t = m.follow && heard !== null && heard >= 0 ? Math.round(heard * 10) / 10 : null;
+  if (t === m.sentTime) return;
+  m.sentTime = t;
+  app.worker.postMessage({ type: 'learnat', t });
+}
+
+/** Draws the dots-and-dashes bar (T49.6): the sound that is heard (a replay or a pause), else the live stream a little behind it. Runs while the Learn area is shown. */
+function renderKeyBar() {
+  if (app.ws === 'learn' && learnSettings().keybar) {
+    const canvas = $('learn-keybar');
+    const m = app.monitor;
+    const heard = m && m.view && m.view.heardS !== null ? m.view.heardS - (m.offsetS || 0) : null;
+    const ch = app.learnView && app.learnView.snap ? app.learnView.snap.channel : null;
+    // the live edge moves with the sound of the monitor (its state comes about every 0.1 s and is carried on by the clock for at most that long),
+    // not with the level message of the worker, which made the bar jump (T49.19); the same time axis as the stream
+    let now = app.stats.streamTime;
+    if (m && m.view && Number.isFinite(m.view.headS) && app.state === 'running') {
+      const since = Math.min(0.15, Math.max(0, (performance.now() - (m.viewAt || 0)) / 1000));
+      now = Math.max(now, m.view.headS - (m.offsetS || 0) + since);
+    }
+    const runs = ch === null || ch === undefined ? [] : app.keyRuns.window(ch, app.keyRuns.rightEdge(ch, heard, now), KEYBAR_S);
+    drawBar(canvas, runs, KEYBAR_S);
+  }
+  requestAnimationFrame(renderKeyBar);
+}
+
+/** Draws the buttons of the monitor: enabled with a live input, "Resume" while paused, "Live" when behind, "-12 s". */
+function renderMonitor() {
+  const m = app.monitor;
+  const view = m && m.view;
+  for (const b of document.querySelectorAll('#learn-monitor button, #learn-monitor input')) b.disabled = !m;
+  // a WAV file has no monitor sound: the row stays grey and the page says why, since the mask hides text that cannot be heard (T56.5)
+  const fileRun = app.state === 'running' && !!app.wavRun && !app.sdrRun && !app.iqRun;
+  $('learn-nosound-note').hidden = !fileRun;
+  // the switch may be set before Start (it is read when the monitor starts); only a file has nothing to switch (T56.6)
+  $('learn-monitor-on').disabled = fileRun;
+  const behind = !!view && view.mode !== 'live';
+  $('learn-live-btn').disabled = !m || !behind;
+  $('learn-pause-btn').textContent = t(view && view.mode === 'paused' ? 'learn_resume' : 'learn_pause');
+  $('learn-pause-btn').title = t('sc_learn_pause');
+  $('learn-word-btn').title = t('sc_learn_word');
+  $('learn-live-btn').title = t('sc_learn_live');
+  $('learn-loop-btn').setAttribute('aria-pressed', String(!!view && !!view.looping));
+  $('learn-loop-btn').classList.toggle('on', !!view && !!view.looping);
+  app.learnView?.setHidden(!!m && !!view && !!view.looping && !!m.loopHidden);
+  // a replay, a pause and a loop have a heard time: the question of the quiz waits for the live sound
+  app.quizView?.setSuspended(!!view && view.heardS !== null && view.heardS !== undefined);
+  // the tooltips name the keys too (T49.19): `,` repeats the last length, `S` steps the speed
+  for (const b of document.querySelectorAll('.learn-replay')) b.title = `${t('learn_replay_tip', b.dataset.secs)}\n${t('sc_learn_replay')}`;
+  const out = $('learn-behind');
+  out.hidden = !behind || Math.round(view.lagS) < 1; // "−0 s" says nothing (T56.6)
+  if (behind) {
+    const secs = String(Math.round(view.lagS));
+    out.textContent = `\u2212${secs} s`;
+    out.title = t('learn_behind_tip', secs);
+  }
+  const auto = learnSettings().auto;
+  for (const b of document.querySelectorAll('.learn-speed-btn')) {
+    b.title = `${t('learn_speed_tip')}\n${t('sc_learn_speed')}`;
+    // with the automatic pace the speed is the pace's: the buttons show it and cannot be pressed (T49.16)
+    const shown = auto && view ? view.speed : learnSpeed();
+    b.setAttribute('aria-pressed', String(Math.abs(Number(b.dataset.speed) - shown) < 0.01));
+    if (auto) b.disabled = true;
+  }
+  sendFarns();
+  for (const b of document.querySelectorAll('.learn-farns-btn')) {
+    b.title = t('learn_farns_tip');
+    b.setAttribute('aria-pressed', String(Math.abs(Number(b.dataset.farns) - learnFarns()) < 0.01));
+    if (auto) b.disabled = true;
+  }
+  $('learn-auto-speed').hidden = !auto;
+  $('learn-auto-speed').textContent = view ? `${Math.round(view.speed * 100)} %` : '';
+  $('learn-monitor-on').checked = monitorOn();
+  $('learn-tone-on').checked = toneSettings().on;
+  if (document.activeElement !== $('learn-tone-hz')) $('learn-tone-hz').value = String(toneSettings().hz);
+  $('learn-tone-hz').disabled = !m || !toneSettings().on;
+  $('learn-volume').value = String(monitorVolume());
+  // the warning about the feedback is on the screen while the monitor is on
+  $('learn-monitor-note').hidden = !(m && monitorOn());
+  // a replay with the monitor off moves the text back and plays nothing: say so (T56.6)
+  $('learn-quiet-note').hidden = !(m && behind && !monitorOn());
+  // a slower speed is chosen but this browser has no time stretch (the worker did not give one): the replay plays at full speed, and says so (T49.19)
+  $('learn-slow-off').hidden = !(view && view.slow === false && !auto && learnSpeed() < 0.999);
+}
+
+const pacer = new Pacer();
+const pace = { channel: null, t: 0, on: false, next: 0 };
+
+/**
+ * The automatic pace (T49.16), every 50 ms: the speed of the followed station is read every 0.5 s of stream time and the monitor is asked for the
+ * speed, a skip over a silence or the live sound as `web/autopace.js` plans (the program runs the same plan, `cw_lang::autopace`). Switching it off
+ * gives the speed of the setting back.
+ */
+function autoPaceStep() {
+  const m = app.monitor;
+  const on = app.ws === 'learn' && learnSettings().auto && !!m && !!m.view;
+  if (!on) {
+    if (pace.on) {
+      pace.on = false;
+      pacer.clear();
+      if (m) monitorCommand({ cmd: 'speed', speed: learnSpeed() });
+      renderMonitor();
+    }
+    return;
+  }
+  pace.on = true;
+  const ch = learnPickInForce() ?? (app.learnView && app.learnView.snap ? app.learnView.snap.channel : null);
+  if (ch !== pace.channel) {
+    pacer.clear();
+    pace.channel = ch;
+  }
+  const now = app.stats.streamTime;
+  // the stream time went back: a new session, whose channel numbers start again (the readings are of another station)
+  if (now < pace.t) pacer.clear();
+  if (now < pace.t || now - pace.t >= 0.5) {
+    pace.t = now;
+    const c = ch === null ? null : app.chList.find((x) => x.channel === ch);
+    pacer.onReading(c && Number.isFinite(c.wpm) ? c.wpm : null);
+  }
+  if (performance.now() < pace.next) return;
+  const v = m.view;
+  const off = m.offsetS || 0;
+  const heard = v.heardS !== null && v.heardS !== undefined ? v.heardS - off : null;
+  const plan = pacer.plan({
+    mode: v.looping ? 'looping' : v.mode,
+    heard,
+    head: v.headS - off,
+    speed: v.speed,
+    maxWpm: readLimits(store).maxWpm,
+    gap: ch !== null && heard !== null ? app.keyRuns.gapAt(ch, heard) : null,
+  });
+  if (plan.speed !== null) monitorCommand({ cmd: 'speed', speed: plan.speed });
+  if (plan.live) monitorCommand({ cmd: 'live' }, true);
+  else if (plan.seek !== null) {
+    m.replayWord = false;
+    monitorCommand({ cmd: 'seek', t: plan.seek + off }, true);
+  }
+  if (plan.speed !== null || plan.live || plan.seek !== null) pace.next = performance.now() + 100;
+}
+
+/** Wires the controls of the monitor (once). */
+function initMonitorControls() {
+  $('learn-monitor-on').addEventListener('change', () => {
+    store.set('learn_monitor', $('learn-monitor-on').checked ? '1' : '0');
+    monitorCommand({ cmd: 'on', on: monitorOn() });
+    renderMonitor();
+  });
+  $('learn-volume').addEventListener('input', () => {
+    store.set('learn_volume', $('learn-volume').value);
+    monitorCommand({ cmd: 'volume', volume: monitorVolume() });
+  });
+  $('learn-tone-on').addEventListener('change', () => {
+    store.set('learn_tone_on', $('learn-tone-on').checked ? '1' : '0');
+    sendTone();
+    renderMonitor();
+  });
+  $('learn-tone-hz').addEventListener('input', () => {
+    const v = parseNumberText($('learn-tone-hz').value);
+    if (v === null || v < 200 || v > 1500) return; // a number being typed: "2000" passes "200" on its way, the end is settled on `change`
+    store.set('learn_tone_hz', String(Math.round(v)));
+    sendTone();
+  });
+  $('learn-tone-hz').addEventListener('change', () => {
+    // out of range (200 to 1500 Hz) is clamped and shown, not kept as a typed value the tone does not have (T56.6)
+    store.set('learn_tone_hz', String(settleRangedField('learn-tone-hz', 'learn-tone-note', toneSettings().hz, true)));
+    sendTone();
+    renderMonitor();
+  });
+  for (const b of document.querySelectorAll('.learn-replay')) b.addEventListener('click', () => learnReplay(Number(b.dataset.secs)));
+  $('learn-word-btn').addEventListener('click', learnReplayWord);
+  for (const b of document.querySelectorAll('.learn-speed-btn')) b.addEventListener('click', () => setLearnSpeed(Number(b.dataset.speed)));
+  for (const b of document.querySelectorAll('.learn-farns-btn')) b.addEventListener('click', () => setLearnFarns(Number(b.dataset.farns)));
+  // the automatic pace (T49.16): a switch; the plan itself runs on a timer
+  $('learn-auto-on').addEventListener('change', () => {
+    store.set('learn_auto', $('learn-auto-on').checked ? '1' : '0');
+    sendLearn();
+    renderMonitor();
+  });
+  setInterval(autoPaceStep, 50);
+  $('learn-pause-btn').addEventListener('click', learnTogglePause);
+  $('learn-live-btn').addEventListener('click', () => monitorCommand({ cmd: 'live' }));
+  $('learn-loop-btn').addEventListener('click', learnToggleLoop);
+  renderMonitor();
+}
+
+/** The last `secs` seconds again (the key `,` repeats the last length used). */
+function learnReplay(secs) {
+  if (!app.monitor) return;
+  app.monitor.replaySecs = secs;
+  app.monitor.replayWord = false;
+  monitorCommand({ cmd: 'replay', seconds: secs }, true);
+}
+
+/** From the first letter of the newest word that the sound has reached (the live sound when it is live). */
+function learnReplayWord() {
+  const m = app.monitor;
+  if (!m || !app.worker) return;
+  const heard = m.view && m.view.heardS !== null ? Math.max(0, m.view.heardS - (m.offsetS || 0)) : null;
+  app.worker.postMessage({ type: 'learnword', upto: heard });
+}
+
+/** Starts a loop with the command `cmd` and hides its text until `R`. */
+function startLoopCommand(cmd) {
+  if (!app.monitor) return;
+  app.monitor.loopHidden = true;
+  monitorCommand(cmd, true);
+}
+
+/** The loop button and the key `O`: loops the last fragment of a replay (the seconds, or from the last word), or ends the loop (to the live sound). */
+function learnToggleLoop() {
+  const m = app.monitor;
+  if (!m) return;
+  if (m.view && m.view.looping) {
+    monitorCommand({ cmd: 'loopend' });
+  } else if (m.replayWord) {
+    // the start of the word comes from the decoder; the loop starts when it answers
+    m.wantLoop = true;
+    learnReplayWord();
+  } else {
+    startLoopCommand({ cmd: 'loop', seconds: m.replaySecs });
+  }
+}
+
+function learnTogglePause() {
+  monitorCommand({ cmd: 'pause' }, true);
+}
+
+/** What the cards need: the work area, the exchange and the DX callsign. */
+function viewConfig() {
+  const dx = $('dx-call-input').value.trim().toUpperCase();
+  // the cards per channel: a switch (off by default) that works in the multi mode with CW only
+  const perChannel = store.get('per_channel_cards', '1') === '1' && $('mode-select').value === 'multi' && !app.rtty;
+  const collect = $('mode-select').value === 'multi' && !app.rtty;
+  // the hidden card engine flag (T38.20 B2–B4): `?card=b` shows the automaton beside the old card; stays hidden (the automaton is frozen, PL2 decision of 2026-12-05)
+  const cardFlag = new URLSearchParams(location.search).get('card') || '';
+  return { workspace: app.ws, exchange: exchangeFormat(), dx_call: dx === '' ? null : dx, per_channel: perChannel, collect_channels: collect, card: cardFlag };
+}
+
+/** Tells the running session what the cards show now (the data collected so far stays). */
+function sendView() {
+  if (app.sideCards) app.sideCards.setWorkspace(app.ws);
+  syncRadarTrim();
+  renderRule();
+  if (app.worker && app.state === 'running') app.worker.postMessage({ type: 'view', view: viewConfig() });
+  sendLearn();
+  sendSap();
+  sendForecast();
+  sendWatch(); // the DX callsign of the card is watched too
+  // with the context on, the profile of the area is the context of the session: a running one takes it at once
+  void syncContext();
+}
+
+/** The profile of the work area, in the form `cw_lang::ContextProfile` has in serde. */
+function profileFor() {
+  if (app.ws === 'contest') return { Contest: { exchange: exchangeFormat() } };
+  if (app.ws === 'dx') {
+    const call = $('dx-call-input').value.trim().toUpperCase();
+    return { Dx: { dx_call: call === '' ? null : call } };
+  }
+  return 'General';
+}
+
+/** "Most signals at once" of the settings (as the program's `max_channels`). */
+function maxChannelsSetting() {
+  return Math.min(32, Math.max(1, Math.round(readNumber('maxch-input', 4))));
+}
+
+/** The context part of the configuration: null when "Context" is off. */
+function contextConfig() {
+  if (!$('context-check').checked) return null;
+  const profile = profileFor();
+  // "revise as it goes" (M48): the general profile only; the library refuses it with another one. With it the library takes the
+  // configuration of T48.8 (T48.10: the weights and the word bonus are the engine's constants, the page gives it the ragchew model
+  // and the word lists); without the ragchew model (not read, or missing) the segments run with the model and weight of before.
+  const rolling = rollingWanted() && profile === 'General';
+  const config = { lm_weight: 0.1, call_bonus: 4.0, profile, rolling };
+  if (rolling && !(app.rollingFiles && app.rollingFiles.lm === false)) config.rolling_preset = true;
+  return config;
+}
+
+/** What the decoding context of a session is: nothing, or its profile and whether it revises as it goes. */
+function contextKey(config) {
+  return config.context ? JSON.stringify([config.context.profile, config.context.rolling === true, config.context.rolling_preset === true]) : '';
+}
+
+/**
+ * The switch "Revise as it goes" (M48, T48.5; on by default since T48.10, kept in `context_rolling`, one value for all areas as in the program):
+ * in force with the context active in the Ragchew area (the general profile); else it is greyed out and says why (as in the program).
+ * An IQ file is decoded without context on this page, so it has no effect there.
+ */
+function rollingWanted() {
+  return $('rolling-check').checked;
+}
+
+/**
+ * The key of the text that says why the switch is not in force, or `null` when it is. The order they are told: an IQ file is decoded,
+ * the area is a contest or DX one, the person switched the context off, the context is on but cannot work (not the neural decoder, RTTY).
+ */
+function rollingOffReason() {
+  if (app.iqRun) return 'context_rolling_iq';
+  if (app.ws !== 'ragchew') return 'context_rolling_general_only';
+  if (!$('context-check').checked) return 'context_rolling_needs_context';
+  if ($('decoder-select').value !== 'neural' || rttySelected()) return 'context_rolling_inactive';
+  return null;
+}
+
+/**
+ * Whether the running session revises as it goes (what the engine was given): a session runs, the switch is on and in force. The
+ * transcript dims a channel that has no "settled up to" time yet whole while this holds, and nothing when it does not, so a session
+ * that ended or was interrupted never leaves text dimmed for good.
+ */
+function rollingInForce() {
+  return app.state === 'running' && !app.iqRun && rollingOffReason() === null && rollingWanted() && app.sessionDecoder === 'neural';
+}
+
+/**
+ * The texts that say which file of the configuration of T48.8 the page could not read (T48.10), once the context is loaded: without the
+ * ragchew model the session revises with the standard one and no word bonus, without the word list it has no word bonus.
+ */
+function rollingMissing() {
+  const files = app.rollingFiles;
+  if (!files) return [];
+  if (!files.lm) return [t('context_rolling_no_lm', 'lm-ragchew-open-v1.json')];
+  if (!files.words) return [t('context_rolling_no_words', 'scowl-60.txt')];
+  return [];
+}
+
+/**
+ * Greys the switch out where it is not in force, with the reason under it and in its tip; while it is in force and on, a standing line
+ * says what the dimming means. The reason is not shown while the session is swapped (it would blink), and the transcript is told.
+ */
+function syncRolling() {
+  const reason = rollingOffReason();
+  const disabled = reason !== null || $('context-check').disabled;
+  $('rolling-check').disabled = disabled;
+  const label = $('rolling-label');
+  label.classList.toggle('off', disabled);
+  label.title = reason !== null ? t(reason) : t('context_rolling_tip');
+  const note = reason !== null ? (app.swapping ? '' : t(reason)) : rollingWanted() ? [t('context_rolling_hint'), ...rollingMissing()].join(' ') : '';
+  $('rolling-note').hidden = note === '';
+  $('rolling-note').textContent = note;
+  if (app.transcript) app.transcript.setRollingActive(rollingInForce());
+}
+
+/** The running session has another receiver (RTTY or CW, neural or classic) than the page wants now: that needs a new session. */
+function sessionIsStale(config) {
+  return config.decoder !== app.sessionDecoder;
+}
+
+/**
+ * A running session takes the decoding context the page wants now (switch and profile of the work area) without
+ * a new session: the text, the notes, the chips, the exchange and the journal stay (as in the program, where the
+ * engine gets the context as a command). Waits for the language model when it has to be loaded first.
+ */
+async function syncContext() {
+  if (app.state !== 'running' || !app.rate || app.swapping || rttySelected() || app.iqRun) return;
+  const wanted = currentConfig(app.rate);
+  if (wanted.decoder !== app.sessionDecoder || contextKey(wanted) === app.sessionContext) return;
+  const seq = ++app.contextSeq;
+  app.sessionContext = contextKey(wanted); // claimed: the same change is not sent twice
+  await prepareContext();
+  // a newer change took over, or the session is another one now
+  if (seq !== app.contextSeq || app.state !== 'running' || app.swapping) return;
+  const config = currentConfig(app.rate);
+  app.sessionContext = contextKey(config);
+  app.worker.postMessage({ type: 'setcontext', config });
+  syncRolling(); // without "revise as it goes" the text looks as it did before the option
+}
+
+/**
+ * The Context switch of a work area, as in the program: on by default, and each area keeps its own. The one
+ * switch the page had before (`cw.context`) stays the choice of an area that has none of its own.
+ */
+function contextStored(ws) {
+  const own = store.get(`context_${ws}`, null);
+  return (own !== null ? own : store.get('context', '1')) === '1';
+}
+
+/** The work areas in the order of the switch and of the keys 1 to 4. */
+const WORK_AREAS = ['ragchew', 'contest', 'dx', 'learn'];
+
+function setWorkArea(ws) {
+  app.ws = WORK_AREAS.includes(ws) ? ws : 'ragchew';
+  // a loop of the Learn area (T49.11) has its controls only there: leaving the area ends it, as in the program
+  if (app.ws !== 'learn' && app.monitor?.view?.looping) monitorCommand({ cmd: 'loopend' });
+  document.body.dataset.ws = app.ws;
+  syncLearnControls();
+  setTextSize(textSizeOf(app.ws));
+  applySideWidth();
+  $('context-check').checked = contextStored(app.ws);
+  syncRolling();
+  for (const b of document.querySelectorAll('button[data-ws]')) b.setAttribute('aria-pressed', String(b.dataset.ws === app.ws));
+  syncExchangeField();
+  $('contest-field').hidden = app.ws !== 'contest';
+  $('decoded-text').classList.toggle('with-senders', app.ws === 'ragchew');
+  renderBar();
+  sendView();
+  updateWfMarkers(); // the Learn area names no callsign on the waterfall (T49.19)
+  updateWaterfallHeight();
+  if (app.tutorial) renderTutorial(); // step 4 frames the paragraph of the work area on screen (T39.20)
+}
+
+function updateWaterfallHeight() {
+  // the horizontal view of the Ragchew area is taller (T39.40, as the program's `horizontal_px_default`); the others keep theirs
+  const horizontal = $('wf-orient').value === 'horizontal';
+  const height = rttySelected()
+    ? 150
+    : horizontal
+      ? { ragchew: 170, contest: 150, dx: 190, learn: 170 }[app.ws]
+      : { ragchew: 110, contest: 150, dx: 190, learn: 140 }[app.ws];
+  // as the program: `height` is the whole panel (picture + axis 18 + bar 26), so the canvas (picture + axis) is 26 px lower
+  document.documentElement.style.setProperty('--wf-h', `${height - 26}px`);
+}
+
+/**
+ * RTTY has no context, but its callsign chips get the marks √ ≈ from the callsign book alone (T52.4, as the program): the book is read
+ * (the person's file or the bundled one), the language model and the country file are not. A book that is missing is no error.
+ */
+async function prepareBook() {
+  try {
+    const loaded = waitFor('bookLoaded');
+    app.worker.postMessage({ type: 'book', scp: app.scpText || null });
+    await loaded;
+  } catch (err) {
+    console.warn(err.message); // the chips go without marks
+  }
+  return null;
+}
+
+/** Loads the language model and the callsign data when the session needs context. */
+async function prepareContext() {
+  if (rttySelected()) return prepareBook();
+  if ($('decoder-select').value !== 'neural' || !$('context-check').checked) return null;
+  $('status-state').textContent = t('context_loading');
+  try {
+    const loaded = waitFor('contextLoaded');
+    app.worker.postMessage({ type: 'context', scp: app.scpText || null, rolling: rollingWanted() && profileFor() === 'General' });
+    const m = await loaded;
+    app.rollingFiles = m.rolling || null; // which files of the configuration of T48.8 were read (null: not asked for)
+    syncRolling();
+    if (!m.cached) {
+      const book = m.book === 'file' ? t('book_file') : m.book === 'bundled' ? t('book_bundled') : t('book_none');
+      app.contextNote = t('context_ready', m.ms, book);
+    }
+    return m;
+  } catch (err) {
+    $('context-check').checked = false;
+    store.set(`context_${app.ws}`, '0');
+    showError(t('context_error', err.message));
+    return null;
+  }
+}
+
+function updateModeFields() {
+  const mode = $('mode-select').value;
+  $('track-check').checked = mode === 'single';
+  $('mode-field').hidden = mode === 'multi' || rttySelected();
+  $('mode-multi-note').hidden = mode !== 'multi' || rttySelected();
+  $('decoded-text').classList.toggle('with-freq', mode === 'multi' && !rttySelected());
+  app.transcript?.setHideNoise(rttySelected()); // the noise between RTTY overs is not drawn as lines of "?" (PC-4)
+  syncDim();
+  $('capture-field').hidden = mode !== 'single' || rttySelected();
+  $('maxch-field').hidden = mode !== 'multi';
+  renderBar();
+  renderChannelSelect();
+}
+
+function sendModeChange() {
+  sendLearn(); // the pick on the card of the stations counts in the mode with several channels only
+  if (app.state !== 'running' || !app.rate || app.iqRun) return; // the session of an IQ file has its own configuration
+  const config = currentConfig(app.rate);
+  // another receiver (RTTY or CW, neural or classic) needs another session: start it in the background
+  if (sessionIsStale(config) && canSwitchReceiver()) {
+    void swapSession();
+    return;
+  }
+  // never dropped: while the receiver is replaced the worker holds the message for the new session
+  app.afcSent = config.afc; // this config is the one that is posted
+  app.worker.postMessage({ type: 'mode', config });
+  void syncContext();
+}
+
+/**
+ * Switches the receiver of a running live session (W6): the old session ends and a new one starts
+ * on the same audio stream; the audio of the few moments in between is not decoded, the text stays.
+ */
+async function swapSession() {
+  if (!canSwitchReceiver() || app.state !== 'running') return false;
+  if (app.wavRun) return true; // a file that plays swaps between two blocks (startWav)
+  app.swapping = true;
+  renderButtons();
+  try {
+    // only the capture node: the monitor of the Learn area keeps its input (T49.4), so the sound and its buffer go on through the swap
+    if (app.node) app.source.disconnect(app.node);
+    releaseNode();
+    const stopped = waitFor('stopped');
+    app.worker.postMessage({ type: 'stop', keepRecording: true });
+    await stopped;
+    await prepareContext();
+    const { sourceEnd, workerEnd } = makeChannel();
+    const started = waitFor('started');
+    app.worker.postMessage({ type: 'start', config: newSessionConfig(app.rate), port: workerEnd }, [workerEnd]);
+    await started.catch((e) => {
+      throw Object.assign(new Error(t('err_start', e.message)), { custom: true });
+    });
+    app.node = captureNode();
+    app.node.port.postMessage({ port: sourceEnd }, [sourceEnd]);
+    app.source.connect(app.node);
+    // the new session counts its time from here, the monitor goes on: the times of the text are the monitor's minus this (T49.4)
+    if (app.monitor) {
+      app.monitor.offsetS = app.monitor.view ? app.monitor.view.headS : 0;
+      app.monitor.sentTime = undefined;
+    }
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+    app.swapping = false;
+    renderDecoder();
+    // Stop was pressed while the receiver was being replaced
+    if (app.stopRequested) {
+      app.stopRequested = false;
+      await stop();
+      return true;
+    }
+    // the choice may have changed again while the session was being replaced
+    if (sessionIsStale(currentConfig(app.rate))) await swapSession();
+    else void syncContext();
+    return true;
+  } catch (err) {
+    app.swapping = false;
+    app.stopRequested = false;
+    await teardownAudio();
+    // a session that was started before the failure must not stay in the worker; a recording that went on through
+    // the swap ends and is saved (the worker answers the stop with recordingEnded), none is left to resume unasked
+    await haltWorkerSession();
+    if (app.recording) saveRecording(false);
+    app.rate = 0;
+    app.wpm = null;
+    app.chList = [];
+    updateWfMarkers();
+    setState('idle');
+    showError(err && err.custom ? err.message : describeStartError(err));
+    return false;
+  }
+}
+
+// ---------- devices ----------
+
+async function refreshDevices() {
+  const select = $('device-select');
+  const keep = select.value || store.get('device', '');
+  select.replaceChildren();
+  const first = document.createElement('option');
+  first.value = '';
+  first.textContent = t('device_default');
+  select.append(first);
+  let n = 0;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    for (const d of devices) {
+      if (d.kind !== 'audioinput' || d.deviceId === 'default') continue;
+      n++;
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.label || `${t('input_device')} ${n}`;
+      select.append(o);
+    }
+  } catch {
+    /* the list stays with the default entry */
+  }
+  if ([...select.options].some((o) => o.value === keep)) select.value = keep;
+  // T39.44: with the default entry and no input device found, the Audio tab says what to connect
+  $('input-hint').hidden = n > 0 || select.value !== '';
+}
+
+// ---------- start and stop ----------
+
+function missingFeatures() {
+  const missing = [];
+  if (!app.wavFile && !sdrWanted()) {
+    if (!window.isSecureContext) missing.push(t('err_secure'));
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) missing.push('getUserMedia');
+    if (typeof AudioContext === 'undefined' || !('audioWorklet' in AudioContext.prototype)) missing.push('AudioWorklet');
+  }
+  if (typeof WebAssembly === 'undefined') missing.push('WebAssembly');
+  if (typeof Worker === 'undefined') missing.push('Web Workers');
+  return missing;
+}
+
+function describeStartError(err) {
+  const name = err && err.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') return t('err_denied');
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    const sel = $('device-select');
+    return t('err_no_device', sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : '');
+  }
+  return t('err_start', (err && err.message) || String(err));
+}
+
+function checkTrackSettings(settings) {
+  const on = [];
+  if (settings.echoCancellation) on.push(t('warn_echo'));
+  if (settings.noiseSuppression) on.push(t('warn_noise'));
+  if (settings.autoGainControl) on.push(t('warn_agc'));
+  const parts = [];
+  if (on.length) parts.push(t('warn_processing', on.join(', ')));
+  showWarning(parts.join(' '));
+  // the number of channels is not a warning: the Audio tab says it next to the choice of the channel (T39.63)
+  app.inputChannelCount = settings.channelCount || 0;
+  renderChannelInfo();
+}
+
+/**
+ * The note under the choice of the input channel (Audio tab): how many channels the device delivers and which one is
+ * selected. Only for a device with more than one channel; the main window does not show it (T39.63).
+ */
+function renderChannelInfo() {
+  const el = $('input-channel-info');
+  const n = app.inputChannelCount || 0;
+  el.hidden = n < 2;
+  el.textContent = n < 2 ? '' : t('input_channels_info', n, $('input-channel').selectedOptions[0].textContent);
+}
+
+/** Connects a MessagePort between the audio source and the worker; returns the end for the source. */
+function makeChannel() {
+  const ch = new MessageChannel();
+  return { sourceEnd: ch.port1, workerEnd: ch.port2 };
+}
+
+/**
+ * The capture worklet node: it takes the channel of the input chosen on the Audio tab. The input
+ * is never mixed down by the browser ('discrete', as many channels as the source has): the
+ * worklet picks the channel, so "left" is the left channel and not (L+R)/2.
+ */
+function captureNode() {
+  const channel = $('input-channel').value;
+  return new AudioWorkletNode(app.ctx, 'capture-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 0,
+    channelCount: 2,
+    channelCountMode: 'max',
+    channelInterpretation: 'discrete',
+    processorOptions: { blockSize: BLOCK, pool: POOL, channel },
+  });
+}
+
+/** Ends the capture worklet node: its process() returns false (the browser frees it) and it is let go. */
+function releaseNode() {
+  const node = app.node;
+  app.node = null;
+  if (!node) return;
+  try {
+    node.port.postMessage({ stop: true });
+  } catch {
+    /* the port is gone with the node */
+  }
+  node.disconnect();
+}
+
+/** Stops whatever session the worker holds and waits for the answer (a failed start can leave one). */
+async function haltWorkerSession() {
+  if (!app.worker) return;
+  const stopped = waitFor('stopped');
+  app.worker.postMessage({ type: 'stop' });
+  try {
+    await stopped;
+  } catch {
+    /* the worker died: nothing is left to stop */
+  }
+}
+
+async function start() {
+  if (app.state !== 'idle') return;
+  clearError();
+  showWarning('');
+  const missing = missingFeatures();
+  if (missing.length) {
+    showError(t('err_unsupported', missing.join(', ')));
+    return;
+  }
+  if (app.wavFile) return startWav(app.wavFile);
+  if (sdrWanted()) return startSdr();
+  app.iqOffer = null; // a capture is not the file
+  renderIqOffer();
+  app.textKept = false; // a capture on its own starts on an empty text
+  app.captureStopped = false;
+  app.wavResume = null; // an ended file's bar goes with the first Start of the sound card
+  $('file-progress').hidden = true;
+  setState('starting');
+  let active = false;
+  try {
+    const ready = ensureWorker();
+    const channel = $('input-channel').value;
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: { ideal: 2 } };
+    const wanted = $('device-select').value;
+    if (wanted) audio.deviceId = { exact: wanted };
+    app.stream = await navigator.mediaDevices.getUserMedia({ audio });
+    const track = app.stream.getAudioTracks()[0];
+    checkTrackSettings(track.getSettings());
+    app.inputLabel = track.label || t('device_default');
+    store.set('device', wanted);
+    refreshDevices();
+    try {
+      app.ctx = new AudioContext({ sampleRate: WANTED_RATE, latencyHint: 'interactive' });
+    } catch {
+      app.ctx = new AudioContext({ latencyHint: 'interactive' });
+    }
+    if (!ALLOWED_RATES.includes(app.ctx.sampleRate)) throw Object.assign(new Error(t('err_rate', app.ctx.sampleRate)), { custom: true });
+    app.rate = app.ctx.sampleRate;
+    await app.ctx.resume();
+    await app.ctx.audioWorklet.addModule('capture-processor.js');
+    await ready.catch((e) => {
+      throw Object.assign(new Error(t('err_load', e.message)), { custom: true });
+    });
+    const monitorNode = await makeMonitor(channel); // loaded before the capture starts: both start in the same moment, so that their clocks agree
+    await prepareContext();
+    const { sourceEnd, workerEnd } = makeChannel();
+    const started = waitFor('started');
+    app.worker.postMessage({ type: 'start', config: newSessionConfig(app.ctx.sampleRate), port: workerEnd }, [workerEnd]);
+    await started.catch((e) => {
+      throw Object.assign(new Error(t('err_start', e.message)), { custom: true });
+    });
+    active = true;
+    app.node = captureNode();
+    app.node.port.postMessage({ port: sourceEnd }, [sourceEnd]);
+    app.source = app.ctx.createMediaStreamSource(app.stream);
+    app.source.connect(app.node);
+    attachMonitor(monitorNode);
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+    setState('running');
+  } catch (err) {
+    await teardownAudio();
+    if (active) await finishSession();
+    else {
+      app.rate = 0;
+      setState('idle');
+    }
+    showError(err && err.custom ? err.message : describeStartError(err));
+  }
+}
+
+function playbackTime(seconds) {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+function renderWavProgress(frames, total, rate) {
+  app.wavSeconds = frames / rate; // the time of the status bar while a file plays: the place in the file, whatever the receiver does
+  $('file-progress').hidden = false;
+  $('wav-progress').max = total;
+  if (!app.wavScrub) $('wav-progress').value = frames;
+  $('wav-progress').step = Math.max(1, Math.round(rate / 10)); // a drag moves by a tenth of a second
+  $('wav-time').textContent = `${playbackTime(frames / rate)} / ${playbackTime(total / rate)}`;
+  renderFileBar();
+}
+
+/** True when a file waits for Start (stopped half way, not at its end): Start goes on from its place. */
+function fileWaits() {
+  return app.state === 'idle' && !!app.wavResume && !app.wavResume.ended;
+}
+
+/** The place of the file as the bar shows it: of the run that plays, else of the file that was played last. */
+function filePlace() {
+  const run = app.wavRun;
+  if (run && !app.sdrRun) return { frame: run.frame, total: run.total, rate: run.rate };
+  const r = app.wavResume;
+  return r ? { frame: r.frame, total: r.total, rate: r.rate } : null;
+}
+
+/**
+ * The buttons of the file bar (T55.6): Pause or Resume and the 10 s jumps while a file plays, the jumps and the slider also while a
+ * file that was stopped or has ended waits (a jump there moves the place Start goes on from). Nothing is changed while a session is
+ * being started or stopped.
+ */
+function renderFileBar() {
+  const run = app.wavRun && !app.sdrRun ? app.wavRun : null;
+  const waiting = !run && app.wavResume && app.state === 'idle';
+  const seekable = Boolean((run && app.state === 'running') || waiting);
+  const label = t(run?.paused ? 'file_resume' : 'file_pause');
+  if ($('wav-pause-btn').textContent !== label) $('wav-pause-btn').textContent = label;
+  $('wav-pause-btn').disabled = !(run && app.state === 'running' && !app.swapping);
+  $('wav-pause-btn').title = t('file_pause_tip');
+  for (const id of ['wav-back-btn', 'wav-fwd-btn', 'wav-progress']) $(id).disabled = !seekable;
+  // a file that waits can be put away (Start is the sound card again); while it plays, Stop comes first
+  $('wav-close-btn').hidden = !waiting;
+}
+
+/** Moves the file to `frame` (a place in it): the playing session starts again there, a waiting file goes on from there at Start. */
+function seekFile(frame) {
+  const place = filePlace();
+  if (!place) return;
+  const to = Math.max(0, Math.min(place.total, Math.round(frame)));
+  const run = app.wavRun && !app.sdrRun ? app.wavRun : null;
+  if (run) {
+    if (app.state !== 'running') return;
+    run.seek = to;
+    run.wake?.();
+  } else if (app.wavResume && app.state === 'idle') {
+    const r = app.wavResume;
+    r.frame = to;
+    r.ended = to >= r.total;
+    app.wavFile = r.ended ? null : r.file; // a file put at its end is done: Start is the sound card
+  } else {
+    return;
+  }
+  renderWavProgress(to, place.total, place.rate);
+  renderStatus();
+  renderButtons(); // the tip of Start names the new place
+}
+
+/** The jump of the buttons and the arrow keys, seconds (the slider has them too). */
+const FILE_JUMP_S = 10;
+
+function jumpFile(seconds) {
+  const place = filePlace();
+  if (place) seekFile(place.frame + seconds * place.rate);
+}
+
+/** Pause or resume the file that plays. */
+function togglePause() {
+  const run = app.wavRun;
+  if (!run || app.sdrRun || app.state !== 'running') return;
+  run.paused = !run.paused;
+  run.wake?.();
+  renderFileBar();
+  renderStatus();
+}
+
+/** Puts away the file that waits (stopped half way or ended): its bar goes, Start is the sound card again. */
+function closeFile() {
+  if (app.state !== 'idle') return;
+  app.wavFile = null;
+  app.wavResume = null;
+  app.wavSeconds = null;
+  $('file-progress').hidden = true;
+  renderFileBar();
+  renderButtons();
+}
+
+function renderRecordButton() {
+  const rec = app.recording;
+  const button = $('record-btn');
+  button.hidden = app.wavFile !== null;
+  button.disabled = app.state !== 'running' || !app.stream || app.swapping || Boolean(rec?.stopping);
+  button.classList.toggle('recording', Boolean(rec));
+  const label = t(rec ? 'save_recording' : 'record_audio');
+  if ($('record-label').textContent !== label) $('record-label').textContent = label;
+  const time = rec ? ` (${playbackTime(rec.bytes / 2 / rec.rate)})` : '';
+  if ($('record-time').textContent !== time) $('record-time').textContent = time;
+}
+
+function toggleRecording() {
+  if (app.state !== 'running' || !app.stream) return;
+  if (app.recording) {
+    app.recording.stopping = true;
+    app.worker.postMessage({ type: 'record', enabled: false });
+  } else {
+    app.recording = { bytes: 0, chunks: [], rate: app.rate, stopping: false };
+    app.worker.postMessage({ type: 'record', enabled: true });
+  }
+  renderRecordButton();
+}
+
+function saveRecording(full) {
+  const { bytes, chunks, rate } = app.recording;
+  app.recording = null;
+  renderRecordButton();
+  if (!bytes) return;
+  const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '');
+  downloadBlob(makeWav(chunks, bytes, rate), `receiver-${stamp}.wav`);
+  if (full) showWarning(t('recording_limit'));
+}
+
+/** Opens the file that was chosen; the files chosen with it that are not opened (one file plays at a time) are said (T55.5). */
+async function openChosen(chosen, files) {
+  await openWavFile(chosen.file, chosen.xattr);
+  const skipped = skippedFiles(files, chosen);
+  if (skipped > 0) showWarning(t('files_extra', skipped));
+}
+
+/** The place of the file bar: the buttons, the slider (a drag or the arrow keys is a jump) and the way to put the file away. */
+function initFileBar() {
+  $('wav-pause-btn').addEventListener('click', togglePause);
+  $('wav-back-btn').addEventListener('click', () => jumpFile(-FILE_JUMP_S));
+  $('wav-fwd-btn').addEventListener('click', () => jumpFile(FILE_JUMP_S));
+  $('wav-close-btn').addEventListener('click', closeFile);
+  const slider = $('wav-progress');
+  // while it is dragged the time says where the jump goes; the jump is made when it is let go
+  slider.addEventListener('input', () => {
+    const place = filePlace();
+    if (!place) return;
+    app.wavScrub = true;
+    $('wav-time').textContent = `${playbackTime(Number(slider.value) / place.rate)} / ${playbackTime(place.total / place.rate)}`;
+  });
+  slider.addEventListener('change', () => {
+    app.wavScrub = false;
+    seekFile(Number(slider.value));
+  });
+  // the arrows of a slider of frames would move it by a frame: they jump by ten seconds (Home and End go to the ends)
+  slider.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const place = filePlace();
+    if (!place) return;
+    const to = { ArrowLeft: place.frame - FILE_JUMP_S * place.rate, ArrowDown: place.frame - FILE_JUMP_S * place.rate, ArrowRight: place.frame + FILE_JUMP_S * place.rate, ArrowUp: place.frame + FILE_JUMP_S * place.rate, Home: 0, End: place.total }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    seekFile(to);
+  });
+}
+
+/**
+ * Plays a file (the Open WAV buttons, a file dropped on the page). The file is read and checked first: a bad file leaves
+ * what is running as it is and says why (as the program does). Then, when stopped, it plays at once; over a file that plays it
+ * replaces that file (the old one ends first); over a running sound-card capture the capture stops and the file plays, the text,
+ * the chips and the exchange stay, and a line in the transcript says where the file starts (the program does the same).
+ */
+export async function openWavFile(file, xattrFile = null, how = 'auto') {
+  if (!file) return;
+  // every attempt starts without the offer of the file before: it comes back only for the file that is opened now
+  app.iqOffer = null;
+  renderIqOffer();
+  // an IQ recording is not played: it opens in its own panel (T43.2); a file the IQ reader does not take goes on as audio.
+  // `how` is what the person asked for: 'iq' ("Open as IQ": a two-channel file opens in the panel whatever its marks) or 'audio'
+  // ("Open as audio": the left channel plays as sound; the file is not looked at, it is one the IQ reader took)
+  const probe = how === 'audio' ? { kind: 'audio', iq_offer: true } : await probeIq(file, xattrFile, how === 'iq');
+  if (probe.kind === 'iq') {
+    await openIq(file, probe.info, xattrFile, how === 'iq');
+    return;
+  }
+  if (probe.kind === 'refused') {
+    showError(`${file.name}: ${refusalText(probe.refusal, t)}`);
+    return;
+  }
+  if (probe.kind === 'header_too_long') {
+    showError(t('iq_header_long', file.name));
+    return;
+  }
+  let wav;
+  try {
+    wav = await openWav(file, $('input-channel').value);
+    if (!ALLOWED_RATES.includes(wav.rate)) throw Object.assign(new Error(t('wav_rate', wav.rate)), { custom: true });
+  } catch (err) {
+    // the reason is the one the first bytes give (the same words as the program's), the reader's own text only in brackets
+    showError(t('wav_failed', file.name, err.custom ? err.message : wavReason(probe.problem, err.message, t)));
+    // a two-channel file that does not play as audio can still be opened as IQ (unless an IQ file is open: its panel is the way back)
+    if (probe.iq_offer && !app.iq) {
+      app.iqOffer = { file, xattr: xattrFile };
+      renderIqOffer();
+    }
+    return;
+  }
+  closeIq(); // a file that plays replaces the IQ recording that was open
+  // over a capture, or over a file that itself started over a capture (also when it has ended), the text stays and the cards
+  // start fresh
+  const keepText = (app.state === 'running' && !app.wavRun) || app.textKept;
+  app.textKept = keepText;
+  if (app.state === 'running' && !app.wavRun) app.captureStopped = true; // the file stops the capture; the status says so when the file ends
+  if (app.state === 'running') {
+    await stop();
+    await whenIdle();
+  }
+  if (app.state !== 'idle') return;
+  // a line in the text says where the file starts (the program has the same; it is written when the session begins)
+  if (keepText) {
+    app.fileDivider = file.name;
+    app.sideCards.reset();
+  }
+  app.wavFile = file;
+  app.wavResume = null; // the file that was stopped half way is not waited for any more
+  app.wavLoaded = { file, wav };
+  // a two-channel file plays as its left channel and may be an IQ recording: the status bar offers "Open as IQ"
+  app.iqOffer = probe.iq_offer ? { file, xattr: xattrFile } : null;
+  renderIqOffer();
+  // after "Open as audio" the keyboard goes on to Start (the button that was clicked is gone with the panel)
+  app.focusRun = how === 'audio';
+  await start();
+}
+
+// ---------- an open IQ recording (T43.2) ----------
+
+/**
+ * What the wasm says about the file by its header: `{kind: 'iq', info}`, `{kind: 'refused', refusal}`, `{kind: 'header_too_long'}`
+ * or `{kind: 'audio'}`. Only the start of the file is read (`File.slice`), never the whole file; a `.xattr` dump is given as its
+ * first bytes and the wasm decides whether it is used (the program's rule). Without the wasm (not loaded, a worker that failed, an
+ * answer that is an error) the file is taken for audio and the WAV reader says what is wrong with it.
+ */
+async function probeIq(file, xattrFile, asIq = false) {
+  try {
+    await ensureWorker();
+    const header = await file.slice(0, HEADER_PROBE_BYTES).arrayBuffer();
+    const xattr = xattrFile ? await readXattrBytes(xattrFile) : null;
+    const answer = waitFor('iqprobe');
+    app.worker.postMessage({ type: 'iqprobe', header, size: file.size, name: file.name, xattr, asIq }, [header]);
+    return JSON.parse((await answer).json);
+  } catch {
+    return { kind: 'audio' };
+  }
+}
+
+/** Opens an IQ recording: a running source stops, the panel takes the place of the waterfall. */
+async function openIq(file, info, xattrFile = null, focusCenter = false) {
+  if (app.state === 'running') {
+    await stop();
+    await whenIdle();
+  }
+  if (app.state !== 'idle') {
+    showError(t('iq_busy', file.name)); // the earlier source did not stop in time: say so instead of nothing
+    return;
+  }
+  clearError();
+  // an audio file that waited for Start is not the source any more
+  app.wavFile = null;
+  app.wavResume = null;
+  // the frequency typed before the file went to audio and back is still there
+  const typed = app.iqTyped && app.iqTyped.file === file && info.center_hz === null ? app.iqTyped.text : '';
+  app.iqTyped = null;
+  app.iq = { file, xattr: xattrFile, info, centerText: typed };
+  app.iqOffer = null;
+  renderIqOffer();
+  // the data of the file start put away (they covered the picture); open when the file does not say its centre frequency, because the
+  // field to type it is there (as the program)
+  $('wide-info-btn').setAttribute('aria-expanded', info.center_hz === null ? 'true' : 'false');
+  $('file-progress').hidden = true; // the progress of the file that played is not the panel's
+  $('iq-center-input').value = typed;
+  renderIq();
+  renderStatus(); // the status bar names the file
+  void startWide(app.iq);
+  // after "Open as IQ" the field of the frequency is what is next (when the file does not say it)
+  if (focusCenter && info.center_hz === null) $('iq-center-input').focus();
+}
+
+/** Shows or hides "Open as IQ" in the status bar. */
+function renderIqOffer() {
+  const was = !$('status-iq-offer').hidden;
+  $('status-iq-offer').hidden = !app.iqOffer;
+  // a screen reader is told once when the offer appears (the button is far from where the focus is)
+  if (app.iqOffer && !was) noteStatus(t('iq_offer_note'));
+}
+
+/** "Open as IQ": the file that plays as audio opens in the IQ panel, whatever its marks. */
+async function openOfferedAsIq() {
+  const offer = app.iqOffer;
+  if (!offer) return;
+  await openWavFile(offer.file, offer.xattr, 'iq');
+}
+
+/** "Open as audio": the open IQ recording plays as sound, its left channel, as a plain WAV file does. */
+async function openIqAsAudio() {
+  const open = app.iq;
+  if (!open) return;
+  // what was typed for the frequency waits for the way back to IQ
+  app.iqTyped = open.centerText.trim() ? { file: open.file, text: open.centerText } : null;
+  await openWavFile(open.file, open.xattr, 'audio');
+}
+
+/** The wide-band view of the open IQ file (T43.3d): its canvas, the buttons of its bar and the way the worker is reached. */
+function initWide() {
+  if (app.wide) return;
+  app.wide = new WidePanel($('wide-canvas'), {
+    post: (m, transfer) => app.worker && app.worker.postMessage(m, transfer || []),
+    t: (key, ...args) => t(key, ...args),
+    loc: (text) => loc(text),
+    colors: themeColors,
+    style: () => styleOf(wfLookId(), wfFade()),
+    range: () => Number($('contrast-range').value),
+    auto: () => $('wf-auto').checked,
+    horizontal: wfHorizontal,
+    onSelect: onWideSelect,
+    onPickTrack: pickListen,
+    selectLocked: () => !!app.iqRun && !iqRunDone(app.iqRun),
+    brightness: () => Number($('wf-brightness').value) / 100,
+    bloom: () => store.get('wfbloom', '0') === '1',
+    // the file is a piece of a large one: the canvas says so even when the data of the file are put away
+    fragmentNote: () => (app.iq && app.iq.info.fragment ? `${t('iq_duration')}: ${t('iq_length_page', app.iq.info.duration_text, app.iq.info.fragment.duration_text)}` : ''),
+    readout: (text) => {
+      const el = $('wide-readout');
+      if (el.textContent !== text) el.textContent = text;
+    },
+  });
+  const w = app.wide;
+  // the plane (mean or peaks): the buttons of the bar and the row of the settings of the waterfall are one choice
+  for (const b of document.querySelectorAll('#wide-plane button, #wf-plane button')) {
+    b.addEventListener('click', () => setWidePlane(Number(b.dataset.plane)));
+  }
+  const act = (id, a) => $(id).addEventListener('click', () => w.act(a));
+  act('wide-zt-in', { kind: 'zoom_time', arg: 1 / 1.5 });
+  act('wide-zt-out', { kind: 'zoom_time', arg: 1.5 });
+  act('wide-zf-in', { kind: 'zoom_freq', arg: 1 / 1.5 });
+  act('wide-zf-out', { kind: 'zoom_freq', arg: 1.5 });
+  act('wide-whole', { kind: 'whole' });
+  act('wide-to-cursor', { kind: 'to_cursor' });
+  // following the marker (T43.8): on from the start; a move or a zoom of the view turns it off, "To cursor" on again
+  $('wide-follow').checked = FOLLOW_AVAILABLE;
+  $('wide-follow').disabled = !FOLLOW_AVAILABLE;
+  $('wide-follow').addEventListener('change', () => {
+    w.follow = FOLLOW_AVAILABLE && $('wide-follow').checked;
+    if (w.follow) void w.act({ kind: 'to_cursor' });
+  });
+  $('iq-run-decode').addEventListener('click', () => void startIqRun());
+  $('iq-run-stop').addEventListener('click', () => void stop());
+  $('iq-run-play').addEventListener('click', toggleIqPlay);
+  $('iq-run-from-cursor').addEventListener('click', playIqFromCursor);
+  $('iq-run-band-clear').addEventListener('click', () => {
+    if (app.wide) app.wide.setSelection(null);
+    onWideSelect(null);
+  });
+  for (const id of ['iq-run-from', 'iq-run-to']) {
+    $(id).addEventListener('input', () => {
+      const times = readRunTimes();
+      app.iqRunNote = '';
+      // the rectangle in the picture follows what is typed (the band stays)
+      if (times && app.wide && app.wide.sel) {
+        const sel = { ...app.wide.sel };
+        if (Number.isFinite(times.from)) sel.t0 = times.from;
+        if (Number.isFinite(times.to)) sel.t1 = times.to;
+        app.wide.setSelection(sel);
+      }
+      renderIqRun();
+    });
+    $(id).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') void startIqRun();
+    });
+  }
+  $('iq-listen-off').addEventListener('click', () => stopListen());
+  $('iq-listen-mute').addEventListener('click', () => {
+    const l = app.listen;
+    if (!l) return;
+    l.muted = !l.muted;
+    if (l.gain) l.gain.gain.value = listenVolume();
+    renderListen();
+  });
+  $('iq-listen-vol').addEventListener('input', () => {
+    if (app.listen && app.listen.gain) app.listen.gain.gain.value = listenVolume();
+    renderListen();
+  });
+  for (const id of ['iq-listen-pitch', 'iq-listen-width']) {
+    $(id).addEventListener('change', () => {
+      const l = app.listen;
+      if (!l) return;
+      const widthBefore = l.width;
+      l.width = Math.min(1000, Math.max(200, Number($('iq-listen-width').value) || 400));
+      const typed = Number($('iq-listen-pitch').value) || 600;
+      const lowest = Math.max(300, l.width / 2 + 150);
+      l.pitch = Math.min(1500, Math.max(lowest, typed));
+      // a wider filter needs a higher tone: the tone is raised and the person is told, not silently (as the program)
+      l.pitchRaised = l.width !== widthBefore && typed < lowest ? l.pitch : null;
+      $('iq-listen-width').value = String(l.width);
+      $('iq-listen-pitch').value = String(l.pitch);
+      $('iq-listen-pitch').min = String(lowest);
+      $('iq-listen-pitch').title = `${lowest}\u2013${1500} Hz`;
+      if (l.active) retuneListen();
+      renderListen();
+    });
+  }
+  $('iq-run-speed').addEventListener('change', () => {
+    const run = app.iqRun;
+    if (run) {
+      run.speed = Number($('iq-run-speed').value) || 1;
+      postIqPlay(run.speed);
+    }
+  });
+  $('wide-cancel').addEventListener('click', () => {
+    w.cancelBuild();
+    renderWideBar();
+  });
+  $('wide-info-btn').addEventListener('click', () => {
+    const open = $('iq-panel').hidden;
+    $('iq-panel').hidden = !open;
+    $('wide-info-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  setInterval(renderWideBar, 250);
+}
+
+/** The plane of the wide-band view (0 mean, 1 peaks), shown on the bar and on the row of the settings of the waterfall. */
+function setWidePlane(plane) {
+  if (app.wide) app.wide.setPlane(plane);
+  for (const b of document.querySelectorAll('#wide-plane button, #wf-plane button, #wfp-wf-plane button')) b.setAttribute('aria-pressed', String(Number(b.dataset.plane) === plane));
+}
+
+const IQ_LOCKED_SETTINGS = ['wf-span', 'wf-speed', 'wf-fade', 'wf-edge']; // the settings of the audio waterfall (the program's `wf_row_for_audio`; the glow is common)
+
+/** What an open IQ file takes away: only the many-signals mode, and the settings of the audio waterfall are inactive with the reason, not hidden. */
+function syncIqLocks(on) {
+  for (const id of IQ_LOCKED_SETTINGS) {
+    const el = $(id);
+    if (!el) continue;
+    if (on) {
+      if (el.dataset.iqTitle === undefined) el.dataset.iqTitle = el.title;
+      el.disabled = true;
+      el.title = t('wide_na_iq');
+    } else if (el.dataset.iqTitle !== undefined) {
+      el.disabled = false;
+      el.title = el.dataset.iqTitle;
+      delete el.dataset.iqTitle;
+    }
+  }
+  // the scrolling is a setting of the audio waterfall (a group of buttons), and so is the look of ridges (made for a few hundred rows,
+  // not for the thousands of a file): inactive with the reason, as in the program
+  for (const b of document.querySelectorAll('#wf-scroll button, #wfp-wf-scroll button')) {
+    if (on) {
+      if (b.dataset.iqTitle === undefined) b.dataset.iqTitle = b.title;
+      b.disabled = true;
+      b.title = t('wide_na_iq');
+    } else if (b.dataset.iqTitle !== undefined) {
+      b.disabled = false;
+      b.title = b.dataset.iqTitle;
+      delete b.dataset.iqTitle;
+    }
+  }
+  for (const sel of document.querySelectorAll('#wf-look, #wfp-wf-look')) {
+    const ridge = sel.querySelector('option[value="ridges"]');
+    if (!ridge) continue;
+    ridge.disabled = on;
+    ridge.title = on ? t('wide_na_iq') : '';
+  }
+  // the choice of the plane belongs to the IQ view: inactive without a file, with the reason
+  for (const el of document.querySelectorAll('#wf-plane button, #wfp-wf-plane button')) {
+    el.disabled = !on;
+    el.title = on ? '' : t('wide_only_iq');
+  }
+  // the label of the inactive group is dimmed with its buttons (the program does the same)
+  for (const g of document.querySelectorAll('#wf-plane, #wfp-wf-plane')) g.previousElementSibling?.classList.toggle('dimmed', !on);
+  const many = $('mode-many-btn');
+  for (const b of [$('mode-one-btn'), $('mode-rtty-btn')]) {
+    if (on) {
+      b.disabled = true;
+      b.dataset.iqLocked = '1';
+      b.title = t('wide_mode_iq', many.textContent);
+    } else if (b.dataset.iqLocked !== undefined) {
+      b.disabled = false;
+      b.title = '';
+      delete b.dataset.iqLocked;
+    }
+  }
+}
+
+/**
+ * An IQ file is read in the "All" view for real (the table, the cards, the footer), not only on the button: what was chosen before
+ * (the view and the RTTY receiver) comes back when the file closes or a live source takes the window. Nothing is stored, and the area and
+ * its profile are not touched (the program does the same, `iq_mode_sync`).
+ */
+function syncIqMode(on) {
+  const select = $('mode-select');
+  if (on && !app.modeBeforeIq) {
+    app.modeBeforeIq = { mode: select.value, rtty: app.rtty };
+    app.rtty = false;
+    select.value = 'multi';
+  } else if (!on && app.modeBeforeIq) {
+    const before = app.modeBeforeIq;
+    app.modeBeforeIq = null;
+    app.rtty = before.rtty;
+    select.value = before.mode;
+  } else {
+    return;
+  }
+  updateModeFields();
+  renderDecoder();
+  renderTnc();
+}
+
+/** Starts the index of the open IQ file in the worker: the file, or its first 256 MiB. */
+async function startWide(open) {
+  initWide();
+  try {
+    await ensureWorker();
+    const bytes = await open.file.slice(0, WIDE_FRAGMENT_BYTES).arrayBuffer();
+    const xattr = open.xattr ? (await readXattrBytes(open.xattr)).buffer : null;
+    if (app.iq !== open) return; // closed meanwhile
+    app.wide.open(bytes, open.file.name, xattr, iqCenterHz());
+  } catch (err) {
+    showError(t('wide_failed', String(err && err.message ? err.message : err)));
+  }
+}
+
+/** The cancel button shows while the index is built; the checkbox of the follow mode mirrors the view. */
+function renderWideBar() {
+  const w = app.wide;
+  if (!w) return;
+  $('wide-cancel').hidden = w.state !== 'building';
+  renderIqRun();
+  $('wide-follow').checked = w.follow;
+  // a file whose view cannot be made (a rate the index does not take): the data of the file fill the place, as in the program
+  if (w.state === 'failed' && app.iq && app.state === 'idle' && $('iq-panel').hidden) {
+    $('wide-info-btn').setAttribute('aria-expanded', 'true');
+    $('iq-panel').hidden = false;
+  }
+  // what the picture looks like (the look, the contrast, Auto, the brightness, the night, the direction, the glow): when it changed, the
+  // canvas is painted again (the colours are made from the codes in the page), and the picture asked for again when the layout changed
+  const horizontal = wfHorizontal();
+  const look = [wfLookId(), $('contrast-range').value, $('wf-auto').checked, $('wf-brightness').value, themeColors().night, store.get('wfbloom', '0')].join('|');
+  if (w.lookSig !== look || w.horizSig !== horizontal) {
+    const layout = w.horizSig !== undefined && w.horizSig !== horizontal;
+    w.lookSig = look;
+    w.horizSig = horizontal;
+    if (layout) w.requestView();
+    else w.requestDraw();
+  }
+}
+
+// ---------- the decoding of an IQ file (T43.5) ----------
+// The worker scans the chosen stretch for tracks and decodes them (`WebIqJob`), then plays the text in the order of the file's time through a
+// session of its own, as the program does (`iqrun.rs`): the same job, the same plan. Differences of the page: the file is the fragment of
+// at most 256 MiB that the index holds (docs/web.md), and the job runs in the worker, in slices, with one thread.
+
+const IQ_RUN_RATE = 48000; // the rate the session's configuration names: the session has no audio of its own, the rate is only a label
+
+/** Seconds from "90", "1:30", "1:02:03" or "1:30,5" (a comma or a point); NaN for an empty text; null for a text that is not a time. */
+function parseRunTime(text) {
+  const raw = text.trim().replace(',', '.');
+  if (raw === '') return Number.NaN;
+  const parts = raw.split(':');
+  if (parts.length > 3 || parts.some((x) => !/^\d+(\.\d+)?$/.test(x))) return null;
+  return parts.reduce((acc, x) => acc * 60 + Number(x), 0);
+}
+
+/** `m:ss` or `h:mm:ss` of seconds (down to the second). */
+function runTimeText(sec) {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** The stretch the fields name: `{from, to}` (NaN = unlimited) or null, with the fields marked when they are wrong. */
+function readRunTimes() {
+  const from = parseRunTime($('iq-run-from').value);
+  const to = parseRunTime($('iq-run-to').value);
+  const bad = from === null || to === null || (Number.isFinite(from) && Number.isFinite(to) && to <= from);
+  $('iq-run-from').setAttribute('aria-invalid', String(from === null || bad));
+  $('iq-run-to').setAttribute('aria-invalid', String(to === null || bad));
+  return bad ? null : { from, to };
+}
+
+/** The choice made with Shift-drag in the picture: the fields get its stretch, the band is kept for the job. */
+function onWideSelect(sel) {
+  app.iqBand = sel ? { lo: sel.f0, hi: sel.f1 } : null;
+  $('iq-run-from').value = sel ? runTimeText(sel.t0) : '';
+  $('iq-run-to').value = sel ? runTimeText(Math.ceil(sel.t1)) : '';
+  readRunTimes();
+  renderIqRun();
+}
+
+
+/** Starts the decoding of the chosen stretch (the button "Decode selection"). */
+async function startIqRun() {
+  if (!app.iq || !app.wide || app.wide.state !== 'ready') return;
+  // a run that is done can be followed by another one without Stop: the session of the first one ends here
+  if (app.iqRun && iqRunDone(app.iqRun)) await stopIqRun();
+  if (app.state !== 'idle') return;
+  const times = readRunTimes();
+  if (!times) {
+    app.iqRunNote = t('iq_run_bad_time');
+    renderIqRun();
+    return;
+  }
+  clearError();
+  showWarning('');
+  app.iqRunNote = '';
+  app.inputChannelCount = 0;
+  renderChannelInfo();
+  setState('starting');
+  const band = app.iqBand;
+  // the playback starts with the button, as in the program
+  const run = { state: null, pos: null, playing: false, speed: Number($('iq-run-speed').value) || 1, error: '' };
+  app.iqRun = run;
+  app.wide.setTracks([]);
+  try {
+    await ensureWorker();
+    const base = newSessionConfig(IQ_RUN_RATE);
+    // many-signals CW with the neural model, as the file view's mode says; no context in this edition (decision 7 of M43: the page
+    // decodes an IQ file without it, the program as its setting says); the lines of the text carry the UTC of the file when it says it
+    const start = app.iq.info.start_unix;
+    const hasStart = typeof start === 'number' && Number.isFinite(start);
+    app.anchorMs = hasStart ? start * 1000 : Date.now();
+    const config = { ...base, decoder: 'neural', mode: 'multi', max_channels: maxChannelsSetting(), afc: false, tnc: false, per_channel: true, collect_channels: true, context: null, anchor_unix_s: hasStart ? start : null };
+    app.wide.setSelection(app.wide.sel);
+    const started = waitFor('started');
+    app.worker.postMessage({
+      type: 'iqrunstart',
+      config,
+      from: times.from,
+      to: times.to,
+      bandLo: band ? band.lo : Number.NaN,
+      bandHi: band ? band.hi : Number.NaN,
+      at: Number.isFinite(app.wide.cursor) && app.wide.cursor > (Number.isFinite(times.from) ? times.from : 0) ? app.wide.cursor : Number.NaN,
+      playing: false,
+    });
+    await started;
+    app.inputLabel = app.iq.info.name;
+    app.rate = IQ_RUN_RATE;
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+    setState('running');
+    postIqPlay(run.speed);
+  } catch (err) {
+    showError(t('err_start', err.message));
+    app.iqRun = null;
+    app.rate = 0;
+    setState('idle');
+  }
+}
+
+/** The run has finished (all decoded, or failed): the playback can go on and another run can be started. */
+function iqRunDone(run) {
+  return !!run && (!!run.error || (!!run.state && (run.state.phase === 'done' || run.state.phase === 'failed')));
+}
+
+function postIqPlay(speed) {
+  if (app.worker && app.iqRun) app.worker.postMessage({ type: 'iqrunplay', on: app.iqRun.playing, speed });
+}
+
+/** Ends the run: the worker stops the job and finishes the session; the picture and the text stay. */
+async function stopIqRun() {
+  const run = app.iqRun;
+  if (!run) return;
+  const phase = run.state ? run.state.phase : 'scan';
+  const n = run.state ? run.state.decoding : 0;
+  app.iqRunNote = run.error ? t('iq_run_failed', run.error) : phase === 'done' ? t('iq_run_done', loc(String(n))) : phase === 'failed' ? t('iq_run_failed', run.state.error) : t('iq_run_aborted', loc(String(run.state ? run.state.decoded ?? 0 : 0)), loc(String(n)));
+  // stopped early: the fields and the frame say what was decoded (up to the time the events were final)
+  if (!iqRunDone(run) && run.state && run.state.phase === 'decode' && Number.isFinite(run.state.frontier_s)) {
+    const from = parseRunTime($('iq-run-from').value);
+    const end = Math.ceil(run.state.frontier_s);
+    if (end > (Number.isFinite(from) ? from : 0)) {
+      $('iq-run-to').value = runTimeText(end);
+      if (app.wide && app.wide.sel) app.wide.setSelection({ ...app.wide.sel, t1: Math.min(app.wide.sel.t1, end) });
+    }
+  }
+  stopListen();
+  const stopped = waitFor('stopped');
+  app.worker.postMessage({ type: 'iqrunstop' });
+  try {
+    await stopped;
+  } catch (err) {
+    showError(t('err_worker', err.message));
+  }
+  app.iqRun = null;
+  app.rate = 0;
+  app.wpm = null;
+  app.chList = [];
+  updateWfMarkers();
+  app.level = -120;
+  setState('idle');
+}
+
+/** The play button: pause, play, or play again from the start when the plan was played to its end. */
+function toggleIqPlay() {
+  const run = app.iqRun;
+  if (!run || !run.pos || run.pos.start === null) return;
+  if (run.pos.finished) app.worker.postMessage({ type: 'iqrunseek', t: run.pos.start });
+  run.playing = run.pos.finished ? true : !run.playing;
+  postIqPlay(run.speed);
+  renderIqRun();
+}
+
+/** "From cursor": the playback goes to the marker of the picture and plays. */
+function playIqFromCursor() {
+  const run = app.iqRun;
+  if (!run || !app.wide) return;
+  app.worker.postMessage({ type: 'iqrunseek', t: app.wide.cursor });
+  run.playing = true;
+  postIqPlay(run.speed);
+  renderIqRun();
+}
+
+/** The message of the worker about the run. */
+function onIqRunMessage(m) {
+  const run = app.iqRun;
+  if (!run) return;
+  if (m.type === 'iqrunstate') run.state = m.state;
+  else if (m.type === 'iqruntracks') {
+    if (app.wide) app.wide.setTracks(m.tracks);
+  } else if (m.type === 'iqrunpos') {
+    run.pos = m;
+    run.playing = m.playing;
+    if (app.wide) app.wide.playing = !!m.playing && !m.finished;
+    if (m.t !== null && app.wide) app.wide.setPlayPos(m.t);
+  } else if (m.type === 'iqrunreset') {
+    app.transcript.clear();
+    app.transcript.beginSession();
+  }
+  renderIqRun();
+}
+
+/** The row of the run under the picture: the fields, the buttons, the progress. */
+function renderIqRun() {
+  const run = app.iqRun;
+  const done = iqRunDone(run);
+  const ready = !!app.iq && !!app.wide && app.wide.state === 'ready';
+  // while a run is on the fields are its stretch; once it is done (or after Stop) a new one can be chosen
+  $('iq-run-decode').hidden = !!run && !done;
+  $('iq-run-decode').disabled = !ready || (app.state !== 'idle' && !done) || app.iq.info.decode !== 'ok';
+  $('iq-run-stop').hidden = !run || done;
+  for (const id of ['iq-run-from', 'iq-run-to']) $(id).disabled = !!run && !done;
+  const playable = !!run && !!run.pos && run.pos.start !== null;
+  $('iq-run-play').disabled = !playable;
+  $('iq-run-from-cursor').disabled = !playable;
+  const playing = !!(run && run.playing && !(run.pos && run.pos.finished));
+  const playLabel = `${playing ? '\u23f8' : '\u25b6'} ${t(playing ? 'iq_run_pause' : 'iq_run_play')}`;
+  if ($('iq-run-play').textContent !== playLabel) $('iq-run-play').textContent = playLabel;
+  // the band of the selection, with its way out (the fields hold the time)
+  const band = app.iqBand;
+  const center = iqCenterHz();
+  $('iq-run-band').hidden = !band;
+  if (band) {
+    const text = center !== null ? t('iq_run_band_khz', loc(khzText(center + band.lo).replace(' kHz', '')), loc(khzText(center + band.hi).replace(' kHz', ''))) : t('iq_run_band_hz', loc(String(Math.round(band.lo))), loc(String(Math.round(band.hi))));
+    if ($('iq-run-band-text').textContent !== text) $('iq-run-band-text').textContent = text;
+  }
+  let text = app.iqRunNote || '';
+  if (run) {
+    const st = run.state;
+    const pct = st && st.total > 0 ? Math.floor((100 * st.done) / st.total) : 0;
+    if (run.error) text = t('iq_run_failed', run.error);
+    else if (!st) text = t('iq_run_stats');
+    else if (st.phase === 'failed') text = t('iq_run_failed', st.error);
+    else if (st.phase === 'scan') text = t('iq_run_scan', loc(String(pct)));
+    else if (st.phase === 'decode') text = t('iq_run_decoding', loc(String(pct)));
+    else if (st.phase === 'done') text = t('iq_run_done', loc(String(st.decoding)));
+    if (run.playing && run.pos && run.pos.t !== null && run.pos.until !== null && run.pos.t > run.pos.until + 0.05 && st && st.phase !== 'done') text += ` · ${t('iq_run_wait')}`;
+  }
+  if (app.listenMsg) text = text ? `${text} · ${app.listenMsg}` : app.listenMsg;
+  if (app.transcript) app.transcript.setLabelTip(run ? t('row_tip_iq') : '');
+  const el = $('iq-run-status');
+  if (el.textContent !== text) el.textContent = text;
+}
+
+// Listening to one track of the file (T43.8): the worker gives 8 kHz audio of the track in blocks, the page plays them with Web Audio, one
+// after another, at 1x only, and tunes again after a jump or a pause (the program does the same, `cw-app/src/iqlisten.rs`).
+const LISTEN_RATE = 8000;
+const LISTEN_BLOCK = 4000;
+const LISTEN_AHEAD_S = 0.5;
+/** How close (s) to the end of what is decoded the playback has to be to count as waiting for the decoding (the program: `FRONTIER_EPS_S`). */
+const LISTEN_FRONTIER_EPS_S = 0.25;
+
+/** The playback stands at the end of what is decoded and waits for it: the bar stops there, so the sound must not go on and be tuned back every second. */
+function listenAtFrontier() {
+  const run = app.iqRun;
+  const pos = run && run.pos;
+  if (!pos || pos.t === null || pos.until === null || !Number.isFinite(pos.until)) return false;
+  if (run.state && run.state.phase === 'done') return false;
+  return pos.t >= pos.until - LISTEN_FRONTIER_EPS_S;
+}
+
+/** Whether the playback is at a state that has sound: playing, at 1x, not at its end and not waiting for the decoding. */
+function listenWanted() {
+  const run = app.iqRun;
+  return !!run && run.playing && run.speed === 1 && !!run.pos && run.pos.t !== null && !run.pos.finished && !listenAtFrontier();
+}
+
+/** The output device chosen in the settings ('' = the system default). */
+function listenDeviceId() {
+  return store.get('listen_device', '');
+}
+
+/** Whether this browser can choose the output device of a Web Audio context (`AudioContext.setSinkId`). */
+function canChooseListenDevice() {
+  return typeof AudioContext !== 'undefined' && typeof AudioContext.prototype.setSinkId === 'function';
+}
+
+/** Puts the sound of the context on the output device of the setting; a device that is gone is a message (the list is shown by name). */
+async function applyListenSink(l) {
+  if (!l.ctx || !canChooseListenDevice()) return;
+  const id = listenDeviceId();
+  try {
+    await l.ctx.setSinkId(id);
+    if (l.error && l.error.kind === 'device') l.error = null;
+  } catch (_) {
+    const opt = $('listen-device') && [...$('listen-device').options].find((o) => o.value === id);
+    l.error = { kind: 'device', name: opt ? opt.textContent : id };
+    silenceListen();
+    l.active = false;
+  }
+  renderListen();
+}
+
+/** A click on a track (or Esc, `null`): picks it; the same track again switches off. A click on a station when the playback is not running at
+ * 1x starts it from the beginning of the station at 1x, so that the station is heard (as the program). */
+function pickListen(tr) {
+  if (!tr || !app.iqRun || (app.listen && app.listen.id === tr.id)) {
+    stopListen();
+    return;
+  }
+  app.listenMsg = '';
+  if (!app.listen) {
+    let ctx = null;
+    let gain = null;
+    let error = null;
+    if (typeof AudioContext === 'undefined') error = { kind: 'no_output' };
+    else {
+      try {
+        ctx = new AudioContext({ latencyHint: 'interactive' });
+        gain = ctx.createGain();
+        gain.gain.value = listenVolume();
+        gain.connect(ctx.destination);
+      } catch (_) {
+        ctx = null;
+        error = { kind: 'no_output' };
+      }
+    }
+    app.listen = { ctx, gain, error, muted: false, sources: new Set(), id: null, bb: 0, rf: 0, pitch: Number($('iq-listen-pitch').value) || 600, width: Number($('iq-listen-width').value) || 400, active: false, pending: false, gen: 0, t0: 0, total: 0, nextAt: 0, underruns: 0, tuneAt: 0, firstMs: null, timer: 0 };
+    app.listen.timer = setInterval(pumpListen, 100);
+    if (ctx) {
+      // the device of the setting; a device that goes away while it plays is a message too
+      void applyListenSink(app.listen);
+      const l0 = app.listen;
+      if (typeof ctx.addEventListener === 'function') {
+        ctx.addEventListener('error', () => {
+          if (app.listen !== l0) return;
+          l0.error = { kind: 'device', name: deviceName(listenDeviceId()) };
+          silenceListen();
+          l0.active = false;
+          renderListen();
+        });
+      }
+    }
+  }
+  const l = app.listen;
+  if (l.ctx) {
+    // the click is the gesture the browser wants; a refused start of the sound is said, and the next click tries again
+    l.ctx.resume().then(
+      () => {
+        if (l.error && l.error.kind === 'gesture') {
+          l.error = null;
+          renderListen();
+        }
+      },
+      () => {
+        l.error = { kind: 'gesture' };
+        renderListen();
+      }
+    );
+  }
+  l.id = tr.id;
+  l.bb = tr.bb_hz;
+  l.rf = Number.isFinite(tr.rf_hz) ? tr.rf_hz : tr.bb_hz;
+  l.hasRf = Number.isFinite(tr.rf_hz);
+  l.active = false; // the pump tunes at the next tick when there is sound to make
+  silenceListen();
+  l.firstMs = null;
+  if (app.wide) app.wide.setListen(tr.id);
+  // a station is heard from its beginning at 1x: the playback is brought there unless it already runs at 1x
+  const run = app.iqRun;
+  if (run && run.pos && run.pos.start !== null && !(run.playing && run.speed === 1 && !run.pos.finished)) {
+    run.speed = 1;
+    $('iq-run-speed').value = '1';
+    run.playing = true;
+    app.worker.postMessage({ type: 'iqrunseek', t: tr.t_first });
+    if (app.wide) app.wide.setPlayPos(tr.t_first);
+    postIqPlay(1);
+    renderIqRun();
+  }
+  renderListen();
+}
+
+/** The name of an output device of the list in the settings. */
+function deviceName(id) {
+  const opt = $('listen-device') && [...$('listen-device').options].find((o) => o.value === id);
+  return opt ? opt.textContent : id || t('device_default');
+}
+
+/** The volume of the sound: the slider, or 0 while it is muted. */
+function listenVolume() {
+  const l = app.listen;
+  return l && l.muted ? 0 : Number($('iq-listen-vol').value);
+}
+
+function silenceListen() {
+  const l = app.listen;
+  if (!l) return;
+  for (const s of l.sources) {
+    try {
+      s.onended = null;
+      s.stop();
+    } catch (_) {
+      // already stopped
+    }
+  }
+  l.sources.clear();
+  l.gen += 1;
+  l.pending = false;
+  l.nextAt = 0;
+}
+
+/** A new listener in the worker at the time of the playback. */
+function retuneListen() {
+  const l = app.listen;
+  const run = app.iqRun;
+  if (!l || !l.ctx || !run || !run.pos || run.pos.t === null) return;
+  silenceListen();
+  l.active = true;
+  l.t0 = run.pos.t;
+  l.total = 0;
+  l.tuneAt = performance.now();
+  l.firstMs = null;
+  app.worker.postMessage({ type: 'iqlisten', bb: l.bb, t: l.t0, pitch: l.pitch, width: l.width });
+}
+
+/** Every 100 ms: keeps about half a second of sound queued, or none when there is no sound to make. */
+function pumpListen() {
+  const l = app.listen;
+  if (!l) return;
+  if (!app.iqRun) {
+    stopListen();
+    return;
+  }
+  if (!l.ctx || (l.error && (l.error.kind === 'device' || l.error.kind === 'no_output'))) {
+    renderListen();
+    return;
+  }
+  const wanted = listenWanted();
+  if (!wanted) {
+    if (l.active) {
+      silenceListen();
+      l.active = false;
+    }
+    renderListen();
+    return;
+  }
+  if (!l.active) retuneListen();
+  else {
+    const queued = Math.max(0, l.nextAt - l.ctx.currentTime);
+    const heard = l.t0 + l.total / LISTEN_RATE - queued;
+    if (Math.abs(heard - app.iqRun.pos.t) > 1) retuneListen();
+  }
+  if (l.active && !l.pending && l.nextAt - l.ctx.currentTime < LISTEN_AHEAD_S) {
+    l.pending = true;
+    app.worker.postMessage({ type: 'iqlistenread', n: LISTEN_BLOCK, gen: l.gen });
+  }
+  renderListen();
+}
+
+/** A block of audio from the worker. */
+function onListenAudio(m) {
+  const l = app.listen;
+  if (!l || !l.ctx || m.gen !== l.gen || !l.active) return;
+  l.pending = false;
+  const n = m.samples.length;
+  if (n === 0) return;
+  const buf = l.ctx.createBuffer(1, n, LISTEN_RATE);
+  buf.copyToChannel(m.samples, 0);
+  const src = l.ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(l.gain);
+  const now = l.ctx.currentTime;
+  if (l.nextAt > 0 && l.nextAt < now - 0.01) l.underruns += 1;
+  const at = Math.max(l.nextAt, now + 0.03);
+  src.onended = () => l.sources.delete(src);
+  l.sources.add(src);
+  src.start(at);
+  l.nextAt = at + n / LISTEN_RATE;
+  l.total += n;
+  if (l.firstMs === null) l.firstMs = performance.now() - l.tuneAt;
+}
+
+/** Ends the listening. */
+function stopListen() {
+  const l = app.listen;
+  if (!l) return;
+  clearInterval(l.timer);
+  silenceListen();
+  app.listen = null;
+  if (l.ctx) void l.ctx.close();
+  if (app.worker) app.worker.postMessage({ type: 'iqlistenstop' });
+  if (app.wide) app.wide.setListen(null);
+  renderListen();
+}
+
+/** The text of what is wrong with the sound (empty while it is fine). */
+function listenErrorText(l) {
+  const e = l.error;
+  if (!e) return '';
+  if (e.kind === 'gesture') return t('iq_listen_gesture');
+  if (e.kind === 'device') return t('iq_listen_err_device', e.name || t('device_default'));
+  return t('iq_listen_err_no_output');
+}
+
+/** The group of the listening in the bar of the run. */
+function renderListen() {
+  const l = app.listen;
+  $('iq-listen').hidden = !l;
+  // the rows of the text that are of the track that is listened to are marked (as the row of the table of the program)
+  const marked = l && l.hasRf ? l.rf : null;
+  if (app.transcript && app.markedFreq !== marked) {
+    app.markedFreq = marked;
+    app.transcript.setListenedFreq(marked);
+  }
+  if (!l) return;
+  // a file without a centre frequency has offsets from the centre of the band, not radio frequencies
+  const text = t(l.hasRf ? 'iq_listen_label' : 'iq_listen_offset', loc((l.rf / 1000).toFixed(3).replace('-', '−')));
+  if ($('iq-listen-label').textContent !== text) $('iq-listen-label').textContent = text;
+  const tip = `${t('iq_listen_tip')}\n${t('iq_listen_underruns', String(l.underruns))}`;
+  if ($('iq-listen-label').title !== tip) $('iq-listen-label').title = tip;
+  const run = app.iqRun;
+  let note = '';
+  if (run && run.playing && run.speed !== 1) note = t('iq_listen_paused');
+  else if (run && !run.playing && run.pos && !run.pos.finished) note = t('iq_listen_pause_note');
+  else if (listenAtFrontier() && run.playing) note = t('iq_run_wait');
+  if (l.pitchRaised) note = note ? `${note} · ${t('iq_listen_pitch_raised', String(l.pitchRaised))}` : t('iq_listen_pitch_raised', String(l.pitchRaised));
+  if (l.underruns > 0) note = note ? `${note} · ${t('iq_listen_underruns', String(l.underruns))}` : t('iq_listen_underruns', String(l.underruns));
+  if ($('iq-listen-note').textContent !== note) $('iq-listen-note').textContent = note;
+  const err = listenErrorText(l);
+  if ($('iq-listen-error').textContent !== err) $('iq-listen-error').textContent = err;
+  $('iq-listen-error').hidden = err === '';
+  const mute = t(l.muted ? 'iq_listen_unmute' : 'iq_listen_mute');
+  if ($('iq-listen-mute').textContent !== mute) $('iq-listen-mute').textContent = mute;
+  $('iq-listen-mute').setAttribute('aria-pressed', l.muted ? 'true' : 'false');
+  // the volume says its value to a screen reader
+  const pct = Math.round(Number($('iq-listen-vol').value) * 100);
+  const vt = `${t('iq_listen_volume')} ${pct} %`;
+  if ($('iq-listen-vol').getAttribute('aria-valuetext') !== vt) {
+    $('iq-listen-vol').setAttribute('aria-valuetext', vt);
+    $('iq-listen-vol').title = vt;
+  }
+}
+
+/** The list of the output devices in the settings (the browsers that cannot choose one get a note instead). */
+async function refreshListenDevices() {
+  const select = $('listen-device');
+  const can = canChooseListenDevice();
+  $('listen-device-field').hidden = !can;
+  $('listen-device-none').hidden = can;
+  if (!can) return;
+  const keep = select.value || listenDeviceId();
+  select.replaceChildren();
+  const first = document.createElement('option');
+  first.value = '';
+  first.textContent = t('device_default');
+  select.append(first);
+  let n = 0;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    for (const d of devices) {
+      if (d.kind !== 'audiooutput' || d.deviceId === 'default' || d.deviceId === '') continue;
+      n++;
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.label || `${t('listen_device_label')} ${n}`;
+      select.append(o);
+    }
+  } catch {
+    /* the list stays with the default entry */
+  }
+  if ([...select.options].some((o) => o.value === keep)) select.value = keep;
+}
+
+/** Closes the IQ recording; the waterfall is back. */
+function closeIq() {
+  if (!app.iq) return;
+  if (app.iqRun) void stop(); // the run over the file ends with it
+  app.iqBand = null;
+  app.iqRunNote = '';
+  $('iq-run-from').value = '';
+  $('iq-run-to').value = '';
+  if (app.wide) app.wide.close();
+  app.iq = null;
+  renderIq();
+  renderStatus();
+}
+
+/** What the compact bar says of an open IQ file: `IQ 7028 kHz` when the centre frequency is known (the file's or the typed one), else a short form of the name. */
+function iqCompactLabel() {
+  const hz = iqCenterHz();
+  return hz !== null ? `IQ ${loc(khzText(hz))}` : `IQ ${shortName(app.iq.info.name)}`;
+}
+
+/** The centre frequency to use, Hz: the file's, or the typed one when it is valid, else null. */
+function iqCenterHz() {
+  if (!app.iq) return null;
+  return app.iq.info.center_hz ?? parseCenterKhz(app.iq.centerText);
+}
+
+/** A text of the wasm (`1.2 GiB`) with the decimal mark of the language. */
+function loc(text) {
+  return DECIMAL_COMMA.has(app.lang) ? text.replace(/\./g, ',') : text;
+}
+
+const SOURCE_KEY = { attributes: 'iq_src_xattr', file_name: 'iq_src_name', header: 'iq_src_header' };
+
+/** `text (used: file name)`: where a value came from, when the file says. */
+function withSource(text, source) {
+  return source ? `${loc(text)} (${t('iq_used', t(SOURCE_KEY[source]))})` : loc(text);
+}
+
+/** The lines under the field of the centre frequency: [text, class]. The same as the program's `center_lines`. */
+function iqCenterLines(open) {
+  const r = parseCenterInput(open.centerText);
+  if (r.state === 'empty') return [[t('iq_center_help'), 'iq-dim']];
+  if (r.state === 'not_number') return [[t('iq_center_not_number'), 'iq-bad']];
+  if (r.state === 'out_of_range') return [[t('iq_center_bad'), 'iq-bad']];
+  if (r.state === 'needs_unit') return [[t('iq_center_hint_hz', `${r.hz} Hz`, loc(centerText(r.hz))), 'iq-warn']];
+  const lines = [[loc(centerLineFor(r.hz, open.info.sample_rate, r.hint)), '']];
+  if (r.hint === 'maybe_mhz') lines.push([t('iq_center_hint_mhz', loc(khzText(r.hz))), 'iq-warn']);
+  if (r.hint === 'above30_mhz') lines.push([t('iq_center_hint_high', loc(khzText(r.hz))), 'iq-warn']);
+  return lines;
+}
+
+/**
+ * Draws the panel of the IQ recording (or hides it and shows the waterfall). The same rows, in the same order, as the program's.
+ * The panel stands while no source runs: a capture started over an open recording keeps what was typed and the panel is back when
+ * the capture stops; a file opened (or closed) takes it away.
+ */
+function renderIq() {
+  updateCompact(); // the compact bar names an open IQ file too
+  const open = app.iq;
+  const shown = !!open && (app.state === 'idle' || !!app.iqRun);
+  // the index stays while a source runs over the file (the zoom and the view with it); it goes with the file
+  if (!open && app.wide) app.wide.close();
+  syncIqLocks(shown);
+  syncIqMode(shown);
+  const wasHidden = $('wide-panel').hidden;
+  $('wide-panel').hidden = !shown;
+  if (shown && wasHidden && app.wide) app.wide.requestView(); // the picture of the view is asked for again
+  $('iq-panel').hidden = !shown || $('wide-info-btn').getAttribute('aria-expanded') === 'false';
+  $('iq-panel').classList.toggle('under-wide', shown);
+  $('wf-panel').hidden = shown;
+  renderIqRun();
+  if (!shown) return;
+  const { info } = open;
+  $('iq-name').textContent = info.name;
+  $('iq-size').textContent = loc(info.size_text);
+  // the page works on a piece of a large file only (the program reads all of it)
+  $('iq-duration').textContent = info.fragment ? t('iq_length_page', info.duration_text, info.fragment.duration_text) : info.duration_text;
+  $('iq-rate').textContent = loc(info.rate_text);
+  $('iq-format').textContent = info.format_text;
+  const known = info.center_text !== null;
+  $('iq-center').hidden = !known;
+  $('iq-center').textContent = known ? withSource(`${info.center_text} ${info.band_text}`, info.center_source) : '';
+  // the audio readers can read the file and it is not an IQ recording beyond doubt: it can be played as sound instead
+  $('iq-open-audio').hidden = !info.audio_offer;
+  $('iq-center-field').hidden = known;
+  // the unit beside the field is dimmed when the entry has its own (`7 MHz`)
+  $('iq-center-field').classList.toggle('has-unit', centerHasUnit(open.centerText));
+  const lines = known ? [] : iqCenterLines(open);
+  const bad = lines.some(([, cls]) => cls === 'iq-bad');
+  $('iq-center-input').setAttribute('aria-invalid', bad ? 'true' : 'false');
+  $('iq-center-lines').replaceChildren(...lines.map(([text, cls]) => Object.assign(document.createElement('div'), { textContent: text, className: cls })));
+  $('iq-start').textContent = info.start_text ? withSource(info.start_text, info.start_source) : t('iq_unknown');
+  const decode = $('iq-decode');
+  // the row says that the decoding of IQ recordings is not there yet (the sentence under the table can be out of sight on a small screen)
+  // (a rate that cannot be decoded says only that: "coming soon" after "not possible" would contradict it)
+  decode.textContent = info.decode === 'ok' ? t('iq_decode_ok') : info.decode === 'too_low' ? t('iq_decode_low', loc(info.rate_text)) : t('iq_decode_no');
+  decode.className = info.decode === 'ok' ? '' : 'iq-warn';
+  $('iq-why').textContent = iqWhyText(info);
+  const notes = info.notes.length > 0;
+  $('iq-notes-label').hidden = !notes;
+  $('iq-notes').hidden = !notes;
+  $('iq-notes').replaceChildren(...info.notes.map((n) => Object.assign(document.createElement('div'), { textContent: noteText(n, t, loc) })));
+}
+
+/** The line that says why the file is shown as an IQ recording (the program's `why_text`); empty when the wasm did not say. */
+export function iqWhyText(info) {
+  switch (info.why) {
+    case 'bits24': return t('iq_why_bits');
+    case 'rate': {
+      const line = t('iq_why_rate', loc(info.rate_text));
+      return info.audio_offer ? `${line} ${t('iq_why_audio')}` : line;
+    }
+    case 'marks': return t('iq_why_marks');
+    case 'chosen': return t('iq_why_chosen');
+    default: return '';
+  }
+}
+
+/** Resolves when the state is idle (at once when it is), or after 20 s. */
+function whenIdle() {
+  if (app.state === 'idle') return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 20000);
+    app.idleWaiters.push(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function startWav(file) {
+  app.inputChannelCount = 0; // a file has no device channels
+  renderChannelInfo();
+  setState('starting');
+  let wav;
+  try {
+    // the file was read and checked by `openWavFile` already
+    const loaded = app.wavLoaded?.file === file ? app.wavLoaded.wav : null;
+    app.wavLoaded = null;
+    wav = loaded ?? (await openWav(file, $('input-channel').value));
+    if (!ALLOWED_RATES.includes(wav.rate)) throw Object.assign(new Error(t('wav_rate', wav.rate)), { custom: true });
+  } catch (err) {
+    showError(t('wav_failed', file.name, err.custom ? err.message : wavReason(null, err.message, t)));
+    app.wavFile = null;
+    app.wavResume = null;
+    app.fileDivider = null; // no session began: the line would be stale at the next start (L5-14)
+    setState('idle');
+    return;
+  }
+
+  // a file that was stopped half way goes on from there (T62.2); one that ended, or a new one, from its start
+  const resume = app.wavResume?.file === file && !app.wavResume.ended ? app.wavResume : null;
+  const from = resume ? Math.min(resume.frame, wav.frames - 1) : 0;
+  const run = { cancelled: false, port: null, rejectBlock: null, paused: false, seek: null, wake: null, frame: from, total: wav.frames, rate: wav.rate };
+  app.wavRun = run;
+  app.wavResume = null;
+  let active = false;
+  let failed = false;
+  try {
+    await ensureWorker();
+    await prepareContext();
+    const { sourceEnd, workerEnd } = makeChannel();
+    run.port = sourceEnd;
+    const started = waitFor('started');
+    app.worker.postMessage({ type: 'start', config: newSessionConfig(wav.rate), port: workerEnd }, [workerEnd]);
+    await started;
+    active = true;
+    app.inputLabel = file.name;
+    app.rate = wav.rate;
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+    renderWavProgress(from, wav.frames, wav.rate);
+    setState('running');
+
+    // Play silently at real-time speed. Keep one outstanding block so slow devices can
+    // take longer without buffering the entire file or losing audio.
+    // a block of the same length of time at any rate: at 8 kHz a block of BLOCK frames would be 256 ms, and the edge flash would stay lit
+    const fileBlock = Math.max(1, Math.round((wav.rate * BLOCK) / CAPTURE_RATE));
+    for (let frame = from; frame < wav.frames && !run.cancelled;) {
+      // a jump (T55.6): the session ends where it is and a new one starts at the place asked for (the text stays)
+      if (run.seek !== null) {
+        frame = Math.min(wav.frames, run.seek);
+        run.seek = null;
+        run.frame = frame;
+        if (frame >= wav.frames) break;
+        await swapWavSession(run, wav.rate);
+        renderWavProgress(frame, wav.frames, wav.rate);
+        if (app.stopRequested) {
+          app.stopRequested = false;
+          setState('stopping');
+          run.cancelled = true;
+          break;
+        }
+        continue;
+      }
+      // a pause (T55.6): nothing is sent and no time runs until it is resumed, jumped or stopped
+      if (run.paused) {
+        renderStatus();
+        await new Promise((resolve) => {
+          run.wake = resolve;
+        });
+        run.wake = null;
+        continue;
+      }
+      // the receiver was changed while the file plays: a new session goes on from this very frame (no audio is lost)
+      if (sessionIsStale(currentConfig(wav.rate))) {
+        await swapWavSession(run, wav.rate);
+        if (app.stopRequested) {
+          app.stopRequested = false;
+          setState('stopping');
+          run.cancelled = true;
+          break;
+        }
+      }
+      const count = Math.min(fileBlock, wav.frames - frame);
+      const block = new Float32Array(HEADER + count);
+      block[1] = frame / fileBlock;
+      await wav.fill(frame, block.subarray(HEADER));
+      if (run.cancelled) break;
+      const port = run.port;
+      await Promise.all([
+        new Promise((resolve, reject) => {
+          run.rejectBlock = reject;
+          port.onmessage = () => {
+            run.rejectBlock = null;
+            resolve();
+          };
+          port.postMessage(block.buffer, [block.buffer]);
+        }),
+        new Promise((resolve) => setTimeout(resolve, count / wav.rate * 1000)),
+      ]);
+      frame += count;
+      // a jump that came while the block was sent counts at the next turn (the place is the jump's)
+      if (run.seek === null) run.frame = frame;
+      renderWavProgress(run.seek === null ? frame : run.seek, wav.frames, wav.rate);
+    }
+  } catch (err) {
+    failed = true;
+    showError(t(active ? 'err_worker' : 'err_start', err.message));
+  } finally {
+    run.port?.close();
+    app.fileDivider = null; // written when the session began; if it never did, it must not wait for the next one
+    app.wavRun = null;
+    // Stop half way keeps the file: the bar stays and Start goes on from the place (T62.2); at the end, or after a failure, the next
+    // Start is the sound card again (the bar of an ended file stays, a jump back in it makes it Start's file again)
+    const ended = !failed && run.frame >= wav.frames;
+    app.wavResume = failed ? null : { file, frame: run.frame, total: wav.frames, rate: wav.rate, ended };
+    app.wavFile = failed || ended ? null : file;
+    if (failed) $('file-progress').hidden = true;
+    if (active && app.worker) {
+      setState('stopping');
+      await finishSession();
+    } else {
+      app.rate = 0;
+      setState('idle');
+    }
+  }
+}
+
+/** Whether a file plays (an SDR run shares the `wavRun` slot but is a live capture). */
+function playsFile() {
+  return app.wavRun !== null && app.sdrRun === null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The SDR of the bridge (M44, T44.12): `cw-cli bridge --sdr` serves the audio of the receiver at the dial (web/sdr.js); the page decodes it like a
+// capture (one signal at the dial: the mode "Receiver" of the program), draws the RF axis from the dial and sets the dial on a click.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const sdrUi = { link: null, linkBase: null };
+
+function sdrWanted() {
+  return $('sdr-use').checked;
+}
+
+/** Whether the language writes the decimal mark as a comma. */
+function commaLang() {
+  return decimalText(1.5, 1).includes(',');
+}
+
+/** The text of the SDR in the Audio tab: the receiver, the rate, the link, an overload and the frames lost, or why there is no SDR. */
+function sdrStatusText() {
+  const link = sdrUi.link;
+  if (bridgeAddress('sdr-bridge').bad) return t('bridge_bad_address');
+  if (!link || !link.state) return link && link.error === 'HTTP 404' ? t('sdr_page_no_sdr') : t('sdr_page_no_bridge');
+  const s = link.state;
+  const name = { connecting: 'sdr_link_connecting', running: 'sdr_link_running', 'not-responding': 'sdr_link_stuck', reconnecting: 'sdr_link_reconnecting', ended: 'sdr_link_ended' }[s.link] ?? 'sdr_link_connecting';
+  let text = t('sdr_status', s.name, decimalText(s.rate / 1000, 0), t(name));
+  if (s.lost_frames > 0) text += ` · ${t('sdr_lost', s.lost_frames)}`;
+  if (s.overload) text += ` · ${t('sdr_overload_tip')}`;
+  if (s.ended && typeof s.error === 'string' && s.error) text += ` · ${s.error}`;
+  return text;
+}
+
+/** Draws what the SDR changed: the status, the overload banner (while it is received), the dial field (unless it is being typed in). */
+function renderSdr() {
+  $('sdr-details').hidden = !sdrWanted();
+  const origin = location.origin && location.origin !== 'null' ? location.origin : '<PAGE-ADDRESS>';
+  $('sdr-command').textContent = `cw-cli bridge --sdr --allow-origin ${origin}`;
+  renderSdrStrip();
+  const text = sdrWanted() ? sdrStatusText() : '';
+  if ($('sdr-status').textContent !== text) $('sdr-status').textContent = text;
+  const tip = t('sdr_overload_tip');
+  const banner = $('warning-banner');
+  if (app.sdrRun && sdrUi.link?.state?.overload) showWarning(tip);
+  else if (banner.textContent === tip) showWarning('');
+  renderSdrGain();
+  if (sdrUi.link?.state && document.activeElement !== $('sdr-dial') && !app.sdrRun) {
+    if ($('sdr-dial').value === '') $('sdr-dial').value = dialText(sdrUi.link.state.dial_hz, commaLang());
+  }
+}
+
+/** The gain and the AGC of the receiver as the bridge reports them (the controls follow the bridge, they do not keep a state of their own). */
+function renderSdrGain() {
+  const st = sdrUi.link?.state;
+  const active = document.activeElement;
+  const g = st?.gain_db;
+  if (active !== $('sdr-gain') && active !== $('sdr-gain-on')) {
+    $('sdr-gain-on').checked = typeof g === 'number';
+    if (typeof g === 'number') $('sdr-gain').value = String(Math.round(g));
+  }
+  $('sdr-gain').disabled = !$('sdr-gain-on').checked;
+  $('sdr-gain-out').textContent = $('sdr-gain-on').checked ? `${$('sdr-gain').value} dB` : t('sdr_gain_keep');
+  if (active !== $('sdr-agc')) $('sdr-agc').checked = st?.agc === true;
+  for (const id of ['sdr-gain-on', 'sdr-gain', 'sdr-agc']) $(id).disabled = !st;
+  $('sdr-gain').disabled = !st || !$('sdr-gain-on').checked;
+}
+
+/** A gain or AGC choice goes to the bridge (one key per request); a refusal is said in the status line. */
+async function setSdrReceiver(fields) {
+  try {
+    await sdrUi.link.set(fields);
+  } catch (e) {
+    flashStatus(t('sdr_page_failed', String(e.message ?? e)), 4000);
+  }
+}
+
+const SDR_BANDS = [['160', 1830000], ['80', 3530000], ['40', 7030000], ['30', 10120000], ['20', 14030000], ['17', 18080000], ['15', 21030000], ['12', 24900000], ['10', 28030000]];
+
+/** The strip under the bar while the SDR is received (the program's strip): the dial, 1 kHz steps, the bands, the RF of the tone, the overload. */
+function renderSdrStrip() {
+  const strip = $('sdr-strip');
+  const run = app.sdrRun;
+  strip.hidden = !run;
+  if (!run) return;
+  const name = sdrUi.link?.state?.name ?? '';
+  const nameEl = $('sdr-strip-name');
+  nameEl.textContent = `SDR ${name}`;
+  nameEl.classList.toggle('warn-text', (sdrUi.link?.state?.link ?? 'connecting') !== 'running'); // a warning colour only while the link is not running (the program's `status_colour`); the name "Demo" says what it is
+  if (document.activeElement !== $('sdr-strip-dial')) $('sdr-strip-dial').value = dialText(run.dial, commaLang());
+  const tone = $('mode-select').value === 'multi' ? null : readNumber('freq-input', 600);
+  $('sdr-strip-rf').textContent = tone === null ? '' : t('sdr_rf', String(Math.round(tone)), dialText(run.dial + tone, commaLang()));
+  $('sdr-strip-over').textContent = sdrUi.link?.state?.overload ? t('sdr_overload_tip') : '';
+}
+
+/** The dial moves by `d` Hz from the last one asked for (a key that repeats, or two clicks, go on from it, not from the dial the bridge has not moved yet). */
+function stepSdrDial(d) {
+  const run = app.sdrRun;
+  if (!run) return;
+  const target = (run.want ?? run.dial) + d;
+  run.want = target;
+  void commitSdrDial(dialText(target, false)).finally(() => {
+    if (run.want === target) run.want = null;
+  });
+}
+
+/** What a typed dial does (the tab's field and the strip's): a refusal is said in the status line, a frequency goes to the bridge. */
+async function commitSdrDial(text) {
+  const hz = parseDial(text);
+  if (hz === null) {
+    // the refusal stands next to the field (as the program's note) until the next edit; the field gets the dial back
+    $('sdr-strip-note').textContent = t('sdr_dial_bad');
+    flashStatus(t('sdr_dial_bad'), 3000);
+    if (app.sdrRun) $('sdr-strip-dial').value = dialText(app.sdrRun.dial, commaLang());
+    renderSdrStrip();
+    return;
+  }
+  $('sdr-strip-note').textContent = '';
+  $('sdr-dial').value = dialText(hz, commaLang());
+  $('sdr-strip-dial').value = dialText(hz, commaLang());
+  if (app.sdrRun) {
+    await setSdrDial(hz);
+    renderSdrStrip();
+  }
+}
+
+/** The dial of the SDR changed (the operator, a click, the bridge): the label of the input, the RF axis, the field. */
+function sdrDialChanged() {
+  const run = app.sdrRun;
+  if (!run) return;
+  app.inputLabel = `SDR ${sdrUi.link?.state?.name ?? ''} ${dialText(run.dial, false)} kHz`.replace(/\s+/g, ' ');
+  if (document.activeElement !== $('sdr-dial')) $('sdr-dial').value = dialText(run.dial, commaLang());
+  if (app.wf) app.wf.dirty = true;
+  renderSdrStrip();
+  renderRig();
+  renderStatus();
+}
+
+/** Starts or stops the link to the bridge as the switch and the address say (the link shows the state while the switch is on). */
+function applySdr() {
+  const addr = bridgeAddress('sdr-bridge');
+  const base = sdrWanted() && !addr.bad ? addr.base : null;
+  if (base !== sdrUi.linkBase && !app.sdrRun) {
+    sdrUi.link?.stop();
+    sdrUi.link = null;
+    sdrUi.linkBase = base;
+    if (base !== null) {
+      sdrUi.link = new SdrLink(base);
+      sdrUi.link.onChange = renderSdr;
+      sdrUi.link.start();
+    }
+  }
+  renderSdr();
+}
+
+function initSdr() {
+  $('sdr-use').checked = store.get('sdr_use', '0') === '1';
+  $('sdr-bridge').value = store.get('sdr_bridge', '');
+  $('sdr-use').addEventListener('change', () => {
+    store.set('sdr_use', $('sdr-use').checked ? '1' : '0');
+    applySdr();
+    renderButtons();
+  });
+  $('sdr-bridge').addEventListener('change', () => {
+    settleBridgeField('sdr-bridge', 'sdr_bridge');
+    applySdr();
+  });
+  $('sdr-gain-on').addEventListener('change', () => {
+    renderSdrGain();
+    // switching it on sends the value on the slider; off leaves the receiver as it is ("as the receiver has it")
+    if ($('sdr-gain-on').checked && sdrUi.link) void setSdrReceiver({ gain_db: Number($('sdr-gain').value) });
+  });
+  $('sdr-gain').addEventListener('input', renderSdrGain);
+  $('sdr-gain').addEventListener('change', () => sdrUi.link && void setSdrReceiver({ gain_db: Number($('sdr-gain').value) }));
+  $('sdr-agc').addEventListener('change', () => sdrUi.link && void setSdrReceiver({ agc: $('sdr-agc').checked }));
+  $('sdr-dial').addEventListener('change', () => commitSdrDial($('sdr-dial').value));
+  $('sdr-strip-dial').addEventListener('change', () => commitSdrDial($('sdr-strip-dial').value));
+  $('sdr-strip-dial').addEventListener('input', () => ($('sdr-strip-note').textContent = ''));
+  // Enter takes the frequency and gives the keys back (PgUp/PgDn tune only when no field has the focus)
+  for (const id of ['sdr-strip-dial', 'sdr-dial']) {
+    $(id).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') e.target.blur();
+    });
+  }
+  const step = (d) => stepSdrDial(d);
+  $('sdr-minus').addEventListener('click', () => step(-1000));
+  $('sdr-plus').addEventListener('click', () => step(1000));
+  for (const [band, hz] of SDR_BANDS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'bar-btn';
+    b.textContent = band;
+    b.addEventListener('click', () => app.sdrRun && commitSdrDial(dialText(hz, false)));
+    $('sdr-bands').append(b);
+  }
+  $('sdr-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('sdr-command').textContent);
+      flashStatus(t('copied'));
+    } catch {
+      /* no clipboard: the command is on the screen to select */
+    }
+  });
+  applySdr();
+}
+
+/** Sets the dial of the receiver (the page's tones are moved by the caller when it is a click). Resolves true when the bridge took it. */
+async function setSdrDial(hz) {
+  try {
+    // one request at a time, in the order asked: two requests in flight on separate connections can reach the bridge the other way round, and the
+    // receiver would stay on the older dial while the page shows the newer one (seen with keys pressed faster than the bridge answers)
+    const run = app.sdrRun;
+    const turn = (run.setChain ?? Promise.resolve()).then(() => run.link.set({ dial_hz: hz }));
+    run.setChain = turn.catch(() => {});
+    await turn;
+    // chunks fetched before the bridge moved are still on the old axis: they must not set the dial back (the loop waits for the new one)
+    app.sdrRun.expect = { hz, until: Date.now() + 3000 };
+    app.sdrRun.dial = hz; // at once: the next click or step is relative to what was just asked, not to the chunk that has not come yet
+    sdrDialChanged();
+    return true;
+  } catch (e) {
+    flashStatus(t('sdr_page_failed', String(e.message ?? e)), 4000);
+    return false;
+  }
+}
+
+/** "Tune radio here" with an SDR: the dial moves so that the signal under the click lands on the listening tone; the decoder's tones follow. */
+async function tuneSdrHere(audioHz) {
+  const run = app.sdrRun;
+  const target = dialForClick(run.dial, audioHz);
+  if (!(target >= 100000 && target <= 60000000)) {
+    rigNote(t('rig_refuse_range'));
+    return;
+  }
+  const step = target - run.dial; // the signal at audioHz is at the listening tone (600 Hz) afterwards: the tones move by -(audioHz - tone)
+  if (!(await setSdrDial(target))) return;
+  run.dial = target;
+  sdrDialChanged();
+  shiftTonesBy(-step);
+}
+
+/** Receives the SDR of the bridge: the audio is polled and goes to the worker in blocks, as a file does but at the speed of the clock. */
+async function startSdr() {
+  app.inputChannelCount = 0;
+  renderChannelInfo();
+  setState('starting');
+  if (bridgeAddress('sdr-bridge').bad) {
+    showError(t('bridge_bad_address'));
+    app.fileDivider = null;
+    setState('idle');
+    return;
+  }
+  if (!sdrUi.link) {
+    sdrUi.linkBase = bridgeAddress('sdr-bridge').base;
+    sdrUi.link = new SdrLink(sdrUi.linkBase);
+    sdrUi.link.onChange = renderSdr;
+  }
+  const link = sdrUi.link;
+  let state;
+  try {
+    state = await link.readState();
+    const typed = $('sdr-dial').value.trim() === '' ? state.dial_hz : parseDial($('sdr-dial').value);
+    if (typed === null) throw Object.assign(new Error(t('sdr_dial_bad')), { custom: true });
+    if (Math.abs(typed - state.dial_hz) >= 1) {
+      await link.set({ dial_hz: typed });
+      state = await link.readState();
+    }
+  } catch (err) {
+    showError(err.custom ? err.message : t(err.message === 'HTTP 404' ? 'sdr_page_no_sdr' : 'sdr_page_no_bridge'));
+    app.fileDivider = null;
+    setState('idle');
+    return;
+  }
+  link.stop();
+  link.start();
+  const run = { cancelled: false, port: null, rejectBlock: null, link, dial: state.dial_hz };
+  app.wavRun = run;
+  app.sdrRun = run;
+  app.wavSeconds = null;
+  let active = false;
+  try {
+    await ensureWorker();
+    await prepareContext();
+    const { sourceEnd, workerEnd } = makeChannel();
+    run.port = sourceEnd;
+    const started = waitFor('started');
+    app.worker.postMessage({ type: 'start', config: newSessionConfig(SDR_RATE), port: workerEnd }, [workerEnd]);
+    await started;
+    active = true;
+    app.rate = SDR_RATE;
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+    setState('running');
+    sdrDialChanged();
+
+    let since = state.audio_end;
+    const queue = [];
+    let queued = 0;
+    let inflight = false;
+    let counter = 0;
+    let failures = 0;
+    const MAX_QUEUE = 3 * SDR_RATE; // 3 s: more means the decoder is behind and the oldest audio goes
+    while (!run.cancelled) {
+      if (sessionIsStale(currentConfig(SDR_RATE))) {
+        await swapWavSession(run, SDR_RATE);
+        inflight = false;
+        if (app.stopRequested) {
+          app.stopRequested = false;
+          setState('stopping');
+          run.cancelled = true;
+          break;
+        }
+      }
+      let got = null;
+      try {
+        got = await link.audio(since);
+        failures = 0;
+      } catch {
+        failures += 1;
+        if (failures >= 10) throw new Error(t('sdr_page_no_bridge'));
+      }
+      if (run.cancelled) break;
+      if (link.state?.ended) throw new Error(link.state.error || t('sdr_page_no_bridge'));
+      if (got && got.samples.length) {
+        since = got.start + got.samples.length;
+        if (run.expect && (Math.abs(got.dial - run.expect.hz) < 0.5 || Date.now() > run.expect.until)) run.expect = null;
+        if (got.dial !== null && !run.expect && Math.abs(got.dial - run.dial) >= 0.5) {
+          run.dial = got.dial;
+          sdrDialChanged();
+        }
+        queue.push(got.samples);
+        queued += got.samples.length;
+        while (queued > MAX_QUEUE) {
+          queued -= queue.shift().length;
+          app.stats.dropped += 1;
+        }
+      }
+      if (!inflight && queued >= BLOCK) {
+        const block = new Float32Array(HEADER + BLOCK);
+        block[1] = counter;
+        counter += 1;
+        let at = HEADER;
+        while (at < HEADER + BLOCK) {
+          const head = queue[0];
+          const take = Math.min(head.length, HEADER + BLOCK - at);
+          block.set(head.subarray(0, take), at);
+          at += take;
+          if (take === head.length) queue.shift();
+          else queue[0] = head.subarray(take);
+        }
+        queued -= BLOCK;
+        const port = run.port;
+        inflight = true;
+        port.onmessage = () => {
+          inflight = false;
+        };
+        port.postMessage(block.buffer, [block.buffer]);
+      }
+      // a full chunk means more is waiting; otherwise the pace of the poll (one request per 100 ms, the bridge allows 60 per second)
+      const more = failures === 0 && got !== null && got.samples.length >= SDR_RATE;
+      await new Promise((resolve) => setTimeout(resolve, more ? 10 : failures ? 500 : SDR_POLL_MS));
+    }
+  } catch (err) {
+    showError(t(active ? 'err_worker' : 'err_start', err.message));
+  } finally {
+    run.port?.close();
+    link.stop();
+    app.fileDivider = null;
+    app.wavRun = null;
+    app.sdrRun = null;
+    sdrUi.linkBase = null; // the link was stopped: applySdr starts a fresh one
+    sdrUi.link = null;
+    if (active && app.worker) {
+      setState('stopping');
+      await finishSession();
+    } else {
+      app.rate = 0;
+      setState('idle');
+    }
+    applySdr();
+    renderRig();
+  }
+}
+
+/** Replaces the session of a playing file by one with the receiver now chosen; the file goes on from the same frame. */
+async function swapWavSession(run, rate) {
+  app.swapping = true;
+  renderButtons();
+  try {
+    run.rejectBlock = null;
+    const stopped = waitFor('stopped');
+    app.worker.postMessage({ type: 'stop', keepRecording: true });
+    await stopped;
+    run.port?.close();
+    run.port = null;
+    await prepareContext();
+    const { sourceEnd, workerEnd } = makeChannel();
+    const started = waitFor('started');
+    app.worker.postMessage({ type: 'start', config: newSessionConfig(rate), port: workerEnd }, [workerEnd]);
+    await started;
+    run.port = sourceEnd;
+    app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+  } finally {
+    app.swapping = false;
+    renderDecoder();
+  }
+}
+
+async function teardownAudio() {
+  releaseMonitor();
+  if (app.source) app.source.disconnect();
+  releaseNode();
+  app.source = null;
+  if (app.stream) for (const tr of app.stream.getTracks()) tr.stop();
+  app.stream = null;
+  if (app.ctx) {
+    try {
+      await app.ctx.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  app.ctx = null;
+}
+
+async function stop() {
+  if (app.state !== 'running') return;
+  if (app.swapping) {
+    // the receiver is being replaced: the swap ends first, then it stops (swapSession)
+    app.stopRequested = true;
+    return;
+  }
+  setState('stopping');
+  if (app.iqRun) {
+    await stopIqRun();
+    return;
+  }
+  if (app.wavRun) {
+    app.wavRun.cancelled = true;
+    app.wavRun.wake?.(); // a paused file ends too
+    return;
+  }
+  await teardownAudio();
+  await finishSession();
+}
+
+async function finishSession() {
+  app.rate = 0;
+  if (app.worker) {
+    const stopped = waitFor('stopped');
+    app.worker.postMessage({ type: 'stop' });
+    try {
+      await stopped;
+    } catch (err) {
+      showError(t('err_worker', err.message));
+    }
+  }
+  app.wpm = null;
+  app.chList = [];
+  updateWfMarkers();
+  app.level = -120;
+  if (app.wf) app.wf.clearNow(); // no edge flash stays lit after the session (CR38-6)
+  setState('idle');
+}
+
+// ---------- test hook: audio from memory instead of the microphone ----------
+
+/**
+ * Decodes `samples` (Float32Array at `rate` Hz) through the same worker and block format as the
+ * microphone path, as fast as the worker takes them. Used by the browser tests and the
+ * performance measurement; nothing is sent anywhere. Returns timing and the worker's statistics.
+ * `options.config` overrides fields of the configuration, `options.context` turns on decoding
+ * with context (loads the language model first).
+ */
+async function feedPcm(samples, rate = 48000, options = {}) {
+  if (app.state !== 'idle') throw new Error('the decoder is busy');
+  clearError();
+  setState('starting');
+  try {
+    return await feedPcmRun(samples, rate, options);
+  } catch (err) {
+    app.rate = 0;
+    setState('idle');
+    throw err;
+  }
+}
+
+async function feedPcmRun(samples, rate, options) {
+  const ready = ensureWorker();
+  await ready;
+  if (options.context) $('context-check').checked = true;
+  const loadedContext = await prepareContext();
+  const contextMs = loadedContext ? loadedContext.ms : null;
+  const config = { ...newSessionConfig(rate), ...(options.config || {}) };
+  const { sourceEnd, workerEnd } = makeChannel();
+  const started = waitFor('started');
+  const tStart = performance.now();
+  app.worker.postMessage({ type: 'start', config, port: workerEnd }, [workerEnd]);
+  await started;
+  const startMs = performance.now() - tStart;
+  app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
+  app.inputLabel = 'test';
+  app.rate = rate;
+  setState('running');
+  const blocks = Math.ceil(samples.length / BLOCK);
+  const free = [];
+  let inflight = 0;
+  let next = 0;
+  const t0 = performance.now();
+  await new Promise((resolve) => {
+    const pump = () => {
+      while (inflight < POOL && next < blocks) {
+        const buffer = free.pop() || new ArrayBuffer((HEADER + BLOCK) * 4);
+        const view = new Float32Array(buffer);
+        view[0] = 0;
+        view[1] = next;
+        const part = samples.subarray(next * BLOCK, (next + 1) * BLOCK);
+        view.set(part, HEADER);
+        if (part.length < BLOCK) view.fill(0, HEADER + part.length);
+        sourceEnd.postMessage(buffer, [buffer]);
+        inflight++;
+        next++;
+      }
+      if (next >= blocks && inflight === 0) resolve();
+    };
+    sourceEnd.onmessage = (e) => {
+      inflight--;
+      free.push(e.data);
+      pump();
+    };
+    pump();
+  });
+  const wallMs = performance.now() - t0;
+  setState('stopping');
+  const stopped = waitFor('stopped');
+  app.worker.postMessage({ type: 'stop' });
+  await stopped;
+  sourceEnd.close();
+  app.rate = 0;
+  setState('idle');
+  return { wallMs, startMs, audioS: samples.length / rate, contextMs, stats: { ...app.stats }, loaded: app.loaded };
+}
+window.__cwTest = { unloadWouldLose, magnify: () => app.magnify, listenWanted: () => listenWanted(), listenAtFrontier: () => listenAtFrontier(), probeIq: (file, xattr) => probeIq(file, xattr), waiterCount: (type) => (app.waiters.get(type) || []).length, workerMessage: (m) => onWorkerMessage(m), openFile: (file, xattr, how) => openWavFile(file, xattr, how), offer: () => app.iqOffer && { name: app.iqOffer.file.name }, iq: () => app.iq && { name: app.iq.info.name, centerHz: iqCenterHz() }, closeIq, feedPcm, shortcutIds: () => Object.keys(SHORTCUT_HANDLERS), shortcutTable: () => SHORTCUTS.map((x) => x.id), watchList: () => watchList(app.watchValid), start: () => start(), stop: () => stop(), closeFile: () => closeFile(), toggleRecording: () => toggleRecording(), exitCompact: () => exitCompact(), compact: () => ({ mode: compact.mode, inMain: compactElements().bar.ownerDocument === document, speedText: compactElements().wpm.textContent, stateText: compactElements().state.textContent, unitHidden: compactElements().unit.hidden, nextHidden: compactElements().next.hidden, nextText: compactElements().next.textContent }), inject: (events) => onEvents(events), cardsJson: (json) => onWorkerMessage({ type: 'cards', json }), channelsJson: (json) => onWorkerMessage({ type: 'channels', json }), channelLabels: () => Object.fromEntries(app.channelCalls), alerts: () => app.alerts, beeps: () => app.beeps, waterfallInfo: () => app.wf && { rows: app.wf.rowsAdded, geometry: app.wf.g }, axisLabels: () => app.wf.ticks().map((x) => x.label), rigStatus: () => rigStatusText(), spotsSent: () => ({ node: spotsState.nodeSent, radio: spotsState.radioSent }), spotsStatus: () => spotsStatusText(), spotsDot: () => { const d = compactElements().spots; return { hidden: d.hidden, state: d.dataset.state, title: d.title }; }, txSent: () => rigState.txSent, tuneRadio: (hz) => tuneRadioHere(hz), text: () => app.transcript.plainText({ clock: false }), diffText };
+
+// ---------- contests and their rules (T15.21) ----------
+
+/** Asks the decoder for the contest catalogue and fills the choice. */
+async function loadCatalogue() {
+  try {
+    await ensureWorker();
+    app.worker.postMessage({ type: 'catalogue' }); // the answer comes as a `catalogue` message
+  } catch (err) {
+    // no catalogue: the manual exchange works as before
+    console.warn(t('catalogue_error', err.message));
+  }
+}
+
+/** The manual exchange is chosen only when no contest of the catalogue is (as in the program: the contest names its exchange). */
+function syncExchangeField() {
+  $('exchange-field').hidden = app.ws !== 'contest' || app.contest !== '';
+}
+
+/** The contests the list shows for the receiver that is on (T52.8; the program's `contest_list`): the entries of its mode (an entry without a mode is CW), and the chosen one whatever its mode. */
+function contestListed(entry, rtty, chosen) {
+  return (entry.mode === 'rtty') === rtty || (chosen !== '' && entry.id === chosen);
+}
+
+/** The name of a contest on the list: `[CW]` or `[RTTY]` after it when the entry is of the other mode than the receiver that is on (the program's `contest_label`). */
+function contestLabel(entry, rtty) {
+  const mark = entry.mode === 'rtty' ? 'RTTY' : 'CW';
+  // a name that already says its mode in brackets (`… (CW)`) gets no second mark
+  return (entry.mode === 'rtty') === rtty || entry.name.includes(`(${mark})`) ? entry.name : `${entry.name} [${mark}]`;
+}
+
+/** Fills the choice of the contest for the receiver that is on; the chosen contest is never lost by a switch of the receiver. */
+function fillContestList() {
+  const sel = $('contest-select');
+  const rtty = rttySelected();
+  const key = `${rtty ? 'rtty' : 'cw'}|${app.contest}|${app.catalogue.length}`;
+  if (sel.dataset.listKey === key) return;
+  sel.dataset.listKey = key;
+  for (const o of [...sel.options]) if (o.value) o.remove();
+  for (const c of app.catalogue) {
+    if (!contestListed(c, rtty, app.contest)) continue;
+    const o = document.createElement('option');
+    o.value = c.id;
+    o.textContent = contestLabel(c, rtty);
+    sel.append(o);
+  }
+  sel.value = app.contest;
+}
+
+function onCatalogue(json) {
+  app.catalogue = Array.isArray(json) ? json : [];
+  app.contest = app.catalogue.some((c) => c.id === store.get('contest', '')) ? store.get('contest', '') : '';
+  $('contest-select').dataset.listKey = '';
+  fillContestList();
+  syncExchangeField();
+  syncContestHint();
+  sendView();
+}
+
+/** The line about the rules under the choice of the contest (Settings, Context, as in the program): the kind of rule, its date, the warning for the many-signals mode. */
+function renderRule() {
+  const entry = app.catalogue.find((c) => c.id === app.contest);
+  const block = $('contest-rule');
+  block.hidden = !entry || app.ws !== 'contest';
+  if (!entry) return renderRuleStatus();
+  // the rule of the catalogue is about CW decoders: with the RTTY receiver on it is not shown as a rule of RTTY (L7-U6)
+  if (rttySelected()) {
+    block.className = 'rule-block unknown';
+    $('rule-name').textContent = entry.name;
+    $('rule-text').textContent = t('rule_rtty');
+    $('rule-source').hidden = true;
+    $('rule-stamp').textContent = '';
+    $('rule-multi').hidden = true;
+    return renderRuleStatus();
+  }
+  block.className = `rule-block ${entry.rule}`;
+  $('rule-name').textContent = entry.name;
+  // the kind of rule in the language of the operator (the catalogue holds no prose); an old entry keeps its own sentence
+  $('rule-text').textContent = entry.kind ? t(`rule_${entry.kind}`) : entry.rule === 'unknown' || !entry.note ? t('rule_unknown') : entry.note;
+  $('rule-source').hidden = !entry.rule_source;
+  $('rule-source').textContent = entry.rule_source ? t('rule_source', entry.rule_source) : '';
+  $('rule-stamp').textContent = entry.checked ? t('rule_stamp', entry.checked) : t('rule_stamp_no_date');
+  // the contest allows a one-signal decoder, but the many-signals mode is a multi-channel decoder by its rules
+  const warn = entry.rule === 'single_ok' && $('mode-select').value === 'multi';
+  $('rule-multi').hidden = !warn;
+  $('rule-multi').textContent = warn ? t('rule_multi_warn') : '';
+  renderRuleStatus();
+}
+
+/** The warning of the contest rules in the status bar (as the program's `rule_warning`): the contest allows a one-signal decoder, the many-signals mode is on. */
+function renderRuleStatus() {
+  const entry = app.catalogue.find((c) => c.id === app.contest);
+  const warn = Boolean(entry) && app.ws === 'contest' && !rttySelected() && entry.rule === 'single_ok' && $('mode-select').value === 'multi';
+  const text = warn ? t('rule_multi_warn') : '';
+  if ($('status-rule').textContent !== text) $('status-rule').textContent = text;
+}
+
+// ---------- the "my callsign" alarm ----------
+
+const BANNER_MS = 10000; // as BANNER_S of cw_lang::alert
+const MARK_MS = 10000;
+const KIND_RANK = { partial: 0, near: 1, exact: 2 };
+const KIND_SIGN = { exact: '●', near: '◐', partial: '○' };
+
+/** Ranks an alarm: the one for the own callsign is always above one for a watched callsign, then the kind (as cw_lang::alert). */
+function alertRank(alert) {
+  return (alert.watched ? 0 : 3) + KIND_RANK[alert.kind];
+}
+// the beeps of cw_app::alert::pattern_for: Exact = two tones, the others one; tone 90 ms, gap 40 ms
+const BEEP_TONES = { exact: [1318, 1760], near: [1318], partial: [1318] };
+
+function utcClock(streamT) {
+  return new Date(app.anchorMs + streamT * 1000).toISOString().slice(11, 19);
+}
+
+function kindLabel(kind, watched) {
+  return watched ? t(`alert_watch_${kind}`, watched) : t(`alert_${kind}`);
+}
+
+/** Splits what was typed (commas, semicolons, spaces) into upper-case callsigns, at most 40 of at most 20 characters, without repeats. */
+export function parseWatch(text) {
+  const out = [];
+  for (const raw of String(text).split(/[\s,;]+/)) {
+    const c = raw.toUpperCase();
+    if (c !== '' && c.length <= 20 && !out.includes(c)) out.push(c);
+    if (out.length === 40) break;
+  }
+  return out;
+}
+
+/** The watched callsigns that count: the typed list and, while the DX area is on, the DX callsign of its card. */
+function watchList(valid) {
+  const dx = app.ws === 'dx' ? $('dx-call-input').value.trim().toUpperCase() : '';
+  const list = [...valid];
+  if (dx !== '' && !list.includes(dx)) list.push(dx);
+  return list;
+}
+
+/** The watched callsign that alarms once and stays quiet while it is heard: the DX callsign of the card, unless the typed list has it too (PD-3). */
+function watchQuiet(valid) {
+  const dx = app.ws === 'dx' ? $('dx-call-input').value.trim().toUpperCase() : '';
+  return dx !== '' && !valid.includes(dx) ? [dx] : [];
+}
+
+/** Checks the typed watch list with the rule of the alarm and tells the running session. */
+async function applyWatch() {
+  const typed = parseWatch($('watch-input').value);
+  store.set('watch', typed.join(', '));
+  const seq = ++app.watchSeq;
+  const valid = [];
+  const bad = [];
+  for (const call of typed) {
+    const id = ++app.tuneSeq;
+    const answer = await new Promise((resolve) => {
+      app.tuneWaiters.set(id, resolve);
+      ensureWorker();
+      app.worker.postMessage({ type: 'checkcall', id, call });
+    });
+    if (answer.ok) valid.push(answer.call);
+    else bad.push(call);
+  }
+  if (seq !== app.watchSeq) return; // an older check must not undo a newer one
+  app.watchValid = valid;
+  $('watch-error').hidden = bad.length === 0;
+  $('watch-error').textContent = bad.length ? t('watch_invalid', bad.join(', ')) : '';
+  renderAlertList();
+  sendWatch();
+}
+
+function sendWatch() {
+  if (app.worker && app.state === 'running') app.worker.postMessage({ type: 'watch', calls: watchList(app.watchValid), quiet: watchQuiet(app.watchValid) });
+}
+
+function onMyCall(e) {
+  // the lists show the time of the start of the transmission the match is in, the time the text shows (L7-B4)
+  const alert = { ...e, clock: utcClock(e.t_para ?? e.t_end), session: app.sessionNo ?? 0 };
+  // a second hit of the same kind in one transmission is marked in the text and is not a second row, banner or beep (L8-d6)
+  if (app.alerts.some((a) => a.session === (app.sessionNo ?? 0) && a.channel === e.channel && a.t_para === e.t_para && a.kind === e.kind && (a.watched ?? null) === (e.watched ?? null))) {
+    app.transcript.addHighlight({ channel: e.channel, t_start: e.t_start, t_end: e.t_end, kind: e.quiet ? 'near' : e.kind });
+    return;
+  }
+  app.alerts.unshift(alert);
+  app.alerts.length = Math.min(app.alerts.length, 20);
+  app.transcript.addHighlight({ channel: e.channel, t_start: e.t_start, t_end: e.t_end, kind: e.quiet ? 'near' : e.kind });
+  // a new alarm replaces the banner only when there is none or it is of the same or a stronger kind
+  const now = Date.now();
+  const old = app.banner;
+  if (!old || now - old.shownAt >= BANNER_MS || alertRank(e) >= alertRank(old.alert)) {
+    app.banner = { alert, shownAt: now };
+    renderBanner();
+    if (e.kind === 'exact') {
+      $('alert-banner').classList.remove('flash');
+      void $('alert-banner').offsetWidth;
+      $('alert-banner').classList.add('flash');
+    }
+  }
+  app.alarmMarks.set(e.channel, now + MARK_MS);
+  updateWfMarkers();
+  renderAlertList();
+  if (document.hidden || !document.hasFocus()) markTitle(true);
+  // one beep for the events of a batch: the alarm for the own callsign first, then the stronger kind
+  if ($('alert-sound').checked && (!app.pendingBeep || alertRank(e) >= alertRank(app.pendingBeep))) app.pendingBeep = e;
+}
+
+/** Plays the beep chosen by onMyCall for the batch of events that was just handled. */
+function flushBeep() {
+  const e = app.pendingBeep;
+  app.pendingBeep = null;
+  if (e) beep(e.kind);
+}
+
+function renderBanner() {
+  const b = app.banner;
+  const el = $('alert-banner');
+  el.hidden = !b;
+  if (!b) return;
+  const a = b.alert;
+  $('alert-banner-title').textContent = kindLabel(a.kind, a.watched);
+  $('alert-banner-line').textContent = t('alert_line', a.heard, a.clock, Math.round(a.freq_hz));
+}
+
+function renderAlertList() {
+  const list = $('alert-list');
+  // armed (own callsign or a watch list) the card says "brak" until the first alarm, as the chips do; unarmed and empty it takes no room
+  $('alerts-panel').hidden = app.alerts.length === 0 && !app.myCall && app.watchValid.length === 0;
+  updateSideVisibility();
+  list.dataset.empty = t('none'); // "brak", as the chips and the worked list say it
+  list.replaceChildren(
+    ...app.alerts.map((a) => {
+      const li = document.createElement('li');
+      li.className = a.kind;
+      // one line, as the program's list: the kind as a sign, the sentence of the banner (its quotation marks are the language's), the kind in
+      // words in the tooltip (L8-d5)
+      li.title = `${kindLabel(a.kind, a.watched).replace('⚑ ', '')}\n${t('alert_hist_tip')}`;
+      li.textContent = `${KIND_SIGN[a.kind]} ${t('alert_line', a.heard, a.clock, Math.round(a.freq_hz))}`;
+      li.addEventListener('click', () => {
+        $('channel-select').value = '';
+        app.transcript.filterChannel(null);
+        app.transcript.scrollToTime(a.channel, a.t_end);
+      });
+      return li;
+    }),
+  );
+}
+
+/** The browser tab says an alarm came while the page was out of sight, until the page is back. */
+function markTitle(on) {
+  app.titleMarked = on;
+  document.title = (on ? t('mycall_title_mark') : '') + t('app_title');
+}
+
+/** Plays the beep of an alarm kind with Web Audio (only after the user turned the sound on). */
+function beep(kind) {
+  const volume = Number($('alert-volume').value);
+  const tones = BEEP_TONES[kind] || BEEP_TONES.near;
+  app.beeps.push({ kind, tones, volume });
+  const ctx = app.ctx || app.alertCtx;
+  if (!ctx || ctx.state !== 'running') return;
+  let at = ctx.currentTime + 0.02;
+  for (const hz of tones) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = hz;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(volume, at + 0.008);
+    gain.gain.setValueAtTime(volume, at + 0.082);
+    gain.gain.linearRampToValueAtTime(0, at + 0.09);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(at);
+    osc.stop(at + 0.09);
+    at += 0.09 + 0.04;
+  }
+}
+
+/** Creates the audio context of the beep inside a click (browsers allow sound only after one). */
+function enableAlertAudio() {
+  if (app.alertCtx || typeof AudioContext === 'undefined') return;
+  try {
+    app.alertCtx = new AudioContext({ latencyHint: 'interactive' });
+    app.alertCtx.resume();
+  } catch {
+    app.alertCtx = null;
+  }
+}
+
+/** Checks the callsign field with the rule of the alarm (in the decoder) and tells the session. */
+async function applyMyCall() {
+  const raw = $('my-call-input').value.trim();
+  const seq = ++app.myCallSeq; // a slower answer for an older text must not undo a newer one
+  const err = $('my-call-error');
+  if (raw === '') {
+    app.myCall = '';
+    err.hidden = true;
+    $('my-call-input').removeAttribute('aria-invalid');
+  } else {
+    try {
+      await ensureWorker();
+    } catch {
+      return; // the decoder did not load: the error is shown elsewhere
+    }
+    const id = ++app.tuneSeq;
+    const answer = await new Promise((resolve) => {
+      app.tuneWaiters.set(id, resolve);
+      app.worker.postMessage({ type: 'checkcall', id, call: raw });
+    });
+    if (seq !== app.myCallSeq) return;
+    app.myCall = answer.ok ? answer.call : '';
+    if (answer.ok) $('my-call-input').value = answer.call;
+    err.hidden = answer.ok;
+    err.textContent = answer.ok ? '' : t('my_call_invalid');
+    if (answer.ok) $('my-call-input').removeAttribute('aria-invalid');
+    else $('my-call-input').setAttribute('aria-invalid', 'true');
+  }
+  store.set('mycall', app.myCall);
+  renderRig(); // the spots follow the callsign (their status and the node)
+  renderBar();
+  if (app.sideCards) app.sideCards.renderCallHint(); // the hint beside the exchange card is for an empty callsign
+  renderAlertList(); // the card of the alarms appears when the alarm is armed
+  if (app.worker && app.state === 'running') {
+    app.worker.postMessage({ type: 'alert', call: app.myCall, near: $('alert-near').checked, partial: $('alert-partial').checked });
+  }
+}
+
+// ---------- the bar (Ctrl+.) ----------
+
+const compact = { mode: 'off', win: null, el: null };
+
+function compactElements() {
+  if (!compact.el) {
+    compact.el = {
+      bar: $('compact-bar'), state: $('cb-state'), wpm: $('cb-wpm'), unit: $('cb-unit'), meter: $('cb-meter'), level: $('cb-level'),
+      alert: $('cb-alert'), next: $('cb-next'), spots: $('cb-spots'), kbd: $('cb-kbd'), text: $('cb-text'),
+    };
+  }
+  return compact.el;
+}
+
+/** The last `n` characters of a string of characters (the end of the current paragraph). */
+export function tailOf(chars, n) {
+  let cut = Math.max(0, chars.length - n);
+  // never in the middle of a word ("SP9XYZ" shown as "9XYZ" reads as another callsign): start after the white space
+  const blank = (c) => /\s/.test(c.shown);
+  while (cut > 0 && cut < chars.length && !blank(chars[cut]) && !blank(chars[cut - 1])) cut++;
+  // one run wider than the bar (RYRYRY…, a long noise run): no cut avoids a word, so the plain end with a "…" in front, not an
+  // empty bar (the program does the same, L5-7)
+  if (chars.length > 0 && cut >= chars.length) {
+    const keep = Math.max(1, n - 1);
+    return [{ ...chars[chars.length - keep], shown: '…' }, ...chars.slice(-keep)];
+  }
+  return chars.slice(cut);
+}
+
+/** Draws the bar: speed, level, the alarm, and the end of the newest paragraph (kinds and alarms keep their look). */
+function updateCompact() {
+  if (compact.mode === 'off') return;
+  const el = compactElements();
+  const doc = el.bar.ownerDocument;
+  // RTTY has no words per minute: the bar says rate, shift, polarity and mark tone, as the status bar does
+  // the state place (T39.43): the tempo while the decoder runs; else stopped, or no input when the level has been silent for five seconds
+  const running = app.state === 'running';
+  const noInput = running && app.level <= -100 && performance.now() / 1000 - app.levelClock.aboveSilentS > 5;
+  let stateText = !running ? t('bar_stopped') : noInput ? t('bar_no_input') : '';
+  // an IQ recording that is open: the bar says so with the start of its name (the panel has no room in this window)
+  if (!running && app.iq && app.state === 'idle') stateText = iqCompactLabel();
+  // one row (below 96 px): the state without the shortcut after the dot, as the program's bar says it
+  if (stateText && doc.defaultView.matchMedia('(max-height: 95px)').matches) stateText = stateText.split(' · ')[0];
+  if (el.state.textContent !== stateText) el.state.textContent = stateText;
+  el.state.hidden = !stateText;
+  el.wpm.hidden = !!stateText;
+  el.wpm.textContent = rttySelected() ? rttyStatusText() : app.wpm === null ? t('no_wpm') : String(Math.round(app.wpm));
+  el.unit.hidden = !!stateText || rttySelected();
+  // the keyboard is with this window: its frame and label (T39.43)
+  const focused = doc.hasFocus();
+  el.bar.classList.toggle('kbd-focus', focused);
+  el.kbd.hidden = !focused;
+  const lit = litSegments(app.level);
+  [...el.meter.children].forEach((seg, i) => (seg.className = i < lit ? (i === 3 ? 'hot' : 'on') : ''));
+  const b = app.banner;
+  el.alert.hidden = !b;
+  if (b) el.alert.textContent = `${kindLabel(b.alert.kind, b.alert.watched)}  ${b.alert.heard}`;
+  // the next station of the queue (T50.10, P5): in the Contest and DX areas, as a line of the bar; the keys of the queue stay with the main window
+  const next = radarArea() ? nextLine(app.lastRadar, t) : null;
+  if (el.next.textContent !== (next || '')) el.next.textContent = next || '';
+  el.next.hidden = !next;
+  // the spots (M41): a dot while the switch is on, in the colour of the state, the sentence on hover (as the program's small bar)
+  renderSpotsDot(spotsView());
+  const row = app.transcript.rows.at(-1);
+  const width = el.text.clientWidth || 600;
+  // characters of the monospace font that fit: the size of the text is the one of the bar's height (T39.43)
+  const size = parseFloat(getComputedStyle(el.text).fontSize) || 30;
+  const fit = Math.max(8, Math.floor(width / (size * 0.6)));
+  el.text.replaceChildren(
+    ...(row ? tailOf(row.chars, fit) : []).map((c) => {
+      const s = doc.createElement('span');
+      s.textContent = c.shown;
+      s.className = c.span.className;
+      return s;
+    }),
+  );
+}
+
+async function enterCompact() {
+  const el = compactElements();
+  el.bar.hidden = false;
+  if ('documentPictureInPicture' in window && window.documentPictureInPicture) {
+    try {
+      // needs a user gesture (the button or Ctrl+K is one); the window never outlives this page
+      const win = await window.documentPictureInPicture.requestWindow({ width: 900, height: 110 });
+      for (const sheet of document.styleSheets) {
+        if (sheet.href) {
+          const link = win.document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = sheet.href;
+          win.document.head.append(link);
+        }
+      }
+      win.document.documentElement.dataset.theme = document.documentElement.dataset.theme || 'dark';
+      win.document.documentElement.dataset.safe = document.documentElement.dataset.safe || '0';
+      win.document.documentElement.style.cssText = document.documentElement.style.cssText;
+      win.document.body.classList.add('compact');
+      win.document.body.append(el.bar);
+      win.addEventListener('pagehide', () => exitCompact(true));
+      win.document.addEventListener('keydown', onKeydown);
+      compact.win = win;
+      compact.mode = 'pip';
+      updateCompact();
+      return;
+    } catch {
+      /* refused or not allowed: the page folds in place */
+    }
+  }
+  document.body.classList.add('compact');
+  compact.mode = 'inline';
+  updateCompact();
+}
+
+function exitCompact(fromWindow = false) {
+  if (compact.mode === 'off') return;
+  const el = compactElements();
+  if (compact.mode === 'pip' && compact.win) {
+    document.body.append(el.bar); // back in the page, before the window goes away
+    if (!fromWindow) compact.win.close();
+  }
+  document.body.classList.remove('compact');
+  el.bar.hidden = true;
+  compact.mode = 'off';
+  compact.win = null;
+}
+
+function toggleCompact() {
+  if (compact.mode === 'off') enterCompact();
+  else exitCompact();
+}
+
+// ---------- marks and shortcuts ----------
+
+/** The stream times of the marks of the running session (the Learn area shows the rows they cover, T59.5). */
+function learnMarkTimes() {
+  const tr = app.transcript;
+  return tr ? tr.marks.filter((m) => !m.divider && m.session === tr.session).map((m) => m.t) : [];
+}
+
+/**
+ * "Copy all" and "Download .txt" are off while there is no text, with the reason as their tooltip and description (T59.5); the page calls
+ * this whenever the text gains or loses its first or last line, and after a change of the language.
+ */
+function syncTextButtons() {
+  const tr = app.transcript;
+  if (!tr) return;
+  const empty = !tr.hasText();
+  for (const [id, tipKey] of [['copy-btn', 'copy_all_tip'], ['download-btn', null]]) {
+    const b = $(id);
+    b.disabled = empty;
+    b.title = empty ? t('no_text_yet') : tipKey ? t(tipKey) : '';
+    if (empty) b.setAttribute('aria-description', t('no_text_yet'));
+    else b.removeAttribute('aria-description');
+  }
+}
+
+/**
+ * Whether leaving the page (F5, closing the tab) would lose something (T59.3): a decoder that runs, or text on the screen. The session
+ * journal is not saved by the page, so the text and the journal are gone with the page.
+ */
+function unloadWouldLose() {
+  return ['starting', 'running', 'stopping'].includes(app.state) || Boolean(app.transcript?.hasText());
+}
+
+/** The browser asks before the page is left while `unloadWouldLose` (T59.3). A test browser (WebDriver) is not asked: it reloads pages on purpose. */
+function initUnloadGuard() {
+  window.addEventListener('beforeunload', (e) => {
+    if (navigator.webdriver || !unloadWouldLose()) return;
+    e.preventDefault();
+    e.returnValue = ''; // the text of the question is the browser's own
+  });
+}
+
+/**
+ * The button "Mark" (T59.4), for a hand without the keys: a tap is Ctrl+B (the last 15 s), a long press (or the right button) opens the
+ * window of Ctrl+Shift+B to type what was really sent. A long press must not be followed by the mark of the click that ends it.
+ */
+function initMarkButton() {
+  const b = $('mark-btn');
+  const LONG_PRESS_MS = 500;
+  let timer = null;
+  let long = false;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    long = false;
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      long = true;
+      openMarkDialog();
+    }, LONG_PRESS_MS);
+  });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(type, cancel);
+  b.addEventListener('click', (e) => {
+    // a click of the keyboard (Enter, Space: `detail` 0) is always a mark: a long press whose release did not reach the button (the window
+    // covered it) must not swallow it
+    if (long && e.detail !== 0) {
+      long = false;
+      return; // the press that opened the window
+    }
+    long = false;
+    markBad('');
+  });
+  // the menu of a long press on a touch screen, and the right button of a mouse, open the window as well; a window that is open (the timer
+  // of the same press opened it) is not opened again, which would drop what is typed
+  b.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    cancel();
+    long = true; // a click that may end this press is not a mark
+    if ($('mark-dialog').hidden) openMarkDialog();
+  });
+}
+
+/**
+ * Ctrl+B: the last 15 s were decoded wrongly. The mark goes to the text, the copy, and the session journal. `at` is the stream time
+ * the mark is put at (T59.2: Ctrl+Shift+B passes the time the window was opened, so that the 15 s cover what the typed text is
+ * about); without it, now. A run that is being stopped still takes the mark (a window left open to the end of a file, T59.2).
+ */
+function markBad(text = '', at = null) {
+  if (!['running', 'stopping'].includes(app.state) || !app.worker) return;
+  const t0 = Number.isFinite(at) ? at : app.stats.streamTime;
+  const clock = utcClock(t0);
+  app.transcript.addMark({ t: t0, clock, text: t('mark_line', clock), mergeable: text === '' }); // repeated marks within seconds are one line with a count (T59.5); the journal below has each
+  app.worker.postMessage({ type: 'mark', kind: 'bad', text, t: t0 });
+  app.learnView?.render(); // a row of the Learn area that the mark covers shows it (T59.5)
+  flashStatus(t('marked'));
+}
+
+/** The stream time at which the window of Ctrl+Shift+B was opened (T59.2); null while it is closed. */
+let markOpenedAt = null;
+
+/** Ctrl+Shift+B: the same as Ctrl+B, and the real text is typed in a small window. */
+function openMarkDialog() {
+  if (app.state !== 'running' || !app.worker) return;
+  if ($('mark-dialog').hidden) {
+    dialogReturnFocus = document.activeElement;
+    markOpenedAt = app.stats.streamTime;
+  }
+  $('mark-input').value = '';
+  $('mark-dialog').hidden = false;
+  $('mark-input').focus();
+}
+
+/** Closes the window of Ctrl+Shift+B without a mark (Esc, the cross, a click on the backdrop): the typed text is dropped. */
+function closeMarkDialog() {
+  $('mark-dialog').hidden = true;
+  markOpenedAt = null;
+  restoreDialogFocus($('run-btn'));
+}
+
+/**
+ * Saves the window of Ctrl+Shift+B (Enter, "Save", or the end of the run while it is open): the mark is put at the time the
+ * window was opened and the typed text goes to the session journal (not to the copy or the .txt).
+ */
+function saveMarkDialog() {
+  if ($('mark-dialog').hidden) return;
+  const text = $('mark-input').value.trim();
+  const at = markOpenedAt;
+  closeMarkDialog();
+  markBad(text, at);
+}
+
+function initMarkDialog() {
+  $('mark-close').addEventListener('click', closeMarkDialog);
+  $('mark-dialog').addEventListener('click', (e) => {
+    if (e.target === $('mark-dialog')) closeMarkDialog();
+  });
+  $('mark-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveMarkDialog();
+  });
+}
+
+/** What each shortcut of web/shortcuts.js does; `typing` is true while the focused control uses the arrow keys itself. Returns false when it did nothing. */
+const SHORTCUT_HANDLERS = {
+  wideKeys: () => false, // listed only; the keys are handled by `wideKeyHandled`
+  // Space pauses or resumes the audio file that plays (T57.1, D3). A key that a focused control uses itself passes: the buttons the keyboard went to (the one that
+  // was clicked with the mouse does not count: `app.pointerFocus`), the lists, the sliders. The IQ file has its own Space (`wideKeyHandled`, before the table).
+  filePause: (e) => {
+    const el = e.target;
+    const own = el instanceof HTMLElement && (['SELECT', 'SUMMARY', 'A'].includes(el.tagName) || (el.tagName === 'INPUT' && !['file'].includes(el.type)) || (el.tagName === 'BUTTON' && el !== app.pointerFocus) || el.getAttribute('role') === 'listbox');
+    if (own || !app.wavRun || app.sdrRun || app.iqRun || app.state !== 'running') return false;
+    togglePause();
+    return true;
+  },
+  start: () => toggleRun(),
+  about: () => {
+    // Ctrl+F1 opens the Settings on their About tab; again closes them (T39.7, as the program)
+    if (!$('settings-dialog').hidden && app.tab === 'about') closeSettings();
+    else openSettings('about');
+  },
+  clear: () => clearTranscript(),
+  settings: () => {
+    if ($('settings-dialog').hidden) openSettings();
+    else closeSettings();
+  },
+  area: (e) => {
+    setWorkArea(WORK_AREAS[Number(e.key) - 1]);
+    store.set('ws', app.ws);
+  },
+  bar: () => toggleCompact(),
+  // "Magic selection" (T50.7): opens, or closes; with no live sound the panel says so
+  magnify: () => {
+    app.magnify.toggle();
+    return true;
+  },
+  // the keys of the Learn area (M49); in the other areas they pass
+  learnLag: (e, typing) => {
+    if (typing || app.ws !== 'learn') return false;
+    learnStepLag(e.key === '[' ? -1 : 1);
+    return true;
+  },
+  learnShow: (e, typing) => {
+    if (typing || app.ws !== 'learn') return false;
+    learnShowAll();
+    return true;
+  },
+  // the sound of the Learn area (T49.4); without a monitor (no sound-card input running) the keys pass
+  learnReplay: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    learnReplay(app.monitor.replaySecs);
+    return true;
+  },
+  learnWord: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    learnReplayWord();
+    return true;
+  },
+  learnPause: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    learnTogglePause();
+    return true;
+  },
+  learnLive: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    monitorCommand({ cmd: 'live' });
+    return true;
+  },
+  learnLoop: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    learnToggleLoop();
+    return true;
+  },
+  // 1 to 4 answer the question of the quiz while one is open (T49.12); without one the keys pass
+  // the queue "Next Best Station" of the Contest area (T50.4); elsewhere, or with no list, the keys pass
+  sapNext: (e, typing) => !typing && sapKey('next'),
+  sapPin: (e, typing) => !typing && sapKey('pin'),
+  sapSkip: (e, typing) => !typing && sapKey('skip'),
+  sapListen: (e, typing) => !typing && sapKey('listen'),
+  sapBack: (e, typing) => !typing && sapKey('back'),
+  learnQuiz: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.quizView?.open()) return false;
+    app.worker?.postMessage({ type: 'quizanswer', i: Number(e.key) - 1 });
+    return true;
+  },
+  learnSpeed: (e, typing) => {
+    if (typing || app.ws !== 'learn' || !app.monitor) return false;
+    const i = LEARN_SPEEDS.indexOf(learnSpeed());
+    setLearnSpeed(LEARN_SPEEDS[(i + 1) % LEARN_SPEEDS.length]);
+    return true;
+  },
+  // an open IQ file has the many-signals view only: the keys of the modes do nothing there (as in the program)
+  mode: () => (wideShown() ? false : toggleOneMany()),
+  rtty: () => (wideShown() ? false : toggleRtty()),
+  mark: () => markBad(''),
+  markText: () => openMarkDialog(),
+  copyNewest: () => copyNewestCall(),
+  // X swaps the roles of the exchange on the card (T38.19): the card must be on the screen and the settings closed; the picked card
+  // of the cards per channel is the one that changes
+  swap: () => {
+    // the exchange is on the screen as the card or as its one-line form (D-2); the swap is on only with a current exchange (UX38-10)
+    const card = $('card-exchange');
+    const line = $('exchange-line');
+    const onScreen = (card && card.offsetParent !== null) || (line && line.offsetParent !== null);
+    if (app.ws !== 'contest' || !onScreen || !app.worker || app.state !== 'running' || !app.sideCards || !app.sideCards.swapOn()) return false;
+    app.worker.postMessage({ type: 'swaproles', channel: app.sideCards ? app.sideCards.channel : null });
+    return true;
+  },
+  tune: (e, typing) => tuneByKey(e, typing, 1),
+  tuneBig: (e, typing) => tuneByKey(e, typing, 5),
+  // the dial of a received SDR by 1 kHz (10 kHz with Shift); not while a field is edited, and the key passes when no SDR is received
+  sdrDial: (e, typing) => {
+    if (typing || !app.sdrRun || wideShown()) return false;
+    stepSdrDial((e.key === 'PageUp' ? 1 : -1) * (e.shiftKey ? 10 : 1) * 1000);
+    return true;
+  },
+  end: (e, typing) => {
+    if (typing) return false;
+    backToBottom();
+    return true;
+  },
+  // + and - change the speed of the horizontal picture while the waterfall is on the screen (T38.16); elsewhere they pass
+  wfSpeed: (e) => {
+    const wf = $('waterfall');
+    if (!app.wf || !wf || wf.offsetParent === null) return false;
+    stepWfSpeed(e.key === '-' ? -1 : 1);
+    return true;
+  },
+  textSize: (e) => setTextSize(e.key === '0' ? (TEXT_SIZE_DEFAULT[app.ws] ?? TEXT_SIZE_DEFAULT.ragchew) : app.textSize + (e.key === '-' || e.key === '_' ? -2 : 2)),
+};
+
+/** The arrows tune the frequency (the centre of the tone pair in RTTY), by the step of the settings; not while a field is edited or in the many-signals mode. */
+function tuneByKey(e, typing, steps) {
+  if (typing || (!rttySelected() && $('mode-select').value === 'multi')) return false;
+  const step = tuneStep() * steps * (e.key === 'ArrowLeft' ? -1 : 1);
+  if (rttySelected()) tuneRtty({ center: boundedNumber('rtty-center', 2210) + step });
+  else setFreq(readNumber('freq-input', 600) + step);
+  return true;
+}
+
+/** The wide-band view of an open IQ file is on the screen. */
+function wideShown() {
+  return !$('wide-panel').hidden;
+}
+
+/** A key of the wide-band view (the plan's table 4.3); true when it was one. */
+function wideKeyHandled(e) {
+  const w = app.wide;
+  if (!w || w.state === 'closed' || w.state === 'failed') return false;
+  // Space plays and pauses the decoded text (not where it is a button's or a field's own key)
+  if (e.key === ' ' && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)) {
+    const tag = e.target && e.target.tagName;
+    if (!app.iqRun || ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'SUMMARY'].includes(tag)) return false;
+    e.preventDefault();
+    toggleIqPlay();
+    return true;
+  }
+  const mine = e.key === 'Escape' ? w.state === 'building' || w.listenId !== null : !!keyActOf(e);
+  if (!mine) return false;
+  e.preventDefault();
+  void w.key(e);
+  return true;
+}
+
+function keyActOf(e) {
+  return WIDE_KEY_NAMES.has(e.key) && !(e.ctrlKey || e.metaKey || e.altKey);
+}
+
+const WIDE_KEY_NAMES = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', '+', '=', '-', '_', '[', ']', '{', '}', '0', 'Home', 'End']);
+/** The keys that a list, a slider or a group of buttons uses itself when it has the focus: the view does not take them then. */
+const WIDE_NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+
+/** The keyboard shortcuts of the page (the table and the list are in shortcuts.js). */
+function onKeydown(e) {
+  const target = e.target;
+  if (e.key === 'Tab') app.pointerFocus = null; // the keyboard moves the focus: the button it reaches is its own
+
+  if (e.key === 'Escape' && !$('tutorial-dialog').hidden) {
+    e.preventDefault();
+    closeTutorial();
+    return;
+  }
+  if (e.key === 'Escape' && !$('mark-dialog').hidden) {
+    e.preventDefault();
+    closeMarkDialog();
+    return;
+  }
+  // Esc puts the error banner away, as in the program (S-7), when no dialog is open
+  if (e.key === 'Escape' && !$('error-banner').hidden) {
+    e.preventDefault();
+    clearError();
+    return;
+  }
+  if (e.key === 'Escape' && !$('settings-dialog').hidden) {
+    e.preventDefault();
+    // Esc puts away what is being typed (as in the program): the field gets back the value it had when it took the focus, so that the blur
+    // that follows has nothing to save (L8-C13)
+    if (target instanceof HTMLInputElement && target.closest('#settings-dialog') && target.dataset.escBefore !== undefined) target.value = target.dataset.escBefore;
+    closeSettings();
+    return;
+  }
+  // T61.1: while a modal window is open the keys of the page behind it do nothing (arrows, Alt+digit, Ctrl+M, Ctrl+Backspace, X, + -,
+  // the keys of the panels and of the open IQ file ...); only Esc (above), the keys of the window itself and Tab (kept in the window
+  // by `keepTabInOpenDialog`) work. The Settings also keep Ctrl+, and Ctrl+F1, which close or switch them.
+  const modal = openModal();
+  if (modal && !(modal.id === 'settings-dialog' && ['settings', 'about'].includes(shortcutOf(e)?.id))) return;
+  // Esc closes the question of the quiz of the Learn area (T49.12)
+  if (e.key === 'Escape' && app.ws === 'learn' && app.quizView?.visible() && !isTextField(target)) {
+    e.preventDefault();
+    app.worker?.postMessage({ type: 'quizdismiss' });
+    return;
+  }
+  // Esc ends the loop of the Learn area (T49.11)
+  if (e.key === 'Escape' && app.ws === 'learn' && app.monitor?.view?.looping && !isTextField(target)) {
+    e.preventDefault();
+    monitorCommand({ cmd: 'loopend' });
+    return;
+  }
+  // the open panel of "Magic selection" (T50.7) takes the arrows, Enter, Space, S and Esc (a focused button keeps Enter and Space)
+  if (app.magnify?.open && !isTextField(target) && !(target instanceof HTMLButtonElement && (e.key === 'Enter' || e.key === ' ')) && app.magnify.key(e)) {
+    e.preventDefault();
+    return;
+  }
+  // Esc ends the listening to a track (T43.8), also while the run goes on
+  if (e.key === 'Escape' && app.listen && !isTextField(target)) {
+    e.preventDefault();
+    stopListen();
+    return;
+  }
+  // an open IQ file: the keys of the wide-band view (before the table: the arrows and + - would tune, End would go to the end)
+  if (app.wide && app.iq && app.state === 'idle' && !isTextField(target) && !(target instanceof HTMLButtonElement && e.key === 'Enter')) {
+    if (void 0 !== e.key && !(WIDE_NAV_KEYS.has(e.key) && ownsArrows(target)) && wideKeyHandled(e)) return;
+  }
+  const shortcut = shortcutOf(e);
+  if (!shortcut) return;
+  // nothing fires while a text field has the focus (as in the program): Ctrl+Backspace deletes a word there
+  if (isTextField(target)) return;
+  if (SHORTCUT_HANDLERS[shortcut.id](e, ownsArrows(target)) !== false) {
+    e.preventDefault();
+    app.shortcutLog.push(shortcut.id); // read by the tests: which shortcuts did something
+  }
+}
+
+/** The modal windows, the one on top first (the window of Ctrl+Shift+B, the tutorial, the Settings). */
+const MODAL_DIALOG_IDS = ['mark-dialog', 'tutorial-dialog', 'settings-dialog'];
+
+/** The open modal window (an element), or null when none is open: the one rule that the shortcuts, Tab and the focus follow (T61.1). */
+function openModal() {
+  return MODAL_DIALOG_IDS.map((id) => $(id)).find((d) => d && !d.hidden) ?? null;
+}
+
+/** Puts the focus back where a window was opened from; when that is gone or hidden, on `fallback` (never on the body, T61.2). */
+function restoreDialogFocus(fallback) {
+  const back = dialogReturnFocus instanceof HTMLElement && dialogReturnFocus !== document.body && dialogReturnFocus.isConnected && dialogReturnFocus.getClientRects().length > 0 ? dialogReturnFocus : fallback;
+  dialogReturnFocus = null;
+  back?.focus();
+}
+
+/** A field where typing goes: a text or number input, a text area, an editable element. */
+function isTextField(el) {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+  return el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(el.type);
+}
+
+/** The focused control uses the arrow keys itself (a list, a slider, a text field): they do not tune then. */
+function ownsArrows(el) {
+  return isTextField(el) || (el instanceof HTMLElement && el.id === 'side-split') || (el instanceof HTMLElement && (el.tagName === 'SELECT' || (el.tagName === 'BUTTON' && el.closest('.segmented') !== null) || (el.tagName === 'INPUT' && ['range', 'radio'].includes(el.type))));
+}
+
+// ---------- text actions ----------
+
+/** Copies text to the clipboard; a refusal falls back to the old way. Returns whether it worked. */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** A click on a callsign in the text copies it and says so in the status bar for 1.5 s. */
+async function copyCall(call) {
+  if (await copyText(call)) {
+    flashStatus(t('copied_call', call));
+  }
+}
+
+/**
+ * Ctrl+Shift+C (T39.45): the newest callsign to the clipboard, as a click on a chip does; in a contest the station of the exchange
+ * card first. The key is the window's even with nothing to copy yet (it does not reach the browser then either).
+ */
+function copyNewestCall() {
+  const data = app.sideCards && app.sideCards.data;
+  if (!data) return true;
+  const caller = app.ws === 'contest' ? app.sideCards.chosenAreas(data).caller : null;
+  const call = newestCallable(data.calls || [], caller ? caller.call : null, app.myCall);
+  if (call) copyCall(call);
+  return true;
+}
+
+async function copyAll() {
+  const textAll = app.transcript.plainText();
+  if (!textAll) return;
+  try {
+    await navigator.clipboard.writeText(textAll);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = textAll;
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  flashStatus(t('copied'));
+}
+
+/** Downloads the session journal (event log, JSON Lines, SPEC §12.5) of the running or the last session. */
+async function downloadJournal() {
+  let answer;
+  try {
+    await ensureWorker();
+    const id = ++app.tuneSeq;
+    answer = await new Promise((resolve) => {
+      app.tuneWaiters.set(id, resolve);
+      app.worker.postMessage({ type: 'journal', id });
+    });
+  } catch {
+    return;
+  }
+  if (!answer.bytes) {
+    flashStatus(t('journal_none'));
+    return;
+  }
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const name = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}.events.jsonl`;
+  downloadBlob(new Blob([answer.bytes], { type: 'application/x-ndjson' }), name);
+  if (answer.full) showWarning(t('journal_full'));
+}
+
+function download() {
+  const textAll = app.transcript.plainText();
+  if (!textAll) return;
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  // UTC, as the times inside the file and the name of the session journal (T59.5)
+  const name = `cw-decoded-${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}.txt`;
+  downloadBlob(new Blob([`${textAll}\n`], { type: 'text/plain;charset=utf-8' }), name);
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------- the settings dialog ----------
+
+const TABS = ['audio', 'decoder', 'context', 'text', 'mycall', 'session', 'n1mm', 'rig', 'about'];
+let dialogReturnFocus = null;
+
+/** Start or stop, as the button of the bar and Ctrl+Enter do. */
+function toggleRun() {
+  if (app.state === 'idle') start();
+  else if (app.state === 'running') stop();
+}
+
+// T51.6: the scroll position of each tab of the settings (one scrolling body serves all tabs): a tab left and entered again is where it was left
+const tabScroll = new Map();
+
+function showTab(name) {
+  const body = document.querySelector('#settings-dialog .dialog-body');
+  if (body && app.tab && !$('settings-dialog').hidden) tabScroll.set(app.tab, body.scrollTop);
+  app.tab = TABS.includes(name) ? name : 'audio';
+  for (const b of document.querySelectorAll('#settings-tabs [data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === app.tab));
+  for (const tab of TABS) $(`tab-${tab}`).hidden = tab !== app.tab;
+  if (app.tab === 'about') {
+    fillAboutTab();
+    requestScpRelease();
+  }
+  $('tab-rtty-note').hidden = !(rttySelected() && ['context', 'n1mm'].includes(app.tab));
+  if (body) body.scrollTop = tabScroll.get(app.tab) || 0;
+  store.set('tab', app.tab);
+}
+
+/** Opens the settings on a tab (the last one by default). */
+function openSettings(tab) {
+  if ($('settings-dialog').hidden) dialogReturnFocus = document.activeElement;
+  showTab(tab || app.tab || 'audio');
+  $('settings-dialog').hidden = false;
+  // (the body of a hidden dialog cannot scroll: the position of the tab is put back now that it is shown)
+  const body = document.querySelector('#settings-dialog .dialog-body');
+  if (body) body.scrollTop = tabScroll.get(app.tab) || 0;
+  document.querySelector('#settings-tabs [aria-selected="true"]')?.focus();
+}
+
+// the value a field of the Settings had when it took the focus (what Esc puts back)
+document.addEventListener('focusin', (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.closest('#settings-dialog')) e.target.dataset.escBefore = e.target.value;
+});
+
+function closeSettings() {
+  const body = document.querySelector('#settings-dialog .dialog-body');
+  if (body && !$('settings-dialog').hidden) tabScroll.set(app.tab, body.scrollTop);
+  $('settings-dialog').hidden = true;
+  // the element that opened it may be gone (the hint beside the card hides when the callsign is set): the callsign of the bar takes the focus then
+  restoreDialogFocus($('bar-call'));
+}
+
+/** Constant of the page: the Buy Me a Coffee address; empty for now, and the button stays hidden while it is empty. */
+export const BUY_ME_A_COFFEE_URL = '';
+
+/** True when the Buy Me a Coffee button is shown: only for a non-empty address. */
+export function coffeeVisible(url) {
+  return String(url).trim() !== '';
+}
+
+/** A link of the About tab, in a new tab without an opener. */
+function aboutLink(label, href) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = label;
+  return a;
+}
+
+/** Asks the worker which callsign book the decoding would use and its release (answered by `scprelease`). */
+function requestScpRelease() {
+  app.scpSeq += 1;
+  app.worker?.postMessage({ type: 'scprelease', seq: app.scpSeq, scp: app.scpText || null });
+}
+
+/**
+ * Fills the About tab (T39.7): the name line with the version, the coffee button while its address is set; the callsign
+ * database and its release, the acknowledgements (T-R10). The texts follow the language, the book the last answer of the worker.
+ */
+function fillAboutTab() {
+  const version = app.loaded?.version;
+  $('about-name').textContent = version ? t('about_line', version) : 'Modern CW Decoder';
+  const coffee = $('about-coffee');
+  coffee.hidden = !coffeeVisible(BUY_ME_A_COFFEE_URL);
+  if (!coffee.hidden) coffee.href = BUY_ME_A_COFFEE_URL;
+  const info = app.scpInfo || { loaded: false, release: null };
+  const line = scpLine(t, info.release, info.loaded);
+  $('about-scp').replaceChildren(aboutLink(SCP_NAME, SCP_URL), document.createTextNode(line.slice(SCP_NAME.length)));
+  const [before, after] = splitAtLink(t('about_rbn'));
+  $('about-data').replaceChildren(document.createTextNode(before), aboutLink(RBN_DOMAIN, RBN_URL), document.createTextNode(after));
+}
+
+// ---------- the width of the side panel (T39.4) ----------
+
+/** The side panel's width range in pixels (the program's 200-520 points) and its first width (300). */
+const SIDE_MIN = 200;
+const SIDE_MAX = 520;
+const SIDE_DEFAULT = 300;
+let sideDragging = false;
+
+function clampSide(v) {
+  return Number.isFinite(v) ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, v)) : SIDE_DEFAULT;
+}
+
+/** The width the side panel has now, in pixels. */
+function currentSideWidth() {
+  return $('side').getBoundingClientRect().width;
+}
+
+/** Sets the panel's width (through the CSS variable `--side-w`) and tells the splitter its value. Returns the width used. */
+function showSideWidth(px) {
+  const v = clampSide(px);
+  document.documentElement.style.setProperty('--side-w', `${v}px`);
+  $('side-split').setAttribute('aria-valuenow', String(Math.round(v)));
+  return v;
+}
+
+/** The width kept for the active work area (each area has its own, as the program does); the first width when none is kept. */
+function applySideWidth() {
+  showSideWidth(Number(store.get(`side.w.${app.ws}`, String(SIDE_DEFAULT))));
+}
+
+function keepSideWidth() {
+  store.set(`side.w.${app.ws}`, String(Math.round(currentSideWidth())));
+}
+
+function initSideSplit() {
+  const split = $('side-split');
+  split.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    sideDragging = true;
+    split.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  // the panel is on the right of the splitter: its width is the distance from the splitter to the right edge
+  split.addEventListener('pointermove', (e) => {
+    if (sideDragging) showSideWidth($('side').getBoundingClientRect().right - e.clientX);
+  });
+  const endDrag = () => {
+    if (!sideDragging) return;
+    sideDragging = false;
+    keepSideWidth(); // saved when the drag ends, not on every move of it
+  };
+  split.addEventListener('pointerup', endDrag);
+  split.addEventListener('pointercancel', endDrag);
+  split.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 50 : 10) * (e.key === 'ArrowLeft' ? 1 : -1);
+    showSideWidth(currentSideWidth() + step);
+    keepSideWidth();
+  });
+}
+
+// ---------- the first-run tutorial (the program's T24.7: three steps) ----------
+
+const TUTORIAL_STEPS = 7;
+
+/** Opens the tutorial at step 1 (the first visit, or "Pokaż samouczek ponownie" in About). */
+function openTutorial() {
+  const opener = $('tutorial-dialog').hidden ? document.activeElement : null;
+  app.tutorial = { step: 1, ownCapture: false }; // ownCapture: the running capture was started by the level check of the tutorial
+  $('tut-call').value = app.myCall;
+  if (!$('settings-dialog').hidden) closeSettings();
+  if ($('tutorial-dialog').hidden) dialogReturnFocus = opener; // after closeSettings, which uses and clears it
+  $('tutorial-dialog').hidden = false;
+  renderTutorial();
+  // the focus goes into the tutorial (it is a modal dialog: Tab stays in it, T39.14)
+  $('tut-call').focus();
+}
+
+/** Ends the tutorial: what was entered stays, and it does not come back by itself. */
+function closeTutorial() {
+  if (app.tutorial === null) return;
+  const ownCapture = app.tutorial.ownCapture;
+  app.tutorial = null;
+  $('wf-panel-btn').classList.remove('tut-hl');
+  $('mode-rtty-btn').classList.remove('tut-hl'); // step 7 marks the RTTY button (S-8): no mark may stay after the tutorial closes
+  store.set('setup', '1');
+  if (ownCapture && app.state === 'running' && app.stream) void stop(); // the level check listens until the end of its step
+  $('tutorial-dialog').hidden = true;
+  restoreDialogFocus($('run-btn')); // the first visit has no opener: the Start button, not the body (T61.2)
+}
+
+/**
+ * Splits a work area paragraph of the tutorial (T39.20) into its lead-in, the first sentence that says what the area is
+ * for, and the rest: the same split as the program's `tutorial::lead_in`.
+ */
+function splitLeadIn(text) {
+  const i = text.search(/[.。]/);
+  if (i < 0) return ['', text];
+  return [text.slice(0, i + 1), text.slice(i + 1).trimStart()];
+}
+
+/** Draws the lead-ins of the work areas in bold and marks the paragraph of the work area on screen (T39.20). */
+function renderTutorialAreas() {
+  for (const [id, ws] of [['tut-area-ragchew', 'ragchew'], ['tut-area-contest', 'contest'], ['tut-area-dx', 'dx']]) {
+    const p = $(id);
+    const [lead, rest] = splitLeadIn(p.textContent);
+    const strong = document.createElement('strong');
+    strong.textContent = lead;
+    p.replaceChildren(...(lead ? [strong, ' '] : []), rest);
+    p.classList.toggle('tut-area-on', app.ws === ws);
+    // a short window scrolls the body: the paragraph on screen is brought into view
+    if (app.ws === ws) p.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function renderTutorial() {
+  const step = app.tutorial ? app.tutorial.step : 1;
+  $('tut-title').textContent = t('tut_title', step, TUTORIAL_STEPS);
+  for (let i = 1; i <= TUTORIAL_STEPS; i++) $(`tut-step-${i}`).hidden = i !== step;
+  if (step === 4) renderTutorialAreas();
+  // step 6 marks the button "Wygląd" of the waterfall, over the backdrop (T39.26, as the program)
+  $('wf-panel-btn').classList.toggle('tut-hl', step === 6);
+  // step 7 marks the button "RTTY" on the bar (S-8, as the program's ring)
+  $('mode-rtty-btn').classList.toggle('tut-hl', step === 7);
+  $('tut-back').hidden = step === 1;
+  $('tut-next').textContent = t(step < TUTORIAL_STEPS ? 'tut_next' : 'tut_done');
+  const rtty = rttySelected();
+  $('tut-one').setAttribute('aria-pressed', String(!rtty && $('mode-select').value !== 'multi'));
+  $('tut-many').setAttribute('aria-pressed', String(!rtty && $('mode-select').value === 'multi'));
+  const checking = tutorialChecking();
+  $('tut-check').textContent = t(checking ? 'tut_check_stop' : 'tut_check');
+  $('tut-check').disabled = !(app.state === 'idle' || checking);
+  if (step === 2) {
+    const copy = $('tut-device');
+    copy.replaceChildren(...[...$('device-select').options].map((o) => new Option(o.textContent, o.value)));
+    copy.value = $('device-select').value;
+  }
+}
+
+/** The capture that runs was started by the level check of the tutorial (a session the operator started goes on). */
+function tutorialChecking() {
+  return Boolean(app.tutorial?.ownCapture) && app.state === 'running' && Boolean(app.stream);
+}
+
+/** Stops the capture of the level check, only that one. */
+async function stopLevelCheck() {
+  if (!tutorialChecking()) return;
+  app.tutorial.ownCapture = false;
+  await stop();
+}
+
+/** "Dalej" / "Gotowe": commits the step (an invalid callsign keeps the step), then goes on. */
+async function tutorialNext() {
+  const step = app.tutorial.step;
+  if (step === 1 && $('tut-call').value.trim() !== '') {
+    $('my-call-input').value = $('tut-call').value;
+    await applyMyCall();
+    const bad = !$('my-call-error').hidden;
+    $('tut-call-error').hidden = !bad;
+    if (bad) return;
+  }
+  if (step === 2) await stopLevelCheck();
+  if (step < TUTORIAL_STEPS) {
+    app.tutorial.step = step + 1;
+    renderTutorial();
+  } else closeTutorial();
+}
+
+function initTutorial() {
+  $('tut-next').addEventListener('click', () => void tutorialNext());
+  $('tut-back').addEventListener('click', () => {
+    if (app.tutorial.step === 2) void stopLevelCheck();
+    app.tutorial.step = Math.max(1, app.tutorial.step - 1);
+    renderTutorial();
+  });
+  $('tut-skip').addEventListener('click', closeTutorial);
+  $('tut-device').addEventListener('change', () => {
+    $('device-select').value = $('tut-device').value;
+    $('device-select').dispatchEvent(new Event('change'));
+  });
+  $('tut-check').addEventListener('click', async () => {
+    $('tut-check-error').hidden = true;
+    if (tutorialChecking()) await stopLevelCheck();
+    else if (app.state === 'idle') {
+      app.wavFile = null; // the level check listens to the sound card
+      app.wavResume = null;
+      await start();
+      if (app.tutorial && app.state === 'running' && app.stream) app.tutorial.ownCapture = true;
+      const error = $('error-banner');
+      if (!error.hidden) {
+        $('tut-check-error').textContent = error.firstChild ? error.firstChild.textContent : ''; // the message, without the banner's buttons
+        $('tut-check-error').hidden = false;
+      }
+    }
+    renderTutorial();
+  });
+  for (const [id, kind] of [['tut-one', 'one'], ['tut-many', 'many']]) {
+    $(id).addEventListener('click', () => {
+      setChannelMode(kind);
+      renderTutorial();
+    });
+  }
+  $('tutorial-btn').addEventListener('click', openTutorial);
+  $('tutorial-dialog').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeTutorial();
+    }
+  });
+  // the first visit: the tutorial opens by itself, once
+  if (store.get('setup', '') !== '1') openTutorial();
+}
+
+/**
+ * U16: a scrolling body fades at its foot (the class `fade-below`) while there is more below, so that a cut last row reads as
+ * "continues"; at the end of the content the class is gone and the last row is whole. The program fades the same way.
+ */
+function watchScrollFade(el) {
+  if (!el) return;
+  const update = () => el.classList.toggle('fade-below', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+  el.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(el);
+  new MutationObserver(update).observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'open', 'style'] });
+  update();
+}
+
+function initSettingsDialog() {
+  watchScrollFade(document.querySelector('#settings-dialog .dialog-body'));
+  watchScrollFade($('wf-settings-body'));
+  watchScrollFade($('side'));
+  watchScrollFade($('iq-panel'));
+  initTutorial();
+  initMarkDialog();
+  const saved = store.get('tab', 'audio');
+  showTab(TABS.includes(saved) ? saved : 'audio');
+  $('settings-btn').addEventListener('click', () => ($('settings-dialog').hidden ? openSettings() : closeSettings()));
+  $('settings-close').addEventListener('click', closeSettings);
+  $('bar-call').addEventListener('click', () => openSettings('mycall'));
+  // the hint beside the exchange card: a click or Enter on it goes to the field of the own callsign
+  $('exchange-call-hint').addEventListener('click', () => {
+    openSettings('mycall');
+    $('my-call-input').focus();
+  });
+  for (const b of document.querySelectorAll('#settings-tabs [data-tab]')) b.addEventListener('click', () => showTab(b.dataset.tab));
+  // a click on the dark backdrop closes it, as a click outside the window of the desktop program leaves it
+  $('settings-dialog').addEventListener('click', (e) => {
+    if (e.target === $('settings-dialog')) closeSettings();
+  });
+  keepTabInOpenDialog();
+}
+
+/**
+ * Keeps Tab inside an open dialog (the Settings, the tutorial and the window of Ctrl+Shift+B, T39.14, T61.2; the closed-up headers `summary` are stops too; the desktop's modal windows do the same): Tab goes
+ * round its controls, and when the focus is outside it (or nowhere, after a step changed) Tab takes it to the first or last
+ * control. Capture phase, so that no control of the page behind the dialog is reached.
+ */
+function keepTabInOpenDialog() {
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Tab') return;
+      const dialog = openModal();
+      if (!dialog) return;
+      const focusable = [...dialog.querySelectorAll('button, input, select, textarea, a[href], summary')].filter((el) => {
+        if (el.offsetParent === null || el.disabled) return false;
+        // what lies in a collapsed `details` is no stop of Tab (only its own header is): else the "last" control would be one Tab cannot reach
+        const closed = el.closest('details:not([open])');
+        return !closed || (el.tagName === 'SUMMARY' && el.parentElement === closed);
+      });
+      if (focusable.length === 0) return;
+      const [first, last] = [focusable[0], focusable.at(-1)];
+      if (!dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    },
+    true,
+  );
+}
+
+// ---------- wiring ----------
+
+// ---------- scrolling and text size ----------
+
+// the size of the text is kept per work area, 12 to 48 points as the program's `text_size_pt`; 24 in Ragchew, 20 in Contest and DX (T23.12)
+const TEXT_SIZE = { min: 12, max: 48 };
+const TEXT_SIZE_DEFAULT = { ragchew: 24, contest: 20, dx: 20, learn: 24 };
+
+/** The size of the text of a work area: the one the operator set there, else the default of the area. */
+function textSizeOf(ws) {
+  const v = Number(store.get(`textsize_${ws}`, ''));
+  return v >= TEXT_SIZE.min && v <= TEXT_SIZE.max ? v : (TEXT_SIZE_DEFAULT[ws] ?? TEXT_SIZE_DEFAULT.ragchew);
+}
+
+function setTextSize(px) {
+  app.textSize = Math.min(TEXT_SIZE.max, Math.max(TEXT_SIZE.min, Math.round(px)));
+  $('text-size').value = app.textSize;
+  renderRangeValues();
+  document.documentElement.style.setProperty('--text-size', `${app.textSize}px`);
+  store.set(`textsize_${app.ws}`, app.textSize);
+}
+
+function renderNewButton() {
+  const b = $('new-btn');
+  b.hidden = app.newCount === 0;
+  b.textContent = t('new_paragraphs', app.newCount);
+}
+
+/** How long "Undo" is offered after Clear, ms (the program has the same). */
+const CLEAR_UNDO_MS = 10000;
+
+/** Clears the text, the chips and the cards; "Cleared · Undo" is offered for ten seconds. */
+function clearTranscript() {
+  // a Clear of an empty text takes nothing away: it must not replace the snapshot of the Clear before it (T51.1), nor move its ten seconds
+  if (app.transcript.isEmpty() && app.clearUndo && Date.now() <= app.clearUndo.until) return;
+  app.clearUndo = { taken: app.transcript.clear(), until: Date.now() + CLEAR_UNDO_MS };
+  if (app.wf) app.wf.clearNow(); // the edge flash follows the decoder row again from the next one (CR38-6)
+  app.textKept = false;
+  app.captureStopped = false; // the text of the stopped capture is gone: nothing is left to say about it
+  if (app.worker) app.worker.postMessage({ type: 'clearcards' });
+  if (app.worker) app.worker.postMessage({ type: 'learn', learn: { ...learnConfig(), clear: true } });
+  app.keyRuns.clear();
+  app.learnView?.setSnapshot(null);
+  app.newCount = 0;
+  renderNewButton();
+  renderClearNotice();
+  clearTimeout(app.clearUndoTimer);
+  app.clearUndoTimer = setTimeout(renderClearNotice, CLEAR_UNDO_MS + 50);
+}
+
+/** Takes back the last Clear (the text, the chips and the cards). */
+function undoClear() {
+  const u = app.clearUndo;
+  app.clearUndo = null;
+  renderClearNotice();
+  if (!u || Date.now() > u.until) return;
+  app.transcript.restore(u.taken);
+  if (app.worker) app.worker.postMessage({ type: 'undoclear' });
+}
+
+function renderClearNotice() {
+  if (app.clearUndo && Date.now() > app.clearUndo.until) app.clearUndo = null;
+  $('clear-notice').hidden = !app.clearUndo;
+}
+
+function backToBottom() {
+  app.transcript.scrollToEnd();
+  if (app.ws === 'learn') app.learnView?.scrollToEnd(); // the Learn area has its own field of rows (T61.3)
+  app.newCount = 0;
+  renderNewButton();
+}
+
+/** The marking of doubtful characters: a preset (off, soft, strong) or the thresholds typed in the advanced section. */
+function applyMarking() {
+  // the fields hold what `commitThreshold` accepted (0 to 1, shown with the decimal mark of the language): what is read here is what they show
+  const num = (id, fallback) => parseThreshold($(id).dataset.value ?? '').value ?? fallback;
+  const unc = num('unc-input', 0.6);
+  const unr = num('unr-input', 0.3);
+  app.transcript.setThresholds({ uncertain: unc, unreadable: unr, altMin: num('altmin-input', 0.25), altMax: num('altmax-input', 0.9) });
+  const name = markingName(unc, unr);
+  $('marking-select').value = name;
+  $('marking-select').querySelector('[value="custom"]').hidden = name !== 'custom';
+}
+
+/** The default length of the text history, characters per channel (the same as the program, `DEFAULT_HISTORY_CHARS`). */
+export const DEFAULT_HISTORY_CHARS = 4000;
+
+/** The settings of the text history and the callsign list (Advanced of the Wygląd tab). */
+function initViewLimits() {
+  // `persist` is false for the start: only a value the person typed is stored, so a stored value is always a choice
+  // (before 2026-11-30 the start stored the default 0, which cannot be told from a chosen 0: such a value stays)
+  const apply = (persist = true) => {
+    const bounded = (id, fallback) => Math.min(Number($(id).max), Math.max(Number($(id).min), Math.round(readNumber(id, fallback))));
+    $('history-input').value = String(bounded('history-input', DEFAULT_HISTORY_CHARS));
+    $('chips-input').value = String(bounded('chips-input', 12));
+    $('fade-input').value = String(bounded('fade-input', 300));
+    if (persist) {
+      store.set('history', $('history-input').value);
+      store.set('chips', $('chips-input').value);
+      store.set('fade', $('fade-input').value);
+    }
+    app.transcript.setHistory(Number($('history-input').value));
+    if (app.sideCards) app.sideCards.render();
+  };
+  // one-time migration: the old page stored the default 0 at every start, so a stored 0 of a
+  // visitor who has not been here since is not a choice; it becomes 4000 once. Afterwards only a typed value is stored,
+  // so a 0 typed later stays.
+  if (store.get('history-migrated', '0') !== '1') {
+    if (store.get('history', '') === '0') store.set('history', String(DEFAULT_HISTORY_CHARS));
+    store.set('history-migrated', '1');
+  }
+  $('history-input').value = store.get('history', String(DEFAULT_HISTORY_CHARS));
+  $('chips-input').value = store.get('chips', '12');
+  $('fade-input').value = store.get('fade', '300');
+  for (const id of ['history-input', 'chips-input', 'fade-input']) $(id).addEventListener('change', () => apply());
+  apply(false);
+}
+
+/**
+ * B2: the dimming of closed transmissions of a low mean confidence (the switch of the settings, on by default, kept in `dim`).
+ * It applies to the neural CW decoder in the single-signal mode only: the classic decoder and RTTY have another scale of confidence,
+ * and the "All" mode shows channels, not transmissions; there the switch is greyed out (the whole line, as in the program) and the
+ * reason stands under it as a line of text. Only the look changes; the text, the copy, the file and the alarms are whole.
+ */
+function dimApplicable() {
+  return !rttySelected() && $('decoder-select').value === 'neural' && $('mode-select').value !== 'multi';
+}
+
+function syncDim() {
+  if (!app.transcript) return;
+  const applicable = dimApplicable();
+  const multiOnly = !applicable && !rttySelected() && $('decoder-select').value === 'neural';
+  $('dim-check').disabled = !applicable;
+  $('dim-check').closest('label').classList.toggle('off', !applicable);
+  const note = t(applicable ? 'dim_hint' : multiOnly ? 'dim_multi_tip' : 'dim_inactive_tip');
+  $('dim-note').textContent = note;
+  $('dim-check').closest('label').title = applicable ? t('dim_tip') : note;
+  app.transcript.onChannelClick = (channel) => {
+    const hz = app.transcript.freq.get(channel);
+    if (!app.iqRun || !app.wide || hz === undefined) return;
+    const tr = app.wide.tracks.find((x) => Number.isFinite(x.rf_hz) && Math.abs(x.rf_hz - hz) < 0.5);
+    if (tr) pickListen(tr);
+    else {
+      // a row that is no track of the run (a file without a centre frequency has no radio frequencies): said, not silent
+      app.listenMsg = t('iq_listen_no_rf');
+      renderIqRun();
+    }
+  };
+  app.transcript.setLabelTip(app.iqRun ? t('row_tip_iq') : '');
+  app.transcript.dimTip = (mean) => t('dim_row_tip', dimMeanText(mean, DECIMAL_COMMA.has(app.lang) ? ',' : '.'));
+  app.transcript.setDim($('dim-check').checked, applicable);
+}
+
+function initDim() {
+  $('dim-check').checked = store.get('dim', '1') === '1';
+  $('dim-check').addEventListener('change', () => {
+    store.set('dim', $('dim-check').checked ? '1' : '0');
+    syncDim();
+  });
+  $('decoder-select').addEventListener('change', syncDim);
+  syncDim();
+}
+
+/**
+ * The threshold as the field shows it (T57.1, D6; the program's `threshold_drag`): two decimals and the decimal mark of the language, so `0,60` in Polish as the hint says.
+ * The stored text (`data-value`) keeps a point; either mark is taken when typed.
+ */
+function thresholdText(v) {
+  const text = (Math.round(v * 1000) / 1000).toFixed(2);
+  return DECIMAL_COMMA.has(app.lang) ? text.replace('.', ',') : text;
+}
+
+/** The threshold fields again from the values they hold (the language changed: the decimal mark follows it). */
+function refreshThresholds() {
+  for (const id of ['unc-input', 'unr-input', 'altmin-input', 'altmax-input']) {
+    const v = parseThreshold($(id).dataset.value ?? '').value;
+    if (v !== null && document.activeElement !== $(id)) $(id).value = thresholdText(v);
+  }
+}
+
+/** Puts an accepted threshold into the field (shown) and its `data-value` (read by `applyMarking`). */
+function showThreshold(id, v) {
+  const x = Math.round(v * 1000) / 1000;
+  $(id).dataset.value = String(x);
+  $(id).value = thresholdText(x);
+}
+
+/**
+ * What was typed in a threshold field (the rule of `parseThreshold`, the program's too): 0 to 1 is taken, 1 to 100 is percent, anything else is
+ * refused and the previous value stays; the field shows the value in force and a note under the fields says what happened. Returns the value.
+ */
+function commitThreshold(id, key, fallback) {
+  const typed = $(id).value.trim();
+  const r = parseThreshold(typed);
+  const previous = parseThreshold($(id).dataset.value ?? '').value ?? fallback;
+  const value = r.value ?? previous;
+  showThreshold(id, value);
+  store.set(key, $(id).dataset.value);
+  const hint = $('marking-hint');
+  if (r.kind === 'percent') hint.textContent = t('thr_percent', typed, $(id).value);
+  else if (r.kind === 'refused') hint.textContent = t('thr_refused', typed, $(id).value);
+  else hint.textContent = t('thr_hint');
+  return value;
+}
+
+function initMarking() {
+  const saved = store.get('marking', 'strong');
+  const preset = MARKING[saved];
+  const fields = [['unc', 'unc-input', 0.6], ['unr', 'unr-input', 0.3], ['altmin', 'altmin-input', 0.25], ['altmax', 'altmax-input', 0.9]];
+  const [u, r] = preset ?? fields.slice(0, 2).map(([key, , d]) => parseThreshold(store.get(key, String(d))).value ?? d);
+  showThreshold('unc-input', u);
+  showThreshold('unr-input', r);
+  for (const [key, id, d] of fields.slice(2)) showThreshold(id, parseThreshold(store.get(key, String(d))).value ?? d);
+  $('marking-select').value = saved in MARKING ? saved : 'custom';
+  applyMarking();
+  $('marking-select').addEventListener('change', () => {
+    const p = MARKING[$('marking-select').value];
+    if (!p) return; // "own thresholds" is only shown, not chosen
+    showThreshold('unc-input', p[0]);
+    showThreshold('unr-input', p[1]);
+    $('marking-hint').textContent = t('thr_hint');
+    store.set('marking', $('marking-select').value);
+    applyMarking();
+  });
+  for (const [key, id, d] of fields) {
+    $(id).addEventListener('change', () => {
+      commitThreshold(id, key, d);
+      for (const [k, other] of fields.map(([k2, id2]) => [k2, id2])) store.set(k, $(other).dataset.value);
+      // typing the thresholds of a preset selects it; any others are "own thresholds"
+      applyMarking();
+      store.set('marking', $('marking-select').value);
+    });
+  }
+}
+
+/**
+ * `cw.setup` is '1' once the first-run tutorial was closed and '0' from the first visit until then. The old page
+ * never wrote it: a visitor with other stored settings (not the language and the theme, which the first visit
+ * may write) and no `cw.setup` is a returning one, and the tutorial is not for them.
+ */
+function migrateStored() {
+  try {
+    if (localStorage.getItem('cw.setup') !== null) return;
+    const used = Object.keys(localStorage).some((k) => k.startsWith('cw.') && k !== 'cw.lang' && k !== 'cw.theme');
+    store.set('setup', used ? '1' : '0');
+  } catch {
+    /* no storage: every visit is a first one */
+  }
+}
+
+/**
+ * The language of the page before the first frame: the stored choice (an old `pl` or `en` loads as it was), else the first
+ * language of the browser's list that the page has, else English; its texts are loaded (Polish and English are in strings.js).
+ */
+async function prepareLanguage() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem('cw.lang');
+  } catch {
+    /* no storage: the browser decides */
+  }
+  const wanted = LANGUAGES.some((l) => l.code === stored) ? stored : languageFor(navigator.languages?.length ? navigator.languages : [navigator.language]);
+  app.lang = await loadLanguage(wanted);
+}
+
+/** The list of languages: every language in its own language (a list, not a group of buttons). */
+function fillLanguageList() {
+  const select = $('lang-select');
+  select.replaceChildren(
+    ...LANGUAGES.map((l) => {
+      const option = new Option(l.name, l.code);
+      option.lang = l.code === 'zh' ? 'zh-Hans' : l.code;
+      return option;
+    }),
+  );
+}
+
+function init() {
+  storageFailed = !storageWorks();
+  renderStorageNote();
+  initSegmented(); // the choice lists the program shows as groups of buttons (before any value is set)
+  migrateStored();
+  app.transcript = new Transcript($('decoded-text'));
+  app.transcript.onContent = syncTextButtons;
+  app.transcript.onRowDone = announceRow;
+  app.learnView = new LearnView($('learn-rows'), t);
+  app.learnView.marksOf = learnMarkTimes;
+  syncTextButtons();
+  app.quizView = new QuizView($('learn-quiz'), t, (i) => app.worker?.postMessage({ type: 'quizanswer', i }), () => app.worker?.postMessage({ type: 'quizdismiss' }));
+  initLearnControls();
+  initStationsControls();
+  initRadar();
+  requestAnimationFrame(renderKeyBar);
+  // the frequency of a row: kHz with three decimals over an IQ file (a radio frequency), Hz of an audio tone otherwise (as the program)
+  app.transcript.freqText = (hz) => (hz >= 100000 ? `${loc((hz / 1000).toFixed(3))} kHz` : `${Math.round(hz)} Hz`);
+  app.newCount = 0;
+  // new paragraphs are counted only while the view is away from the bottom
+  app.transcript.onParagraph = (stuck) => {
+    if (!stuck) {
+      app.newCount++;
+      renderNewButton();
+    }
+  };
+  $('decoded-text').addEventListener('scroll', () => {
+    if (app.newCount > 0 && app.transcript.atBottom()) {
+      app.newCount = 0;
+      renderNewButton();
+    }
+  });
+  $('new-btn').addEventListener('click', backToBottom);
+  setTextSize(textSizeOf(app.ws));
+  $('text-size').addEventListener('input', (e) => setTextSize(Number(e.target.value)));
+  $('text-time').checked = store.get('texttime', '1') === '1';
+  const showTime = () => {
+    const check = $('text-time').checked;
+    store.set('texttime', check ? '1' : '0');
+    $('decoded-text').classList.toggle('no-timestamps', !check);
+  };
+  $('text-time').addEventListener('change', showTime);
+  showTime();
+  $('channel-select').addEventListener('change', (e) => {
+    app.transcript.filterChannel(e.target.value === '' ? null : Number(e.target.value));
+    backToBottom();
+  });
+  applyTheme(store.get('theme', 'dark'));
+  applySafeColors(store.get('safe', '0') === '1');
+  $('safe-colors').addEventListener('change', () => {
+    store.set('safe', $('safe-colors').checked ? '1' : '0');
+    applySafeColors($('safe-colors').checked);
+  });
+  fillLanguageList();
+  applyLanguage(app.lang);
+  const decoder = store.get('decoder', 'neural');
+  $('decoder-select').value = ['neural', 'classic'].includes(decoder) ? decoder : 'neural';
+  app.rtty = decoder === 'rtty' || store.get('rtty', '0') === '1';
+  for (const [id, fallback] of [['rtty-center', 2210], ['rtty-shift', 170], ['rtty-baud', 45.45]]) {
+    const input = $(id);
+    input.value = store.get(id, fallback);
+    input.value = boundedNumber(id, fallback);
+  }
+  showRttyBaud();
+  // a stored pair that does not fit (an old page, another shift): the centre is fitted, shift and rate stay
+  const repaired = repairedRttyCenter(boundedNumber('rtty-center', 2210), boundedNumber('rtty-shift', 170));
+  $('rtty-center').value = repaired;
+  store.set('rtty-center', repaired);
+  $('rtty-baud').addEventListener('change', () => {
+    const baud = boundedNumber('rtty-baud', 45.45);
+    store.set('rtty-baud', String(baud));
+    showRttyBaud();
+    renderDecoder();
+    sendModeChange();
+  });
+  // the free shift field: a shift that would put a tone out of band is rejected, not fitted
+  $('rtty-shift').addEventListener('change', () => {
+    const value = boundedNumber('rtty-shift', 170);
+    if (!tuneRtty({ shift: value })) $('rtty-shift').value = store.get('rtty-shift', '170');
+  });
+  // the mark field of the settings: the pair follows the mark
+  $('rtty-mark').addEventListener('change', () => tuneRtty({ mark: readNumber('rtty-mark', rttyTones().mark) }));
+  $('rtty-reverse').checked = store.get('rtty-reverse', '0') === '1';
+  $('rtty-reverse').addEventListener('change', () => {
+    store.set('rtty-reverse', $('rtty-reverse').checked ? '1' : '0');
+    renderDecoder();
+    sendModeChange();
+  });
+  for (const [select, input] of [['rtty-shift-preset', 'rtty-shift'], ['rtty-baud-preset', 'rtty-baud']]) {
+    $(select).addEventListener('change', () => {
+      if ($(select).value === 'own') return;
+      if (input === 'rtty-shift') {
+        pickRttyShift(Number($(select).value));
+        return;
+      }
+      $(input).value = $(select).value;
+      $(input).dispatchEvent(new Event('change'));
+    });
+  }
+  syncRttyPresets();
+  $('rtty-usos').checked = store.get('rtty-usos', '1') === '1';
+  $('rtty-usos').addEventListener('change', () => {
+    store.set('rtty-usos', $('rtty-usos').checked ? '1' : '0');
+    renderDecoder();
+    sendModeChange();
+  });
+  $('decoder-select').addEventListener('change', () => {
+    store.set('decoder', $('decoder-select').value);
+    renderDecoder();
+    sendModeChange();
+  });
+  $('mode-select').value = storedChoice('mode-select', 'mode', 'single'); // an unknown stored value is the default, as in the program; follows the signal, as the program does
+  $('freq-input').value = storedFreq();
+  loadField('capture-input', 'capture', 100);
+  loadField('maxch-input', 'maxch', 4);
+  $('input-channel').value = ['left', 'right', 'mix'].includes(store.get('inch', 'left')) ? store.get('inch', 'left') : 'left';
+  $('input-channel').addEventListener('change', () => {
+    store.set('inch', $('input-channel').value);
+    renderChannelInfo();
+  });
+  $('device-select').addEventListener('change', () => {
+    app.inputChannelCount = 0; // another device: its channels are not known until it starts
+    renderChannelInfo();
+  });
+  $('tune-step').value = store.get('tunestep', '10');
+  $('tune-step').addEventListener('change', () => {
+    $('tune-step').value = String(tuneStep());
+    store.set('tunestep', $('tune-step').value);
+    renderShortcuts(); // the list and the label of the waterfall name the step
+  });
+  renderShortcuts();
+  $('afc-check').checked = store.get('afc', '1') === '1';
+  // the QSO notes card is off by default, as in the program
+  $('qso-notes-check').checked = store.get('qso_notes', '1') === '1'; // on in Ragchew unless the visitor switched it off
+  $('qso-notes-check').addEventListener('change', () => {
+    store.set('qso_notes', $('qso-notes-check').checked ? '1' : '0');
+    app.sideCards.setShowNotes($('qso-notes-check').checked);
+  });
+  // the cards per channel are off by default, as in the program
+  // a listener without a callsign is not asked for one (PL-7)
+  $('listen-only-check').checked = store.get('listen_only', '0') === '1';
+  $('listen-only-check').addEventListener('change', () => {
+    store.set('listen_only', $('listen-only-check').checked ? '1' : '0');
+    renderBar();
+    app.sideCards.renderCallHint();
+  });
+  $('per-channel-check').checked = store.get('per_channel_cards', '1') === '1';
+  $('per-channel-quick').checked = $('per-channel-check').checked;
+  // the switch is in the settings and next to the controls of the many-signals mode: one state, two places
+  for (const [from, to] of [['per-channel-check', 'per-channel-quick'], ['per-channel-quick', 'per-channel-check']]) {
+    $(from).addEventListener('change', () => {
+      $(to).checked = $(from).checked;
+      store.set('per_channel_cards', $(from).checked ? '1' : '0');
+      sendView();
+    });
+  }
+  $('mode-select').addEventListener('change', sendView);
+  setWorkArea(store.get('ws', 'ragchew'));
+  $('exchange-select').value = storedChoice('exchange-select', 'exchange', 'RstAny'); // "dowolna" as in the program; a stored choice stays
+  $('dx-call-input').value = store.get('dxcall', '');
+  updateModeFields();
+
+  for (const b of document.querySelectorAll('button[data-ws]')) {
+    b.addEventListener('click', () => {
+      setWorkArea(b.dataset.ws);
+      store.set('ws', app.ws);
+    });
+  }
+  $('context-check').addEventListener('change', () => {
+    store.set(`context_${app.ws}`, $('context-check').checked ? '1' : '0');
+    syncRolling();
+    sendModeChange(); // a running session takes the context (or its absence) at once
+  });
+  $('rolling-check').checked = store.get('context_rolling', '1') === '1';
+  $('rolling-check').addEventListener('change', () => {
+    store.set('context_rolling', $('rolling-check').checked ? '1' : '0');
+    syncRolling();
+    sendModeChange(); // as a change of the profile: a running session gets the new context, `contextKey` holds the switch
+  });
+  $('exchange-select').addEventListener('change', () => store.set('exchange', $('exchange-select').value));
+  $('dx-call-input').addEventListener('change', () => {
+    $('dx-call-input').value = $('dx-call-input').value.trim().toUpperCase();
+    store.set('dxcall', $('dx-call-input').value);
+    sendView();
+  });
+  $('scp-file').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) {
+      app.scpText = '';
+      app.scpName = '';
+      requestScpRelease();
+      return;
+    }
+    app.scpText = await file.text(); // read here, never uploaded
+    app.scpName = file.name;
+    app.contextNote = t('scp_loaded', file.name);
+    renderStatus();
+    requestScpRelease();
+  });
+
+  let langSeq = 0;
+  $('lang-select').addEventListener('change', async (e) => {
+    // the texts of the language come first (a file of its own), then the page is drawn with them; a later choice that comes first wins (L8-C10)
+    const seq = ++langSeq;
+    const code = await loadLanguage(e.target.value);
+    if (seq !== langSeq) return;
+    store.set('lang', code);
+    applyLanguage(code);
+    refreshDevices();
+  });
+  $('theme-select').addEventListener('change', (e) => {
+    store.set('theme', e.target.value);
+    applyTheme(e.target.value);
+  });
+  $('mode-select').addEventListener('change', () => {
+    clearNote();
+    store.set('mode', $('mode-select').value);
+    if ($('mode-select').value !== 'multi') store.set('mode1', $('mode-select').value);
+    updateModeFields();
+    renderTnc();
+    sendModeChange();
+    updateWfMarkers();
+  });
+  $('freq-input').addEventListener('change', () => {
+    if (rttySelected()) {
+      // the field is the mark tone in RTTY
+      tuneRtty({ mark: readNumber('freq-input', rttyTones().mark) });
+      return;
+    }
+    // an empty or non-numeric field is a refused value too (the old tuning stays, no retune to 600 Hz)
+    const raw = $('freq-input').value.trim();
+    const typed = raw === '' ? NaN : $('freq-input').valueAsNumber;
+    if (!(Math.round(typed) >= tuneRange.min && Math.round(typed) <= tuneRange.max)) {
+      // a tone typed outside the range is not taken: the old tuning stays and the status bar says why (as in the program)
+      noteToneRefused();
+      $('freq-input').value = storedFreq();
+      return;
+    }
+    // whole Hz (600.5 and 1e3 give 601 and 1000), as the arrows and the clicks
+    clearNote();
+    $('freq-input').value = String(Math.round(typed));
+    store.set('freq', $('freq-input').value);
+    sendModeChange();
+    updateWfMarkers();
+  });
+  // Esc puts the typing away and keeps the tuning (as in the program); the arrows step by 10 Hz and stop at the edges of the range
+  $('freq-input').addEventListener('keydown', (e) => {
+    if (rttySelected() || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === 'Escape') {
+      $('freq-input').value = storedFreq();
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const now = Number.isFinite($('freq-input').valueAsNumber) ? $('freq-input').valueAsNumber : Number(storedFreq());
+    $('freq-input').value = String(clampTone(now + (e.key === 'ArrowUp' ? 10 : -10)));
+    $('freq-input').dispatchEvent(new Event('change'));
+  });
+  for (const [id, key, fallback] of [['capture-input', 'capture', 100], ['maxch-input', 'maxch', 4]]) {
+    $(id).addEventListener('change', () => {
+      store.set(key, settleField(id, Number(store.get(key, String(fallback)))));
+      sendModeChange();
+      updateWfMarkers();
+    });
+  }
+  app.sideCards = new SideCards(document.body, {
+    t: (...a) => t(...a),
+    lang: () => app.lang,
+    now: () => app.stats.streamTime,
+    clock: () => new Date().toISOString().slice(11, 19),
+    myCall: () => app.myCall,
+    running: () => app.state === 'running',
+    listenOnly: () => store.get('listen_only', '0') === '1',
+    chipsMax: () => Number($('chips-input').value) || 12,
+    fadeEnd: () => Number($('fade-input').value) || 300,
+    copy: copyCall,
+    send: (m) => app.worker && app.worker.postMessage(m),
+    setDxCall: (call) => {
+      $('dx-call-input').value = call;
+      $('dx-call-input').dispatchEvent(new Event('change'));
+    },
+  });
+  app.sideCards.showNotes = $('qso-notes-check').checked;
+  app.sideCards.setWorkspace(app.ws);
+  syncRadarTrim();
+  app.sideCards.relabel();
+  $('contest-select').addEventListener('change', () => {
+    app.contest = $('contest-select').value;
+    store.set('contest', app.contest);
+    fillContestList();
+    syncExchangeField();
+    syncContestHint();
+    sendView();
+  });
+  $('exchange-select').addEventListener('change', sendView);
+  $('mode-select').addEventListener('change', renderRule);
+  $('track-check').addEventListener('change', () => {
+    $('mode-select').value = $('track-check').checked ? 'single' : 'fixed';
+    $('mode-select').dispatchEvent(new Event('change'));
+  });
+  loadCatalogue();
+  $('my-call-input').value = store.get('mycall', '');
+  $('alert-near').checked = store.get('alert_near', '1') === '1';
+  $('alert-partial').checked = store.get('alert_partial', '1') === '1';
+  $('alert-sound').checked = store.get('alert_sound', '0') === '1';
+  $('alert-volume').value = store.get('alert_volume', '0.3');
+  $('my-call-input').addEventListener('change', applyMyCall);
+  $('watch-input').value = store.get('watch', '');
+  $('watch-input').addEventListener('change', applyWatch);
+  if ($('watch-input').value !== '') applyWatch();
+  for (const [id, key] of [['alert-near', 'alert_near'], ['alert-partial', 'alert_partial']]) {
+    $(id).addEventListener('change', () => {
+      store.set(key, $(id).checked ? '1' : '0');
+      applyMyCall();
+    });
+  }
+  $('alert-sound').addEventListener('change', () => {
+    store.set('alert_sound', $('alert-sound').checked ? '1' : '0');
+    if ($('alert-sound').checked) enableAlertAudio();
+  });
+  $('alert-volume').addEventListener('input', () => store.set('alert_volume', $('alert-volume').value));
+  $('alert-test-btn').addEventListener('click', () => {
+    enableAlertAudio();
+    beep('exact');
+  });
+  $('alert-dismiss-btn').addEventListener('click', () => {
+    app.banner = null;
+    renderBanner();
+  });
+  const back = () => {
+    if (app.titleMarked && !document.hidden) markTitle(false);
+  };
+  document.addEventListener('visibilitychange', back);
+  window.addEventListener('focus', back);
+  if (app.myCall === '' && $('my-call-input').value) applyMyCall();
+  renderAlertList();
+  $('alt-select').value = storedChoice('alt-select', 'alt', 'inline');
+  app.transcript.setAltMode($('alt-select').value);
+  $('alt-select').addEventListener('change', () => {
+    store.set('alt', $('alt-select').value);
+    app.transcript.setAltMode($('alt-select').value);
+  });
+  initMarking();
+  initDim();
+  initViewLimits();
+  $('wf-span').value = ['full', 'wide', 'cw'].includes(store.get('wfspan', 'full')) ? store.get('wfspan', 'full') : 'full';
+  $('wf-span').addEventListener('change', () => {
+    store.set('wfspan', $('wf-span').value);
+    if (app.wf) {
+      app.wf.setSpan($('wf-span').value);
+      updateWfMarkers();
+    }
+    syncWfQuick();
+  });
+  // the quick choice on the picture (T39.12) is the same setting; a change of the span there goes through the select
+  for (const b of document.querySelectorAll('#wf-quick button')) b.addEventListener('click', () => chooseWfSpan(b.dataset.span));
+  syncWfQuick();
+  // the direction of the picture: vertical (time down, the default) or horizontal (time to the right; T39.2); display only
+  $('wf-orient').value = store.get('wforient', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical';
+  $('wf-orient').addEventListener('change', () => {
+    store.set('wforient', $('wf-orient').value);
+    // the horizontal view starts on the wide CW span: the whole band is too wide to read a station there (T39.12, as the program)
+    if ($('wf-orient').value === 'horizontal' && $('wf-span').value === 'full') chooseWfSpan('wide');
+    syncWfOrient();
+    updateWaterfallHeight();
+    // the speed of the new direction (D-4): its own setting is shown and applied at once
+    syncWfLookControls();
+    if (app.wf) {
+      app.wf.setOrientation($('wf-orient').value === 'horizontal');
+      applyWfLook();
+      updateWfMarkers();
+    }
+  });
+  syncWfOrient();
+  for (const id of ['text-size', 'contrast-range', 'wf-brightness', 'alert-volume']) $(id).addEventListener('input', renderRangeValues);
+  $('contrast-range').value = store.get('contrast', '45');
+  $('contrast-range').addEventListener('input', () => {
+    store.set('contrast', $('contrast-range').value);
+    if (app.worker) app.worker.postMessage({ type: 'contrast', db: Number($('contrast-range').value) });
+    if (app.wf) app.wf.setLevels($('wf-auto').checked, Number($('contrast-range').value));
+  });
+  // the automatic level of the picture (Auto, on by default): the contrast is then an offset; display only
+  $('wf-auto').checked = store.get('wfauto', '1') === '1';
+  $('wf-auto').addEventListener('change', () => {
+    store.set('wfauto', $('wf-auto').checked ? '1' : '0');
+    if (app.wf) app.wf.setLevels($('wf-auto').checked, Number($('contrast-range').value));
+  });
+  setupWfLookControls();
+  setupWfPanel();
+  // the brightness of the waterfall picture (the night); display only
+  $('wf-brightness').value = store.get('wfdim', '100');
+  $('wf-brightness').addEventListener('input', () => {
+    store.set('wfdim', $('wf-brightness').value);
+    if (app.wf) app.wf.setBrightness(Number($('wf-brightness').value) / 100);
+  });
+  // a phone: the cards are above the text and can be folded away
+  // a phone starts with the cards folded (the text comes first); a choice the visitor made is kept
+  $('side').dataset.collapsed = store.get('sidecollapsed', window.matchMedia('(max-width: 760px)').matches ? '1' : '0');
+  $('side-toggle').setAttribute('aria-expanded', String($('side').dataset.collapsed !== '1'));
+  $('side-toggle').addEventListener('click', () => {
+    const fold = $('side').dataset.collapsed !== '1';
+    $('side').dataset.collapsed = fold ? '1' : '0';
+    store.set('sidecollapsed', fold ? '1' : '0');
+    $('side-toggle').setAttribute('aria-expanded', String(!fold));
+  });
+  $('afc-check').addEventListener('change', () => {
+    store.set('afc', $('afc-check').checked ? '1' : '0');
+    // live: the running session takes it at once, no channel is closed (the program does the same)
+    syncAfc();
+    renderStatus();
+  });
+  $('run-btn').addEventListener('click', toggleRun);
+  for (const b of document.querySelectorAll('[data-channel-mode]')) {
+    b.addEventListener('click', () => setChannelMode(b.dataset.channelMode));
+  }
+  initSettingsDialog();
+  initSideSplit();
+  initWfMenu();
+  initRig();
+  initSdr();
+  window.addEventListener('resize', scheduleFit);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(scheduleFit).observe($('topbar'));
+  watchBar();
+  // "Open WAV...": the button of the bar and the one of the Audio tab choose a file and play it at once; a file
+  // dropped on the page does the same (the browser has no dialog of its own, so the file chooser is the browser's)
+  for (const id of ['open-wav-btn', 'wav-open-btn']) $(id).addEventListener('click', () => $('open-wav-input').click());
+  $('open-wav-input').addEventListener('change', () => {
+    // a recording may be chosen together with its `.xattr` dump (the page cannot look for a neighbouring file)
+    const files = [...$('open-wav-input').files];
+    const chosen = splitChosen(files);
+    $('open-wav-input').value = '';
+    if (chosen) void openChosen(chosen, files);
+    else if (files.length > 0) showError(t('iq_only_dump', onlyDumpName(files)));
+  });
+  $('iq-close').addEventListener('click', closeIq);
+  initFileBar();
+  $('iq-open-audio').addEventListener('click', () => void openIqAsAudio());
+  $('iq-open-as-iq').addEventListener('click', () => void openOfferedAsIq());
+  $('iq-center-input').addEventListener('input', () => {
+    if (!app.iq) return;
+    app.iq.centerText = $('iq-center-input').value;
+    if (app.wide) app.wide.setCenter(iqCenterHz());
+    renderIq();
+  });
+  // Enter confirms: what was typed becomes the number of kHz it was read as (`7,048 MHz` -> `7048`) and the field is left
+  $('iq-center-input').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !app.iq) return;
+    const plain = confirmCenterText(app.iq.centerText);
+    if (plain !== null) {
+      app.iq.centerText = loc(plain); // the decimal mark of the language (`14025,3`); both marks are read back
+      $('iq-center-input').value = app.iq.centerText;
+    } else if (parseCenterKhz(app.iq.centerText) === null) return;
+    renderIq();
+    $('iq-center-input').blur();
+  });
+  document.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length === 0) return; // text or a link dropped: not ours
+    // the browser would open a file it is given in the tab (and the page with it): every drop of files is ours
+    e.preventDefault();
+    const chosen = splitChosen(files);
+    if (chosen) void openChosen(chosen, files);
+    else showError(t('iq_only_dump', onlyDumpName(files)));
+  });
+  $('record-btn').addEventListener('click', toggleRecording);
+  $('refresh-btn').addEventListener('click', refreshDevices);
+  // the output of the listening to a track of an IQ file (T43.8): its own setting, not the alarms' and not the input's
+  $('listen-device-refresh').addEventListener('click', () => void refreshListenDevices());
+  $('listen-device').addEventListener('change', () => {
+    store.set('listen_device', $('listen-device').value);
+    if (app.listen) void applyListenSink(app.listen);
+  });
+  void refreshListenDevices();
+  app.tnc = new TncPort({
+    serial: navigator.serial,
+    onState: onTncState,
+    onDropped: onTncDropped,
+    onChange: renderTnc,
+  });
+  app.onTnc = (bytes) => app.tnc.enqueue(bytes);
+  // requestPort() must run inside the click handler: connect() asks first and awaits afterwards
+  $('tnc-connect-btn').addEventListener('click', () => {
+    clearError();
+    $('tnc-forget-result').textContent = '';
+    app.tncUserClosed = false;
+    app.tnc.connect();
+  });
+  $('tnc-disconnect-btn').addEventListener('click', () => {
+    app.tncUserClosed = true;
+    app.tnc.disconnect();
+  });
+  $('tnc-test-btn').addEventListener('click', () => app.tnc.test());
+  $('tnc-forget-btn').addEventListener('click', async () => {
+    if (app.tnc.connecting) return; // the chosen port would be forgotten
+    const n = await app.tnc.forgetPorts();
+    $('tnc-forget-result').textContent = n > 0 ? t('tnc_forget_done', n) : t('tnc_forget_none');
+  });
+  $('clear-btn').addEventListener('click', clearTranscript);
+  $('undo-clear-btn').addEventListener('click', undoClear);
+  $('decoded-text').addEventListener('click', (e) => {
+    const el = e.target instanceof Element ? e.target.closest('[data-call]') : null;
+    if (el) copyCall(el.dataset.call);
+  });
+  $('copy-btn').addEventListener('click', copyAll);
+  $('download-btn').addEventListener('click', download);
+  initMarkButton();
+  initUnloadGuard();
+  $('journal-btn').addEventListener('click', downloadJournal);
+
+  app.magnify = new MagnifyUi({
+    $,
+    t,
+    wf: () => app.wf,
+    monitor: () => app.monitor,
+    worker: () => app.worker,
+    config: (centre) => ({ ...currentConfig(8000), mode: 'fixed', freq_hz: centre, context: null, tnc: false, anchor_unix_s: 0 }),
+    tone: () => toneSettings(),
+    audioCtx: () => app.ctx,
+    tuningHz: () => Number(storedFreq()),
+    monitorCommand: (c) => monitorCommand(c),
+    monitorOn: () => monitorOn(),
+  });
+  document.addEventListener('keydown', onKeydown);
+  // which button the mouse focused (T57.1, D3): its Space belongs to the file, not to the button; a button the keyboard went to keeps its Space
+  document.addEventListener('pointerdown', (e) => (app.pointerFocus = e.target instanceof Element ? e.target.closest('button') : null), true);
+  document.addEventListener('focusin', (e) => {
+    if (e.target !== app.pointerFocus) app.pointerFocus = null;
+  });
+  $('compact-btn').addEventListener('click', toggleCompact);
+  $('cb-back').addEventListener('click', () => exitCompact());
+  renderShortcuts();
+  renderRangeValues();
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+    navigator.mediaDevices.addEventListener('devicechange', () => void refreshListenDevices());
+  }
+
+  if (typeof WebAssembly !== 'undefined' && typeof Worker !== 'undefined') {
+    ensureWorker().catch((err) => {
+      app.loadFailed = true;
+      renderButtons();
+      renderStatus();
+      showError(t('err_load', err.message));
+    });
+  }
+  refreshDevices();
+  renderDecoder();
+  requestAnimationFrame(renderMeter);
+}
+
+// ---------- offline use (service worker) and installation ----------
+
+function showUpdate(worker) {
+  $('update-banner').hidden = false;
+  $('update-btn').onclick = () => {
+    // the new worker takes over, then the page reloads with the new files
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    worker.postMessage('skipWaiting');
+  };
+}
+
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator) || new URLSearchParams(location.search).has('nosw')) return;
+  try {
+    const reg = await navigator.serviceWorker.register('sw.js');
+    app.registration = reg;
+    const watch = (worker) => {
+      worker.addEventListener('statechange', () => {
+        if (worker.state !== 'installed') return;
+        if (navigator.serviceWorker.controller) showUpdate(worker);
+        else {
+          app.offlineReady = true;
+          renderStatus();
+        }
+      });
+    };
+    reg.addEventListener('updatefound', () => reg.installing && watch(reg.installing));
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+    if (reg.active && !reg.waiting) {
+      app.offlineReady = true;
+      renderStatus();
+    }
+  } catch {
+    /* no service worker (blocked, or the build has no dist/build-id.js): the page works online */
+  }
+}
+
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installEvent = e;
+  $('install-btn').hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  $('install-btn').hidden = true;
+});
+
+await prepareLanguage();
+init();
+$('install-btn').addEventListener('click', async () => {
+  if (!installEvent) return;
+  installEvent.prompt();
+  await installEvent.userChoice;
+  installEvent = null;
+  $('install-btn').hidden = true;
+});
+registerServiceWorker();

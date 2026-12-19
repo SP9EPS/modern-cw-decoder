@@ -1,0 +1,21 @@
+[package]
+name = "cw-spots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+cw-core = { workspace = true }
+cw-lang = { workspace = true }
+cw-engine = { workspace = true }
+cw-rig = { workspace = true }
+
+[dev-dependencies]
+cw-testkit = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

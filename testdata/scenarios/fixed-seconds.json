@@ -1,0 +1,451 @@
+[
+ {
+  "id": "fixed-seconds-contest-20wpm-stamps-end",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 20,
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 13.2,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 13.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 18.92,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 28.84,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-contest-20wpm-stamps-start",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 20,
+  "stamps": "start",
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 13.2,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 13.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 18.92,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 28.84,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-contest-28wpm-stamps-end",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 28,
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 10.286,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 10.586,
+    "call": "S52AB"
+   },
+   {
+    "t": 14.943,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 22.6,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-contest-28wpm-stamps-start",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 28,
+  "stamps": "start",
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 10.286,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 10.586,
+    "call": "S52AB"
+   },
+   {
+    "t": 14.943,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 22.6,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-contest-35wpm-stamps-end",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 35,
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 8.829,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 9.129,
+    "call": "S52AB"
+   },
+   {
+    "t": 12.954,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 19.48,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-contest-35wpm-stamps-start",
+  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 35,
+  "stamps": "start",
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 8.829,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 9.129,
+    "call": "S52AB"
+   },
+   {
+    "t": 12.954,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 19.48,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-end",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 20,
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 13.2,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 13.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 18.92,
+    "ch": 0,
+    "words": "S52AB 5NN 14 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "?",
+     "to": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-start",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 20,
+  "stamps": "start",
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 13.2,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 13.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 18.92,
+    "ch": 0,
+    "words": "S52AB 5NN 14 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "?",
+     "to": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-end",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 28,
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 10.286,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 10.586,
+    "call": "S52AB"
+   },
+   {
+    "t": 14.943,
+    "ch": 0,
+    "words": "S52AB 5NN 14 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "?",
+     "to": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ },
+ {
+  "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-start",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "wpm": 28,
+  "stamps": "start",
+  "events": [
+   {
+    "t": 1.0,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 10.286,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 10.586,
+    "call": "S52AB"
+   },
+   {
+    "t": 14.943,
+    "ch": 0,
+    "words": "S52AB 5NN 14 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "?",
+     "to": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ }
+]

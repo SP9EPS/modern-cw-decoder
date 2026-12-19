@@ -1,0 +1,30 @@
+[package]
+name = "cw-sdr-soapy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Helper program that serves a SoapySDR receiver over CWIQ/1 (stdin and stdout); a stub unless built with the `soapy` feature"
+
+[lib]
+name = "cw_sdr_soapy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cw-sdr-soapy"
+path = "src/main.rs"
+
+[features]
+# The real adapter: needs the SoapySDR library and its headers at build time (`libsoapysdr-dev`; on Windows the
+# PothosSDR files) and the same library at run time. Off by default: without it the crate is a stub and the workspace
+# builds where SoapySDR is absent.
+soapy = ["dep:soapysdr", "dep:num-complex"]
+
+[dependencies]
+cw-sdr = { workspace = true }
+anyhow = { workspace = true }
+soapysdr = { workspace = true, optional = true }
+num-complex = { workspace = true, optional = true }
+
+[lints]
+workspace = true

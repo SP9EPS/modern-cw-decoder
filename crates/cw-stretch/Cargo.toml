@@ -1,0 +1,18 @@
+[package]
+name = "cw-stretch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Time stretch of 8 kHz audio that keeps the pitch and the level (WSOLA): the slow replay of the Learn area (M49, T49.5)"
+
+[dependencies]
+
+[dev-dependencies]
+cw-core = { workspace = true }
+cw-engine = { workspace = true }
+cw-sim = { workspace = true }
+cw-testkit = { workspace = true }
+
+[lints]
+workspace = true

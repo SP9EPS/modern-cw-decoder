@@ -1,0 +1,688 @@
+//! Mode "Receiver" (T44.5, M44): the IQ stream of an SDR becomes the audio of an ordinary SSB receiver, which the
+//! engine decodes exactly as it decodes sound from a sound card. The receiver is tuned to a dial frequency `F`; a CW
+//! signal at RF `F + f` is heard as a tone at `f` Hz. The audio window is [`WINDOW_LO_HZ`]..[`WINDOW_HI_HZ`] (150 to
+//! 3850 Hz), 8 kHz, mono.
+//!
+//! The chain: mix the window centre (`F + 2000 Hz`) to zero, decimate to 8 kHz with [`crate::decimate::Decimator`]
+//! (flat to +-3200 Hz), narrow it to the +-1850 Hz window with a 8 kHz FIR (so a signal below the dial, whose image would
+//! land in the window, is rejected), move the window up by 2000 Hz (at 8 kHz that is a
+//! multiplication by `j^n`) and take the real part. Optionally a slow automatic gain keeps the level in the range the
+//! decoders were trained on. The output is a pure function of the input frames, whatever the block sizes.
+
+use crate::decimate::{kaiser_lowpass, DecimateError, Decimator};
+use crate::record::{Recorder, RecorderConfig, RecorderView};
+use crate::{
+    Command, CountersSnapshot, Frame, LinkState, MarkKind, Monitor, Piece, Receiver, Settings,
+};
+use cw_engine::AudioSource;
+use cw_iq::listen::Agc;
+use std::collections::VecDeque;
+use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Audio sample rate (Hz).
+pub const AUDIO_RATE: u32 = 8000;
+/// Lowest frequency of the audio window (Hz).
+pub const WINDOW_LO_HZ: f64 = 150.0;
+/// Highest frequency of the audio window (Hz).
+pub const WINDOW_HI_HZ: f64 = 3850.0;
+/// Centre of the audio window (Hz).
+pub const WINDOW_CENTER_HZ: f64 = 2000.0;
+/// Where the dial sits relative to the centre of the stream after a retune: the window is 150 to 3850 Hz above the dial, so the
+/// centre (with the DC spike of the receiver) stays well outside it.
+pub const CENTER_BELOW_DIAL_HZ: f64 = 15_000.0;
+/// The window must stay at least this far from the centre (Hz): the DC spike and the 1/f noise of a direct-conversion receiver.
+pub const MIN_FROM_CENTER_HZ: f64 = 6_000.0;
+/// The window may go this far from the centre as a fraction of the sample rate before the SDR is retuned.
+pub const MAX_FROM_CENTER: f64 = 0.35;
+
+/// The centre the SDR is tuned to for a dial frequency.
+pub fn center_for(dial_hz: f64) -> f64 {
+    dial_hz - CENTER_BELOW_DIAL_HZ
+}
+
+/// Whether the dial has moved so far from the centre (or so close to it) that the SDR must be tuned again.
+pub fn needs_retune(dial_hz: f64, center_hz: f64, rate: u32) -> bool {
+    let away = (dial_hz + WINDOW_CENTER_HZ - center_hz).abs();
+    !(MIN_FROM_CENTER_HZ..=MAX_FROM_CENTER * f64::from(rate)).contains(&away)
+}
+/// Half of the window (Hz).
+const WINDOW_HALF_HZ: f64 = 1850.0;
+/// The rotation of the mixer is renormalised every this many input frames.
+const RENORM: u64 = 1024;
+/// Edge of the stop band of the window filter (Hz from the window centre): 300 Hz transition.
+const WINDOW_STOP_HZ: f64 = 2150.0;
+/// Attenuation of the window filter (dB).
+const WINDOW_ATTEN_DB: f64 = 80.0;
+/// Longest gap that is filled with silence (seconds); a longer or unknown loss only restarts the filters.
+const MAX_FILL_S: f64 = 5.0;
+
+/// Errors of the converter set-up.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum RxError {
+    /// The decimator cannot be made (the sample rate is not a multiple of 8000 Hz or has a large prime factor).
+    #[error("{0}")]
+    Decimate(DecimateError),
+    /// The audio window does not fit in the band the SDR delivers.
+    #[error("the window {lo:.0}..{hi:.0} Hz relative to the centre does not fit in the +-{half:.0} Hz of the stream")]
+    OutOfBand {
+        /// Lower edge of the window relative to the centre (Hz).
+        lo: f64,
+        /// Upper edge (Hz).
+        hi: f64,
+        /// Half of the sample rate (Hz).
+        half: f64,
+    },
+}
+
+/// The converter from IQ frames to receiver audio.
+pub struct SsbConverter {
+    in_rate: u32,
+    center_hz: f64,
+    tune_hz: f64,
+    dec: Decimator,
+    taps: Vec<f32>,
+    hist: Vec<Frame>,
+    agc: Option<Agc>,
+    gain: f32,
+    rot: (f64, f64),
+    step: (f64, f64),
+    n_in: u64,
+    n_audio: u64,
+    mixed: Vec<Frame>,
+    z: Vec<Frame>,
+}
+
+impl SsbConverter {
+    /// A converter for a stream of `in_rate` frames per second centred on `center_hz`, tuned to `tune_hz` (the dial).
+    /// With `agc` a slow automatic gain sets the level; without it the audio is multiplied by `gain` (linear).
+    pub fn new(
+        in_rate: u32,
+        center_hz: f64,
+        tune_hz: f64,
+        agc: bool,
+        gain: f32,
+    ) -> Result<Self, RxError> {
+        let dec = Decimator::new(in_rate, AUDIO_RATE).map_err(RxError::Decimate)?;
+        let mut c = SsbConverter {
+            in_rate,
+            center_hz,
+            tune_hz,
+            dec,
+            taps: kaiser_lowpass(
+                f64::from(AUDIO_RATE),
+                WINDOW_HALF_HZ,
+                WINDOW_STOP_HZ,
+                WINDOW_ATTEN_DB,
+            )
+            .iter()
+            .map(|&t| t as f32)
+            .collect(),
+            hist: Vec::new(),
+            agc: agc.then(Agc::new),
+            gain,
+            rot: (1.0, 0.0),
+            step: (1.0, 0.0),
+            n_in: 0,
+            n_audio: 0,
+            mixed: Vec::new(),
+            z: Vec::new(),
+        };
+        c.set_mixer()?;
+        Ok(c)
+    }
+
+    /// The mixing frequency (Hz): the window centre relative to the centre of the stream.
+    fn mix_hz(&self) -> f64 {
+        self.tune_hz + WINDOW_CENTER_HZ - self.center_hz
+    }
+
+    fn set_mixer(&mut self) -> Result<(), RxError> {
+        let m = self.mix_hz();
+        let half = f64::from(self.in_rate) / 2.0;
+        if m.abs() + WINDOW_HALF_HZ > half {
+            return Err(RxError::OutOfBand {
+                lo: m - WINDOW_HALF_HZ,
+                hi: m + WINDOW_HALF_HZ,
+                half,
+            });
+        }
+        let w = -TAU * m / f64::from(self.in_rate);
+        self.step = (w.cos(), w.sin());
+        Ok(())
+    }
+
+    /// Retunes inside the stream (the dial moves, the stream does not). The phase of the mixer stays continuous; the
+    /// filters keep their state. Fails when the window would not fit in the band.
+    pub fn set_tune(&mut self, tune_hz: f64) -> Result<(), RxError> {
+        let old = self.tune_hz;
+        self.tune_hz = tune_hz;
+        self.set_mixer().inspect_err(|_| self.tune_hz = old)
+    }
+
+    /// The dial frequency (Hz).
+    pub fn tune_hz(&self) -> f64 {
+        self.tune_hz
+    }
+
+    /// The radio frequency of a tone of the audio (Hz).
+    pub fn rf_of_audio(&self, audio_hz: f64) -> f64 {
+        self.tune_hz + audio_hz
+    }
+
+    /// The SDR was retuned to a new centre: the filters restart (the signal jumped).
+    pub fn set_center(&mut self, center_hz: f64) -> Result<(), RxError> {
+        let old = self.center_hz;
+        self.center_hz = center_hz;
+        if let Err(e) = self.set_mixer() {
+            self.center_hz = old;
+            return Err(e);
+        }
+        self.restart();
+        Ok(())
+    }
+
+    /// The SDR was retuned to a new centre and the dial is `tune_hz` (a jump of the dial that is wider than the stream has both change at
+    /// once): the filters restart. Fails (nothing changes) when the window would not fit in the band.
+    pub fn set_center_tune(&mut self, center_hz: f64, tune_hz: f64) -> Result<(), RxError> {
+        let (old_c, old_t) = (self.center_hz, self.tune_hz);
+        self.center_hz = center_hz;
+        self.tune_hz = tune_hz;
+        if let Err(e) = self.set_mixer() {
+            self.center_hz = old_c;
+            self.tune_hz = old_t;
+            return Err(e);
+        }
+        self.restart();
+        Ok(())
+    }
+
+    /// Restarts the filters (after a loss of frames or a jump of the signal); the audio clock and the gain go on.
+    pub fn restart(&mut self) {
+        if let Ok(d) = Decimator::new(self.in_rate, AUDIO_RATE) {
+            self.dec = d;
+        }
+        self.rot = (1.0, 0.0);
+        self.hist.clear();
+    }
+
+    /// The ratio of the input rate to the audio rate.
+    pub fn ratio(&self) -> u32 {
+        self.dec.ratio()
+    }
+
+    /// Delay of the conversion in input frames.
+    pub fn delay_frames(&self) -> f64 {
+        self.dec.delay_frames()
+            + (self.taps.len() as f64 - 1.0) / 2.0 * f64::from(self.in_rate / AUDIO_RATE)
+    }
+
+    /// Feeds frames and appends the audio they complete to `out`.
+    pub fn process(&mut self, input: &[Frame], out: &mut Vec<f32>) {
+        self.mixed.clear();
+        self.mixed.reserve(input.len());
+        for &(i, q) in input {
+            let (i, q) = (f64::from(i), f64::from(q));
+            self.mixed.push((
+                (i * self.rot.0 - q * self.rot.1) as f32,
+                (i * self.rot.1 + q * self.rot.0) as f32,
+            ));
+            let r = (
+                self.rot.0 * self.step.0 - self.rot.1 * self.step.1,
+                self.rot.0 * self.step.1 + self.rot.1 * self.step.0,
+            );
+            self.rot = r;
+            self.n_in += 1;
+            if self.n_in.is_multiple_of(RENORM) {
+                let mag = (self.rot.0 * self.rot.0 + self.rot.1 * self.rot.1).sqrt();
+                self.rot = (self.rot.0 / mag, self.rot.1 / mag);
+            }
+        }
+        self.z.clear();
+        self.dec.process(&self.mixed, &mut self.z);
+        // the window filter: valid convolution over the history kept between calls
+        self.hist.extend_from_slice(&self.z);
+        let n = self.taps.len();
+        let mut used = 0;
+        let start = out.len();
+        while used + n <= self.hist.len() {
+            let (mut a, mut b) = (0.0f32, 0.0f32);
+            for (t, &(x, y)) in self.taps.iter().zip(&self.hist[used..used + n]) {
+                a += t * x;
+                b += t * y;
+            }
+            used += 1;
+            let v = match self.n_audio % 4 {
+                0 => a,
+                1 => -b,
+                2 => -a,
+                _ => b,
+            };
+            out.push(v * self.gain);
+            self.n_audio += 1;
+        }
+        self.hist.drain(..used);
+        if let Some(agc) = self.agc.as_mut() {
+            agc.process(&mut out[start..]);
+        }
+    }
+}
+
+/// Lets another thread change the dial frequency of a running [`SdrAudioSource`].
+#[derive(Clone, Debug)]
+pub struct TuneHandle(Arc<AtomicU64>);
+
+impl TuneHandle {
+    /// Sets the dial frequency (Hz); it takes effect at the next read.
+    pub fn set(&self, tune_hz: f64) {
+        self.0.store(tune_hz.to_bits(), Ordering::Relaxed);
+    }
+    /// The frequency last set.
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+/// Audio samples after a change of the dial or the centre in which the audio still carries the old mixing (the delay of the
+/// conversion is about 85 samples; this is with margin).
+pub const AXIS_GUARD: u64 = 128;
+/// Peak (linear, full scale 1.0) from which the input counts as overdriven: -1 dBFS.
+pub const OVERLOAD_PEAK: f32 = 0.891;
+/// How long the overload indicator stays on after the last overdrive.
+pub const OVERLOAD_HOLD: Duration = Duration::from_secs(2);
+/// How many changes of the axis are remembered.
+const AXIS_KEEP: usize = 2048;
+
+/// A change of what the audio means: from audio sample `audio_index` of the stream the tone `f` Hz is at RF `dial_hz + f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisChange {
+    /// Index (8 kHz samples since the start of the audio) from which the change holds.
+    pub audio_index: u64,
+    /// The dial frequency (Hz).
+    pub dial_hz: f64,
+    /// The centre frequency of the SDR (Hz).
+    pub center_hz: f64,
+}
+
+/// What the display needs to know of the running receiver.
+#[derive(Clone, Debug)]
+pub struct SdrStatus {
+    /// The state of the link.
+    pub link: LinkState,
+    /// The counters.
+    pub counters: CountersSnapshot,
+    /// The settings in force.
+    pub settings: Settings,
+    /// The text of the last error, or of the fault that stopped the source (empty when none).
+    pub error: String,
+    /// The input was overdriven (peak at least [`OVERLOAD_PEAK`], or frames were lost) within the last [`OVERLOAD_HOLD`].
+    pub overload: bool,
+    /// The highest peak since the previous status, dBFS (`None` when no frames came).
+    pub peak_dbfs: Option<f32>,
+    /// The dial frequency now (Hz).
+    pub dial_hz: f64,
+}
+
+#[derive(Default)]
+struct OverloadMemo {
+    seen: CountersSnapshot,
+    until: Option<Instant>,
+}
+
+/// A cloneable handle to a running [`SdrAudioSource`] that has moved into the engine: tune, send commands, read the state and
+/// the log of the axis. Nothing here blocks the audio thread for more than a short lock.
+#[derive(Clone)]
+pub struct SdrHandle {
+    tune: TuneHandle,
+    monitor: Monitor,
+    cmds: Arc<Mutex<VecDeque<Command>>>,
+    axis: Arc<Mutex<Vec<AxisChange>>>,
+    memo: Arc<Mutex<OverloadMemo>>,
+    rec: Arc<Mutex<Option<Option<Recorder>>>>,
+    fault: Arc<Mutex<String>>,
+    /// The centre of the last retune asked for and not yet seen in the settings (the monitor lags the commands).
+    want_center: Arc<Mutex<Option<f64>>>,
+}
+
+impl SdrHandle {
+    /// Sets the dial frequency; it takes effect at the next read of the audio.
+    pub fn set_dial(&self, dial_hz: f64) {
+        self.tune.set(dial_hz);
+    }
+
+    /// Moves the dial; retunes the SDR first when the window would leave the band the stream covers (`rate` = frames per second).
+    pub fn move_dial(&self, dial_hz: f64, rate: u32) {
+        let center = self.effective_center();
+        if needs_retune(dial_hz, center, rate) {
+            self.command(Command::Retune(center_for(dial_hz)));
+        }
+        self.set_dial(dial_hz);
+    }
+
+    /// The centre the stream has or is about to have: the last retune asked for until the settings show it, else the settings'.
+    fn effective_center(&self) -> f64 {
+        let seen = self.monitor.settings().center_hz;
+        match self.want_center.lock() {
+            Ok(mut w) => match *w {
+                Some(c) if (c - seen).abs() >= 1.0 => c,
+                _ => {
+                    *w = None;
+                    seen
+                }
+            },
+            Err(_) => seen,
+        }
+    }
+
+    /// The dial frequency asked for last.
+    pub fn dial_hz(&self) -> f64 {
+        self.tune.get()
+    }
+
+    /// Asks the device for a change (applied between reads; a retune also moves the centre of the axis).
+    pub fn command(&self, c: Command) {
+        if let (Command::Retune(center), Ok(mut w)) = (&c, self.want_center.lock()) {
+            *w = Some(*center);
+        }
+        if let Ok(mut q) = self.cmds.lock() {
+            q.push_back(c);
+        }
+    }
+
+    /// The state for the display; `now` is the clock. Reading takes the peak since the last call, so one display thread calls it.
+    pub fn status(&self, now: Instant) -> SdrStatus {
+        let counters = self.monitor.counters().snapshot();
+        let peak = self.monitor.counters().take_peak();
+        let mut memo = self.memo.lock().unwrap_or_else(|p| p.into_inner());
+        let lost = counters.lost_frames > memo.seen.lost_frames
+            || counters.overflows > memo.seen.overflows
+            || counters.ring_drops > memo.seen.ring_drops;
+        if peak >= OVERLOAD_PEAK || lost {
+            memo.until = Some(now + OVERLOAD_HOLD);
+        }
+        memo.seen = counters;
+        let overload = memo.until.is_some_and(|u| now < u);
+        SdrStatus {
+            link: self.monitor.link_state(),
+            counters,
+            settings: self.monitor.settings(),
+            error: {
+                let fault = self.fault.lock().map(|f| f.clone()).unwrap_or_default();
+                if fault.is_empty() {
+                    self.monitor.last_error()
+                } else {
+                    fault
+                }
+            },
+            overload,
+            peak_dbfs: (peak > 0.0).then(|| 20.0 * peak.log10()),
+            dial_hz: self.tune.get(),
+        }
+    }
+
+    /// The axis that holds for the whole stretch `start..end` of the audio (sample indices), or `None` when a change falls in it or
+    /// came less than [`AXIS_GUARD`] samples before its start (the audio of such a stretch is not entirely on one axis).
+    pub fn axis_for(&self, start: u64, end: u64) -> Option<AxisChange> {
+        let log = self.axis.lock().ok()?;
+        let c = log.iter().rev().find(|c| c.audio_index <= end)?;
+        (c.audio_index + AXIS_GUARD <= start || c.audio_index == 0 && start == 0).then_some(*c)
+    }
+
+    /// Starts recording the raw IQ stream (see [`crate::record`]); the first file is opened here, so a failure is the answer. The view
+    /// shows the progress. A recording that is already running is closed when the source next reads.
+    pub fn record_start(&self, cfg: RecorderConfig) -> Result<RecorderView, String> {
+        let (r, view) = Recorder::start(cfg)?;
+        if let Ok(mut p) = self.rec.lock() {
+            *p = Some(Some(r));
+        }
+        Ok(view)
+    }
+
+    /// Stops the recording (the file is closed when the source next reads, or when it is dropped).
+    pub fn record_stop(&self) {
+        if let Ok(mut p) = self.rec.lock() {
+            *p = Some(None);
+        }
+    }
+
+    /// The axis changes in order (the first is the start of the stream).
+    pub fn axis_log(&self) -> Vec<AxisChange> {
+        self.axis.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+}
+
+/// An SDR [`Receiver`] as an [`AudioSource`] for the engine: reads the frames that have arrived, converts them and hands
+/// out the audio. A gap of known length becomes silence of the same length; a retune or a loss of unknown length restarts the
+/// filters. Never blocks.
+pub struct SdrAudioSource {
+    rx: Receiver,
+    conv: SsbConverter,
+    tune: TuneHandle,
+    audio: Vec<f32>,
+    head: usize,
+    scratch: Vec<f32>,
+    drained_end: bool,
+    error: Option<String>,
+    produced: u64,
+    cmds: Arc<Mutex<VecDeque<Command>>>,
+    want_center: Arc<Mutex<Option<f64>>>,
+    axis: Arc<Mutex<Vec<AxisChange>>>,
+    memo: Arc<Mutex<OverloadMemo>>,
+    rec: Arc<Mutex<Option<Option<Recorder>>>>,
+    recorder: Option<Recorder>,
+    fault: Arc<Mutex<String>>,
+}
+
+impl SdrAudioSource {
+    /// Starts converting what `rx` delivers; `tune_hz` is the dial frequency, `agc` the automatic gain. The stream rate and centre
+    /// are taken from `rx.settings()`.
+    pub fn new(rx: Receiver, tune_hz: f64, agc: bool) -> Result<Self, RxError> {
+        let s = rx.settings();
+        let conv = SsbConverter::new(s.sample_rate, s.center_hz, tune_hz, agc, 1.0)?;
+        Ok(SdrAudioSource {
+            rx,
+            conv,
+            tune: TuneHandle(Arc::new(AtomicU64::new(tune_hz.to_bits()))),
+            audio: Vec::new(),
+            head: 0,
+            scratch: Vec::new(),
+            drained_end: false,
+            error: None,
+            produced: 0,
+            cmds: Arc::new(Mutex::new(VecDeque::new())),
+            want_center: Arc::new(Mutex::new(None)),
+            axis: Arc::new(Mutex::new(vec![AxisChange {
+                audio_index: 0,
+                dial_hz: tune_hz,
+                center_hz: s.center_hz,
+            }])),
+            memo: Arc::new(Mutex::new(OverloadMemo::default())),
+            rec: Arc::new(Mutex::new(None)),
+            recorder: None,
+            fault: Arc::new(Mutex::new(String::new())),
+        })
+    }
+
+    /// A handle for the display and the controls, usable after the source has moved into the engine.
+    pub fn handle(&self) -> SdrHandle {
+        SdrHandle {
+            tune: self.tune.clone(),
+            monitor: self.rx.monitor(),
+            cmds: Arc::clone(&self.cmds),
+            axis: Arc::clone(&self.axis),
+            memo: Arc::clone(&self.memo),
+            rec: Arc::clone(&self.rec),
+            fault: Arc::clone(&self.fault),
+            want_center: Arc::clone(&self.want_center),
+        }
+    }
+
+    fn note_axis(&mut self) {
+        if let Ok(mut log) = self.axis.lock() {
+            log.push(AxisChange {
+                audio_index: self.produced,
+                dial_hz: self.conv.tune_hz(),
+                center_hz: self.conv.center_hz,
+            });
+            if log.len() > AXIS_KEEP {
+                let drop = log.len() - AXIS_KEEP;
+                log.drain(..drop);
+            }
+        }
+    }
+
+    /// A handle to change the dial frequency from another thread.
+    pub fn tune_handle(&self) -> TuneHandle {
+        self.tune.clone()
+    }
+
+    /// The underlying receiver (counters, link state, commands).
+    pub fn receiver(&mut self) -> &mut Receiver {
+        &mut self.rx
+    }
+
+    /// Why the source stopped, when the stream became unusable (a rate or centre the converter cannot take).
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Moves what has arrived into the audio queue. Returns the number of frames taken.
+    fn pump(&mut self) -> usize {
+        // changes the display asked for: commands to the device first, then the dial
+        let queued: Vec<Command> = self
+            .cmds
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
+        for c in queued {
+            // a full queue or a stopped device is the receiver's to report (its counters and `last_error`)
+            let _ = self.rx.command(c);
+        }
+        let pending = self.rec.lock().ok().and_then(|mut p| p.take());
+        if let Some(new) = pending {
+            self.recorder = new;
+        }
+        let want = self.tune.get();
+        if want != self.conv.tune_hz() {
+            // a dial that is out of the window of the stream waits for the retune mark of the SDR (the centre moves with it): it is
+            // not an error, the old frames go on at the old dial
+            if self.conv.set_tune(want).is_ok() {
+                self.note_axis();
+            }
+        }
+        let mut produced = self.produced;
+        let wanted_dial = self.tune.clone();
+        let mut changes: Vec<AxisChange> = Vec::new();
+        let recorder = &self.recorder;
+        let (conv, audio, scratch, error) = (
+            &mut self.conv,
+            &mut self.audio,
+            &mut self.scratch,
+            &mut self.error,
+        );
+        let mut sink = |p: Piece<'_>| match p {
+            Piece::Frames(f) => {
+                if let Some(r) = recorder {
+                    r.frames(f);
+                }
+                if error.is_none() {
+                    scratch.clear();
+                    conv.process(f, scratch);
+                    audio.extend_from_slice(scratch);
+                    produced += scratch.len() as u64;
+                }
+            }
+            Piece::Mark(m) => match m.kind {
+                MarkKind::Gap { lost } => {
+                    if let Some(r) = recorder {
+                        r.gap(lost);
+                    }
+                    conv.restart();
+                    let max = (MAX_FILL_S * f64::from(AUDIO_RATE)) as u64;
+                    if let Some(l) = lost {
+                        let n = l / u64::from(conv.ratio());
+                        if n <= max {
+                            audio.extend(std::iter::repeat_n(0.0, n as usize));
+                            produced += n;
+                        }
+                    }
+                }
+                MarkKind::Retune { center_hz } => {
+                    if let Some(r) = recorder {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs_f64())
+                            .ok();
+                        r.retune(center_hz, now);
+                    }
+                    // the dial asked for may already be past this retune (two quick jumps): then the dial this centre was chosen for
+                    // stands until the next mark brings the centre of the later jump
+                    let fitted = conv
+                        .set_center_tune(center_hz, wanted_dial.get())
+                        .or_else(|_| {
+                            conv.set_center_tune(center_hz, center_hz + CENTER_BELOW_DIAL_HZ)
+                        });
+                    match fitted {
+                        Ok(()) => changes.push(AxisChange {
+                            audio_index: produced,
+                            dial_hz: conv.tune_hz(),
+                            center_hz,
+                        }),
+                        Err(e) => *error = Some(e.to_string()),
+                    }
+                }
+                MarkKind::Rate { sample_rate } => {
+                    let (c, t) = (conv.center_hz, conv.tune_hz());
+                    match SsbConverter::new(sample_rate, c, t, conv.agc.is_some(), conv.gain) {
+                        Ok(n) => {
+                            *conv = n;
+                            changes.push(AxisChange {
+                                audio_index: produced,
+                                dial_hz: t,
+                                center_hz: c,
+                            });
+                        }
+                        Err(e) => *error = Some(e.to_string()),
+                    }
+                }
+                MarkKind::State(_) => {}
+            },
+        };
+        let n = self.rx.drain(1 << 16, &mut sink);
+        self.produced = produced;
+        if let (Some(e), Ok(mut f)) = (&self.error, self.fault.lock()) {
+            if f.is_empty() {
+                f.clone_from(e);
+            }
+        }
+        if !changes.is_empty() {
+            if let Ok(mut log) = self.axis.lock() {
+                log.extend(changes);
+            }
+        }
+        if n == 0 && self.rx.link_state() == LinkState::Ended {
+            self.drained_end = true;
+        }
+        n
+    }
+}
+
+impl AudioSource for SdrAudioSource {
+    fn read(&mut self, buf: &mut [f32]) -> usize {
+        if self.head >= self.audio.len() {
+            self.audio.clear();
+            self.head = 0;
+            self.pump();
+        }
+        let n = buf.len().min(self.audio.len() - self.head);
+        buf[..n].copy_from_slice(&self.audio[self.head..self.head + n]);
+        self.head += n;
+        n
+    }
+
+    fn is_finished(&self) -> bool {
+        self.error.is_some() || (self.drained_end && self.head >= self.audio.len())
+    }
+}

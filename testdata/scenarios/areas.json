@@ -1,0 +1,612 @@
+[
+ {
+  "id": "areas-run-station-and-the-caller-worked",
+  "source": "owner decision 2026-11-30 (two fixed card areas), events of row run-two-callers",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 25,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 25.8,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 28,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 32,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "report": null
+    },
+    "caller": {
+     "call": "OK1ABC",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-sp-the-run-station-has-its-exchange",
+  "source": "owner decision 2026-11-30 (two fixed card areas), events of row sp-caller-pinned-to-cq-station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "SP9XYZ "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 14 "
+   },
+   {
+    "t": 9.5,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "R 5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "field": "14"
+    },
+    "caller": {
+     "call": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-unknown-role-is-a-question-mark",
+  "source": "owner decision 2026-11-30 (two fixed card areas), events of row basic-report-field-heard-twice; R5 RU-4: with nobody running, the exchange after a callsign is the run station's (`?`), the callsign is the caller to come",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "?",
+     "field": "15"
+    },
+    "caller": {
+     "call": "S52AB",
+     "field": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-wrong-zone-in-the-callers-area",
+  "source": "owner decision 2026-11-30 (two fixed card areas), events of row wrong-zone-flagged-by-engine-and-card; owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the caller's wrong zone is now a note",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    },
+    "caller": {
+     "call": "S52AB",
+     "field": "14",
+     "zone": "-"
+    }
+   },
+   "card": {
+    "hint": true
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "areas-another-run-station-does-not-borrow-the-old-exchange",
+  "source": "R5 RC-3 probe p2: a new CQ station, the run area must not show DL1ABC's exchange under JA1XYZ",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 200,
+    "ch": 0,
+    "words": "CQ TEST JA1XYZ TEST "
+   },
+   {
+    "t": 201,
+    "call": "JA1XYZ"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "JA1XYZ",
+     "field": null,
+     "report": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-retune-clears-both-areas",
+  "source": "R5 RC-3 probes p3, p3b: after a retune nothing of the old frequency stays on the areas",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 40,
+    "ch": 0,
+    "retune": true
+   },
+   {
+    "t": 50,
+    "ch": 1,
+    "words": "CQ TEST OK1AA TEST "
+   },
+   {
+    "t": 51,
+    "call": "OK1AA"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "OK1AA",
+     "field": null
+    },
+    "caller": {
+     "call": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-run-newer-exchange-names-the-caller-to-come",
+  "source": "R5 RU-2: the run station answers another call; its report must not stand beside the caller before",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 20.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 23,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC",
+     "field": "14"
+    },
+    "caller": {
+     "call": "OK1ABC",
+     "field": null,
+     "report": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-run-keeps-the-own-callsign-while-the-run-goes-on",
+  "source": "R5 RC-7 probe q4: the operator runs, the run area must not turn to a dash after 120 s",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 30,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 33,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 70,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 73,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 110,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 113,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 150,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 153,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 190,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 193,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 230,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 233,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 270,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 273,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 310,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 313,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-own-over-names-the-caller-with-dashes",
+  "source": "R5 RU-3: the operator runs; his over to a callsign names the caller, no `?` and no report of his own on the card",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST SP9XYZ TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "SP9XYZ"
+    },
+    "caller": {
+     "call": "OK1ABC",
+     "report": null,
+     "to": null
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-unknown-run-keeps-its-exchange-after-the-answer",
+  "source": "R5c RU5-4: S&P without a CQ heard; the `?` run station's exchange stays in the run area when the caller answers, until the next run exchange",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "?",
+     "report": "5NN",
+     "field": "15"
+    },
+    "caller": {
+     "call": "S52AB",
+     "report": "5NN",
+     "field": "14"
+    }
+   }
+  }
+ },
+ {
+  "id": "areas-unknown-run-exchange-is-forgotten-after-120-s",
+  "source": "R5d RC6-10: the `?` run station's exchange goes after the same 120 s of silence as a named run station (CQ_CALL_MEMORY_S)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   },
+   {
+    "t": 300,
+    "tick": true
+   },
+   {
+    "t": 301,
+    "ch": 0,
+    "words": "SP9XYZ DE OK2XYZ 5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": null,
+     "report": null,
+     "field": null
+    },
+    "caller": {
+     "call": "OK2XYZ",
+     "report": "5NN",
+     "field": "15"
+    }
+   }
+  }
+ }
+]

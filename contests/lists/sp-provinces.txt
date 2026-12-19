@@ -1,0 +1,34 @@
+# SP DX Contest: province (voivodeship) designators sent by Polish stations.
+# Source: https://spdxcontest.pzk.org.pl/2026/rules.php (PZK), read 2026-11-21.
+# lubuskie
+B
+# łódzkie
+C
+# dolnośląskie
+D
+# pomorskie
+F
+# śląskie
+G
+# warmińsko-mazurskie
+J
+# podkarpackie
+K
+# lubelskie
+L
+# małopolskie
+M
+# podlaskie
+O
+# kujawsko-pomorskie
+P
+# mazowieckie
+R
+# świętokrzyskie
+S
+# opolskie
+U
+# wielkopolskie
+W
+# zachodniopomorskie
+Z

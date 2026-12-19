@@ -1,0 +1,162 @@
+//! The data files a session needs, already read into memory by the page.
+
+use crate::error::WebError;
+use cw_core::limits::MAX_PAGE_TEXT_BYTES;
+use cw_decode::Model;
+use cw_lang::cty::CtyTable;
+use cw_lang::{CallBook, NgramModel};
+
+/// Bytes and text of the downloaded files. Nothing here touches a file system or a network.
+#[derive(Clone, Debug, Default)]
+pub struct Assets {
+    /// Text of the model's `model.json`.
+    pub model_meta: String,
+    /// Bytes of the model's `model-stream.onnx` (the page loads the streaming form alone, T21.29).
+    pub model_stream: Vec<u8>,
+    /// Text of the n-gram model (`lm-v1.json`); needed for decoding with context.
+    pub lm_json: Option<String>,
+    /// Bytes of a `MASTER.SCP` callsign book; optional.
+    pub scp: Option<Vec<u8>>,
+    /// Text of `cty.dat` for the zone check; optional.
+    pub cty: Option<String>,
+    /// Text of the English word list (`scowl-60.txt`) of the "revise as it goes" configuration (T48.10); optional.
+    pub words: Option<String>,
+    /// Text of the list of CW abbreviations (`cw-abbrev.txt`) of that configuration; optional, used only with `words`.
+    pub abbrev: Option<String>,
+}
+
+impl Assets {
+    /// Whether the model files were supplied (the classic decoder does not need them).
+    pub fn has_model(&self) -> bool {
+        !self.model_meta.is_empty() && !self.model_stream.is_empty()
+    }
+
+    /// Parses the model (`model.json` and `model-stream.onnx`).
+    pub fn model(&self) -> Result<Model, WebError> {
+        if !self.has_model() {
+            return Err(WebError::Assets("the model files are missing".into()));
+        }
+        Model::from_stream_bytes(&self.model_meta, &self.model_stream)
+            .map_err(|e| WebError::Assets(format!("model: {e}")))
+    }
+
+    /// Parses the n-gram model.
+    pub fn lm(&self) -> Result<NgramModel, WebError> {
+        match &self.lm_json {
+            Some(t) if t.len() > MAX_PAGE_TEXT_BYTES => {
+                Err(WebError::Assets("the language model is too large".into()))
+            }
+            Some(t) => NgramModel::from_json(t)
+                .map_err(|e| WebError::Assets(format!("language model: {e}"))),
+            None => Err(WebError::Assets("the language model is missing".into())),
+        }
+    }
+
+    /// The callsign book, if one was supplied.
+    pub fn book(&self) -> Option<CallBook> {
+        self.scp.as_deref().map(CallBook::from_bytes)
+    }
+
+    /// The release of the callsign book (`# Release …` in its header), when a book was supplied and has one (T-R10).
+    pub fn book_release(&self) -> Option<String> {
+        self.scp.as_deref().and_then(cw_lang::calls::scp_release)
+    }
+
+    /// The word list of the word scorer (T48.10), when the word list was supplied (the abbreviations alone are not used, as in the
+    /// program: the configuration was tuned with both).
+    pub fn word_list(&self) -> Result<Option<cw_lang::WordList>, WebError> {
+        match &self.words {
+            Some(w) if w.len() > MAX_PAGE_TEXT_BYTES => {
+                Err(WebError::Assets("the word list is too large".into()))
+            }
+            Some(w) => {
+                let a = self.abbrev.as_deref().unwrap_or("");
+                if a.len() > MAX_PAGE_TEXT_BYTES {
+                    return Err(WebError::Assets(
+                        "the abbreviation list is too large".into(),
+                    ));
+                }
+                Ok(Some(cw_lang::WordList::from_bytes(
+                    w.as_bytes(),
+                    a.as_bytes(),
+                )))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The country table, if `cty.dat` was supplied.
+    pub fn cty_table(&self) -> Result<Option<CtyTable>, WebError> {
+        match &self.cty {
+            Some(t) if t.len() > MAX_PAGE_TEXT_BYTES => {
+                Err(WebError::Assets("cty.dat is too large".into()))
+            }
+            Some(t) => CtyTable::parse(t)
+                .map(Some)
+                .map_err(|e| WebError::Assets(format!("cty.dat: {e}"))),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_damaged_assets_are_errors() {
+        let a = Assets::default();
+        assert!(!a.has_model());
+        assert!(matches!(a.model(), Err(WebError::Assets(_))));
+        assert!(matches!(a.lm(), Err(WebError::Assets(_))));
+        assert!(a.book().is_none());
+        assert!(a.cty_table().unwrap().is_none());
+        let bad = Assets {
+            model_meta: "{".into(),
+            model_stream: vec![1, 2, 3],
+            lm_json: Some("not json".into()),
+            cty: Some("garbage".into()),
+            ..Default::default()
+        };
+        assert!(matches!(bad.model(), Err(WebError::Assets(_))));
+        assert!(matches!(bad.lm(), Err(WebError::Assets(_))));
+        assert!(matches!(bad.cty_table(), Err(WebError::Assets(_))));
+    }
+
+    #[test]
+    fn the_word_list_needs_the_main_list_and_takes_the_abbreviations_with_it() {
+        assert!(Assets::default().word_list().unwrap().is_none());
+        let only_abbrev = Assets {
+            abbrev: Some("CQ\nA\n".into()),
+            ..Default::default()
+        };
+        assert!(only_abbrev.word_list().unwrap().is_none());
+        let a = Assets {
+            words: Some("hello\nworld\nx\n".into()),
+            abbrev: Some("A\n".into()),
+            ..Default::default()
+        };
+        let l = a.word_list().unwrap().unwrap();
+        assert!(l.contains("HELLO") && l.contains("A") && !l.contains("X"));
+    }
+
+    #[test]
+    fn the_release_of_a_supplied_book_is_read_from_its_bytes() {
+        let a = Assets {
+            scp: Some(b"# Release 2026.12.04\nSP9ABC\n".to_vec()),
+            ..Default::default()
+        };
+        assert_eq!(a.book_release().as_deref(), Some("2026.12.04"));
+        assert_eq!(Assets::default().book_release(), None);
+    }
+
+    #[test]
+    fn a_callsign_book_is_read_from_bytes() {
+        let a = Assets {
+            scp: Some(b"# c\nSP9ABC\nw1aw\n".to_vec()),
+            ..Default::default()
+        };
+        let b = a.book().unwrap();
+        assert!(b.contains("SP9ABC") && b.contains("W1AW"));
+    }
+}

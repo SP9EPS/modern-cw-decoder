@@ -1,0 +1,1634 @@
+//! Decoded text: grouping by confidence, rows for the multi-signal table, drawing.
+
+use crate::revision::{display_chars_settled, AppliedRevision, DChar};
+use crate::state::ChannelView;
+use crate::strings::{fill, s as txt};
+use crate::theme::Theme;
+use cw_lang::owncall::OwnCallKind;
+use cw_lang::words::{classify_masked, mask_low_confidence, WordKind, CALL_MIN_CONF};
+
+/// Characters below this confidence are drawn grey: the default of the setting `uncertain_below`
+/// (the window, the bar and the copy of the text all read the setting through [`Policy`]; only
+/// the tests and the default use this constant). The callsign rule of the words
+/// (`CALL_MIN_CONF`, 0.6) is a different thing: it decides what counts as a callsign, not how
+/// the text looks, and is the same in the chips and on the page.
+pub const LOW_CONFIDENCE: f32 = 0.6;
+/// Characters shown per channel in the multi-signal table.
+pub const TABLE_CHARS: usize = 60;
+/// Closed channels disappear from the table after this many seconds of stream time.
+pub const TABLE_KEEP_S: f64 = 30.0;
+
+/// A run of characters of one confidence class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// The text (prosigns appear as `<SK>` etc.).
+    pub text: String,
+    /// True when the characters are below the threshold.
+    pub low_confidence: bool,
+    /// True when the context changed these characters (drawn underlined).
+    pub changed: bool,
+    /// Tooltip with the raw text and the alternatives, for characters of a revised transmission.
+    pub hover: Option<String>,
+    /// A zone warning marker (T10.4), drawn in the colour of the zone warning; its message is in `hover`.
+    pub warning: bool,
+    /// What the word this span belongs to is (only finished words are classified).
+    pub kind: WordKind,
+    /// The callsign this span belongs to, for the tooltip and the click that copies it.
+    pub call: Option<String>,
+    /// The "my callsign" alarm this span lies in (T15.9).
+    pub alarm: Option<OwnCallKind>,
+    /// The characters are later than the "settled up to" time of their channel (T48.5): drawn dimmed, without italics.
+    pub unsettled: bool,
+    /// The span is one character that has a runner-up reading (T15.15).
+    pub alt_mark: Option<AltMark>,
+    /// The span is the small raised runner-up after such a character; it is not part of the
+    /// text (copying leaves it out).
+    pub sup: bool,
+}
+
+/// What the runner-up reading of a character looks like (T15.15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltMode {
+    /// Not shown.
+    Off,
+    /// An underline and a tooltip ("B 58% · 6 37%").
+    Hover,
+    /// Also a small raised character after it (`SP9AB⁶C`), for callsigns, numbers and reports.
+    Inline,
+}
+
+impl AltMode {
+    /// Parses the settings value; unknown text gives the default.
+    pub fn parse(s: &str) -> AltMode {
+        match s {
+            "off" => AltMode::Off,
+            "inline" => AltMode::Inline,
+            _ => AltMode::Hover,
+        }
+    }
+
+    /// The value stored in the settings file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AltMode::Off => "off",
+            AltMode::Hover => "hover",
+            AltMode::Inline => "inline",
+        }
+    }
+}
+
+/// When and how runner-up readings are shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AltPolicy {
+    /// How.
+    pub mode: AltMode,
+    /// The runner-up must have at least this probability.
+    pub min_prob: f32,
+    /// ... and the character a confidence below this.
+    pub max_conf: f32,
+}
+
+impl Default for AltPolicy {
+    fn default() -> Self {
+        AltPolicy {
+            mode: AltMode::Off,
+            min_prob: 0.25,
+            max_conf: 0.9,
+        }
+    }
+}
+
+/// A character that has a runner-up reading to show, with the numbers of its tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltMark {
+    /// The runner-up as text.
+    pub text: String,
+    /// Confidence of the decoded character, percent.
+    pub winner_pct: u8,
+    /// Probability of the runner-up, percent.
+    pub alt_pct: u8,
+}
+
+impl AltMark {
+    /// The text of the runner-up.
+    pub fn alt_text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The runner-up mark of a drawn character, if the policy shows one: not for a character the
+/// context changed, nor for a marker; its probability and the character's confidence decide.
+pub fn alt_mark_for(c: &DChar, p: &AltPolicy) -> Option<AltMark> {
+    if p.mode == AltMode::Off || c.changed || c.mark.is_some() || c.rev.is_some() {
+        return None;
+    }
+    let (text, prob) = c.alt.as_ref()?;
+    (*prob >= p.min_prob && c.confidence < p.max_conf).then(|| AltMark {
+        text: text.clone(),
+        winner_pct: (c.confidence * 100.0).round() as u8,
+        alt_pct: (prob * 100.0).round() as u8,
+    })
+}
+
+/// How uncertain characters are shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Policy {
+    /// Characters below this confidence are drawn grey.
+    pub uncertain_below: f32,
+    /// Characters below this confidence are shown as `?` instead (`None` = never).
+    pub unreadable_below: Option<f32>,
+    /// Runner-up readings.
+    pub alt: AltPolicy,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            uncertain_below: LOW_CONFIDENCE,
+            unreadable_below: Some(0.3),
+            alt: AltPolicy::default(),
+        }
+    }
+}
+
+/// Spans of the characters as drawn (some of them revised by the context): a character below
+/// `unreadable_below` is replaced by `?` (and counts as low confidence), the others are grouped
+/// by `uncertain_below`;
+/// consecutive characters with the same look, revision and change flag form one span.
+pub fn display_spans(chars: &[DChar], revs: &[AppliedRevision], policy: &Policy) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let mut keys: Vec<Option<usize>> = Vec::new();
+    for c in chars {
+        let unreadable = policy.unreadable_below.is_some_and(|t| c.confidence < t);
+        let low = unreadable || c.confidence < policy.uncertain_below;
+        let text = if unreadable { "?" } else { c.text.as_str() };
+        if let Some(m) = &c.mark {
+            // a warning marker is its own span (the colour of the zone warning, with the message on hover)
+            out.push(Span {
+                text: c.text.clone(),
+                low_confidence: false,
+                changed: false,
+                hover: Some(m.clone()),
+                warning: true,
+                kind: WordKind::Plain,
+                call: None,
+                alarm: None,
+                alt_mark: None,
+                sup: false,
+                unsettled: false,
+            });
+            keys.push(None);
+            continue;
+        }
+        if let Some(mark) = alt_mark_for(c, &policy.alt) {
+            // a character with a runner-up is a span of its own (underlined, tooltip)
+            out.push(Span {
+                text: text.to_string(),
+                low_confidence: low,
+                changed: false,
+                hover: Some(format!(
+                    "{} {}% · {} {}%",
+                    c.text,
+                    mark.winner_pct,
+                    mark.alt_text(),
+                    mark.alt_pct
+                )),
+                warning: false,
+                kind: WordKind::Plain,
+                call: None,
+                alarm: c.alarm,
+                alt_mark: Some(mark),
+                sup: false,
+                unsettled: c.unsettled,
+            });
+            keys.push(None);
+            continue;
+        }
+        match (out.last_mut(), keys.last()) {
+            (Some(last), Some(&rev))
+                if !last.warning
+                    && last.alt_mark.is_none()
+                    && last.low_confidence == low
+                    && last.changed == c.changed
+                    && last.unsettled == c.unsettled
+                    && last.alarm == c.alarm
+                    && rev == c.rev =>
+            {
+                last.text.push_str(text)
+            }
+            _ => {
+                out.push(Span {
+                    text: text.to_string(),
+                    low_confidence: low,
+                    changed: c.changed,
+                    hover: c.rev.and_then(|i| revs.get(i)).map(AppliedRevision::hover),
+                    warning: false,
+                    kind: WordKind::Plain,
+                    call: None,
+                    alarm: c.alarm,
+                    alt_mark: None,
+                    sup: false,
+                    unsettled: c.unsettled,
+                });
+                keys.push(c.rev);
+            }
+        }
+    }
+    out
+}
+
+/// One row of the multi-signal table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRow {
+    /// Channel id.
+    pub id: u32,
+    /// Frequency in Hz.
+    pub freq_hz: f64,
+    /// Speed estimate.
+    pub wpm: Option<f32>,
+    /// The last [`TABLE_CHARS`] characters.
+    pub spans: Vec<Span>,
+}
+
+/// A frequency from the radio (an IQ recording gives `center + offset`), not an audio tone: from 100 kHz up (T43.4c).
+pub(crate) fn is_radio_freq(hz: f64) -> bool {
+    hz >= 100_000.0
+}
+
+/// The frequency of a row: Hz as a whole number for an audio tone, kHz with three decimals (the hertz) for a radio frequency, as the
+/// rest of the IQ view and the page.
+pub(crate) fn freq_cell(hz: f64) -> String {
+    if is_radio_freq(hz) {
+        crate::iq_file::local(&format!("{:.3}", hz / 1000.0))
+    } else {
+        format!("{hz:.0}")
+    }
+}
+
+/// What the table of the signals needs to know when the signals are the tracks of an IQ file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IqTable {
+    /// The radio frequency of the track that is listened to, Hz.
+    pub listened_rf_hz: Option<f64>,
+}
+
+/// Rows sorted by frequency; channels closed more than [`TABLE_KEEP_S`] ago are left out, unless `keep_closed` (over an IQ file the
+/// table stays what the playback made: a station is picked from it also after the whole file was played).
+pub fn table_rows(
+    channels: &[ChannelView],
+    now_s: f64,
+    policy: &Policy,
+    revised: bool,
+    keep_closed: bool,
+) -> Vec<TableRow> {
+    let mut rows: Vec<TableRow> = channels
+        .iter()
+        .filter(|c| {
+            keep_closed || !c.closed || c.closed_at_s.is_none_or(|t| now_s - t <= TABLE_KEEP_S)
+        })
+        .map(|c| {
+            let shown: Vec<DChar> =
+                display_chars_settled(&c.chars, &c.revisions, revised, &c.zone_marks, c.settled_t)
+                    .into_iter()
+                    .map(|(_, d)| d)
+                    .collect();
+            let from = shown.len().saturating_sub(TABLE_CHARS);
+            TableRow {
+                id: c.id,
+                freq_hz: c.freq_hz,
+                wpm: c.wpm,
+                spans: display_spans(&shown[from..], &c.revisions, policy),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+    rows
+}
+
+/// Size of the runner-up character relative to the text.
+pub const SUP_SCALE: f32 = 0.55;
+
+/// The colour of a span: a warning has the one colour of the zone warning, as on the card and on the page (L8-b18); **confidence comes first** (a doubtful character is
+/// dim whatever the word is, so colour never pretends to certainty); then callsigns and
+/// procedural words get their own colours.
+pub fn span_color(s: &Span, theme: &Theme) -> egui::Color32 {
+    if s.warning {
+        theme.zone_warn
+    } else if s.alarm == Some(OwnCallKind::Exact) {
+        // the alarm shows even on doubtful characters: it is the point of the alarm
+        theme.mycall_fg
+    } else if s.unsettled && s.kind != WordKind::Call {
+        // not settled yet (T48.5): dimmed; the same colour as a dimmed transmission, and as there a callsign keeps its colour
+        theme.text_dimmed
+    } else if s.low_confidence {
+        theme.text_dim
+    } else {
+        match s.kind {
+            WordKind::Call => theme.call,
+            WordKind::Proc => theme.proc_word,
+            _ => theme.text,
+        }
+    }
+}
+
+/// The format of one span (T23.2, the page's marks in `web/style.css`): a doubtful character is italic (the second carrier
+/// beside its colour); a finished callsign stands on the callsign ground, also under its doubtful characters; the own
+/// callsign in full has its own ground and colour; a partial or near one is underlined in its colour, 2.5 px; a changed
+/// character is underlined in the warning colour, 1.5 px; a runner-up in the alternative colour, 1 px. A span of spaces
+/// alone never carries a mark.
+pub fn span_format(s: &Span, size: f32, theme: &Theme) -> egui::TextFormat {
+    let blank = s.text.chars().all(char::is_whitespace);
+    let exact = s.alarm == Some(OwnCallKind::Exact);
+    let background = if blank {
+        egui::Color32::TRANSPARENT
+    } else if exact {
+        theme.mycall_bg
+    } else if s.kind == WordKind::Call && !s.warning {
+        theme.call_bg
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let underline = if blank {
+        egui::Stroke::NONE
+    } else if exact {
+        egui::Stroke::new(1.5, theme.mycall_fg)
+    } else if s.alarm.is_some() {
+        egui::Stroke::new(2.5, theme.mycall_fg)
+    } else if s.changed {
+        egui::Stroke::new(1.5, theme.warn)
+    } else if s.alt_mark.is_some() {
+        egui::Stroke::new(1.0, theme.alt)
+    } else {
+        egui::Stroke::NONE
+    };
+    egui::TextFormat {
+        font_id: egui::FontId::monospace(size),
+        color: span_color(s, theme),
+        background,
+        expand_bg: if background == egui::Color32::TRANSPARENT {
+            0.0
+        } else {
+            1.0
+        },
+        italics: s.low_confidence && !blank,
+        underline,
+        ..Default::default()
+    }
+}
+
+/// Builds a selectable, colour-coded text job from spans.
+pub fn layout_job(spans: &[Span], size: f32, theme: &Theme) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for s in spans {
+        if s.sup {
+            // the runner-up: a small raised character in the alternative colour
+            job.append(
+                &s.text,
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::monospace(size * SUP_SCALE),
+                    color: theme.alt,
+                    valign: egui::Align::TOP,
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
+        job.append(&s.text, 0.0, span_format(s, size, theme));
+    }
+    job
+}
+
+/// Like [`display_spans`], with every finished word classified. A word is finished when a
+/// space follows it, or at the end when `last_complete` is true; an unfinished word keeps the
+/// plain look, so colours do not jump while a word is still being sent. Spans never join
+/// across words.
+pub fn classified_spans(
+    chars: &[DChar],
+    revs: &[AppliedRevision],
+    policy: &Policy,
+    last_complete: bool,
+) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let separator = |c: &DChar| c.text == " " || c.mark.is_some();
+        if separator(&chars[i]) {
+            out.extend(display_spans(&chars[i..=i], revs, policy));
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < chars.len() && !separator(&chars[j]) {
+            j += 1;
+        }
+        let word: String = chars[i..j].iter().map(|c| c.text.as_str()).collect();
+        let complete = j < chars.len() || last_complete;
+        // a callsign only if a known digit and a known letter remain once the doubtful
+        // characters are masked: the same rule as the chips and the web page
+        let kind = if complete {
+            let masked = mask_low_confidence(
+                chars[i..j].iter().map(|c| (c.text.as_str(), c.confidence)),
+                CALL_MIN_CONF,
+            );
+            classify_masked(&word, &masked)
+        } else {
+            WordKind::Plain
+        };
+        // the small raised runner-up only in callsigns, numbers, reports and words still being
+        // sent: in plain text the sentence is context enough and dense indices hurt reading
+        let inline = policy.alt.mode == AltMode::Inline
+            && (!complete || matches!(kind, WordKind::Call | WordKind::Number | WordKind::Report));
+        for mut sp in display_spans(&chars[i..j], revs, policy) {
+            sp.kind = kind;
+            if kind == WordKind::Call {
+                sp.call = Some(word.clone());
+            }
+            let sup = (inline && sp.alt_mark.is_some()).then(|| Span {
+                text: sp
+                    .alt_mark
+                    .as_ref()
+                    .map(|m| m.text.clone())
+                    .unwrap_or_default(),
+                low_confidence: false,
+                changed: false,
+                hover: None,
+                warning: false,
+                kind: sp.kind,
+                call: sp.call.clone(),
+                alarm: None,
+                alt_mark: None,
+                sup: true,
+                unsettled: false,
+            });
+            out.push(sp);
+            out.extend(sup);
+        }
+        i = j;
+    }
+    out
+}
+
+/// A piece of a paragraph as drawn: runs without anything to point at share one text job;
+/// a callsign and a revised or marked span each get a label of their own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Segment {
+    /// Spans drawn as one text job.
+    Job(Vec<Span>),
+    /// One span with a tooltip (a revised fragment or a zone marker).
+    Hovered(Span),
+    /// The spans of one callsign (clickable).
+    Call(String, Vec<Span>),
+}
+
+/// Groups spans into segments.
+#[cfg(test)]
+pub fn segments(spans: &[Span]) -> Vec<Segment> {
+    segments_marked(spans, false)
+}
+
+/// Like [`segments`]; with `mark_boundary` the first word of the first dimmed (unsettled) text of the paragraph is a segment of
+/// its own, so that the thin line before it (T48.5) is drawn at the left edge of a label that holds that word only. The text is
+/// the same.
+pub fn segments_marked(spans: &[Span], mark_boundary: bool) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    let mut found = !mark_boundary;
+    // the next plain span starts a segment of its own (the word of the boundary stays alone in its label)
+    let mut seal = false;
+    for s in spans {
+        if !found && s.unsettled && !s.sup && !s.text.trim().is_empty() {
+            found = true;
+            if s.call.is_none() && s.hover.is_none() {
+                // "WORD REST": the word alone first, the rest as the next span
+                let lead = s.text.len() - s.text.trim_start().len();
+                let word_end = s.text[lead..]
+                    .find(char::is_whitespace)
+                    .map_or(s.text.len(), |i| lead + i);
+                let (head, tail) = s.text.split_at(word_end);
+                let mut first = s.clone();
+                first.text = head.to_string();
+                out.push(Segment::Job(vec![first]));
+                if tail.is_empty() {
+                    seal = true;
+                } else {
+                    let mut rest = s.clone();
+                    rest.text = tail.to_string();
+                    out.push(Segment::Job(vec![rest]));
+                }
+                continue;
+            }
+        }
+        if let Some(call) = &s.call {
+            match out.last_mut() {
+                Some(Segment::Call(c, v)) if c == call => v.push(s.clone()),
+                _ => out.push(Segment::Call(call.clone(), vec![s.clone()])),
+            }
+        } else if s.hover.is_some() {
+            out.push(Segment::Hovered(s.clone()));
+        } else {
+            match out.last_mut() {
+                Some(Segment::Job(v)) if !seal => v.push(s.clone()),
+                _ => out.push(Segment::Job(vec![s.clone()])),
+            }
+            seal = false;
+        }
+    }
+    out
+}
+
+/// The index of the segment that begins with the first dimmed (unsettled) text, as [`segments_marked`] makes it: the place of the
+/// thin line that marks where the settled text ends (T48.5). `None` when no segment starts with such text.
+pub fn boundary_segment(segs: &[Segment]) -> Option<usize> {
+    segs.iter().position(|seg| {
+        let first = match seg {
+            Segment::Job(v) | Segment::Call(_, v) => v.iter().find(|s| !s.text.is_empty()),
+            Segment::Hovered(s) => Some(s).filter(|s| !s.text.is_empty()),
+        };
+        first.is_some_and(|s| s.unsettled && !s.sup && !s.text.trim().is_empty())
+    })
+}
+
+/// True when `seg` is only spaces (the gap [`without_row_start_spaces`] splits off) and the row being filled has no
+/// room left for it: a space at the end of a full row is not seen, but drawn it would wrap to the next row and start
+/// that one with a blank. The caller then does not draw it.
+pub fn gap_has_no_room(ui: &egui::Ui, seg: &Segment, size: f32, theme: &Theme) -> bool {
+    let Segment::Job(v) = seg else { return false };
+    if v.is_empty()
+        || !v
+            .iter()
+            .all(|s| !s.text.is_empty() && s.text.chars().all(|c| c == ' '))
+    {
+        return false;
+    }
+    let w = ui.fonts_mut(|f| f.layout_job(layout_job(v, size, theme)).size().x);
+    ui.available_size_before_wrap().x + 0.5 < w
+}
+
+/// The segments for drawing: a space that starts a segment (after a callsign, a marked word) is put into a segment
+/// of its own before it, so that a line that wraps there does not begin with it. The text is the same.
+pub fn without_row_start_spaces(segs: Vec<Segment>) -> Vec<Segment> {
+    fn first_span(seg: &mut Segment) -> Option<&mut Span> {
+        match seg {
+            Segment::Job(v) => v.first_mut(),
+            Segment::Hovered(s) => Some(s),
+            Segment::Call(..) => None,
+        }
+    }
+    let mut out: Vec<Segment> = Vec::with_capacity(segs.len());
+    for (i, mut seg) in segs.into_iter().enumerate() {
+        let lead = if i == 0 {
+            None
+        } else {
+            first_span(&mut seg).and_then(|s| {
+                let n = s.text.len() - s.text.trim_start_matches(' ').len();
+                (n > 0).then(|| {
+                    let mut gap = s.clone();
+                    gap.text = s.text[..n].to_string();
+                    gap.hover = None;
+                    gap.call = None;
+                    s.text = s.text[n..].to_string();
+                    gap
+                })
+            })
+        };
+        if let Some(gap) = lead {
+            out.push(Segment::Job(vec![gap]));
+        }
+        // a segment that was only spaces is now empty: it is not drawn
+        let empty = match &seg {
+            Segment::Job(v) => v.iter().all(|s| s.text.is_empty()),
+            Segment::Hovered(s) => s.text.is_empty(),
+            Segment::Call(..) => false,
+        };
+        if !empty {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+/// "Germany · CQ zone 14" for a callsign, from the country file.
+pub fn call_place(table: &cw_lang::cty::CtyTable, call: &str) -> Option<String> {
+    let m = table.lookup(call)?;
+    let zones: Vec<String> = m.entity.zones.iter().map(u8::to_string).collect();
+    Some(fill(txt().call_place, &[&m.entity.name, &zones.join(", ")]))
+}
+
+/// Text size of the multi-signal table for a given decoded-text size: 70%, not below 12 pt.
+pub fn table_text_size(size: f32) -> f32 {
+    (size * 0.7).max(12.0)
+}
+
+/// Draws the content of the last cell of a striped table in a cell stretched to the right edge `right` of the panel, so that the stripes
+/// of the rows run to the edge and do not end where the text does (U21). The grid takes the widths of its columns from what the
+/// widgets of their cells allocate, so the cell is a scope whose own width is the whole: a cell already wider stays as it is.
+pub fn fill_cell<R>(ui: &mut egui::Ui, right: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = fill_width(ui.cursor().left(), right);
+    ui.scope(|ui| {
+        ui.set_min_width(width);
+        add(ui)
+    })
+    .inner
+}
+
+/// The least width of a cell that starts at `left` so that it reaches `right` (never negative).
+pub fn fill_width(left: f32, right: f32) -> f32 {
+    (right - left).max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Draws the multi-signal table: frequency, speed, last characters.
+pub fn show_table(
+    ui: &mut egui::Ui,
+    channels: &[ChannelView],
+    now_s: f64,
+    policy: &Policy,
+    revised: bool,
+    theme: &Theme,
+    size: f32,
+    selected: Option<u32>,
+    iq: Option<IqTable>,
+) -> Option<u32> {
+    let size = table_text_size(size);
+    let mut clicked = None;
+    let rows = table_rows(channels, now_s, policy, revised, iq.is_some());
+    // the stripes run to the right edge of the panel (U21)
+    let right = ui.max_rect().right() - ui.spacing().scroll.allocated_width();
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("signals").striped(true).show(ui, |ui| {
+                // a recording of IQ has radio frequencies: kHz with three decimals (T43.4c), the audio frequencies stay in Hz
+                let rf = rows.iter().any(|r| is_radio_freq(r.freq_hz));
+                ui.strong(if rf { "kHz" } else { txt().col_hz });
+                ui.strong(txt().col_wpm);
+                fill_cell(ui, right, |ui| ui.strong(txt().col_text));
+                ui.end_row();
+                for r in &rows {
+                    // only the text column is meant to be copied
+                    // the row of the track that is listened to has the colour of its trace and a marker
+                    let heard = iq
+                        .and_then(|t| t.listened_rf_hz)
+                        .is_some_and(|rf| (rf - r.freq_hz).abs() < 0.5);
+                    let mut hz = egui::RichText::new(format!(
+                        "{}{}",
+                        if heard { "\u{25b6} " } else { "" },
+                        freq_cell(r.freq_hz)
+                    ))
+                    .monospace();
+                    if heard {
+                        hz = hz.color(crate::wide_wf_ui::LISTEN_COLOUR).strong();
+                    } else if selected == Some(r.id) {
+                        hz = hz.color(theme.call).strong();
+                    }
+                    let cell = ui
+                        .add(
+                            egui::Label::new(hz)
+                                .selectable(false)
+                                // focusable: Tab and the arrows reach the cell and Enter picks the signal
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(if iq.is_some() {
+                            txt().row_tip_iq
+                        } else {
+                            txt().row_tip
+                        })
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if cell.clicked() {
+                        clicked = Some(r.id);
+                    }
+                    let wpm = r.wpm.map_or("--".to_string(), |w| format!("{w:.0}"));
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(wpm).monospace()).selectable(false),
+                    );
+                    let job = layout_job(&r.spans, size, theme);
+                    let cell = fill_cell(ui, right, |ui| {
+                        ui.add(egui::Label::new(job).selectable(true))
+                    });
+                    if let Some(h) = r.spans.iter().find_map(|s| s.hover.as_ref()) {
+                        cell.on_hover_text(format!("{}\n{h}", txt().revised_fragment));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::revision::display_chars_marked;
+    #[test]
+    fn a_radio_frequency_is_shown_in_khz_with_a_tenth_and_an_audio_tone_in_hz() {
+        assert_eq!(freq_cell(7_028_312.0), crate::iq_file::local("7028.312"));
+        assert_eq!(freq_cell(14_050_000.0), crate::iq_file::local("14050.000"));
+        assert_eq!(freq_cell(623.4), "623");
+        assert!(is_radio_freq(100_000.0) && !is_radio_freq(3_500.0));
+    }
+
+    use super::*;
+
+    #[test]
+    fn a_striped_table_runs_to_the_right_edge_with_its_last_cell_filled() {
+        // U21: the stripes end where the grid ends, so the last cell is stretched to the edge of the panel
+        assert!((fill_width(120.0, 400.0) - 280.0).abs() < 1e-6);
+        assert!(fill_width(500.0, 400.0).abs() < 1e-6, "never negative");
+        // the right edge of the stripes: the widest filled rectangle of the grid (the stripes are drawn from the widths of the columns)
+        let stripes_right = |fill: bool| {
+            let ctx = egui::Context::default();
+            let mut right = 0.0f32;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let edge = ui.max_rect().right();
+                        egui::Grid::new("t").striped(true).show(ui, |ui| {
+                            for row in 0..3 {
+                                ui.label("7028.312");
+                                if fill {
+                                    fill_cell(ui, edge, |ui| ui.label(format!("CQ TEST {row}")));
+                                } else {
+                                    ui.label(format!("CQ TEST {row}"));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+                right = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
+                            Some(r.rect.right())
+                        }
+                        _ => None,
+                    })
+                    .fold(0.0, f32::max);
+            }
+            right
+        };
+        assert!(stripes_right(false) < 200.0, "{}", stripes_right(false));
+        assert!(
+            (stripes_right(true) - 400.0).abs() < 10.0,
+            "{}",
+            stripes_right(true)
+        );
+    }
+
+    use cw_core::decoder::DecodedChar;
+    use cw_core::token::token_str;
+
+    /// Raw characters through the window's path (no revisions, no zone marks).
+    fn plain(chars: &[DecodedChar], policy: &Policy) -> Vec<Span> {
+        display_spans(&display_chars_marked(chars, &[], false, &[]), &[], policy)
+    }
+
+    /// Grey below `threshold`, no `?` replacement.
+    fn by_threshold(threshold: f32) -> Policy {
+        Policy {
+            uncertain_below: threshold,
+            unreadable_below: None,
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn the_setting_and_the_constant_agree_and_a_changed_setting_changes_the_view() {
+        // the default of the setting is the constant: nothing stays on 0.6 by accident
+        let s = crate::settings::Settings::default();
+        assert!((s.uncertain_below - LOW_CONFIDENCE).abs() < 1e-9);
+        assert!((Policy::default().uncertain_below - s.uncertain_below).abs() < 1e-9);
+        // the policy of the window is built from the setting: a character of 0.5 is grey at 0.6
+        // and plain at 0.45 (the "gentle" preset)
+        let mut gentle = s.clone();
+        gentle.set_marking(crate::settings::MarkingChoice::Soft);
+        let policy = |s: &crate::settings::Settings| Policy {
+            uncertain_below: s.uncertain_below,
+            unreadable_below: s.show_unreadable.then_some(s.unreadable_below),
+            alt: s.alt_policy(),
+        };
+        let a = cw_core::token::encode("A").unwrap()[0];
+        let chars = [DecodedChar::new(a, 0.0, 0.5)];
+        assert!(plain(&chars, &policy(&s))[0].low_confidence);
+        assert!(!plain(&chars, &policy(&gentle))[0].low_confidence);
+    }
+
+    /// One channel through the window's path (as in [`table_rows`], without the length limit).
+    fn channel(c: &ChannelView, policy: &Policy, revised: bool) -> Vec<Span> {
+        let shown = display_chars_marked(&c.chars, &c.revisions, revised, &c.zone_marks);
+        display_spans(&shown, &c.revisions, policy)
+    }
+
+    fn alt_char(text: &str, conf: f32, alt: &str, alt_prob: f32) -> DChar {
+        DChar {
+            text: text.into(),
+            confidence: conf,
+            rev: None,
+            changed: false,
+            mark: None,
+            alarm: None,
+            unsettled: false,
+            alt: Some((alt.into(), alt_prob)),
+        }
+    }
+
+    fn policy(mode: AltMode) -> Policy {
+        Policy {
+            alt: AltPolicy {
+                mode,
+                min_prob: 0.25,
+                max_conf: 0.9,
+            },
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn a_runner_up_is_marked_by_its_probability_the_confidence_and_the_mode() {
+        let c = alt_char("B", 0.58, "6", 0.37);
+        let on = AltPolicy {
+            mode: AltMode::Hover,
+            min_prob: 0.25,
+            max_conf: 0.9,
+        };
+        let m = alt_mark_for(&c, &on).unwrap();
+        assert_eq!((m.text.as_str(), m.winner_pct, m.alt_pct), ("6", 58, 37));
+        assert!(alt_mark_for(
+            &c,
+            &AltPolicy {
+                mode: AltMode::Off,
+                ..on
+            }
+        )
+        .is_none());
+        assert!(alt_mark_for(
+            &c,
+            &AltPolicy {
+                min_prob: 0.4,
+                ..on
+            }
+        )
+        .is_none());
+        assert!(
+            alt_mark_for(&alt_char("B", 0.95, "6", 0.37), &on).is_none(),
+            "too sure"
+        );
+        // a character the context changed or revised has no runner-up shown (rule 5)
+        let mut changed = alt_char("B", 0.58, "6", 0.37);
+        changed.changed = true;
+        assert!(alt_mark_for(&changed, &on).is_none());
+        let mut revised = alt_char("B", 0.58, "6", 0.37);
+        revised.rev = Some(0);
+        assert!(alt_mark_for(&revised, &on).is_none());
+        let mut none = alt_char("B", 0.58, "6", 0.37);
+        none.alt = None;
+        assert!(alt_mark_for(&none, &on).is_none());
+    }
+
+    fn word(text: &str, with_alt_at: usize, alt: &str) -> Vec<DChar> {
+        text.chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i == with_alt_at {
+                    alt_char(&c.to_string(), 0.58, alt, 0.37)
+                } else {
+                    let mut d = alt_char(&c.to_string(), 0.99, "", 0.0);
+                    d.alt = None;
+                    d
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hover_mode_gives_an_underlined_span_with_a_tooltip() {
+        let spans = classified_spans(&word("SP9ABC ", 4, "6"), &[], &policy(AltMode::Hover), true);
+        let s = spans.iter().find(|s| s.alt_mark.is_some()).unwrap();
+        assert_eq!(s.text, "B");
+        assert_eq!(s.hover.as_deref(), Some("B 58% · 6 37%"));
+        assert!(
+            spans.iter().all(|s| !s.sup),
+            "no raised character in the hover mode"
+        );
+    }
+
+    #[test]
+    fn the_inline_mode_adds_a_raised_character_for_callsigns_numbers_and_reports() {
+        let theme = Theme::dark();
+        let spans = classified_spans(
+            &word("SP9ABC ", 4, "6"),
+            &[],
+            &policy(AltMode::Inline),
+            true,
+        );
+        let texts: Vec<&str> = spans.iter().map(|s| s.text.as_str()).collect();
+        let at = texts.iter().position(|t| *t == "B").unwrap();
+        assert_eq!(texts[at + 1], "6");
+        assert!(spans[at + 1].sup && spans[at + 1].alt_mark.is_none());
+        assert_eq!(
+            spans[at + 1].call.as_deref(),
+            Some("SP9ABC"),
+            "stays inside the callsign"
+        );
+        // two sections of the job: the character and the small raised one
+        let job = layout_job(&spans[at..=at + 1], 20.0, &theme);
+        assert_eq!(job.sections.len(), 2);
+        let (main, sup) = (&job.sections[0].format, &job.sections[1].format);
+        assert!((main.font_id.size - 20.0).abs() < 1e-6);
+        assert!((sup.font_id.size - 20.0 * SUP_SCALE).abs() < 1e-6);
+        assert_eq!(sup.color, theme.alt);
+        assert_eq!(sup.valign, egui::Align::TOP);
+        // numbers and reports too
+        for w in ["15 ", "5NN "] {
+            let sp = classified_spans(&word(w, 0, "T"), &[], &policy(AltMode::Inline), true);
+            assert!(sp.iter().any(|s| s.sup), "{w}");
+        }
+    }
+
+    #[test]
+    fn plain_and_procedural_words_get_the_hover_only_and_unfinished_words_the_inline() {
+        for w in ["HANS ", "CQ ", "TU "] {
+            let sp = classified_spans(&word(w, 1, "X"), &[], &policy(AltMode::Inline), true);
+            assert!(sp.iter().all(|s| !s.sup), "{w}: {sp:?}");
+            assert!(
+                sp.iter().any(|s| s.alt_mark.is_some()),
+                "{w}: still marked for the tooltip"
+            );
+        }
+        // a word still being sent: no kind yet, the raised character is shown
+        let sp = classified_spans(&word("SP9AB", 4, "6"), &[], &policy(AltMode::Inline), false);
+        assert!(sp.iter().any(|s| s.sup));
+    }
+
+    #[test]
+    fn the_off_mode_changes_nothing() {
+        let plain = classified_spans(&word("SP9ABC ", 4, "6"), &[], &policy(AltMode::Off), true);
+        assert!(plain
+            .iter()
+            .all(|s| s.alt_mark.is_none() && !s.sup && s.hover.is_none()));
+        assert_eq!(
+            plain.iter().map(|s| s.text.as_str()).collect::<String>(),
+            "SP9ABC "
+        );
+    }
+
+    fn dchars(text: &str, conf: f32) -> Vec<DChar> {
+        text.chars()
+            .map(|c| DChar {
+                text: c.to_string(),
+                confidence: conf,
+                rev: None,
+                changed: false,
+                mark: None,
+                alarm: None,
+                unsettled: false,
+                alt: None,
+            })
+            .collect()
+    }
+
+    fn kinds(text: &str, complete: bool) -> Vec<(String, WordKind)> {
+        classified_spans(&dchars(text, 1.0), &[], &Policy::default(), complete)
+            .into_iter()
+            .map(|s| (s.text, s.kind))
+            .collect()
+    }
+
+    #[test]
+    fn finished_words_get_their_kind_and_spaces_stay_plain() {
+        let k = kinds("CQ DE SP9XYZ 5NN 1TT E ", true);
+        let by = |w: &str| k.iter().find(|(t, _)| t == w).map(|(_, k)| *k);
+        assert_eq!(by("CQ"), Some(WordKind::Proc));
+        assert_eq!(by("DE"), Some(WordKind::Proc));
+        assert_eq!(by("SP9XYZ"), Some(WordKind::Call));
+        assert_eq!(by("5NN"), Some(WordKind::Report));
+        assert_eq!(by("1TT"), Some(WordKind::Number));
+        assert_eq!(by("E"), Some(WordKind::Plain));
+        assert!(k
+            .iter()
+            .filter(|(t, _)| t == " ")
+            .all(|(_, k)| *k == WordKind::Plain));
+    }
+
+    #[test]
+    fn an_unfinished_word_has_no_colour_yet() {
+        let k = kinds("CQ SP9XYZ", false);
+        assert_eq!(k.last().unwrap(), &("SP9XYZ".to_string(), WordKind::Plain));
+        // the first word is finished (a space follows it)
+        assert_eq!(k[0], ("CQ".to_string(), WordKind::Proc));
+        // the same word, finished, is a callsign
+        assert_eq!(kinds("CQ SP9XYZ", true).last().unwrap().1, WordKind::Call);
+    }
+
+    #[test]
+    fn confidence_wins_over_the_kind_of_the_word() {
+        let theme = Theme::dark();
+        let sure = classified_spans(&dchars("SP9XYZ ", 1.0), &[], &Policy::default(), true);
+        assert_eq!(span_color(&sure[0], &theme), theme.call);
+        // a doubtful character inside a callsign: still a callsign, drawn dim
+        let mut mixed = dchars("SP9XYZ ", 1.0);
+        mixed[5].confidence = 0.4;
+        let doubtful = classified_spans(&mixed, &[], &Policy::default(), true);
+        let z = doubtful
+            .iter()
+            .find(|s| s.text.contains('Z'))
+            .expect("span of Z");
+        assert_eq!(z.kind, WordKind::Call);
+        assert_eq!(span_color(z, &theme), theme.text_dim);
+        // no known digit or letter left after masking: not a callsign (variant A of R-J.2)
+        let guess = classified_spans(&dchars("SP9XYZ ", 0.4), &[], &Policy::default(), true);
+        assert!(guess.iter().all(|s| s.kind == WordKind::Plain));
+        let mut tu5 = dchars("TU5 ", 1.0);
+        tu5[2].confidence = 0.4;
+        let tu5 = classified_spans(&tu5, &[], &Policy::default(), true);
+        assert!(tu5.iter().all(|s| s.kind != WordKind::Call));
+        let proc = classified_spans(&dchars("CQ ", 1.0), &[], &Policy::default(), true);
+        assert_eq!(span_color(&proc[0], &theme), theme.proc_word);
+        let plain = classified_spans(&dchars("HANS ", 1.0), &[], &Policy::default(), true);
+        assert_eq!(span_color(&plain[0], &theme), theme.text);
+    }
+
+    #[test]
+    fn only_callsigns_and_hovered_spans_get_labels_of_their_own() {
+        let spans = classified_spans(
+            &dchars("CQ DE SP9XYZ SP9XYZ K", 1.0),
+            &[],
+            &Policy::default(),
+            true,
+        );
+        let segs = segments(&spans);
+        let calls = segs
+            .iter()
+            .filter(|s| matches!(s, Segment::Call(..)))
+            .count();
+        assert_eq!(calls, 2, "{segs:?}");
+        assert!(matches!(segs[0], Segment::Job(_)));
+        assert!(matches!(segs.last().unwrap(), Segment::Job(_)));
+        // no callsign, no hover: one job
+        let plain = classified_spans(&dchars("CQ DE K", 1.0), &[], &Policy::default(), true);
+        assert_eq!(segments(&plain).len(), 1);
+    }
+
+    #[test]
+    fn a_space_after_a_callsign_never_starts_a_label() {
+        let spans = classified_spans(
+            &dchars("DE DL1XYZ 599 14 14 K DL1XYZ DE W1AW 599 K", 1.0),
+            &[],
+            &Policy::default(),
+            true,
+        );
+        let before = segments(&spans);
+        let after = without_row_start_spaces(before.clone());
+        let text = |segs: &[Segment]| -> String {
+            segs.iter()
+                .map(|s| match s {
+                    Segment::Job(v) | Segment::Call(_, v) => {
+                        v.iter().map(|x| x.text.clone()).collect::<String>()
+                    }
+                    Segment::Hovered(x) => x.text.clone(),
+                })
+                .collect()
+        };
+        assert_eq!(text(&before), text(&after), "the text is the same");
+        // after a call the space is a label of its own, and the label of the words does not start with it
+        let mut found = false;
+        for (i, seg) in after.iter().enumerate().skip(1) {
+            let first = match seg {
+                Segment::Job(v) => v.first().map(|x| x.text.as_str()),
+                Segment::Hovered(x) => Some(x.text.as_str()),
+                Segment::Call(..) => None,
+            };
+            if let Some(f) = first {
+                let only_spaces = f.chars().all(|c| c == ' ');
+                assert!(only_spaces || !f.starts_with(' '), "{i}: {f:?}");
+                found |= only_spaces && matches!(after[i - 1], Segment::Call(..));
+            }
+        }
+        assert!(found, "{after:?}");
+    }
+
+    #[test]
+    fn a_callsign_with_mixed_confidence_is_one_clickable_segment() {
+        let mut chars = dchars("SP9XYZ ", 1.0);
+        chars[3].confidence = 0.2;
+        let spans = classified_spans(&chars, &[], &Policy::default(), true);
+        let segs = segments(&spans);
+        match &segs[0] {
+            Segment::Call(c, v) => {
+                assert_eq!(c, "SP9XYZ");
+                assert!(v.len() >= 2, "split by confidence, joined by the call");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn country_and_zone_of_a_callsign_come_from_the_table() {
+        let table = cw_lang::cty::CtyTable::parse(
+            "Poland:                   15:  28:  EU:   52.00:   -20.00:    -1.0:  SP:\n    SP,HF,SO,SQ,3Z;\n",
+        )
+        .unwrap();
+        let tip = call_place(&table, "SP9XYZ").unwrap();
+        assert!(tip.contains("Poland") && tip.contains("15"), "{tip}");
+        assert_eq!(call_place(&table, "ZZ9ZZZ"), None);
+    }
+
+    #[test]
+    fn table_text_is_smaller_but_never_below_twelve() {
+        assert!((table_text_size(20.0) - 14.0).abs() < 1e-6);
+        assert!((table_text_size(12.0) - 12.0).abs() < 1e-6);
+        assert!((table_text_size(48.0) - 33.6).abs() < 1e-4);
+    }
+
+    fn ch(token: u8, confidence: f32) -> DecodedChar {
+        DecodedChar::new(token, 0.0, confidence)
+    }
+
+    fn view(id: u32, freq: f64, tokens: &[u8]) -> ChannelView {
+        ChannelView {
+            zone_marks: Vec::new(),
+            id,
+            freq_hz: freq,
+            wpm: Some(20.0),
+            chars: tokens.iter().map(|&t| ch(t, 0.9)).collect(),
+            revisions: Vec::new(),
+            settled_t: None,
+            closed: false,
+            closed_at_s: None,
+        }
+    }
+
+    #[test]
+    fn a_zone_warning_is_a_red_marker_after_its_transmission() {
+        let t = |s: &str| cw_core::token::encode(s).unwrap();
+        let mut v = view(0, 600.0, &[]);
+        // "5NN 14" at 1.0..1.5 s, then "TU" at 5 s; the warning belongs to the first transmission
+        for (k, tok) in t("5NN 14").into_iter().enumerate() {
+            v.chars
+                .push(DecodedChar::new(tok, 1.0 + 0.1 * k as f64, 0.9));
+        }
+        let tu: Vec<u8> = std::iter::once(cw_core::token::SPACE)
+            .chain(t("TU"))
+            .collect();
+        for (k, tok) in tu.into_iter().enumerate() {
+            v.chars
+                .push(DecodedChar::new(tok, 5.0 + 0.1 * k as f64, 0.9));
+        }
+        v.zone_marks
+            .push((1.6, "strefa 14 nie pasuje do SP9ABC".into()));
+        for revised in [false, true] {
+            let s = channel(&v, &Policy::default(), revised);
+            let text: String = s.iter().map(|x| x.text.as_str()).collect();
+            assert_eq!(text, format!("5NN 14{} TU", crate::revision::ZONE_MARK));
+            let w: Vec<&Span> = s.iter().filter(|x| x.warning).collect();
+            assert_eq!(w.len(), 1);
+            assert!(w[0].hover.as_deref().is_some_and(|h| h.contains("SP9ABC")));
+        }
+    }
+
+    #[test]
+    fn unsettled_characters_are_dimmed_without_italics_and_settled_ones_are_as_before() {
+        let mk = |unsettled: bool| DChar {
+            text: "E".into(),
+            confidence: 1.0,
+            rev: None,
+            changed: false,
+            mark: None,
+            alarm: None,
+            unsettled,
+            alt: None,
+        };
+        let policy = Policy::default();
+        let spans = display_spans(&[mk(false), mk(false), mk(true), mk(true)], &[], &policy);
+        assert_eq!(spans.len(), 2, "split where the settled text ends");
+        assert!(!spans[0].unsettled && spans[1].unsettled);
+        for theme in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let settled = span_color(&spans[0], &theme);
+            let dimmed = span_color(&spans[1], &theme);
+            assert_eq!(settled, theme.text);
+            assert_eq!(dimmed, theme.text_dimmed);
+            assert_ne!(settled, dimmed);
+            assert!(!span_format(&spans[1], 14.0, &theme).italics, "no italics");
+        }
+        // a finished callsign keeps its colour, as in a dimmed transmission
+        let mut call = spans[1].clone();
+        call.kind = WordKind::Call;
+        assert_eq!(span_color(&call, &Theme::dark()), Theme::dark().call);
+        // with the option off the characters are never flagged: one span, as today
+        let plain = display_spans(&[mk(false), mk(false)], &[], &policy);
+        assert_eq!(plain.len(), 1);
+    }
+
+    /// T48.5b: the thin line before the first dimmed word needs a label that holds that word only; the text is the same.
+    #[test]
+    fn the_first_dimmed_word_is_a_segment_of_its_own_for_the_boundary_line() {
+        let sp = |text: &str, unsettled: bool| Span {
+            text: text.into(),
+            unsettled,
+            ..bare_span(text)
+        };
+        let text_of = |segs: &[Segment]| -> String {
+            segs.iter()
+                .flat_map(|s| match s {
+                    Segment::Job(v) | Segment::Call(_, v) => v.clone(),
+                    Segment::Hovered(x) => vec![x.clone()],
+                })
+                .map(|s| s.text)
+                .collect()
+        };
+        let spans = vec![sp("CQ DE ", false), sp("SP9ABC K", true)];
+        // not the boundary paragraph: as before, one job
+        let plain = segments_marked(&spans, false);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(boundary_segment(&plain), None);
+        // the boundary paragraph: the settled text, the first dimmed word alone, the rest
+        let marked = segments_marked(&spans, true);
+        assert_eq!(marked.len(), 3);
+        assert_eq!(text_of(&marked), "CQ DE SP9ABC K");
+        assert_eq!(boundary_segment(&marked), Some(1));
+        match &marked[1] {
+            Segment::Job(v) => assert_eq!(v[0].text, "SP9ABC"),
+            s => panic!("{s:?}"),
+        }
+        // a dimmed word alone (nothing after it) and a paragraph dimmed from its first character
+        let one = segments_marked(&[sp("SP9ABC", true), sp(" K", true)], true);
+        assert_eq!(text_of(&one), "SP9ABC K");
+        assert_eq!(boundary_segment(&one), Some(0));
+        // dimmed spaces in front of the word are not the boundary; with the line of the leading gap taken out the word is
+        let gap = without_row_start_spaces(segments_marked(
+            &[sp("CQ", false), sp(" SP9ABC", true)],
+            true,
+        ));
+        let at = boundary_segment(&gap).unwrap();
+        match &gap[at] {
+            Segment::Job(v) => assert_eq!(v[0].text, "SP9ABC"),
+            s => panic!("{s:?}"),
+        }
+        // nothing dimmed: no boundary
+        let none = segments_marked(&[sp("CQ DE", false)], true);
+        assert_eq!(boundary_segment(&none), None);
+    }
+
+    #[test]
+    fn groups_by_confidence_class() {
+        let chars: Vec<DecodedChar> = [0.9, 0.9, 0.3, 0.3, 0.9]
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| ch(2 + i as u8, c))
+            .collect();
+        let s = plain(&chars, &by_threshold(LOW_CONFIDENCE));
+        assert_eq!(s.len(), 3);
+        assert!(!s[0].low_confidence && s[1].low_confidence && !s[2].low_confidence);
+        assert_eq!(s[0].text.chars().count(), 2);
+        assert_eq!(s[1].text.chars().count(), 2);
+        assert_eq!(s[2].text.chars().count(), 1);
+        let all: String = s.iter().map(|x| x.text.as_str()).collect();
+        let want: String = chars.iter().map(|c| token_str(c.token).unwrap()).collect();
+        assert_eq!(all, want);
+    }
+
+    #[test]
+    fn unreadable_characters_are_shown_as_question_marks() {
+        let policy = Policy::default(); // grey below 0.6, "?" below 0.3
+        let chars = [ch(2, 0.95), ch(3, 0.5), ch(4, 0.1), ch(5, 0.2), ch(6, 0.9)];
+        let s = plain(&chars, &policy);
+        let text: Vec<(&str, bool)> = s
+            .iter()
+            .map(|x| (x.text.as_str(), x.low_confidence))
+            .collect();
+        let (c2, c3, c6) = (
+            token_str(2).unwrap(),
+            token_str(3).unwrap(),
+            token_str(6).unwrap(),
+        );
+        // the grey span holds the uncertain letter and the two "?" (both are low confidence)
+        let grey = format!("{c3}??");
+        assert_eq!(text, vec![(c2, false), (grey.as_str(), true), (c6, false)]);
+        // disabled: the same characters stay letters, grey below 0.6
+        let off = Policy {
+            unreadable_below: None,
+            ..policy
+        };
+        let s = plain(&chars, &off);
+        assert!(s.iter().all(|x| !x.text.contains('?')));
+        // the thresholds are strict: exactly at the limit is readable
+        assert_eq!(plain(&[ch(2, 0.3)], &policy)[0].text, token_str(2).unwrap());
+        assert!(plain(&[ch(2, 0.3)], &policy)[0].low_confidence);
+        assert!(!plain(&[ch(2, 0.6)], &policy)[0].low_confidence);
+        assert!(plain(&[], &policy).is_empty());
+    }
+
+    #[test]
+    fn the_marks_of_uncertain_readings_are_the_ones_of_the_page() {
+        // T39.10: the page (web/style.css) draws the same marks. Grey and "?" are both `text_dim` (the page's
+        // `.u` and `.q`); a changed character has a solid orange underline of 1.5 px, a runner-up a solid purple one of 1 px.
+        let policy = Policy::default();
+        for theme in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let grey = plain(&[ch(2, 0.5)], &policy);
+            assert_ne!(grey[0].text, "?", "a grey character is shown as it is");
+            assert_eq!(span_color(&grey[0], &theme), theme.text_dim);
+            let unreadable = plain(&[ch(2, 0.2)], &policy);
+            assert_eq!(unreadable[0].text, "?");
+            assert_eq!(span_color(&unreadable[0], &theme), theme.text_dim);
+            let mut changed = grey[0].clone();
+            changed.low_confidence = false;
+            changed.changed = true;
+            let job = layout_job(&[changed], 16.0, &theme);
+            assert_eq!(
+                job.sections[0].format.underline,
+                egui::Stroke::new(1.5, theme.warn)
+            );
+        }
+    }
+
+    fn bare_span(text: &str) -> Span {
+        Span {
+            text: text.to_string(),
+            low_confidence: false,
+            changed: false,
+            hover: None,
+            warning: false,
+            kind: WordKind::Plain,
+            call: None,
+            alarm: None,
+            alt_mark: None,
+            sup: false,
+            unsettled: false,
+        }
+    }
+
+    #[test]
+    fn span_format_italic_only_for_doubtful_characters() {
+        // T23.2: the italic is the second carrier of a doubtful character, beside its colour
+        let theme = Theme::dark();
+        let mut s = bare_span("K");
+        assert!(!span_format(&s, 16.0, &theme).italics);
+        s.low_confidence = true;
+        assert!(span_format(&s, 16.0, &theme).italics);
+        let mut space = bare_span(" ");
+        space.low_confidence = true;
+        assert!(
+            !span_format(&space, 16.0, &theme).italics,
+            "a blank is not slanted"
+        );
+    }
+
+    #[test]
+    fn a_doubtful_character_inside_a_procedure_word_is_italic_and_not_the_procedure_colour_in_every_palette(
+    ) {
+        // U10 (2026-12-12): in the light and night palettes the procedure words and the dimmed text are close in colour (1.05 : 1 and
+        // 1.27 : 1), so the doubtful character is told apart by its second carrier, the italic, and by `text_dim`, never by the
+        // procedure colour
+        for theme in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let mut s = bare_span("TU");
+            s.kind = WordKind::Proc;
+            assert_eq!(span_color(&s, &theme), theme.proc_word);
+            assert!(!span_format(&s, 16.0, &theme).italics);
+            s.low_confidence = true;
+            assert_eq!(span_color(&s, &theme), theme.text_dim);
+            assert!(span_format(&s, 16.0, &theme).italics);
+        }
+    }
+
+    #[test]
+    fn span_format_gives_a_finished_callsign_its_ground_also_when_doubtful() {
+        let theme = Theme::dark();
+        let mut call = bare_span("SP9");
+        call.kind = WordKind::Call;
+        let sure = span_format(&call, 16.0, &theme);
+        assert_eq!(sure.background, theme.call_bg);
+        assert_eq!(sure.expand_bg, 1.0);
+        assert_eq!(sure.color, theme.call);
+        call.low_confidence = true;
+        assert_eq!(span_format(&call, 16.0, &theme).background, theme.call_bg);
+        // a procedural word has no ground
+        let mut proc = bare_span("CQ");
+        proc.kind = WordKind::Proc;
+        assert_eq!(
+            span_format(&proc, 16.0, &theme).background,
+            egui::Color32::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn span_format_blank_spans_carry_no_mark() {
+        let theme = Theme::dark();
+        let mut blank = bare_span(" ");
+        blank.kind = WordKind::Call;
+        blank.changed = true;
+        blank.alt_mark = Some(AltMark {
+            text: "B".to_string(),
+            winner_pct: 50,
+            alt_pct: 40,
+        });
+        let f = span_format(&blank, 16.0, &theme);
+        assert_eq!(f.underline, egui::Stroke::NONE);
+        assert_eq!(f.background, egui::Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn span_format_own_callsign_and_stroke_widths() {
+        let theme = Theme::dark();
+        let mut own = bare_span("SP9ABC");
+        own.kind = WordKind::Call;
+        own.alarm = Some(OwnCallKind::Exact);
+        let f = span_format(&own, 16.0, &theme);
+        assert_eq!(f.background, theme.mycall_bg, "the own callsign in full");
+        assert_eq!(f.color, theme.mycall_fg);
+        assert_eq!(f.underline, egui::Stroke::new(1.5, theme.mycall_fg));
+        own.alarm = Some(OwnCallKind::Near);
+        assert_eq!(
+            span_format(&own, 16.0, &theme).underline,
+            egui::Stroke::new(2.5, theme.mycall_fg)
+        );
+        let mut changed = bare_span("K");
+        changed.changed = true;
+        assert_eq!(
+            span_format(&changed, 16.0, &theme).underline,
+            egui::Stroke::new(1.5, theme.warn)
+        );
+        let mut alt = bare_span("K");
+        alt.alt_mark = Some(AltMark {
+            text: "B".to_string(),
+            winner_pct: 50,
+            alt_pct: 40,
+        });
+        assert_eq!(
+            span_format(&alt, 16.0, &theme).underline,
+            egui::Stroke::new(1.0, theme.alt)
+        );
+    }
+
+    #[test]
+    fn revised_text_is_underlined_where_changed_and_carries_the_raw_version_in_its_tooltip() {
+        let mut c = view(0, 600.0, &[2, 3, 4]);
+        for (i, x) in c.chars.iter_mut().enumerate() {
+            x.time_s = 5.0 + 0.1 * i as f64;
+        }
+        c.revisions.push(AppliedRevision {
+            t_start: 5.0,
+            t_end: 5.2,
+            raw: "RAW".into(),
+            alternatives: vec!["ALT".into()],
+            raw_tokens: vec![2, 3, 4],
+            ctx_tokens: vec![2, 9, 4],
+        });
+        let policy = Policy::default();
+        let revised = channel(&c, &policy, true);
+        // unchanged, changed, unchanged: three spans, the middle one underlined
+        assert_eq!(revised.len(), 3, "{revised:?}");
+        assert_eq!(
+            revised.iter().map(|s| s.changed).collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
+        assert!(revised.iter().all(|s| s
+            .hover
+            .as_deref()
+            .is_some_and(|h| h.contains("RAW") && h.contains("ALT"))));
+        assert_eq!(revised[1].text, token_str(9).unwrap());
+        // switched off: the raw text, no marks, no tooltips
+        let raw = channel(&c, &policy, false);
+        assert_eq!(raw.len(), 1);
+        assert!(!raw[0].changed && raw[0].hover.is_none());
+        let both: String = raw.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            both,
+            format!(
+                "{}{}{}",
+                token_str(2).unwrap(),
+                token_str(3).unwrap(),
+                token_str(4).unwrap()
+            )
+        );
+        // the table shows the revised text as well
+        let rows = table_rows(&[c], 10.0, &policy, true, false);
+        assert!(rows[0].spans.iter().any(|s| s.changed));
+    }
+
+    #[test]
+    fn empty_input_gives_empty_output() {
+        assert!(plain(&[], &by_threshold(LOW_CONFIDENCE)).is_empty());
+        assert!(channel(&view(0, 600.0, &[]), &Policy::default(), false).is_empty());
+    }
+
+    #[test]
+    fn prosign_is_written_in_angle_brackets() {
+        let prosign = (0u8..=255)
+            .find(|&t| token_str(t).is_some_and(|s| s == "<SK>"))
+            .expect("<SK> token exists");
+        let s = plain(&[ch(prosign, 0.9)], &by_threshold(LOW_CONFIDENCE));
+        assert_eq!(s[0].text, "<SK>");
+    }
+
+    #[test]
+    fn threshold_boundary_is_not_low() {
+        let s = plain(&[ch(2, 0.6)], &by_threshold(0.6));
+        assert!(!s[0].low_confidence);
+    }
+
+    #[test]
+    fn table_is_sorted_limited_and_drops_old_closed() {
+        let mut long = view(0, 900.0, &[2u8; 100]);
+        long.wpm = None;
+        let mut old = view(1, 500.0, &[2]);
+        old.closed = true;
+        old.closed_at_s = Some(10.0);
+        let mut recent = view(2, 700.0, &[2]);
+        recent.closed = true;
+        recent.closed_at_s = Some(95.0);
+        let rows = table_rows(
+            &[long, old, recent],
+            100.0,
+            &Policy::default(),
+            false,
+            false,
+        );
+        let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![2, 0]); // sorted by frequency, old closed row dropped
+        let n: usize = rows[1].spans.iter().map(|s| s.text.chars().count()).sum();
+        assert_eq!(n, TABLE_CHARS);
+        // over an IQ file the closed channels stay: a station is picked from the table after the whole file was played
+        let mut old = view(1, 500.0, &[2]);
+        old.closed = true;
+        old.closed_at_s = Some(10.0);
+        let kept = table_rows(&[old], 1000.0, &Policy::default(), false, true);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn a_gap_that_has_no_room_at_the_end_of_a_full_row_is_not_drawn() {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let theme = Theme::dark();
+        let sp = |t: &str| Span {
+            text: t.into(),
+            low_confidence: false,
+            changed: false,
+            hover: None,
+            warning: false,
+            kind: cw_lang::words::WordKind::Plain,
+            call: None,
+            alarm: None,
+            alt_mark: None,
+            sup: false,
+            unsettled: false,
+        };
+        let gap = Segment::Job(vec![sp(" ")]);
+        let word = Segment::Job(vec![sp("CQ")]);
+        let one_char = {
+            let mut w = 0.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                w = ui.fonts_mut(|f| f.layout_job(layout_job(&[sp("X")], 14.0, &theme)).size().x);
+            });
+            out.textures_delta.clear();
+            w
+        };
+        for (chars_free, expect) in [(0.0_f32, true), (0.4, true), (1.2, false), (5.0, false)] {
+            let mut got = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 100.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        // fill the row until `chars_free` characters are left
+                        let room = ui.available_width() - chars_free * one_char;
+                        ui.allocate_exact_size(egui::vec2(room, 10.0), egui::Sense::hover());
+                        got = Some(gap_has_no_room(ui, &gap, 14.0, &theme));
+                        assert!(!gap_has_no_room(ui, &word, 14.0, &theme), "a word is drawn");
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert_eq!(got, Some(expect), "{chars_free} characters free");
+        }
+    }
+}

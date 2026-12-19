@@ -1,0 +1,201 @@
+[
+ {
+  "id": "a6-without-agn-the-bare-report-is-the-callers",
+  "source": "rule 6 limit: no AGN, the bare report after the run station's exchange is the addressed caller's",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 16,
+    "ch": 0,
+    "words": "5NN 14 14 "
+   }
+  ],
+  "expect": {
+   "previous": [
+    {
+     "sender": "S52AB",
+     "role": "caller",
+     "seen": 2
+    }
+   ]
+  },
+  "forbid": []
+ },
+ {
+  "id": "a6-agn-too-late-names-nobody",
+  "source": "rule 6: the repeat after more than 30 s is not tied to the AGN",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "AGN "
+   },
+   {
+    "t": 60,
+    "ch": 0,
+    "words": "5NN 14 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "?"
+   }
+  },
+  "forbid": [
+   {
+    "sender": "S52AB"
+   }
+  ]
+ },
+ {
+  "id": "agn-run-asks-and-the-caller-repeats",
+  "source": "R5 RC-2: the run station asks for the repeat (AGN or ?), the caller's exchange was lost; rule 6 must not turn it into a warning on the run station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "AGN "
+   },
+   {
+    "t": 17,
+    "ch": 0,
+    "words": "5NN 15 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "evidence": "runagn",
+    "zone": "-"
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "agn-tu-before-the-report-is-the-callers-answer",
+  "source": "R5 RC-2: the run station asks for the repeat (AGN or ?), the caller's exchange was lost; rule 6 must not turn it into a warning on the run station (TU in front of the report is rule 4)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "? "
+   },
+   {
+    "t": 17,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "evidence": "runcq"
+   }
+  },
+  "forbid": [
+   {
+    "zone": "bad",
+    "evidence": "runagn"
+   }
+  ]
+ }
+]

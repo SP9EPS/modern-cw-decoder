@@ -1,0 +1,14 @@
+{
+  "name": "tiny",
+  "feature_version": 1,
+  "n_feat": 23,
+  "vocab": 49,
+  "rf": 109,
+  "stride": 4,
+  "chunk": 4,
+  "gru_layers": 2,
+  "gru_hidden": 32,
+  "trained_steps": 0,
+  "git_commit": "6b4165b",
+  "notes": "random weights (not trained)"
+}

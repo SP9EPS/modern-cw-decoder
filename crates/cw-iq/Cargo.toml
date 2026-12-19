@@ -1,0 +1,28 @@
+[package]
+name = "cw-iq"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cw-core = { workspace = true }
+cw-engine = { workspace = true }
+cw-decode = { workspace = true }
+cw-lang = { workspace = true }
+cw-rtty = { workspace = true }
+rustfft = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+cw-sim = { workspace = true }
+cw-testkit = { workspace = true }
+
+[features]
+# Skimmer of a whole band (T44.18): off by default, it needs more than 4 cores (docs/results/t4418-skimmer-rdzen.md).
+skimmer = []
+
+[lints]
+workspace = true

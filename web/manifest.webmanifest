@@ -1,0 +1,16 @@
+{
+  "name": "Modern CW Decoder",
+  "short_name": "CW Decoder",
+  "description": "CW (Morse code) decoder with a neural model. Audio is processed in the browser and never leaves the computer.",
+  "lang": "en",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0e1116",
+  "theme_color": "#0e1116",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

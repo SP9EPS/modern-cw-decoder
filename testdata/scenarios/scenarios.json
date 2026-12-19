@@ -1,0 +1,2731 @@
+[
+ {
+  "id": "basic-report-field-heard-twice",
+  "source": "exchtracker::tests (report and field of the format, heard twice)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "de-sender-keeps-its-exchange",
+  "source": "exchtracker::tests::a_sender_that_repeats_its_callsign_after_de_keeps_its_exchange",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "W1AW DE DL1XYZ DL1XYZ 599 14 14 K "
+   },
+   {
+    "t": 1.2,
+    "call": "W1AW"
+   },
+   {
+    "t": 1.8,
+    "call": "DL1XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "599",
+    "seen": 2,
+    "sender": "DL1XYZ",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "de-sender-same-card-in-next-over",
+  "source": "exchtracker::tests::a_sender_that_repeats_its_callsign_after_de_keeps_its_exchange (second block)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "W1AW DE DL1XYZ DL1XYZ 599 14 14 K "
+   },
+   {
+    "t": 1.2,
+    "call": "W1AW"
+   },
+   {
+    "t": 1.8,
+    "call": "DL1XYZ"
+   },
+   {
+    "t": 12,
+    "ch": 0,
+    "words": "W1AW DE DL1XYZ DL1XYZ 599 14 14 K "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "599",
+    "seen": 4,
+    "sender": "DL1XYZ",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "run-two-callers",
+  "source": "exchtracker::tests::the_operator_who_runs_sees_the_callers_on_the_card (first block)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 25,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 25.8,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 28,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 32,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "OK1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "sp-caller-pinned-to-cq-station",
+  "source": "exchtracker::tests (S&P: the card stays on the CQ station)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "SP9XYZ "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 14 "
+   },
+   {
+    "t": 9.5,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "R 5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "own-over-not-on-card",
+  "source": "exchtracker::tests (own overs are left out of the card)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST SP9XYZ TEST "
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "DL1ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "DL1ABC 5NN 15 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   },
+   {
+    "t": 18,
+    "ch": 0,
+    "words": "CQ TEST SP9XYZ TEST "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "glued-report-and-field",
+  "source": "exchtracker::tests (a report glued to its field, 5NN14)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN15 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "serial-format",
+  "source": "exchtracker::tests (RstSerial); R5 RC-8: one station repeating its exchange inside one over is one sender, not the addressed callsign answering",
+  "status": "ok",
+  "format": "rst_serial",
+  "zones": false,
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 001 5NN 001 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "001",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "any-format-report-only",
+  "source": "exchtracker::tests (RstAny); R5 RC-8: one station repeating its exchange inside one over is one sender, not the addressed callsign answering",
+  "status": "ok",
+  "format": "rst_any",
+  "zones": false,
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN TEST 5NN TEST "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "TEST",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "window-30s-new-exchange",
+  "source": "exchtracker::tests (a report after more than 30 s is a new exchange)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 50,
+    "ch": 0,
+    "words": "OK1ABC 5NN 15 "
+   },
+   {
+    "t": 50.5,
+    "call": "OK1ABC"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "wrong-zone-flagged-by-engine-and-card",
+  "source": "zonecheck::tests (the sender's zone does not fit its country); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the engine still warns, the card only notes",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "S52AB",
+    "zone": "-",
+    "hint": true
+   },
+   "engine": [
+    "14 S52AB"
+   ],
+   "previous": []
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "right-zone-no-warning",
+  "source": "zonecheck::tests (a fitting zone)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "S52AB",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "demo-contest-scene",
+  "source": "cw-app demo scene `contest` (DL1ABC sends 15 to S52AB on purpose)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 5,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 5.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 12,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 12.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 16,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 21,
+    "ch": 0,
+    "words": "R 5NN 15 TU "
+   },
+   {
+    "t": 27,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 33,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 33.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 37,
+    "ch": 0,
+    "words": "S52AB 5NN 15 "
+   },
+   {
+    "t": 42,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 48,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 54,
+    "ch": 0,
+    "words": "EA3XYZ "
+   },
+   {
+    "t": 54.5,
+    "call": "EA3XYZ"
+   },
+   {
+    "t": 58,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 63,
+    "ch": 0,
+    "words": "R 5NN 14 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [
+    "15 DL1ABC"
+   ],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": true,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1ABC",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "OK1ABC",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": true,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1ABC",
+     "zone": "bad"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "EA3XYZ",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "late-warning-marks-the-exchange-that-was-wrong",
+  "source": "exchtracker::tests::a_late_zone_warning_marks_the_exchange_that_was_wrong_and_not_the_next_one (L7-2); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   },
+   {
+    "t": 15,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 15.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 18,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": null,
+    "pinned": false,
+    "report": null,
+    "seen": 0,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [
+    "14 S52AB"
+   ],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-",
+     "hint": true
+    }
+   ]
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "zone-seen-as-the-field-is-read",
+  "source": "exchtracker::tests::the_card_checks_its_zone_as_the_field_is_read (L7-U4)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": null,
+    "pinned": false,
+    "report": null,
+    "seen": 0,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "multi-zone-country-no-warning",
+  "source": "owner decision 2026-11-30: multi-zone countries (VE, VK, UA, W): no warning inside the country",
+  "status": "ok",
+  "note": "cty.dat has no CQ-zone overrides for VE7/VE1/VK6/UA0Y: per-call-area zones are not part of this work; VE has zones 1-5 and none of them is flagged",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "VE7ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "VE7ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "VE7ABC 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 04 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "04",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "VE7ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "multi-zone-country-wrong-for-the-country",
+  "source": "owner decision 2026-11-30 (a zone outside every zone of the country is still flagged); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "VE7ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "VE7ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "VE7ABC 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "VE7ABC",
+    "zone": "-",
+    "hint": true
+   },
+   "engine": [
+    "14 VE7ABC"
+   ],
+   "previous": []
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ]
+ },
+ {
+  "id": "retune-forgets-the-cq-station",
+  "source": "L8-a3 fix (a retune forgets what the rule remembers)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "retune": true
+   },
+   {
+    "t": 25,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 05 "
+   },
+   {
+    "t": 30,
+    "ch": 0,
+    "words": "K3LR 5NN 05 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "05",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "05",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "clear-forgets-the-checker-too",
+  "source": "short round after loop 8 (Clear forgets the CQ station of the engine's check)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "clear": true
+   },
+   {
+    "t": 25,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": null,
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "rtty-line-break-ends-the-over",
+  "source": "exchtracker::tests::a_line_break_ends_the_transmission_at_once_for_the_sender_rule (L8-a8)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9ABC DE DL1XYZ 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "DL1XYZ"
+   },
+   {
+    "t": 3.0,
+    "line_break": true
+   },
+   {
+    "t": 3.5,
+    "ch": 0,
+    "words": "5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [
+    "15 DL1XYZ"
+   ],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1XYZ",
+     "zone": "-"
+    }
+   ]
+  },
+  "note": "A2: the card no longer takes the engine warning (the engine joins the two RTTY lines into one transmission and names DL1XYZ); the card with an unknown sender shows no warning"
+ },
+ {
+  "id": "rtty-without-line-break-same-over",
+  "source": "exchtracker::tests::a_line_break_ends_the_transmission_at_once_for_the_sender_rule (the control)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9ABC DE DL1XYZ 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "DL1XYZ"
+   },
+   {
+    "t": 3.5,
+    "ch": 0,
+    "words": "5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [
+     "14"
+    ],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1XYZ",
+    "zone": "bad"
+   },
+   "engine": [
+    "15 DL1XYZ"
+   ],
+   "previous": []
+  }
+ },
+ {
+  "id": "a1-bare-report-after-de-sender",
+  "source": "L8-a1",
+  "status": "ok",
+  "note": "the other station's bare 5NN 15 is added to the DE sender's exchange and the card flags it; correct: no false warning",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9ABC DE DL1XYZ 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "SP9ABC"
+   },
+   {
+    "t": 2.0,
+    "call": "DL1XYZ"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1XYZ",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a1-bare-report-tu-after-de-sender",
+  "source": "L8-a1",
+  "status": "ok",
+  "note": "same, with TU",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9ABC DE DL1XYZ 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "SP9ABC"
+   },
+   {
+    "t": 2.0,
+    "call": "DL1XYZ"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1XYZ",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a2-no-cq-three-callers-three-exchanges",
+  "source": "L8-a2 (the existing test the_operator_who_runs_sees_the_callers_on_the_card, last block, blessed the merge)",
+  "status": "ok",
+  "note": "R4-A3 (owner decision 4): TU DL1ABC twice names the run station; from then on the exchanges addressed to a caller are DL1ABC's (pinned S&P card); before: sender ?",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 14.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 20.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 23,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 29,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 35,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 41,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 41.5,
+    "call": "EA3XYZ"
+   },
+   {
+    "t": 47,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "OK1ABC",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "EA3XYZ",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a3-unconfirmed-cq-memory-after-a-silent-qsy",
+  "source": "L8-a3",
+  "status": "known_wrong",
+  "finding": "L8-a3",
+  "note": "OWNER DECISION PENDING on the rule (shorter memory, TU <CALL> names the run station); correct: no warning naming DL1ABC; R4-A3: the card no longer warns on the stale memory, it shows a quiet note (the engine still warns for the journal)",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 100,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 05 "
+   }
+  ],
+  "expect": {
+   "engine": []
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   }
+  ],
+  "current": {
+   "card": {
+    "alts": [],
+    "field": "05",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-",
+    "hint": true
+   },
+   "engine": [
+    "5 DL1ABC"
+   ],
+   "previous": []
+  },
+  "ref": "L8-a3 (pamięć stacji CQ 120 s po cichym QSY), testdata/scenarios/REFERENCES.md"
+ },
+ {
+  "id": "a4-trailing-cq-names-the-next-caller",
+  "source": "L8-a4",
+  "status": "ok",
+  "note": "a CQ at the end of an over makes the next caller the CQ station; correct: no warning about S52AB",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "EA3XYZ "
+   },
+   {
+    "t": 6.5,
+    "call": "EA3XYZ"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 14 "
+   },
+   {
+    "t": 18,
+    "ch": 0,
+    "words": "TU DL1ABC CQ "
+   },
+   {
+    "t": 24,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 24.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 27,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 31,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": true,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "DL1ABC",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "EA3XYZ",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a10-caller-reading-of-the-cq-station-with-a-letter-missing",
+  "source": "L8-a10",
+  "status": "ok",
+  "note": "the CQ station's reading is compared exactly in the sender rule; correct: tolerance as everywhere else",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "DL1AB 5NN 05 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "05",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "a12-serial-number-with-cut-numbers-is-not-a-callsign",
+  "source": "L8-a12",
+  "status": "known_wrong",
+  "finding": "L8-a12",
+  "note": "A23 and TT1 count as callsigns in the sender rule; correct: two exchanges with numbers 23 and 11, no callsign A23",
+  "format": "rst_serial",
+  "zones": false,
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN A23 5NN A23 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN TT1 TT1 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB"
+   }
+  },
+  "forbid": [
+   {
+    "sender": "A23"
+   }
+  ],
+  "current": {
+   "card": {
+    "alts": [],
+    "field": "TT1",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "A23",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "A23",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": null,
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "A23",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    }
+   ]
+  },
+  "ref": "L8-a12 (numer seryjny z cięciem cyfr), testdata/scenarios/REFERENCES.md"
+ },
+ {
+  "id": "a13-de-call-r-tu-keeps-its-sender",
+  "source": "L8-a13",
+  "status": "ok",
+  "note": "a run of R/TU directly after the name loses the sender; correct: sender DL1XYZ, zone 15 flagged (DL is 14)",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "SP9ABC DE DL1XYZ R TU 5NN 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "DL1XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1XYZ",
+    "zone": "bad"
+   },
+   "engine": [
+    "15 DL1XYZ"
+   ],
+   "previous": []
+  }
+ },
+ {
+  "id": "a6-agn-then-bare-repeat-attributed-to-the-caller",
+  "source": "L8-a6, owner decision 2026-11-30 (AGN repeat, rule 6 of sender.rs): the run station's bare repeat after the caller's AGN is the run station's",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "AGN "
+   },
+   {
+    "t": 16,
+    "ch": 0,
+    "words": "5NN 14 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "role": "run",
+    "pinned": true,
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  },
+  "forbid": [
+   {
+    "zone": "bad"
+   },
+   {
+    "sender": "S52AB"
+   }
+  ]
+ },
+ {
+  "id": "a14-two-runners-on-two-channels",
+  "source": "L8-a14 (multi mode: rules per channel wait for the owner after 13.12)",
+  "status": "known_wrong",
+  "finding": "L8-a14",
+  "note": "multi mode: all channels feed one rule (the switch for per-channel rules stays OFF until the owner decides after 13.12); correct: no exchange of one channel under the other's runner",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 2,
+    "ch": 1,
+    "words": "CQ TEST K3LR TEST "
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 8.5,
+    "ch": 1,
+    "words": "SP9ABC 5NN 05 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14.5,
+    "ch": 1,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "forbid": [
+   {
+    "sender": "K3LR",
+    "field": "14"
+   }
+  ],
+  "current": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": true,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "K3LR",
+     "zone": "bad"
+    },
+    {
+     "alts": [],
+     "field": "05",
+     "pinned": true,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "K3LR",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "SP9ABC",
+     "zone": "-"
+    }
+   ]
+  },
+  "ref": "L8-a14 (dwie stacje run na dwóch kanałach, tryb multi), testdata/scenarios/REFERENCES.md"
+ },
+ {
+  "id": "tu-call-in-two-overs-names-the-run-station",
+  "source": "owner decision 2026-11-30 (4): the same callsign after TU in at least two separate overs names the run station when no CQ was heard; sender::tests::tu_with_a_callsign_in_two_overs_names_the_run_station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 14.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 20.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 23,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 29,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 35,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 41,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 41.5,
+    "call": "EA3XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "OK1ABC",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "tu-call-in-one-over-is-not-enough",
+  "source": "owner decision 2026-11-30 (4): one over is not enough; sender::tests::tu_with_a_callsign_twice_in_one_over_is_not_enough",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 14.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 20.5,
+    "call": "EA3XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "14",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    },
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "tu-call-answering-a-caller-is-not-the-run-station",
+  "source": "sender::tests::tu_that_answers_a_caller_is_not_taken_for_the_run_station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 6.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 26,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 26.5,
+    "call": "EA3XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "?",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a1-test-first-is-the-cq-of-the-run-station",
+  "source": "T38.20 step A1 (owner decision 2026-12-04): TEST that begins an over opens the run station as CQ TEST does",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a1-cq-test-is-the-same-card",
+  "source": "control for a1-test-first-is-the-cq-of-the-run-station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": [
+    {
+     "alts": [],
+     "field": "15",
+     "pinned": false,
+     "report": "5NN",
+     "seen": 1,
+     "sender": "S52AB",
+     "zone": "-"
+    }
+   ]
+  }
+ },
+ {
+  "id": "a1-test-after-a-callsign-is-no-cq",
+  "source": "T38.20 step A1: the TEST after a callsign keeps its own rule",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "?",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "a2-one-letter-off-named-after-de-is-the-run-station",
+  "source": "T38.20 step A2: a reading one letter off the run station named after DE",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB DE DL1ABD 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": true,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABC",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "a2-caller-named-after-the-run-station-one-letter-off-stays-the-caller",
+  "source": "T38.20 step A2: DL1ABC DE DL1ABD, the caller one letter off the run station is a caller",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "DL1ABC DE DL1ABD 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "14",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 1,
+    "sender": "DL1ABD",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "a2-caller-spelling-of-the-qso-holds",
+  "source": "T38.20 step A2: the caller one letter off keeps the spelling heard first in the QSO",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "DL1ABC DE S52AB 5NN 15 "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "DL1ABC DE S52AG 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "alts": [],
+    "field": "15",
+    "pinned": false,
+    "report": "5NN",
+    "seen": 2,
+    "sender": "S52AB",
+    "zone": "-"
+   },
+   "engine": [],
+   "previous": []
+  }
+ },
+ {
+  "id": "cra1-dl1abc-dl1abd-no-tu",
+  "source": "CRA-1 (review A2): two stations one letter apart in one QSO, no TU",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST OK1XX TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "OK1XX"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1XX DE DL1ABC 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 10,
+    "ch": 0,
+    "words": "DL1ABD 5NN 14 "
+   },
+   {
+    "t": 10.5,
+    "call": "DL1ABD"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "caller": {
+     "call": "DL1ABD",
+     "field": "15"
+    },
+    "run": {
+     "call": "OK1XX"
+    }
+   },
+   "card": {
+    "sender": "OK1XX",
+    "field": "14",
+    "report": "5NN"
+   },
+   "previous": [
+    {
+     "sender": "DL1ABC",
+     "field": "14"
+    },
+    {
+     "sender": "DL1ABD",
+     "field": "15"
+    }
+   ]
+  }
+ },
+ {
+  "id": "cra1-k1ab-k6ab-no-tu",
+  "source": "CRA-1 (review A2): two stations one letter apart in one QSO, no TU",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST OK1XX TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "OK1XX"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1XX DE K1AB 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "K1AB"
+   },
+   {
+    "t": 10,
+    "ch": 0,
+    "words": "K6AB 5NN 14 "
+   },
+   {
+    "t": 10.5,
+    "call": "K6AB"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "caller": {
+     "call": "K6AB",
+     "field": "15"
+    },
+    "run": {
+     "call": "OK1XX"
+    }
+   },
+   "card": {
+    "sender": "OK1XX",
+    "field": "14",
+    "report": "5NN"
+   },
+   "previous": [
+    {
+     "sender": "K1AB",
+     "field": "14"
+    },
+    {
+     "sender": "K6AB",
+     "field": "15"
+    }
+   ]
+  }
+ },
+ {
+  "id": "cra1-w1aw-w1ax-no-tu",
+  "source": "CRA-1 (review A2): two stations one letter apart in one QSO, no TU",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST OK1XX TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "OK1XX"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1XX DE W1AW 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "W1AW"
+   },
+   {
+    "t": 10,
+    "ch": 0,
+    "words": "W1AX 5NN 14 "
+   },
+   {
+    "t": 10.5,
+    "call": "W1AX"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "caller": {
+     "call": "W1AX",
+     "field": "15"
+    },
+    "run": {
+     "call": "OK1XX"
+    }
+   },
+   "card": {
+    "sender": "OK1XX",
+    "field": "14",
+    "report": "5NN"
+   },
+   "previous": [
+    {
+     "sender": "W1AW",
+     "field": "14"
+    },
+    {
+     "sender": "W1AX",
+     "field": "15"
+    }
+   ]
+  }
+ },
+ {
+  "id": "cra1-dl1abc-dl1ab-no-tu",
+  "source": "CRA-1 (review A2): two stations one letter apart in one QSO, no TU",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST OK1XX TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "OK1XX"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "OK1XX DE DL1ABC 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 10,
+    "ch": 0,
+    "words": "DL1AB 5NN 14 "
+   },
+   {
+    "t": 10.5,
+    "call": "DL1AB"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "5NN 15 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "caller": {
+     "call": "DL1AB",
+     "field": "15"
+    },
+    "run": {
+     "call": "OK1XX"
+    }
+   },
+   "card": {
+    "sender": "OK1XX",
+    "field": "14",
+    "report": "5NN"
+   },
+   "previous": [
+    {
+     "sender": "DL1ABC",
+     "field": "14"
+    },
+    {
+     "sender": "DL1AB",
+     "field": "15"
+    }
+   ]
+  }
+ },
+ {
+  "id": "cra2-test-de-does-not-take-a-running-station",
+  "source": "T38.20 CRA-2 (review A): TEST DE <call> does not take the window of a live run station",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST SP9XYZ TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 4,
+    "ch": 0,
+    "words": "TEST DE S52AB 5NN 14 "
+   },
+   {
+    "t": 4.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "SP9XYZ"
+    }
+   }
+  },
+  "own_call": "K3LR"
+ },
+ {
+  "id": "cra2-test-de-without-a-running-station",
+  "source": "T38.20 CRA-2 control: TEST DE <call> opens no window when nobody runs",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "TEST DE S52AB 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": null
+    }
+   }
+  },
+  "own_call": "K3LR"
+ },
+ {
+  "id": "cra3-test-line-break-de-call-as-cq-test",
+  "source": "T38.20 CRA-3: TEST that begins an over, line break, DE <call> (RTTY), as CQ TEST",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "TEST "
+   },
+   {
+    "t": 1.5,
+    "line_break": true
+   },
+   {
+    "t": 2,
+    "ch": 0,
+    "words": "DE DL1ABC DL1ABC 5NN 14 "
+   },
+   {
+    "t": 2.6,
+    "call": "DL1ABC"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "field": "14",
+    "report": "5NN",
+    "pinned": true
+   },
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "cra3-cq-test-line-break-de-call",
+  "source": "T38.20 CRA-3 control: CQ TEST, line break, DE <call> (RTTY)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST "
+   },
+   {
+    "t": 1.5,
+    "line_break": true
+   },
+   {
+    "t": 2,
+    "ch": 0,
+    "words": "DE DL1ABC DL1ABC 5NN 14 "
+   },
+   {
+    "t": 2.6,
+    "call": "DL1ABC"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "field": "14",
+    "report": "5NN",
+    "pinned": true
+   },
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "cra3-test-line-break-call-as-cq-test",
+  "source": "T38.20 CRA-3: TEST that begins an over, line break, <call> without DE (RTTY), as CQ TEST",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "TEST "
+   },
+   {
+    "t": 1.5,
+    "line_break": true
+   },
+   {
+    "t": 2,
+    "ch": 0,
+    "words": "DL1ABC 5NN 14 "
+   },
+   {
+    "t": 2.6,
+    "call": "DL1ABC"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "?",
+    "field": "14",
+    "report": "5NN"
+   }
+  }
+ },
+ {
+  "id": "cra3-cq-test-line-break-call",
+  "source": "T38.20 CRA-3 control: CQ TEST, line break, <call> without DE (RTTY)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST "
+   },
+   {
+    "t": 1.5,
+    "line_break": true
+   },
+   {
+    "t": 2,
+    "ch": 0,
+    "words": "DL1ABC 5NN 14 "
+   },
+   {
+    "t": 2.6,
+    "call": "DL1ABC"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "?",
+    "field": "14",
+    "report": "5NN"
+   }
+  }
+ }
+]

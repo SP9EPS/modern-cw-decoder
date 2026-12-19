@@ -1,0 +1,33 @@
+[package]
+name = "cw-decode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cw-core = { workspace = true }
+cw-lang = { workspace = true }
+tract-onnx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+# `getrandom` has no backend on wasm32-unknown-unknown without this (SPEC §13, M13)
+[target.'cfg(target_family = "wasm")'.dependencies]
+tract-onnx = { workspace = true, features = ["getrandom-js"] }
+
+[dev-dependencies]
+cw-testkit = { workspace = true }
+
+# As the workspace, except `unsafe_code`: `deny` instead of `forbid`, because the one function that clears the upper halves of
+# the AVX registers after a run of the model (src/vecstate.rs, `allow(unsafe_code)` on that one function; decision
+# 2026-12-12) must be allowed. Everything else in the crate stays without `unsafe`; the test
+# `the_one_unsafe_block_is_the_only_one_in_the_crate` scans the sources. A new lint of the workspace must be copied here.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

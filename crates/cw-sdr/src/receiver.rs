@@ -1,0 +1,657 @@
+//! The receiver: a thread that owns a device, keeps a ring of frames and reports what happened as markers placed at
+//! exact frame positions (so a consumer can cut its processing where the stream has a gap or a new centre).
+//!
+//! The read loop does not allocate, lock or log: buffers are made before the first read, the ring is lock-free, the
+//! counters are atomics. Locks and text are used only on the slow paths (start, reconnect, command).
+
+use crate::{Command, DeviceError, Frame, IqDevice, SdrError, Settings};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Consecutive time-outs after which the link counts as "not responding" (2 s at a 100 ms time-out).
+pub const TIMEOUT_LIMIT: u32 = 20;
+
+/// Opens a device; called again after each loss of the device.
+pub type DeviceFactory = Box<dyn FnMut() -> Result<Box<dyn IqDevice>, DeviceError> + Send>;
+
+/// The state of the link to the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// Opening the device.
+    Connecting,
+    /// Frames are coming.
+    Running,
+    /// [`TIMEOUT_LIMIT`] reads in a row timed out.
+    NotResponding,
+    /// The device was lost; waiting to open it again.
+    Reconnecting,
+    /// The source ended (a file) or the receiver was stopped.
+    Ended,
+}
+
+impl LinkState {
+    fn code(self) -> u8 {
+        match self {
+            LinkState::Connecting => 0,
+            LinkState::Running => 1,
+            LinkState::NotResponding => 2,
+            LinkState::Reconnecting => 3,
+            LinkState::Ended => 4,
+        }
+    }
+    fn from_code(c: u8) -> LinkState {
+        match c {
+            1 => LinkState::Running,
+            2 => LinkState::NotResponding,
+            3 => LinkState::Reconnecting,
+            4 => LinkState::Ended,
+            _ => LinkState::Connecting,
+        }
+    }
+}
+
+/// What a marker says. Plain data (no heap), so the device thread can send it without allocating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkKind {
+    /// Frames were lost here (`None`: an unknown number). A consumer closes what is open across the gap.
+    Gap {
+        /// Lost frames, when known.
+        lost: Option<u64>,
+    },
+    /// A new centre frequency from the next frame on (also sent after every (re)start of the device).
+    Retune {
+        /// Centre frequency in Hz.
+        center_hz: f64,
+    },
+    /// A new sample rate from the next frame on (also sent after every (re)start of the device).
+    Rate {
+        /// Frames per second.
+        sample_rate: u32,
+    },
+    /// The link changed state.
+    State(LinkState),
+}
+
+/// A marker at a position of the delivered stream: it applies before the frame number `at_frame` (counted from 0 over
+/// the frames that reached the ring, so lost frames are not counted; their number is in [`MarkKind::Gap`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    /// Delivered frames before this marker.
+    pub at_frame: u64,
+    /// The event.
+    pub kind: MarkKind,
+}
+
+/// Counters, shared with the device thread. Read them with [`Counters::snapshot`].
+#[derive(Debug, Default)]
+pub struct Counters {
+    frames: AtomicU64,
+    lost_frames: AtomicU64,
+    overflows: AtomicU64,
+    ring_drops: AtomicU64,
+    timeouts: AtomicU64,
+    reconnects: AtomicU64,
+    command_errors: AtomicU64,
+    marks_dropped: AtomicU64,
+    peak_bits: AtomicU32,
+}
+
+/// A copy of the counters at one moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CountersSnapshot {
+    /// Frames delivered to the ring.
+    pub frames: u64,
+    /// Frames known to be lost (driver overflow with a count, ring full).
+    pub lost_frames: u64,
+    /// Overflow reports from the driver.
+    pub overflows: u64,
+    /// Times the ring was full and frames were dropped.
+    pub ring_drops: u64,
+    /// Read time-outs.
+    pub timeouts: u64,
+    /// Times the device was lost and opened again.
+    pub reconnects: u64,
+    /// Commands the device refused or failed.
+    pub command_errors: u64,
+    /// Markers that did not fit in the marker queue.
+    pub marks_dropped: u64,
+}
+
+impl Counters {
+    /// Reads all counters.
+    pub fn snapshot(&self) -> CountersSnapshot {
+        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        CountersSnapshot {
+            frames: g(&self.frames),
+            lost_frames: g(&self.lost_frames),
+            overflows: g(&self.overflows),
+            ring_drops: g(&self.ring_drops),
+            timeouts: g(&self.timeouts),
+            reconnects: g(&self.reconnects),
+            command_errors: g(&self.command_errors),
+            marks_dropped: g(&self.marks_dropped),
+        }
+    }
+
+    /// The highest |I| or |Q| since the last call (full scale = 1.0): the over-drive indicator. Resets to 0.
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak_bits.swap(0, Ordering::Relaxed))
+    }
+
+    fn note_peak(&self, p: f32) {
+        // peaks are non-negative, and for non-negative floats the bit order is the numeric order
+        self.peak_bits.fetch_max(p.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The delay before the next attempt to open a lost device: `min`, doubled each time, at most `max`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backoff {
+    min: Duration,
+    max: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    /// Creates the schedule.
+    pub fn new(min: Duration, max: Duration) -> Self {
+        Backoff {
+            min,
+            max: max.max(min),
+            next: min,
+        }
+    }
+    /// The delay to wait now; the following one is longer, up to the maximum.
+    pub fn next_delay(&mut self) -> Duration {
+        let d = self.next;
+        self.next = (self.next * 2).min(self.max);
+        d
+    }
+    /// Starts again from the minimum (after frames came).
+    pub fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+/// Settings of the receiver thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceiverConfig {
+    /// Capacity of the frame ring.
+    pub ring_frames: usize,
+    /// Frames per read (the buffer is made once).
+    pub block_frames: usize,
+    /// Capacity of the marker queue.
+    pub mark_capacity: usize,
+    /// First delay before opening a lost device again.
+    pub reconnect_min: Duration,
+    /// Longest such delay.
+    pub reconnect_max: Duration,
+    /// Wait for room in a full ring instead of dropping frames (for files: no real-time source to lose).
+    pub lossless: bool,
+}
+
+impl Default for ReceiverConfig {
+    fn default() -> Self {
+        ReceiverConfig {
+            ring_frames: 1 << 19,
+            block_frames: 4096,
+            mark_capacity: 256,
+            reconnect_min: Duration::from_secs(2),
+            reconnect_max: Duration::from_secs(10),
+            lossless: false,
+        }
+    }
+}
+
+struct Shared {
+    counters: Counters,
+    stop: AtomicBool,
+    state: AtomicU8,
+    settings: Mutex<Settings>,
+    last_error: Mutex<String>,
+}
+
+/// One piece of the stream, in order, for [`Receiver::drain`].
+#[derive(Debug)]
+pub enum Piece<'a> {
+    /// Frames (up to two slices per call because of the ring's wrap).
+    Frames(&'a [Frame]),
+    /// A marker.
+    Mark(Mark),
+}
+
+/// The consumer side of a running receiver thread. Dropping it stops the thread.
+pub struct Receiver {
+    frames: rtrb::Consumer<Frame>,
+    marks: rtrb::Consumer<Mark>,
+    commands: rtrb::Producer<Command>,
+    shared: Arc<Shared>,
+    popped: u64,
+    join: Option<JoinHandle<()>>,
+}
+
+struct Out {
+    frames: rtrb::Producer<Frame>,
+    marks: rtrb::Producer<Mark>,
+    pushed: u64,
+    shared: Arc<Shared>,
+    lossless: bool,
+    last_state: Option<LinkState>,
+    /// Frames lost while the ring was full, not yet written as one `Gap` mark: (the frame number it applies before, the count).
+    /// A full ring would otherwise write a mark per refused block and fill the marker queue in seconds.
+    gap: Option<(u64, u64)>,
+}
+
+impl Out {
+    /// Writes the pending gap mark when the queue has room (it must come before any later mark).
+    fn flush_gap(&mut self) {
+        if let Some((at_frame, lost)) = self.gap {
+            if self
+                .marks
+                .push(Mark {
+                    at_frame,
+                    kind: MarkKind::Gap { lost: Some(lost) },
+                })
+                .is_ok()
+            {
+                self.gap = None;
+            }
+        }
+    }
+
+    fn mark(&mut self, kind: MarkKind) {
+        self.flush_gap();
+        if self.gap.is_some() {
+            // the queue is full and an older mark waits: this one cannot go first
+            self.shared
+                .counters
+                .marks_dropped
+                .fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if self
+            .marks
+            .push(Mark {
+                at_frame: self.pushed,
+                kind,
+            })
+            .is_err()
+        {
+            self.shared
+                .counters
+                .marks_dropped
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn state(&mut self, s: LinkState) {
+        if self.last_state != Some(s) {
+            self.last_state = Some(s);
+            self.shared.state.store(s.code(), Ordering::Relaxed);
+            self.mark(MarkKind::State(s));
+        }
+    }
+
+    fn push(&mut self, mut block: &[Frame]) {
+        self.flush_gap();
+        let c = &self.shared.counters;
+        loop {
+            let (done, rest) = self.frames.push_partial_slice(block);
+            self.pushed += done.len() as u64;
+            c.frames.fetch_add(done.len() as u64, Ordering::Relaxed);
+            if rest.is_empty() {
+                return;
+            }
+            if self.lossless {
+                if self.shared.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                block = rest;
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            c.ring_drops.fetch_add(1, Ordering::Relaxed);
+            c.lost_frames
+                .fetch_add(rest.len() as u64, Ordering::Relaxed);
+            let lost = rest.len() as u64;
+            let at_frame = self.pushed;
+            let acc = self.gap.get_or_insert((at_frame, 0));
+            acc.1 += lost;
+            self.flush_gap();
+            return;
+        }
+    }
+
+    fn started(&mut self, s: &Settings) {
+        self.mark(MarkKind::Rate {
+            sample_rate: s.sample_rate,
+        });
+        self.mark(MarkKind::Retune {
+            center_hz: s.center_hz,
+        });
+    }
+}
+
+fn note_error(shared: &Shared, text: String) {
+    if let Ok(mut g) = shared.last_error.lock() {
+        *g = text;
+    }
+}
+
+fn sleep_unless_stopped(shared: &Shared, total: Duration) {
+    let step = Duration::from_millis(10);
+    let mut left = total;
+    while !left.is_zero() && !shared.stop.load(Ordering::Relaxed) {
+        let d = left.min(step);
+        std::thread::sleep(d);
+        left -= d;
+    }
+}
+
+fn run(
+    mut factory: DeviceFactory,
+    mut desired: Settings,
+    cfg: ReceiverConfig,
+    mut out: Out,
+    mut cmds: rtrb::Consumer<Command>,
+) {
+    let shared = out.shared.clone();
+    let mut backoff = Backoff::new(cfg.reconnect_min, cfg.reconnect_max);
+    let mut buf: Vec<Frame> = vec![(0.0, 0.0); cfg.block_frames.max(1)];
+    let mut first = true;
+    'outer: loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !first {
+            sleep_unless_stopped(&shared, backoff.next_delay());
+            if shared.stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        first = false;
+        out.state(LinkState::Connecting);
+        let mut dev = match factory() {
+            Ok(d) => d,
+            Err(e) => {
+                note_error(&shared, e.to_string());
+                out.state(LinkState::Reconnecting);
+                continue;
+            }
+        };
+        match dev.start(&desired) {
+            Ok(actual) => {
+                desired = actual.clone();
+                if let Ok(mut g) = shared.settings.lock() {
+                    *g = actual.clone();
+                }
+                out.started(&actual);
+            }
+            Err(e) => {
+                note_error(&shared, e.to_string());
+                dev.stop();
+                out.state(LinkState::Reconnecting);
+                continue;
+            }
+        }
+        let mut timeouts = 0u32;
+        loop {
+            if shared.stop.load(Ordering::Relaxed) {
+                dev.stop();
+                break 'outer;
+            }
+            while let Ok(cmd) = cmds.pop() {
+                match dev.apply(&cmd) {
+                    Ok(now) => {
+                        if now.center_hz != desired.center_hz {
+                            out.mark(MarkKind::Retune {
+                                center_hz: now.center_hz,
+                            });
+                        }
+                        if now.sample_rate != desired.sample_rate {
+                            out.mark(MarkKind::Rate {
+                                sample_rate: now.sample_rate,
+                            });
+                        }
+                        desired = now.clone();
+                        if let Ok(mut g) = shared.settings.lock() {
+                            *g = now;
+                        }
+                    }
+                    Err(e) => {
+                        shared
+                            .counters
+                            .command_errors
+                            .fetch_add(1, Ordering::Relaxed);
+                        note_error(&shared, e.to_string());
+                    }
+                }
+            }
+            match dev.read(&mut buf) {
+                Ok(0) => std::thread::yield_now(),
+                Ok(n) => {
+                    timeouts = 0;
+                    backoff.reset();
+                    out.state(LinkState::Running);
+                    let block = &buf[..n.min(buf.len())];
+                    let peak = block
+                        .iter()
+                        .fold(0.0f32, |p, &(i, q)| p.max(i.abs()).max(q.abs()));
+                    shared.counters.note_peak(peak);
+                    out.push(block);
+                }
+                Err(DeviceError::Overflow { lost }) => {
+                    shared.counters.overflows.fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .counters
+                        .lost_frames
+                        .fetch_add(lost.unwrap_or(0), Ordering::Relaxed);
+                    out.mark(MarkKind::Gap { lost });
+                }
+                Err(DeviceError::Timeout) => {
+                    shared.counters.timeouts.fetch_add(1, Ordering::Relaxed);
+                    timeouts += 1;
+                    if timeouts >= TIMEOUT_LIMIT {
+                        out.state(LinkState::NotResponding);
+                    }
+                    std::thread::yield_now();
+                }
+                Err(DeviceError::EndOfStream) => {
+                    dev.stop();
+                    out.state(LinkState::Ended);
+                    break 'outer;
+                }
+                Err(e) => {
+                    note_error(&shared, e.to_string());
+                    dev.stop();
+                    shared.counters.reconnects.fetch_add(1, Ordering::Relaxed);
+                    out.mark(MarkKind::Gap { lost: None });
+                    out.state(LinkState::Reconnecting);
+                    continue 'outer;
+                }
+            }
+        }
+    }
+    out.state(LinkState::Ended);
+}
+
+impl Receiver {
+    /// Starts the device thread: `factory` opens the device (again after each loss), `settings` is what to ask for.
+    pub fn spawn(
+        factory: DeviceFactory,
+        settings: Settings,
+        cfg: ReceiverConfig,
+    ) -> Result<Receiver, SdrError> {
+        if cfg.ring_frames == 0 || cfg.block_frames == 0 || cfg.mark_capacity == 0 {
+            return Err(SdrError::Config(
+                "ring, block and marker queue sizes must be above 0".to_string(),
+            ));
+        }
+        let (fp, fc) = rtrb::RingBuffer::new(cfg.ring_frames);
+        let (mp, mc) = rtrb::RingBuffer::new(cfg.mark_capacity);
+        let (cp, cc) = rtrb::RingBuffer::new(32);
+        let shared = Arc::new(Shared {
+            counters: Counters::default(),
+            stop: AtomicBool::new(false),
+            state: AtomicU8::new(LinkState::Connecting.code()),
+            settings: Mutex::new(settings.clone()),
+            last_error: Mutex::new(String::new()),
+        });
+        let out = Out {
+            frames: fp,
+            marks: mp,
+            pushed: 0,
+            shared: shared.clone(),
+            lossless: cfg.lossless,
+            last_state: None,
+            gap: None,
+        };
+        let join = std::thread::Builder::new()
+            .name("sdr-device".to_string())
+            .spawn(move || run(factory, settings, cfg, out, cc))
+            .map_err(|e| SdrError::Thread(e.to_string()))?;
+        Ok(Receiver {
+            frames: fc,
+            marks: mc,
+            commands: cp,
+            shared,
+            popped: 0,
+            join: Some(join),
+        })
+    }
+
+    /// Hands over what has arrived, in order: frames (at most `max_frames`) and the markers between them. Returns the
+    /// number of frames given. A marker comes exactly before the frame it applies to.
+    pub fn drain(&mut self, max_frames: usize, mut sink: impl FnMut(Piece<'_>)) -> usize {
+        let mut given = 0usize;
+        loop {
+            // the frames that are there are counted BEFORE the markers are looked at: the device pushes a marker before the frames
+            // it applies to, so a marker that comes later than this count cannot hide behind frames already counted
+            let available = self.frames.slots();
+            let next_mark = self.marks.peek().ok().copied();
+            if let Some(m) = next_mark {
+                if m.at_frame <= self.popped {
+                    let _ = self.marks.pop();
+                    sink(Piece::Mark(m));
+                    continue;
+                }
+            }
+            if given >= max_frames {
+                return given;
+            }
+            let until_mark = next_mark.map_or(u64::MAX, |m| m.at_frame - self.popped);
+            let n = (max_frames - given)
+                .min(available)
+                .min(usize::try_from(until_mark).unwrap_or(usize::MAX));
+            if n == 0 {
+                return given;
+            }
+            if let Ok(chunk) = self.frames.read_chunk(n) {
+                let (a, b) = chunk.as_slices();
+                if !a.is_empty() {
+                    sink(Piece::Frames(a));
+                }
+                if !b.is_empty() {
+                    sink(Piece::Frames(b));
+                }
+                chunk.commit_all();
+            }
+            self.popped += n as u64;
+            given += n;
+        }
+    }
+
+    /// Sends a change to the device thread (applied between reads).
+    pub fn command(&mut self, c: Command) -> Result<(), SdrError> {
+        if self.commands.is_abandoned() {
+            return Err(SdrError::Stopped);
+        }
+        self.commands.push(c).map_err(|_| SdrError::QueueFull)
+    }
+
+    /// Frames handed over so far.
+    pub fn stream_frame(&self) -> u64 {
+        self.popped
+    }
+
+    /// The state of the link.
+    pub fn link_state(&self) -> LinkState {
+        LinkState::from_code(self.shared.state.load(Ordering::Relaxed))
+    }
+
+    /// The counters.
+    pub fn counters(&self) -> &Counters {
+        &self.shared.counters
+    }
+
+    /// The settings the device reported last.
+    pub fn settings(&self) -> Settings {
+        self.shared
+            .settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    /// The text of the last error of the device (empty when none).
+    pub fn last_error(&self) -> String {
+        self.shared
+            .last_error
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// A cloneable read-only view of a running [`Receiver`] (counters, link, settings, last error), for a display thread when the
+/// receiver itself has moved into the engine's audio source.
+#[derive(Clone)]
+pub struct Monitor(Arc<Shared>);
+
+impl Monitor {
+    /// The counters.
+    pub fn counters(&self) -> &Counters {
+        &self.0.counters
+    }
+
+    /// The state of the link.
+    pub fn link_state(&self) -> LinkState {
+        LinkState::from_code(self.0.state.load(Ordering::Relaxed))
+    }
+
+    /// The settings the device reported last.
+    pub fn settings(&self) -> Settings {
+        self.0
+            .settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    /// The text of the last error of the device (empty when none).
+    pub fn last_error(&self) -> String {
+        self.0
+            .last_error
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Receiver {
+    /// A cloneable view of this receiver's counters and state.
+    pub fn monitor(&self) -> Monitor {
+        Monitor(Arc::clone(&self.shared))
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}

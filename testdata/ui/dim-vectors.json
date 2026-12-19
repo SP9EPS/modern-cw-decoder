@@ -1,0 +1,41 @@
+{
+  "note": "B2 vectors of the dimming rule of a closed paragraph (the specification, transcript). Read by cw_engine::paragraph tests and by tools/web/test-dim.mjs. Means are in f32; 0.7 is not a binary number, so the 'exactly the threshold' cases hold the f32 value 0.7 itself and the others stay far on one side of it. The three 'f32 arithmetic' cases are the ones an f64 mean gets wrong: `[0.12, 0.99, 0.99]` and `[0.7, 0.7, 0.7]` have an f32 mean of exactly 0.7 (plain; in f64 they fall just below it), and seven times 0.7 sums to 0.6999999 in f32 (dimmed; in f64 it is 0.7 or above); a JS mirror that computes in f64 fails them (tools/web/test-dim.mjs checks that the vectors do tell the two apart). `mean_text` is the mean as the tooltip of the sign shows it: rounded to two decimals with halves up (computed in f64 from the exact f32, so both editions agree on 0.625), and never 0.70 (a dimmed transmission has a mean below 0.7, so one that rounds up to it shows 0.69).",
+  "dim": [
+    {"name": "mean 0.69 (all 0.69) is dimmed", "confs": [0.69, 0.69, 0.69, 0.69], "closed": true, "alarm": false, "dimmed": true},
+    {"name": "mean 0.75 (all 0.75) is plain", "confs": [0.75, 0.75, 0.75, 0.75], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "all 0.65 is dimmed", "confs": [0.65, 0.65, 0.65], "closed": true, "alarm": false, "dimmed": true},
+    {"name": "exactly the f32 threshold (one character 0.7) is plain", "confs": [0.7], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "exactly the f32 threshold (two characters 0.7) is plain", "confs": [0.7, 0.7], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "growing (not closed) paragraph is plain", "confs": [0.2, 0.3, 0.4], "closed": false, "alarm": false, "dimmed": false},
+    {"name": "alarm paragraph is plain", "confs": [0.2, 0.3, 0.4], "closed": true, "alarm": true, "dimmed": false},
+    {"name": "one character 0.3 is dimmed (1-2 character paragraphs follow the same rule)", "confs": [0.3], "closed": true, "alarm": false, "dimmed": true},
+    {"name": "two characters 0.5 and 0.8 (mean 0.65) are dimmed", "confs": [0.5, 0.8], "closed": true, "alarm": false, "dimmed": true},
+    {"name": "two characters 0.5 and 0.95 (mean 0.725) are plain", "confs": [0.5, 0.95], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "no character is plain", "confs": [], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "f32 arithmetic: [0.12, 0.99, 0.99] has an f32 mean of exactly 0.7 and is plain", "confs": [0.12, 0.99, 0.99], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "f32 arithmetic: [0.7, 0.7, 0.7] has an f32 mean of exactly 0.7 and is plain", "confs": [0.7, 0.7, 0.7], "closed": true, "alarm": false, "dimmed": false},
+    {"name": "f32 arithmetic: seven times 0.7 sums to 0.6999999 in f32 and is dimmed", "confs": [0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7], "closed": true, "alarm": false, "dimmed": true},
+    {"name": "raw confidences: one sure character cannot lift a doubtful paragraph above the threshold", "confs": [0.4, 0.4, 0.4, 1.0], "closed": true, "alarm": false, "dimmed": true}
+  ],
+  "closed": [
+    {"name": "a successor closes it", "successor": true, "channel_closed": false, "t_end": 10.0, "now": 10.0, "closed_is": true},
+    {"name": "a closed channel closes it", "successor": false, "channel_closed": true, "t_end": 10.0, "now": 10.0, "closed_is": true},
+    {"name": "newest paragraph of an open channel, no pause yet, is open", "successor": false, "channel_closed": false, "t_end": 10.0, "now": 11.0, "closed_is": false},
+    {"name": "a pause of exactly 3.0 s stays in the paragraph (open)", "successor": false, "channel_closed": false, "t_end": 10.0, "now": 13.0, "closed_is": false},
+    {"name": "more than 3.0 s closes it", "successor": false, "channel_closed": false, "t_end": 10.0, "now": 13.01, "closed_is": true}
+  ],
+  "mean_text": [
+    {"mean": 0.625, "text": "0.63"},
+    {"mean": 0.5, "text": "0.50"},
+    {"mean": 0.69, "text": "0.69"},
+    {"mean": 0.29, "text": "0.29"},
+    {"mean": 0.05, "text": "0.05"},
+    {"mean": 0.0, "text": "0.00"},
+    {"mean": 0.69999993, "text": "0.69"},
+    {"mean": 0.699, "text": "0.69"},
+    {"mean": 0.696, "text": "0.69"},
+    {"mean": 0.694, "text": "0.69"},
+    {"mean": 0.686, "text": "0.69"},
+    {"mean": 0.684, "text": "0.68"}
+  ]
+}

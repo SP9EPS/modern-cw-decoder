@@ -1,0 +1,35 @@
+[package]
+name = "cw-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The CW decoder for the browser: a thin session layer over cw-engine (wasm build, M13)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cw-rtty = { workspace = true }
+cw-core = { workspace = true }
+cw-dsp = { workspace = true }
+cw-decode = { workspace = true }
+cw-engine = { workspace = true }
+cw-iq = { workspace = true }
+cw-lang = { workspace = true }
+cw-rig = { workspace = true }
+cw-spots = { workspace = true }
+cw-stretch = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = { workspace = true }
+
+[dev-dependencies]
+cw-sim = { workspace = true }
+cw-testkit = { workspace = true }
+
+[lints]
+workspace = true

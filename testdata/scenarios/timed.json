@@ -1,0 +1,430 @@
+[
+ {
+  "id": "at-run-station-is-on-the-card-before-the-caller",
+  "source": "owner decision 2026-11-30 (two fixed areas), timed look: the run station is known from its CQ before the caller is heard",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   }
+  ],
+  "at": [
+   {
+    "t": 3.0,
+    "expect": {
+     "areas": {
+      "run": {
+       "call": "DL1ABC"
+      },
+      "caller": {
+       "call": null
+      }
+     }
+    }
+   },
+   {
+    "t": 7.0,
+    "expect": {
+     "areas": {
+      "run": {
+       "call": "DL1ABC"
+      }
+     }
+    }
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "at-retune-keeps-the-exchange-until-the-next-report",
+  "source": "L8-a3 (testdata/scenarios/REFERENCES.md): today the card keeps the exchange after a retune until the next report; decision 2026-12-04 (REFERENCES.md, Q-2026-12-04-T38.20-0a-3): after a retune the card is empty",
+  "status": "known_wrong",
+  "finding": "L8-a3",
+  "ref": "testdata/scenarios/REFERENCES.md (L8-a3, Q-2026-12-04-T38.20-0a-3)",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 9.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 40,
+    "ch": 0,
+    "retune": true
+   },
+   {
+    "t": 50,
+    "ch": 0,
+    "words": "CQ TEST OK1AA TEST "
+   },
+   {
+    "t": 51,
+    "call": "OK1AA"
+   }
+  ],
+  "at": [
+   {
+    "t": 45.0,
+    "expect": {
+     "areas": {
+      "run": {
+       "call": null
+      },
+      "caller": {
+       "call": null
+      }
+     }
+    }
+   },
+   {
+    "t": 52.0,
+    "expect": {
+     "areas": {
+      "run": {
+       "call": "OK1AA"
+      }
+     }
+    }
+   }
+  ],
+  "current_at": [
+   {
+    "areas": {
+     "run": {
+      "call": "DL1ABC"
+     }
+    }
+   },
+   {
+    "areas": {
+     "run": {
+      "call": "OK1AA"
+     }
+    }
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "OK1AA"
+    }
+   }
+  },
+  "current": {
+   "areas": {
+    "run": {
+     "call": "OK1AA"
+    }
+   }
+  }
+ },
+ {
+  "id": "at-t386b-cq-test-at-14-wpm-keeps-the-run-station",
+  "source": "T38.6b: a hand key at 14 WPM (about 1 s a character), CQ TEST; the run station is on the card once the CQ is sent",
+  "status": "ok",
+  "wpm": 14,
+  "stamps": "end",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 30,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 30.5,
+    "call": "S52AB"
+   }
+  ],
+  "at": [
+   {
+    "t": 25.0,
+    "expect": {
+     "areas": {
+      "run": {
+       "call": "DL1ABC"
+      }
+     }
+    }
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": "DL1ABC"
+    }
+   }
+  }
+ },
+ {
+  "id": "t3812-cq-up-caller-is-not-the-run-station",
+  "source": "T38.12 (SPEC §18, `UP` i `QRZ` po `CQ`): CQ UP, a pause that ends the over, DL1ABC 5NN 14 is the caller, not the run station",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ UP "
+   },
+   {
+    "t": 3.5,
+    "ch": 0,
+    "words": "DL1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "areas": {
+    "run": {
+     "call": null
+    }
+   }
+  }
+ },
+ {
+  "id": "swap-tu-keeps-it-then-another-exchange-ends-it",
+  "source": "SPEC §18 Stan zamiany (D-5): a TU alone does not end the swap; the first exchange after it (another station) does",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "swap": true
+   },
+   {
+    "t": 11,
+    "ch": 0,
+    "words": "TU "
+   },
+   {
+    "t": 12.5,
+    "ch": 0,
+    "words": "OK1AA 5NN 15 "
+   },
+   {
+    "t": 13.3,
+    "call": "OK1AA"
+   }
+  ],
+  "at": [
+   {
+    "t": 10.5,
+    "expect": {
+     "swap": {
+      "swapped": true
+     }
+    }
+   },
+   {
+    "t": 12.0,
+    "expect": {
+     "swap": {
+      "swapped": true
+     }
+    }
+   },
+   {
+    "t": 14.0,
+    "expect": {
+     "swap": {
+      "swapped": false
+     }
+    }
+   }
+  ],
+  "expect": {
+   "swap": {
+    "swapped": false
+   }
+  }
+ },
+ {
+  "id": "swap-then-a-new-cq-ends-it",
+  "source": "SPEC §18 Stan zamiany (D-5): the first transmission of the next QSO, a CQ, ends the swap",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "swap": true
+   },
+   {
+    "t": 12,
+    "ch": 0,
+    "words": "CQ TEST OK1AA TEST "
+   },
+   {
+    "t": 12.8,
+    "call": "OK1AA"
+   }
+  ],
+  "at": [
+   {
+    "t": 10.5,
+    "expect": {
+     "swap": {
+      "swapped": true
+     }
+    }
+   },
+   {
+    "t": 13.0,
+    "expect": {
+     "swap": {
+      "swapped": false
+     }
+    }
+   }
+  ],
+  "expect": {
+   "swap": {
+    "swapped": false
+   }
+  }
+ },
+ {
+  "id": "swap-on-a-channel-card-ends-with-the-next-cq",
+  "source": "SPEC §18 Stan zamiany (D-5) na karcie kanału (tryb `multi`, karty per kanał): the same rule on the channel's card",
+  "status": "ok",
+  "per_channel": true,
+  "channel_freqs": {
+   "0": 600.0
+  },
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "swap": true
+   },
+   {
+    "t": 12,
+    "ch": 0,
+    "words": "CQ TEST OK1AA TEST "
+   },
+   {
+    "t": 12.8,
+    "call": "OK1AA"
+   }
+  ],
+  "at": [
+   {
+    "t": 10.5,
+    "expect": {
+     "channels": [
+      {
+       "channel": 0,
+       "swap": {
+        "swapped": true
+       }
+      }
+     ]
+    }
+   },
+   {
+    "t": 13.0,
+    "expect": {
+     "channels": [
+      {
+       "channel": 0,
+       "swap": {
+        "swapped": false
+       }
+      }
+     ]
+    }
+   }
+  ]
+ }
+]

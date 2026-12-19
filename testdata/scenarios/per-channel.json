@@ -1,0 +1,227 @@
+[
+ {
+  "id": "a14-two-runners-each-channel-has-its-own-card-switch-on",
+  "source": "owner decision 2026-11-30: cards per channel behind a switch that is OFF by default; this row is the switch ON (a14 itself is the switch OFF and stays known_wrong)",
+  "status": "ok",
+  "per_channel": true,
+  "channel_freqs": {
+   "0": 600,
+   "1": 900
+  },
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 2,
+    "ch": 1,
+    "words": "CQ TEST K3LR TEST "
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 8.5,
+    "ch": 1,
+    "words": "SP9ABC 5NN 05 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14.5,
+    "ch": 1,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "channels": [
+    {
+     "channel": 0,
+     "hz": 600.0,
+     "run": {
+      "call": "DL1ABC",
+      "field": "14",
+      "zone": "-"
+     },
+     "caller": {
+      "call": "OK1ABC",
+      "field": "15"
+     }
+    },
+    {
+     "channel": 1,
+     "hz": 900.0,
+     "run": {
+      "call": "K3LR",
+      "field": "05",
+      "zone": "-"
+     },
+     "caller": {
+      "call": "SP9ABC",
+      "field": "15"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "rc4-a-callsign-goes-to-the-channel-it-names-not-the-nearest-frequency",
+  "source": "R5 RC-4: the candidate names the channel of its newest word; two channels 3 Hz apart, the callsign of the second one never lands on the first",
+  "status": "ok",
+  "per_channel": true,
+  "channel_freqs": {
+   "0": 600,
+   "1": 603
+  },
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "ch": 0,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 1,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "ch": 1,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 1,
+    "words": "S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "channels": [
+    {
+     "channel": 0,
+     "hz": 600.0,
+     "run": {
+      "call": "DL1ABC"
+     },
+     "caller": {
+      "call": null
+     }
+    },
+    {
+     "channel": 1,
+     "hz": 603.0,
+     "run": {
+      "call": "?",
+      "field": "14"
+     },
+     "caller": {
+      "call": "S52AB"
+     }
+    }
+   ]
+  },
+  "forbid": []
+ },
+ {
+  "id": "rc4-a-closed-channel-is-marked-and-goes-after-a-minute",
+  "source": "R5 RC-4, RU-5: the card of a closed channel stays dimmed (closed) for a minute and then leaves the list",
+  "status": "ok",
+  "per_channel": true,
+  "channel_freqs": {
+   "0": 600,
+   "1": 900
+  },
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 2,
+    "ch": 1,
+    "words": "CQ TEST K3LR TEST "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "retune": true
+   },
+   {
+    "t": 30,
+    "ch": 1,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "channels": [
+    {
+     "channel": 0,
+     "closed": true
+    },
+    {
+     "channel": 1,
+     "closed": false
+    }
+   ]
+  },
+  "forbid": []
+ },
+ {
+  "id": "rc4-a-channel-closed-for-a-minute-leaves-the-list",
+  "source": "R5 RC-4, RU-5: after the keeping time the closed channel's card is gone",
+  "status": "ok",
+  "per_channel": true,
+  "channel_freqs": {
+   "0": 600,
+   "1": 900
+  },
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 2,
+    "ch": 1,
+    "words": "CQ TEST K3LR TEST "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "retune": true
+   },
+   {
+    "t": 100,
+    "ch": 1,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "channels": [
+    {
+     "channel": 1,
+     "closed": false
+    }
+   ]
+  },
+  "forbid": []
+ }
+]

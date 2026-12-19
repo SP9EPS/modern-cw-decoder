@@ -1,0 +1,35 @@
+Ctrl+Shift+Enter Start/Stop
+Ctrl+F1 o programie
+Ctrl+Backspace wyczyść tekst
+Ctrl+, ustawienia
+Ctrl+1/2/3/4 lub Alt+1/2/3/4 obszar: Ragchew / Contest / DX / Nauka
+Ctrl+. pasek (małe okno, na wierzchu, gdy system na to pozwala)
+Ctrl+M jeden sygnał / wiele sygnałów
+Ctrl+Y CW / RTTY
+Ctrl+B oznacz ostatnie 15 s jako źle zdekodowane
+Ctrl+Shift+B to samo, z wpisaniem właściwego tekstu
+Ctrl+Shift+C kopiuj najnowszy znak wywoławczy
+X zamień stację prowadzącą i wołającego w obszarze Contest
+Strzałki ←/→ częstotliwość -/+ 10 Hz (nie w trybie „Wiele”)
+Shift+Strzałki ←/→ -/+ 50 Hz
+PgUp/PgDn częstotliwość SDR +/- 1 kHz (Shift: 10 kHz)
+End na koniec tekstu
+Ctrl +/-/0 rozmiar tekstu
+[ / ] opóźnienie odsłaniania w obszarze Nauka
+R pokaż wszystko w obszarze Nauka
+, powtórz ostatnie sekundy dźwięku w obszarze Nauka
+W powtórz od ostatniego słowa w obszarze Nauka
+P pauza lub wznowienie dźwięku w obszarze Nauka
+L z powrotem na żywo w obszarze Nauka
+O pętla ostatniego fragmentu w obszarze Nauka (koniec: O, Esc albo L)
+1-4 odpowiedź w quizie w obszarze Nauka (Esc zamyka)
+S prędkość powtórki w obszarze Nauka (100, 75, 50, 35 %)
+N następna propozycja w obszarze Contest
+F przypnij albo odepnij wybraną stację w obszarze Contest
+K pomiń wybraną stację do jej następnego CQ w obszarze Contest
+H słuchaj wybranej stacji (ton programu, bez radia) w obszarze Contest
+B wróć do poprzedniego wyboru w obszarze Contest
++ / − szybkość wodospadu
+Z magiczne zaznaczenie: zaznacz fragment wodospadu, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki rozmiar, Enter, Spacja, S, Esc)
+Spacja pauza lub wznowienie odtwarzanego pliku WAV
+Plik IQ: strzałki przesuwają widok, + i − zmieniają skalę czasu, [ i ] skalę pasma, 0 cały plik, Home początek, End znacznik, Spacja odtwarzanie / pauza

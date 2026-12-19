@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modern CW Decoder</title>
+  <meta name="description" content="CW and RTTY decoder running in the browser. Audio stays on this device.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0e1116">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="bar-group" id="bar-main">
+      <button id="run-btn" type="button" class="bar-btn" data-running="false" data-i18n="start">Start</button>
+      <button id="record-btn" type="button" class="bar-btn" disabled data-i18n-title="record_tip" title=""><span aria-hidden="true">●</span> <span id="record-label" data-i18n="record_audio">Nagrywaj</span><span id="record-time" aria-hidden="true"></span></button>
+      <span class="sep" aria-hidden="true"></span>
+      <span class="segmented" id="ws-group" role="group" aria-labelledby="ws-label" data-i18n-title="ws_tip" title="">
+        <span class="visually-hidden" id="ws-label" data-i18n="ws_label">Obszar roboczy</span>
+        <button id="ws-ragchew-btn" type="button" data-ws="ragchew" aria-pressed="true" data-i18n="ws_ragchew">Ragchew</button>
+        <button id="ws-contest-btn" type="button" data-ws="contest" aria-pressed="false" data-i18n="ws_contest">Contest</button>
+        <button id="ws-dx-btn" type="button" data-ws="dx" aria-pressed="false" data-i18n="ws_dx">DX</button>
+        <button id="ws-learn-btn" type="button" data-ws="learn" aria-pressed="false" data-i18n="ws_learn" data-i18n-title="ws_learn_name" title="">Nauka</button>
+      </span>
+      <span class="sep" aria-hidden="true"></span>
+      <span class="segmented" id="channel-mode" role="group" aria-label="Tryb kanałów" data-i18n-aria="channel_mode_label" data-i18n-title="mode_tip" title="">
+        <button id="mode-one-btn" type="button" data-channel-mode="one" aria-pressed="true" data-i18n="bar_one">Jeden</button>
+        <button id="mode-many-btn" type="button" data-channel-mode="many" aria-pressed="false" data-i18n="bar_many">Wiele</button>
+        <span id="assisted-tag" class="tag" hidden data-i18n="assisted_tag" data-i18n-title="mode_multi_help" title="">Assisted</span>
+        <button id="mode-rtty-btn" type="button" data-channel-mode="rtty" aria-pressed="false">RTTY</button>
+      </span>
+      <span class="sep" aria-hidden="true"></span>
+      <label class="bar-freq" id="freq-field"><span class="visually-hidden" id="freq-label" data-i18n="freq_label">Częstotliwość</span>
+        <input id="freq-input" type="number" min="200" max="3500" step="any" value="600" inputmode="numeric" aria-labelledby="freq-label"><span class="unit">Hz</span></label>
+      <span id="speed-readout" class="speed-readout">
+        <span id="wpm-readout" class="wpm" aria-label="WPM">--</span><span class="unit" data-i18n="wpm_unit">WPM</span>
+      </span>
+      <span class="signal-readout" id="signal-readout">
+        <span id="level-meter" class="meter" role="meter" aria-valuemin="-120" aria-valuemax="0" aria-valuenow="-120" aria-label="dBFS" data-i18n-title="meter_tip" title=""><i></i><i></i><i></i><i></i></span>
+        <span id="level-db" class="level-db">-- dBFS</span>
+        <span id="clip-indicator" class="clip" hidden data-i18n="overload">przesterowanie</span>
+      </span>
+      <span class="sep" id="open-wav-sep" aria-hidden="true"></span>
+      <button id="open-wav-btn" type="button" class="bar-btn" data-i18n="open_wav">Otwórz WAV…</button>
+      <input id="open-wav-input" type="file" accept=".wav,.wave,.xattr,audio/wav,audio/x-wav" multiple hidden>
+    </div>
+    <div class="bar-group bar-end" id="bar-end">
+      <button id="bar-call" type="button" class="bar-call" data-i18n-title="my_call_label" title=""></button>
+      <button id="compact-btn" type="button" class="bar-btn" data-i18n-title="compact_tip"><span data-i18n="compact_btn">Pasek</span></button>
+      <button id="settings-btn" type="button" class="bar-btn" aria-haspopup="dialog" aria-controls="settings-dialog" data-i18n="setup_title" data-i18n-title="settings_tip">Ustawienia</button>
+    </div>
+  </header>
+
+  <div id="file-progress" class="file-progress" hidden>
+    <button id="wav-pause-btn" type="button" class="bar-btn" data-i18n-title="file_pause_tip" title="">Pauza</button>
+    <button id="wav-back-btn" type="button" class="bar-btn" data-i18n="file_back" data-i18n-title="file_back_tip" data-i18n-aria="file_back_tip">−10 s</button>
+    <input id="wav-progress" type="range" value="0" min="0" max="1" step="1" aria-label="Postęp odtwarzania" data-i18n-aria="wav_progress">
+    <button id="wav-fwd-btn" type="button" class="bar-btn" data-i18n="file_fwd" data-i18n-title="file_fwd_tip" data-i18n-aria="file_fwd_tip">+10 s</button>
+    <span id="wav-time"></span>
+    <button id="wav-close-btn" type="button" class="bar-btn" data-i18n="iq_close">Zamknij plik</button>
+  </div>
+
+  <div id="error-banner" class="banner error" role="alert" hidden></div>
+  <div id="warning-banner" class="banner warn" role="status" hidden></div>
+  <div id="sdr-strip" class="banner sdr-strip" hidden>
+    <span id="sdr-strip-name"></span>
+    <label for="sdr-strip-dial" data-i18n="sdr_dial" data-i18n-title="sdr_dial_tip" title="">Częstotliwość (kHz)</label>
+    <input id="sdr-strip-dial" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" size="9">
+    <button id="sdr-minus" type="button" class="bar-btn" title="−1 kHz (PgDn, Shift: −10 kHz)" aria-label="−1 kHz">−</button>
+    <button id="sdr-plus" type="button" class="bar-btn" title="+1 kHz (PgUp, Shift: +10 kHz)" aria-label="+1 kHz">+</button>
+    <span id="sdr-bands" role="group"></span>
+    <span id="sdr-strip-note" class="warn-text" role="status"></span>
+    <span id="sdr-strip-rf"></span>
+    <span id="sdr-strip-over" class="warn-text"></span>
+  </div>
+  <div id="update-banner" class="banner warn" role="status" hidden>
+    <span data-i18n="update_ready">Jest nowa wersja.</span>
+    <button id="update-btn" type="button" data-i18n="update_now">Zaktualizuj</button>
+  </div>
+
+  <section id="wf-panel" class="wf-panel" aria-label="Widmo audio" data-i18n-aria="wf_title">
+    <div id="alert-banner" class="banner mycall-banner" role="alert" hidden>
+      <strong id="alert-banner-title"></strong>
+      <span id="alert-banner-line"></span>
+      <button id="alert-dismiss-btn" type="button" data-i18n="alert_dismiss">zamknij</button>
+    </div>
+    <canvas id="waterfall" class="waterfall" role="img" aria-label="Waterfall"></canvas>
+    <div class="wf-bar">
+      <div id="wf-quick" class="segmented wf-quick" role="group" aria-label="Zakres waterfalla" data-i18n-aria="wf_span_label">
+        <button type="button" data-span="full" aria-pressed="false" data-i18n="wf_span_full">całe pasmo</button>
+        <button type="button" data-span="wide" aria-pressed="false" data-i18n="wf_span_wide">CW szeroki</button>
+        <button type="button" data-span="cw" aria-pressed="false" data-i18n="wf_span_cw">CW wąski</button>
+      </div>
+      <button type="button" id="wf-panel-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="wf-settings" data-i18n="wf_panel_button" data-i18n-title="wf_panel_tip" title="">Wygląd</button>
+    </div>
+  </section>
+
+  <section id="wide-panel" class="wide-panel" aria-label="Waterfall pliku IQ (widok RF)" data-i18n-aria="wide_title" hidden>
+    <canvas id="wide-canvas" class="waterfall wide-canvas" role="img" aria-label="Waterfall pliku IQ (widok RF)" data-i18n-aria="wide_title" aria-describedby="wide-desc" tabindex="0"></canvas>
+    <span id="wide-desc" class="visually-hidden" data-i18n="wide_view_tip"></span>
+    <div class="wf-bar wide-bar">
+      <span id="wide-bar-left" class="wide-bar-group">
+        <span id="wide-plane-label" data-i18n="wide_plane_label">Poziom</span>
+        <span id="wide-plane" class="segmented" role="group" data-i18n-title="wide_plane_tip" title="">
+          <button type="button" id="wide-plane-mean" data-plane="0" aria-pressed="true" data-i18n="wide_plane_mean">średni</button>
+          <button type="button" id="wide-plane-peak" data-plane="1" aria-pressed="false" data-i18n="wide_plane_peak">szczytowy</button>
+        </span>
+        <button type="button" id="wide-zt-in" data-i18n-title="wide_zt_in" data-i18n-aria="wide_zt_in" title="" aria-label=""><span data-i18n="wide_zoom_t">Czas</span> +</button>
+        <button type="button" id="wide-zt-out" data-i18n-title="wide_zt_out" data-i18n-aria="wide_zt_out" title="" aria-label=""><span data-i18n="wide_zoom_t">Czas</span> −</button>
+        <button type="button" id="wide-zf-in" data-i18n-title="wide_zf_in" data-i18n-aria="wide_zf_in" title="" aria-label=""><span data-i18n="wide_zoom_f">Pasmo</span> +</button>
+        <button type="button" id="wide-zf-out" data-i18n-title="wide_zf_out" data-i18n-aria="wide_zf_out" title="" aria-label=""><span data-i18n="wide_zoom_f">Pasmo</span> −</button>
+        <button type="button" id="wide-whole" data-i18n="wide_whole">Całość</button>
+        <label class="wide-follow" id="wide-follow-label" data-i18n-title="wide_follow_tip" title=""><input type="checkbox" id="wide-follow"> <span data-i18n="wide_follow">Śledź odtwarzanie</span></label>
+        <button type="button" id="wide-to-cursor" data-i18n="wide_to_cursor">Do znacznika</button>
+        <span id="wide-readout" class="wide-readout" aria-live="polite"></span>
+        <button type="button" id="wide-cancel" data-i18n="wide_cancel" data-i18n-title="wide_cancel_tip" title="" hidden>Przerwij</button>
+      </span>
+      <span class="wide-bar-end">
+        <button type="button" id="wide-wfpanel-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="wf-settings" data-i18n="wf_panel_button" data-i18n-title="wf_panel_tip" title="">Wygląd</button>
+        <button type="button" id="wide-info-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="iq-panel" data-i18n="wide_info_button" data-i18n-title="wide_info_tip" title="">Plik IQ</button>
+      </span>
+    </div>
+    <div id="wide-run" class="wf-bar wide-run" role="group" data-i18n-aria="iq_run_decode" aria-label="">
+      <span class="wide-bar-group">
+        <label for="iq-run-from" data-i18n="iq_run_from">Od</label>
+        <input id="iq-run-from" class="iq-run-time" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-i18n-title="iq_run_time_tip" title="">
+        <label for="iq-run-to" data-i18n="iq_run_to">do</label>
+        <input id="iq-run-to" class="iq-run-time" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-i18n-title="iq_run_time_tip" title="">
+        <span id="iq-run-band" class="iq-run-band" hidden><span id="iq-run-band-text"></span><button type="button" id="iq-run-band-clear" class="iq-run-band-x" data-i18n-title="iq_run_band_clear" data-i18n-aria="iq_run_band_clear" title="" aria-label="">✕</button></span>
+        <button type="button" id="iq-run-decode" data-i18n="iq_run_decode" data-i18n-title="iq_run_decode_tip" title="">Dekoduj zaznaczenie</button>
+        <button type="button" id="iq-run-stop" data-i18n="iq_run_stop" hidden>Przerwij</button>
+        <span id="iq-run-status" class="wide-readout" role="status" aria-live="polite"></span>
+      </span>
+      <span class="wide-bar-group">
+        <button type="button" id="iq-run-play" data-i18n-title="iq_run_no_n1mm" title="" disabled>▶ Odtwarzaj</button>
+        <select id="iq-run-speed" data-i18n-title="iq_run_speed_tip" data-i18n-aria="iq_run_speed_tip" title="" aria-label="">
+          <option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option><option value="1000000" data-i18n="iq_run_whole">Całość</option>
+        </select>
+        <button type="button" id="iq-run-from-cursor" data-i18n="iq_run_from_cursor" disabled>Od kursora</button>
+      </span>
+      <span class="wide-bar-group" id="iq-listen" hidden>
+        <span id="iq-listen-label" class="wide-readout" role="status" aria-live="polite" title=""></span>
+        <button type="button" id="iq-listen-mute" aria-pressed="false" data-i18n="iq_listen_mute">Wycisz</button>
+        <span class="listen-pair"><label for="iq-listen-vol" data-i18n="iq_listen_volume">Głośność</label>
+        <input id="iq-listen-vol" type="range" min="0" max="1" step="0.05" value="0.5"></span>
+        <span class="listen-pair"><label for="iq-listen-pitch" data-i18n="iq_listen_pitch">Ton</label>
+        <input id="iq-listen-pitch" class="iq-run-time" type="number" min="350" max="1500" step="10" value="600"></span>
+        <span class="listen-pair"><label for="iq-listen-width" data-i18n="iq_listen_width">Filtr</label>
+        <input id="iq-listen-width" class="iq-run-time" type="number" min="200" max="1000" step="50" value="400"></span>
+        <span id="iq-listen-note" class="wide-readout" role="status"></span>
+        <button type="button" id="iq-listen-off" data-i18n="iq_listen_off">Wyłącz słuchanie</button>
+        <span id="iq-listen-error" class="iq-listen-error" role="alert" hidden></span>
+      </span>
+    </div>
+  </section>
+
+  <section id="wf-settings" class="wf-float" role="region" aria-labelledby="wf-settings-title" hidden>
+    <div class="wf-float-head" id="wf-settings-head">
+      <strong id="wf-settings-title" data-i18n="wf_panel_title">Waterfall: ustawienia</strong>
+      <button type="button" id="wf-settings-close" class="wf-float-x" data-i18n-title="wf_panel_close" data-i18n-aria="wf_panel_close" title="Zamknij panel" aria-label="Zamknij panel">✕</button>
+    </div>
+    <div id="wf-settings-body" class="wf-float-body"></div>
+  </section>
+
+  <section id="iq-panel" class="iq-panel" role="region" aria-labelledby="iq-title" hidden>
+    <div class="iq-head">
+      <strong id="iq-title" data-i18n="iq_title">Nagranie IQ</strong>
+      <span class="iq-head-buttons">
+        <button id="iq-open-audio" type="button" hidden data-i18n="iq_open_as_audio" data-i18n-title="iq_open_as_audio_tip" title="">Otwórz jako audio</button>
+        <button id="iq-close" type="button" data-i18n="iq_close">Zamknij plik</button>
+      </span>
+    </div>
+    <dl class="iq-grid">
+      <dt data-i18n="iq_name">Plik</dt><dd id="iq-name"></dd>
+      <dt data-i18n="iq_size">Rozmiar</dt><dd id="iq-size"></dd>
+      <dt data-i18n="iq_duration">Długość</dt><dd id="iq-duration"></dd>
+      <dt data-i18n="iq_rate">Szybkość próbkowania</dt><dd id="iq-rate"></dd>
+      <dt data-i18n="iq_format">Format</dt><dd id="iq-format"></dd>
+      <dt data-i18n="iq_center">Częstotliwość środkowa</dt>
+      <dd><span id="iq-center"></span><span id="iq-center-field" class="iq-center-field" hidden>
+        <input id="iq-center-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="iq-center-lines" data-i18n-aria="iq_center" data-i18n-title="iq_center_tip" title="" aria-label="Częstotliwość środkowa">
+        <span class="unit">kHz</span></span>
+        <div id="iq-center-lines" class="iq-lines" aria-live="polite"></div></dd>
+      <dt data-i18n="iq_start">Początek</dt><dd id="iq-start"></dd>
+      <dt data-i18n="iq_decode">Dekodowanie</dt><dd id="iq-decode"></dd>
+      <dt id="iq-notes-label" data-i18n="iq_notes" hidden>Uwagi</dt><dd id="iq-notes" class="iq-dim iq-notes" hidden></dd>
+    </dl>
+    <p id="iq-why" class="iq-soon"></p>
+  </section>
+
+  <div id="wf-menu" class="wf-menu" role="menu" hidden>
+    <button type="button" role="menuitem" id="wf-menu-listen" data-i18n="menu_listen">Słuchaj tutaj</button>
+    <button type="button" role="menuitem" id="wf-menu-copy" data-i18n="menu_copy_freq">Kopiuj częstotliwość</button>
+    <button type="button" role="menuitem" id="wf-menu-tune" data-i18n="menu_tune_radio" hidden>Dostrój radio tutaj</button>
+    <button type="button" role="menuitem" id="wf-menu-magnify" data-i18n="mg_title">Magiczne zaznaczenie</button>
+  </div>
+
+  <!-- "Magic selection" (M50, T50.7): the rectangle on the waterfall is listened to and read again, next to the main reading -->
+  <section id="mg-panel" class="mg-panel" role="dialog" aria-labelledby="mg-title" tabindex="-1" hidden>
+    <h2 id="mg-title" class="mg-title" data-i18n="mg_title">Magiczne zaznaczenie</h2>
+    <p id="mg-sel" class="mg-sel" role="status"></p>
+    <p id="mg-note" class="mg-note mg-error" role="alert" hidden></p>
+    <div class="mg-actions">
+      <button type="button" id="mg-confirm" data-i18n="mg_confirm">Odczytaj ponownie</button>
+      <button type="button" id="mg-play" data-i18n="mg_play" disabled>Odtwórz</button>
+      <span id="mg-speeds" class="segmented" role="group" aria-label="%">
+        <button type="button" data-speed="1" aria-pressed="true">100%</button>
+        <button type="button" data-speed="0.75" aria-pressed="false">75%</button>
+        <button type="button" data-speed="0.5" aria-pressed="false">50%</button>
+        <button type="button" data-speed="0.35" aria-pressed="false">35%</button>
+      </span>
+    </div>
+    <label class="mg-tone"><input type="checkbox" id="mg-tone" checked> <span data-i18n="mg_tone" data-i18n-title="mg_tone_tip">Moim tonem</span></label>
+    <div class="mg-cols">
+      <div><h3 data-i18n="mg_original">Odczyt oryginalny</h3><p id="mg-orig" class="mg-text"></p></div>
+      <div><h3 data-i18n="mg_reread">Odczyt zaznaczenia</h3><p id="mg-new" class="mg-text"></p></div>
+    </div>
+    <div class="mg-foot"><span class="mg-keys" data-i18n="mg_keys">Strzałki przesuwają</span><button type="button" id="mg-close" data-i18n="mg_close">Zamknij</button></div>
+  </section>
+
+  <div class="work">
+  <div class="side-head"><button id="side-toggle" type="button" class="side-toggle" aria-expanded="true" data-i18n="side_toggle" data-i18n-title="side_toggle_tip">Karty</button></div>
+  <main id="transcript-panel" aria-labelledby="transcript-title">
+    <h2 id="transcript-title" class="visually-hidden" data-i18n="transcript_title">Odczyt</h2>
+    <div class="toolbar">
+      <button id="clear-btn" type="button" data-i18n="clear">Wyczyść</button>
+      <span id="clear-notice" class="clear-notice" role="status" hidden><span data-i18n="cleared">Wyczyszczono</span> · <button id="undo-clear-btn" type="button" data-i18n="undo" data-i18n-title="undo_tip">Cofnij</button></span>
+      <button id="copy-btn" type="button" data-i18n="copy_all" data-i18n-title="copy_all_tip">Kopiuj wszystko</button>
+      <button id="download-btn" type="button" data-i18n="download">Pobierz .txt</button>
+      <button id="mark-btn" type="button" data-i18n="mark_btn" data-i18n-title="mark_btn_tip" disabled>Zły odczyt</button>
+      <label id="channel-field" class="channel-field" hidden>
+        <span class="visually-hidden" data-i18n="channel_filter">Kanał odczytu</span>
+        <select id="channel-select"><option value="" data-i18n="all_channels">Wszystkie kanały</option></select>
+      </label>
+      <label id="per-channel-field" class="channel-field" hidden data-i18n-title="per_channel_cards_tip" title=""><input id="per-channel-quick" type="checkbox"> <span data-i18n="per_channel_cards">Karta na każdy kanał</span></label>
+    </div>
+    <div id="exchange-line-row" class="exchange-line-row"><div id="exchange-line" class="exchange-line mono" hidden></div><button id="exchange-line-swap" class="exchange-line-swap" type="button" data-i18n-title="card_swap_tip" aria-pressed="false" hidden disabled>⇄</button></div>
+    <div id="dx-line" class="exchange-line mono" hidden><span id="dx-line-text"></span> <span id="dx-line-suggest" hidden><span></span> <button id="dx-line-btn" type="button"></button></span></div>
+    <details id="calls-card" class="calls-card" open>
+      <summary><span id="calls-title" data-i18n="calls_header">Znaki wywoławcze</span></summary>
+      <div class="calls-body">
+        <button id="calls-sort" type="button" class="small"></button>
+        <div id="calls-list" class="chips" data-empty=""></div>
+      </div>
+    </details>
+    <div class="transcript-wrap">
+      <div id="decoded-text" class="transcript" role="log" aria-live="off" aria-label="Transkrypt" data-i18n-aria="transcript_label" tabindex="0" data-placeholder=""></div>
+      <!-- T61.4: the screen reader is told the rows that are finished, not the text that is redrawn at every correction of the decoder -->
+      <div id="transcript-announce" class="visually-hidden" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions"></div>
+      <section id="learn-panel" class="learn-panel" aria-labelledby="learn-title">
+        <div id="learn-stations" class="learn-stations">
+          <div class="learn-bar">
+            <button id="stations-fold" class="learn-panel-btn stations-fold" type="button" aria-expanded="true" aria-controls="stations-body" title=""><span class="learn-panel-mark" aria-hidden="true">▾</span> <span id="stations-title" data-i18n="stations_title">Stacje</span><span id="stations-count"></span></button>
+            <span id="stations-summary" class="stations-summary"></span>
+            <span id="stations-controls" class="stations-controls">
+            <span id="stations-level-label" data-i18n="stations_level" data-i18n-title="stations_levels_tip" title="">Poziom</span>
+            <span class="segmented" id="stations-level" role="group" aria-labelledby="stations-level-label">
+              <button type="button" data-level="beginner" aria-pressed="false" data-i18n="stations_level_beginner" data-i18n-title="stations_levels_tip" title="">Początkujący</button>
+              <button type="button" data-level="intermediate" aria-pressed="true" data-i18n="stations_level_intermediate" data-i18n-title="stations_levels_tip" title="">Średni</button>
+              <button type="button" data-level="advanced" aria-pressed="false" data-i18n="stations_level_advanced" data-i18n-title="stations_levels_tip" title="">Zaawansowany</button>
+            </span>
+            <label data-i18n-title="stations_levels_tip" title=""><span data-i18n="stations_max_wpm">Maks. tempo</span> <input id="stations-max-wpm" type="text" min="5" max="60" inputmode="numeric" autocomplete="off" aria-describedby="stations-note" size="3"> WPM</label>
+            <label data-i18n-title="stations_levels_tip" title=""><span data-i18n="stations_min_snr">Min. siła</span> <input id="stations-min-snr" type="text" min="0" max="40" inputmode="decimal" autocomplete="off" aria-describedby="stations-note" size="4"> dB</label>
+            <span id="stations-note" class="field-note" role="status" hidden></span>
+            </span>
+          </div>
+          <div id="stations-body" class="stations-body">
+            <ul id="stations-list" class="plain-list stations-list" aria-labelledby="stations-title" hidden></ul>
+            <p id="stations-none" class="stations-none" data-i18n="stations_none">Brak stacji. Czekam na sygnał.</p>
+          </div>
+        </div>
+        <div class="learn-bar">
+          <strong id="learn-title" data-i18n="ws_learn_name">Nauka na żywo</strong>
+          <label class="learn-lag" data-i18n-title="learn_tip" title=""><span data-i18n="learn_lag">Opóźnienie</span> <input id="learn-lag" type="range" min="0" max="5" step="1" value="1"><output id="learn-lag-out" class="range-value" for="learn-lag"></output></label>
+          <span class="segmented" id="learn-unit" role="group" aria-labelledby="learn-title">
+            <button id="learn-unit-words" type="button" data-unit="words" aria-pressed="true" data-i18n="learn_unit_words">Słowa</button>
+            <button id="learn-unit-chars" type="button" data-unit="chars" aria-pressed="false" data-i18n="learn_unit_chars">Znaki</button>
+            <button id="learn-unit-blind" type="button" data-unit="blind" aria-pressed="false" data-i18n="learn_unit_blind" data-i18n-title="learn_unit_blind_tip" title="">Ślepy</button>
+          </span>
+          <label><input id="learn-mask" type="checkbox" checked> <span data-i18n="learn_mask">Maska</span></label>
+          <button id="learn-show-btn" type="button" data-i18n="learn_show_all" data-i18n-title="learn_tip" title="">Pokaż wszystko</button>
+          <span class="learn-sep" aria-hidden="true"></span>
+          <button id="learn-aids-btn" type="button" class="learn-panel-btn" data-panel="aids" aria-expanded="false" aria-controls="learn-aids"><span class="learn-panel-mark" aria-hidden="true">▸</span> <span data-i18n="learn_aids">Pomoce</span></button>
+          <button id="learn-sound-btn" type="button" class="learn-panel-btn" data-panel="sound" aria-expanded="false" aria-controls="learn-sound"><span class="learn-panel-mark" aria-hidden="true">▸</span> <span data-i18n="learn_panel_sound">Dźwięk</span></button>
+        </div>
+        <div id="learn-aids" class="learn-bar learn-aids" role="group" aria-labelledby="learn-aids-label" hidden>
+          <span id="learn-aids-label" class="learn-row-label" data-i18n="learn_aids">Pomoce</span>
+          <label data-i18n-title="learn_keybar_tip" title=""><input id="learn-keybar-on" type="checkbox" checked> <span data-i18n="learn_keybar">Kropki i kreski</span></label>
+          <label data-i18n-title="learn_origin_tip" title=""><input id="learn-origin-on" type="checkbox" checked> <span data-i18n="learn_origin">Skąd nadaje</span></label>
+          <label data-i18n-title="learn_origin_hint_tip" title=""><input id="learn-origin-hint" type="checkbox"> <span data-i18n="learn_origin_hint">Podpowiedź kraju</span></label>
+          <label data-i18n-title="learn_repeats_tip" title=""><input id="learn-repeats-on" type="checkbox" checked> <span data-i18n="learn_repeats">Powtórki</span></label>
+          <label data-i18n-title="learn_trace_tip" title=""><input id="learn-trace-on" type="checkbox" checked> <span data-i18n="learn_trace">Ślad tempa i siły</span></label>
+          <label data-i18n-title="learn_hand_tip" title=""><input id="learn-hand-on" type="checkbox" checked> <span data-i18n="learn_hand">Ręka operatora</span></label>
+          <label data-i18n-title="learn_quiz_tip" title=""><input id="learn-quiz-on" type="checkbox"> <span data-i18n="learn_quiz">Quiz</span></label>
+        </div>
+        <div class="learn-monitor" id="learn-monitor" role="group" aria-labelledby="learn-title">
+          <div id="learn-sound" class="learn-bar learn-sound" role="group" aria-labelledby="learn-sound-btn" hidden>
+            <label class="learn-lag"><span data-i18n="learn_volume">Głośność</span> <input id="learn-volume" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+            <label class="learn-tone" data-i18n-title="learn_tone_tip" title=""><input id="learn-tone-on" type="checkbox" checked> <span data-i18n="learn_tone">Własny ton</span> <input id="learn-tone-hz" type="text" min="200" max="1500" value="600" inputmode="numeric" autocomplete="off" aria-describedby="learn-tone-note" size="4" data-i18n-aria="learn_tone" aria-label=""> Hz</label>
+            <span id="learn-tone-note" class="field-note" role="status" hidden></span>
+            <span class="learn-speed" id="learn-farns" role="group" aria-labelledby="learn-farns-label" data-i18n-title="learn_farns_tip" title="">
+              <span id="learn-farns-label" data-i18n="learn_farns">Farnsworth</span>
+              <button type="button" class="learn-farns-btn" data-farns="1" aria-pressed="true">1×</button>
+              <button type="button" class="learn-farns-btn" data-farns="1.5" aria-pressed="false">1.5×</button>
+              <button type="button" class="learn-farns-btn" data-farns="2" aria-pressed="false">2×</button>
+              <button type="button" class="learn-farns-btn" data-farns="3" aria-pressed="false">3×</button>
+            </span>
+          </div>
+          <p id="learn-monitor-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_monitor_tip"></span></p>
+          <p id="learn-nosound-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_file_nosound"></span></p>
+          <div class="learn-bar">
+            <label data-i18n-title="learn_monitor_tip" title=""><input id="learn-monitor-on" type="checkbox"> <span data-i18n="learn_monitor">Odsłuch</span></label>
+            <button type="button" class="learn-replay" data-secs="5">« 5 s</button>
+            <button type="button" class="learn-replay" data-secs="10">« 10 s</button>
+            <button type="button" class="learn-replay" data-secs="20">« 20 s</button>
+            <button id="learn-word-btn" type="button" data-i18n="learn_replay_word">Ostatnie słowo</button>
+            <button id="learn-loop-btn" type="button" data-i18n="learn_loop" data-i18n-title="learn_loop_tip" title="" aria-pressed="false">Pętla</button>
+            <span class="learn-sep" aria-hidden="true"></span>
+            <button id="learn-pause-btn" type="button" data-i18n="learn_pause">Pauza</button>
+            <button id="learn-live-btn" type="button" data-i18n="learn_live" disabled>Na żywo</button>
+            <output id="learn-behind" class="learn-behind" hidden></output>
+            <span class="learn-sep" aria-hidden="true"></span>
+            <span class="learn-speed" id="learn-speed" role="group" aria-labelledby="learn-speed-label" data-i18n-title="learn_speed_tip" title="">
+              <span id="learn-speed-label" data-i18n="learn_speed">Prędkość</span>
+              <button type="button" class="learn-speed-btn" data-speed="1" aria-pressed="true">100 %</button>
+              <button type="button" class="learn-speed-btn" data-speed="0.75" aria-pressed="false">75 %</button>
+              <button type="button" class="learn-speed-btn" data-speed="0.5" aria-pressed="false">50 %</button>
+              <button type="button" class="learn-speed-btn" data-speed="0.35" aria-pressed="false">35 %</button>
+              <label data-i18n-title="learn_auto_tip" title=""><input id="learn-auto-on" type="checkbox"> <span data-i18n="learn_auto">Auto tempo</span></label>
+              <output id="learn-auto-speed" class="learn-auto-speed" hidden></output>
+            </span>
+            <small id="learn-quiet-note" class="learn-slow-off" role="status" data-i18n="learn_replay_quiet" hidden></small>
+            <small id="learn-slow-off" class="learn-slow-off" role="status" data-i18n="learn_slow_off" hidden></small>
+          </div>
+        </div>
+        <canvas id="learn-keybar" class="learn-keybar" height="22" role="img" data-i18n-aria="learn_keybar" data-i18n-title="learn_keybar_tip" title="" aria-label=""></canvas>
+        <div id="learn-quiz" class="learn-quiz" role="group" aria-labelledby="learn-quiz-title" hidden>
+          <strong id="learn-quiz-title" data-i18n="quiz_title">Jaki znak wywoławczy nadała stacja?</strong>
+          <button id="learn-quiz-close" type="button" class="learn-quiz-close" data-i18n="quiz_close">Zamknij (Esc)</button>
+          <div id="learn-quiz-options" class="learn-quiz-options"></div>
+          <output id="learn-quiz-result" class="learn-quiz-result" aria-live="polite"></output>
+        </div>
+        <div id="learn-rows" class="learn-rows" role="log" aria-live="off" aria-label="Wiersze nauki" data-i18n-aria="learn_rows_label" tabindex="0" data-placeholder=""></div>
+        <div id="learn-hand" class="learn-hand" role="status" hidden data-i18n-title="learn_hand_tip" title=""></div>
+        <canvas id="learn-trace" class="learn-trace" height="44" role="img" hidden data-i18n-title="learn_trace_tip" title="" aria-label=""></canvas>
+      </section>
+      <button id="new-btn" type="button" class="new-btn" hidden data-i18n-title="new_tip"></button>
+    </div>
+  </main>
+  <div id="side-split" class="side-split" role="separator" aria-orientation="vertical" aria-valuemin="200" aria-valuemax="520" tabindex="0" data-i18n-aria="side_split_aria"></div>
+  <aside id="side" class="side" aria-label="Panel boczny" data-i18n-aria="side_aria">
+    <section id="card-notes" class="card">
+      <h2 data-i18n="card_notes" data-i18n-title="card_notes_tip">Notatnik QSO</h2>
+      <div id="notes-grid" class="notes-grid"></div>
+      <div class="row-inline"><button id="notes-copy" type="button" data-i18n="notes_copy">Kopiuj notatkę</button><button id="notes-new" type="button" data-i18n="notes_new">Nowe QSO</button></div>
+      <details id="notes-history" hidden><summary></summary><ul class="plain-list"></ul></details>
+    </section>
+    <section id="card-exchange" class="card" hidden>
+      <div class="card-head"><h2 data-i18n="card_exchange">Wymiana</h2><span id="exchange-swapped" class="exchange-swapped" data-i18n="card_swapped" hidden></span><button id="exchange-swap" class="exchange-swap" type="button" data-i18n="card_swap" data-i18n-title="card_swap_tip" aria-pressed="false" disabled></button></div>
+      <button id="exchange-call-hint" type="button" class="exchange-call-hint" hidden></button>
+      <div id="exchange-channels" class="exchange-channels" hidden><div class="channels-head"><h3 id="exchange-channels-title"></h3><button id="channels-follow" class="follow-btn" type="button" aria-pressed="true"></button></div><ul class="plain-list" role="listbox" aria-labelledby="exchange-channels-title"></ul></div>
+      <div id="exchange-fields"></div>
+      <small id="exchange-none"></small>
+      <div id="exchange-previous" hidden><h3></h3><ul class="plain-list"></ul></div>
+      <small id="exchange-contest-hint" class="exchange-contest-hint" data-i18n="card_exchange_contest_hint" hidden>Wybierz zawody w Ustawieniach (karta Kontekst)</small>
+    </section>
+    <section id="card-dx" class="card" hidden>
+      <h2 data-i18n="card_dx" data-i18n-title="card_dx_tip">DX</h2>
+      <div id="dx-rst" class="dx-cap" hidden></div>
+      <div class="field" id="dxcall-field">
+        <label for="dx-call-input" data-i18n="dx_call_label">Znak DX</label>
+        <input id="dx-call-input" type="text" maxlength="14" size="10" autocapitalize="characters" spellcheck="false" placeholder="znak DX" data-i18n-placeholder="dx_call_hint">
+      </div>
+      <div id="dx-free" class="dx-free" hidden><span></span></div>
+      <div id="dx-listen-cap" class="dx-cap"></div>
+      <div id="dx-listens" class="mono"></div>
+      <div id="dx-rate"></div>
+      <div id="dx-suggest" hidden><span></span> <button id="dx-suggest-btn" type="button"></button></div>
+      <h3 id="dx-worked-title"></h3>
+      <ul id="dx-worked" class="plain-list"></ul>
+    </section>
+    <section id="card-radar" class="card card-radar" hidden>
+      <div class="card-head"><h2 id="radar-title" data-i18n="radar_title" data-i18n-title="radar_tip" title="">Radar</h2><span id="radar-summary" class="radar-summary"></span><button id="radar-fold" class="small radar-fold" type="button" aria-expanded="true" aria-controls="radar-body" title="">▾</button></div>
+      <div id="radar-body" class="radar-body">
+        <div id="sap-queue" class="sap-queue"></div>
+        <details id="sap-settings" class="sap-settings">
+          <summary data-i18n="sap_settings">Ustawienia punktacji</summary>
+          <div id="sap-controls" class="sap-controls">
+            <span id="sap-tempo-group" class="sap-tempo-group">
+            <span id="sap-tempo-label" data-i18n="sap_own_tempo" data-i18n-title="sap_own_tempo_tip" title="">Twoje tempo</span>
+            <span class="segmented" id="sap-level" role="group" aria-labelledby="sap-tempo-label">
+              <button type="button" data-level="beginner" aria-pressed="false" data-i18n-title="sap_own_tempo_tip" title="">10</button>
+              <button type="button" data-level="intermediate" aria-pressed="true" data-i18n-title="sap_own_tempo_tip" title="">18</button>
+              <button type="button" data-level="advanced" aria-pressed="false" data-i18n-title="sap_own_tempo_tip" title="">28</button>
+            </span>
+            <label data-i18n-title="sap_own_tempo_tip" title=""><input id="sap-wpm" type="number" min="5" max="60" step="1" inputmode="numeric" aria-labelledby="sap-tempo-label"> WPM</label>
+            </span>
+            <label data-i18n-title="sap_strategy_tip" title=""><span data-i18n="sap_strategy">Strategia</span> <select id="sap-strategy"><option value="easy" data-i18n="sap_strategy_easy">łatwa łączność</option><option value="fast" data-i18n="sap_strategy_fast">szybka łączność</option><option value="quiet" data-i18n="sap_strategy_quiet">mała konkurencja</option></select></label>
+          </div>
+          <label id="fc-setting" class="fc-setting" data-i18n-title="fc_setting_tip" title=""><input id="fc-on" type="checkbox"> <span data-i18n="fc_setting">Prognoza końca (eksperyment)</span></label>
+        </details>
+        <ul id="radar-list" class="plain-list radar-list" aria-labelledby="radar-title" hidden></ul>
+        <p id="radar-none" class="radar-none" data-i18n="radar_idle">Nie słucham. Naciśnij Start.</p>
+      </div>
+    </section>
+    <section id="alerts-panel" class="card">
+      <h2 data-i18n="alerts_header">Alarmy</h2>
+      <ol id="alert-list" class="alert-list" data-empty=""></ol>
+    </section>
+  </aside>
+  </div>
+
+  <footer id="status" class="statusbar">
+    <span id="status-rx" class="rx-chip" data-state="stopped" role="status"></span>
+    <span id="status-rec" class="rx-rec" hidden></span>
+    <span id="status-state" role="status" aria-live="polite">…</span>
+    <span id="status-time"></span>
+    <span id="status-note" class="warn" role="status" aria-live="polite"></span>
+    <span id="status-input"></span>
+    <span id="status-iq-offer" hidden><button id="iq-open-as-iq" type="button" class="status-link" data-i18n="iq_open_as_iq" data-i18n-title="iq_open_as_iq_tip" title="">Otwórz jako IQ</button></span>
+    <span id="status-model"></span>
+    <span id="status-mode"></span>
+    <span id="status-afc"></span>
+    <span id="status-rig"></span>
+    <span id="status-level"></span>
+    <span id="status-rule" class="warn"></span>
+    <span id="status-tnc"></span>
+    <span id="status-spots"></span>
+    <span id="status-overruns"></span>
+    <span id="status-offline"></span>
+    <span class="spacer"></span>
+    <span id="status-privacy" data-i18n="privacy"></span>
+  </footer>
+
+  <div id="settings-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+    <div class="dialog-box">
+      <div class="dialog-head">
+        <h2 id="settings-title" data-i18n="setup_title">Ustawienia</h2>
+        <button id="settings-close" type="button" class="icon-btn" aria-label="Zamknij" data-i18n-aria="settings_close">✕</button>
+      </div>
+      <div class="tabs" id="settings-tabs" role="tablist">
+        <button type="button" role="tab" id="tab-btn-audio" data-tab="audio" aria-controls="tab-audio" data-i18n="tab_audio">Dźwięk</button>
+        <button type="button" role="tab" id="tab-btn-decoder" data-tab="decoder" aria-controls="tab-decoder" data-i18n="tab_decoder">Dekoder</button>
+        <button type="button" role="tab" id="tab-btn-context" data-tab="context" aria-controls="tab-context" data-i18n="tab_context">Kontekst</button>
+        <button type="button" role="tab" id="tab-btn-text" data-tab="text" aria-controls="tab-text" data-i18n="tab_text">Wygląd</button>
+        <button type="button" role="tab" id="tab-btn-mycall" data-tab="mycall" aria-controls="tab-mycall" data-i18n="tab_mycall">Mój znak i alarm</button>
+        <button type="button" role="tab" id="tab-btn-session" data-tab="session" aria-controls="tab-session" data-i18n="tab_session">Sesja</button>
+        <button type="button" role="tab" id="tab-btn-n1mm" data-tab="n1mm" aria-controls="tab-n1mm" data-i18n="tab_n1mm">N1MM</button>
+        <button type="button" role="tab" id="tab-btn-rig" data-tab="rig" aria-controls="tab-rig" data-i18n="tab_rig">Radio</button>
+        <button type="button" role="tab" id="tab-btn-about" data-tab="about" aria-controls="tab-about" data-i18n="about_btn" data-i18n-title="about_tip">O programie</button>
+      </div>
+      <p class="hint warn-text" id="storage-note" role="status" data-i18n="storage_blocked" hidden></p>
+      <div class="dialog-body">
+
+      <section class="tab-panel" id="tab-audio" role="tabpanel" aria-labelledby="tab-btn-audio" hidden>
+        <div id="device-field" class="field">
+          <label for="device-select" data-i18n="input_device">Urządzenie wejściowe</label>
+          <span class="row-inline">
+            <select id="device-select"></select>
+            <button id="refresh-btn" type="button" data-i18n="refresh">Odśwież</button>
+          </span>
+          <small id="input-hint" class="hint" data-i18n="no_input_hint" hidden></small>
+        </div>
+        <div id="wav-row" class="field">
+          <label for="wav-open-btn" data-i18n="wav_label">Plik WAV</label>
+          <span class="row-inline"><button id="wav-open-btn" type="button" data-i18n="open_wav">Otwórz WAV…</button></span>
+        </div>
+        <p class="hint" data-i18n="drop_hint">Plik WAV można też przeciągnąć na okno.</p>
+        <div class="field check" id="sdr-use-field">
+          <label><input id="sdr-use" type="checkbox" data-i18n-title="sdr_page_tip" title=""> <span data-i18n="sdr_page_use">Odbiór z SDR przez most</span></label>
+        </div>
+        <div id="sdr-details" hidden>
+          <p class="hint" data-i18n="sdr_page_help"></p>
+          <div class="field">
+            <label for="sdr-bridge" data-i18n="rig_bridge_addr">Adres mostu</label>
+            <input id="sdr-bridge" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="rig_bridge_here" placeholder="ten sam serwer">
+          </div>
+          <div class="field">
+            <label for="sdr-dial" data-i18n="sdr_dial" data-i18n-title="sdr_dial_tip" title="">Częstotliwość (kHz)</label>
+            <input id="sdr-dial" type="text" inputmode="decimal" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field check">
+            <label data-i18n-title="sdr_follow_rig_tip" title=""><input id="sdr-follow-rig" type="checkbox"> <span data-i18n="sdr_follow_rig">Śledź częstotliwość radia (panadapter)</span></label>
+          </div>
+          <div class="field" id="sdr-gain-field">
+            <label><input id="sdr-gain-on" type="checkbox"> <span data-i18n="sdr_gain">Wzmocnienie (dB)</span></label>
+            <input id="sdr-gain" type="range" min="0" max="60" step="1" value="30">
+            <output id="sdr-gain-out" for="sdr-gain"></output>
+          </div>
+          <div class="field check">
+            <label><input id="sdr-agc" type="checkbox"> <span data-i18n="sdr_device_agc">AGC odbiornika (jeśli sterownik je ma)</span></label>
+          </div>
+          <p id="sdr-status" class="hint" role="status" aria-live="polite"></p>
+          <p class="hint spots-command-line"><code id="sdr-command"></code> <button id="sdr-copy" type="button" data-i18n="spots_copy_command">Kopiuj polecenie</button></p>
+        </div>
+        <div id="channel-input-field" class="field">
+          <label for="input-channel" data-i18n="input_channel_label" data-i18n-title="input_channel_tip" title="">Kanał wejścia</label>
+          <select id="input-channel">
+            <option value="left" data-i18n="channel_left">lewy</option>
+            <option value="right" data-i18n="channel_right">prawy</option>
+            <option value="mix" data-i18n="channel_mix">suma</option>
+          </select>
+        </div>
+        <p id="input-channel-info" class="hint" hidden></p>
+        <p id="input-locked-hint" class="hint" hidden data-i18n="input_locked_hint">Zatrzymaj dekoder, aby zmienić urządzenie i kanał wejścia.</p>
+        <hr>
+        <div id="afc-field" class="field check">
+          <label><input id="afc-check" type="checkbox" checked> <span data-i18n="afc">Automatyczne dostrajanie (AFC)</span></label>
+        </div>
+        <hr>
+        <div id="listen-device-field" class="field">
+          <label for="listen-device" data-i18n="listen_device_label">Wyjście słuchania</label>
+          <span class="row-inline">
+            <select id="listen-device"></select>
+            <button id="listen-device-refresh" type="button" data-i18n="refresh">Odśwież</button>
+          </span>
+          <small class="hint" data-i18n="listen_device_help"></small>
+        </div>
+        <small id="listen-device-none" class="hint" data-i18n="listen_device_web_none" hidden></small>
+      </section>
+
+      <section class="tab-panel" id="tab-decoder" role="tabpanel" aria-labelledby="tab-btn-decoder" hidden>
+        <div id="cw-decoder-settings">
+          <div class="field">
+            <label for="decoder-select" data-i18n="decoder_label">Dekoder</label>
+            <select id="decoder-select">
+              <option value="neural" data-i18n="decoder_neural">Neuronowy (zalecany)</option>
+              <option value="classic" data-i18n="decoder_classic">Klasyczny</option>
+            </select>
+          </div>
+          <p class="hint" id="mode-multi-note" hidden data-i18n="mode_multi_help"></p>
+          <details class="adv" id="adv-decoder">
+            <summary data-i18n="advanced">Zaawansowane</summary>
+            <div class="field check" id="mode-field">
+              <label data-i18n-title="mode_select_help" title=""><input id="track-check" type="checkbox"> <span data-i18n="mode_single">Śledź sygnał</span></label>
+              <small data-i18n="track_help"></small>
+            </div>
+            <div class="field" id="capture-field" hidden>
+              <label for="capture-input"><span data-i18n="capture_range">Zakres przechwytu</span> (Hz)</label>
+              <input id="capture-input" type="number" min="10" max="500" step="10" value="100" inputmode="numeric">
+            </div>
+            <!-- the state of the mode (fixed, single, multi): the bar and the switch above change it -->
+            <select id="mode-select" hidden aria-hidden="true">
+              <option value="fixed">fixed</option>
+              <option value="single">single</option>
+              <option value="multi">multi</option>
+            </select>
+            <div class="field">
+              <label for="tune-step" data-i18n-title="tune_step_tip" title=""><span data-i18n="tune_step_label">Krok strojenia strzałkami i kółkiem</span> (Hz)</label>
+              <input id="tune-step" type="number" min="1" max="50" step="1" value="10" inputmode="numeric">
+            </div>
+            <div class="field" id="maxch-field" hidden>
+              <label for="maxch-input" data-i18n="max_channels">Najwięcej kanałów</label>
+              <input id="maxch-input" type="number" min="1" max="32" step="1" value="4" inputmode="numeric">
+            </div>
+          </details>
+        </div>
+        <div id="rtty-settings" class="rtty-settings" hidden>
+          <h3 data-i18n="rtty_heading">RTTY · ITA2</h3>
+          <div class="field">
+            <label for="rtty-mark"><span data-i18n="rtty_mark">Mark</span> (Hz)</label>
+            <input id="rtty-mark" type="number" min="100" max="3900" step="1" value="2125" inputmode="decimal">
+            <!-- the centre of the pair is internal (SPEC §17): kept here, shown nowhere -->
+            <input id="rtty-center" type="number" min="200" max="3800" step="1" value="2210" hidden>
+          </div>
+          <output id="rtty-tones" class="tuning-tones" for="rtty-mark rtty-shift rtty-reverse"></output>
+          <div class="field">
+            <label for="rtty-shift-preset" data-i18n="rtty_shift">Odstęp tonów</label>
+            <select id="rtty-shift-preset">
+              <option value="85">85 Hz</option><option value="170">170 Hz</option><option value="200">200 Hz</option><option value="425">425 Hz</option><option value="850">850 Hz</option>
+              <option value="own" hidden data-i18n="marking_custom">własne progi</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rtty-baud-preset" data-i18n="rtty_baud">Szybkość</label>
+            <select id="rtty-baud-preset">
+              <option value="45.45">45,45 Bd</option><option value="50">50 Bd</option><option value="75">75 Bd</option>
+              <option value="own" hidden data-i18n="marking_custom">własne progi</option>
+            </select>
+          </div>
+          <div class="field check">
+            <label><input id="rtty-reverse" type="checkbox"> <span data-i18n="rtty_reverse">Zamień tony mark i space</span></label>
+          </div>
+          <div class="field check">
+            <label data-i18n-title="rtty_usos_tip" title=""><input id="rtty-usos" type="checkbox" checked> <span data-i18n="rtty_usos">Wyjście z cyfr po spacji (USOS)</span></label>
+          </div>
+          <details class="adv" id="adv-rtty">
+            <summary data-i18n="advanced">Zaawansowane</summary>
+            <div class="field">
+              <label for="rtty-shift"><span data-i18n="rtty_shift">Odstęp tonów</span> (Hz)</label>
+              <input id="rtty-shift" type="number" min="50" max="900" step="1" value="170" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="rtty-baud"><span data-i18n="rtty_baud">Szybkość</span> (Bd)</label>
+              <input id="rtty-baud" type="text" min="20" max="100" value="45.45" inputmode="decimal" autocomplete="off">
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-context" role="tabpanel" aria-labelledby="tab-btn-context" hidden>
+        <div id="cw-context">
+          <div class="field check">
+            <label data-i18n-title="context_tip" title=""><input id="context-check" type="checkbox"> <span data-i18n="context">Kontekst</span></label>
+            <small id="context-note"></small>
+          </div>
+          <div class="field check" id="rolling-field">
+            <label id="rolling-label" data-i18n-title="context_rolling_tip" title=""><input id="rolling-check" type="checkbox"> <span data-i18n="context_rolling">Poprawiaj na bieżąco</span></label>
+            <small id="rolling-note" hidden></small>
+          </div>
+          <div class="field" id="contest-field" hidden>
+            <label for="contest-select" data-i18n="contest_label">Zawody</label>
+            <select id="contest-select"><option value="" data-i18n="contest_none">Wymiana ręczna</option></select>
+          </div>
+          <div id="contest-rule" class="rule-block" hidden>
+            <div id="rule-name" class="rule-name"></div>
+            <div id="rule-text" class="rule-text"></div>
+            <div id="rule-source" class="rule-stamp" hidden></div>
+            <div id="rule-stamp" class="rule-stamp"></div>
+            <div id="rule-multi" class="rule-text warn-line" hidden></div>
+          </div>
+          <div class="field" id="exchange-field" hidden>
+            <label for="exchange-select" data-i18n="exchange_label">Wymiana</label>
+            <select id="exchange-select">
+              <option value="RstZone" data-i18n="exch_zone">strefa</option>
+              <option value="RstSerial" data-i18n="exch_serial">numer kolejny</option>
+              <option value="RstAny" data-i18n="exch_any">dowolna</option>
+            </select>
+          </div>
+          <details class="adv" id="adv-context">
+            <summary data-i18n="advanced">Zaawansowane</summary>
+            <div class="field" id="scp-field">
+              <label for="scp-file" data-i18n="scp_label">Własny plik MASTER.SCP (opcjonalnie)</label>
+              <input id="scp-file" type="file" accept=".scp,.txt,text/plain">
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-text" role="tabpanel" aria-labelledby="tab-btn-text" hidden>
+        <div class="field"><label for="text-size" data-i18n="text_size_label">Rozmiar tekstu</label>
+          <span class="row-inline"><input id="text-size" type="range" min="12" max="48" step="1" value="24"><output id="text-size-out" class="range-value" for="text-size"></output></span></div>
+        <div class="field"><label for="contrast-range" data-i18n="wf_range_label" data-i18n-title="wf_range_tip" title="">Kontrast waterfalla</label>
+          <span class="row-inline"><input id="contrast-range" type="range" min="25" max="70" step="5" value="45"><output id="contrast-out" class="range-value" for="contrast-range"></output> <label class="check-inline"><input id="wf-auto" type="checkbox" checked> <span data-i18n="wf_auto_label" data-i18n-title="wf_auto_tip" title="">Auto</span></label></span></div>
+        <div class="field"><label for="wf-brightness" data-i18n="wf_brightness_label" data-i18n-title="wf_brightness_tip" title="">Jasność waterfalla</label>
+          <span class="row-inline"><input id="wf-brightness" type="range" min="20" max="100" step="5" value="100"><output id="brightness-out" class="range-value" for="wf-brightness"></output></span></div>
+        <div class="field"><span class="field-name" id="wf-plane-label" data-i18n="wide_plane_label" data-i18n-title="wide_plane_tip" title="">Poziom</span>
+          <span class="segmented seg" id="wf-plane" role="group" aria-labelledby="wf-plane-label"><button type="button" data-plane="0" aria-pressed="true" data-i18n="wide_plane_mean">średni</button><button type="button" data-plane="1" aria-pressed="false" data-i18n="wide_plane_peak">szczytowy</button></span></div>
+        <div class="field">
+          <label for="wf-span" data-i18n="wf_span_label">Zakres waterfalla</label>
+          <select id="wf-span">
+            <option value="full" data-i18n="wf_span_full">całe pasmo</option>
+            <option value="wide" data-i18n="wf_span_wide">CW szeroki</option>
+            <option value="cw" data-i18n="wf_span_cw">CW wąski</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="wf-orient" data-i18n="wf_orient_label">Kierunek waterfalla</label>
+          <select id="wf-orient">
+            <option value="vertical" data-i18n="wf_orient_vertical">Pionowy</option>
+            <option value="horizontal" data-i18n="wf_orient_horizontal">Poziomy</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="wf-look" data-i18n="wf_look_label">Wygląd waterfalla</label>
+          <select id="wf-look">
+            <option value="classic" data-i18n="wf_look_classic">Klasyk</option>
+            <option value="ice" data-i18n="wf_look_ice">Lód</option>
+            <option value="magma" data-i18n="wf_look_magma">Żar</option>
+            <option value="neon" data-i18n="wf_look_neon">Neon</option>
+            <option value="amber" data-i18n="wf_look_amber">Bursztyn CRT</option>
+            <option value="phosphor" data-i18n="wf_look_phosphor">Zielony fosfor</option>
+            <option value="viridis" data-i18n="wf_look_viridis">Viridis</option>
+            <option value="aurora" data-i18n="wf_look_aurora">Zorza</option>
+            <option value="paper" data-i18n="wf_look_paper">Papier</option>
+            <option value="ridges" data-i18n="wf_look_ridges">Grzbiety</option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="field-name" data-i18n="wf_preset_label">Gotowe zestawy</span>
+          <span class="row-inline wf-presets">
+            <button type="button" data-wf-preset="calm" data-i18n="wf_preset_calm">Spokojna</button>
+            <button type="button" data-wf-preset="live" data-i18n="wf_preset_live">Żywa</button>
+            <button type="button" data-wf-preset="crt" data-i18n="wf_preset_crt">Retro CRT</button>
+          </span>
+        </div>
+        <div class="field wf-anim"><span class="field-name" data-i18n="wf_anim_head">Animacja</span>
+          <span class="row-inline"><span class="field-name" data-i18n="wf_scroll_label">Przewijanie</span>
+            <span class="segmented seg" id="wf-scroll" role="group" aria-label="Przewijanie" data-i18n-aria="wf_scroll_label"><button type="button" data-v="smooth" aria-pressed="false" data-i18n="wf_scroll_smooth">Płynne</button><button type="button" data-v="stepped" aria-pressed="false" data-i18n="wf_scroll_stepped">Skokowe</button></span></span>
+          <span class="row-inline"><span class="field-name" data-i18n="wf_image_label">Obraz</span>
+            <span class="segmented seg" id="wf-image" role="group" aria-label="Obraz" data-i18n-aria="wf_image_label"><button type="button" data-v="smooth" aria-pressed="false" data-i18n="wf_image_smooth">Gładki</button><button type="button" data-v="sharp" aria-pressed="false" data-i18n="wf_image_sharp">Ostre piksele</button></span></span>
+        </div>
+        <div class="field"><label for="wf-speed" data-i18n="wf_speed_label" data-i18n-title="wf_speed_tip" title="">Szybkość</label>
+          <span class="row-inline"><input id="wf-speed" type="range" min="1" max="31" step="1" value="4"><output id="speed-out" class="range-value" for="wf-speed"></output></span></div>
+        <div class="field"><label for="wf-fade" data-i18n="wf_fade_label">Wygasanie starych wierszy</label>
+          <span class="row-inline"><input id="wf-fade" type="range" min="0" max="100" step="5" value="0"><output id="fade-out" class="range-value" for="wf-fade"></output></span></div>
+        <div class="field">
+          <label class="check-inline"><input id="wf-bloom" type="checkbox"> <span data-i18n="wf_bloom_label">Poświata (bloom)</span></label>
+          <label class="check-inline"><input id="wf-edge" type="checkbox"> <span data-i18n="wf_edge_label">Błysk na krawędzi przy kluczowaniu</span></label>
+          <label class="check-inline"><input id="wf-labels" type="checkbox" checked> <span data-i18n="wf_labels_label">Etykiety znaków przy tonie</span></label>
+        </div>
+        <div class="field">
+          <label for="marking-select" data-i18n="marking_label" data-i18n-title="marking_tip" title="">Oznaczanie niepewnych znaków</label>
+          <select id="marking-select">
+            <option value="off" data-i18n="marking_off">wyłączone</option>
+            <option value="soft" data-i18n="marking_soft">delikatne</option>
+            <option value="strong" data-i18n="marking_strong" selected>wyraźne</option>
+            <option value="custom" data-i18n="marking_custom" hidden>własne progi</option>
+          </select>
+        </div>
+        <div class="field check">
+          <label data-i18n-title="dim_tip" title=""><input id="dim-check" type="checkbox" checked aria-describedby="dim-note"> <span data-i18n="dim_label">Przygaszaj nadania o niskiej pewności</span></label>
+        </div>
+        <p id="dim-note" class="hint dim-note"></p>
+        <div class="field">
+          <label for="alt-select" data-i18n="alt_label">Alternatywne odczyty znaków</label>
+          <select id="alt-select">
+            <option value="off" data-i18n="alt_off">wyłączone</option>
+            <option value="hover" data-i18n="alt_hover">po najechaniu</option>
+            <option value="inline" data-i18n="alt_inline" selected>w tekście</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="theme-select" data-i18n="theme_label">Motyw</label>
+          <select id="theme-select"><option value="dark" data-i18n="theme_dark">ciemny</option><option value="light" data-i18n="theme_light">jasny</option><option value="system" data-i18n="theme_system">systemowy</option><option value="contrast" data-i18n="theme_contrast">wysoki kontrast</option><option value="night" data-i18n="theme_night">nocny</option></select>
+        </div>
+        <div class="field check">
+          <label data-i18n-title="safe_colors_tip" title=""><input id="safe-colors" type="checkbox"> <span data-i18n="safe_colors_label">Kolory czytelne dla daltonistów</span></label>
+        </div>
+        <div class="field">
+          <label for="lang-select" data-i18n="language_label">Język</label>
+          <select id="lang-select" aria-label="Language"><option value="pl">Polski</option><option value="en">English</option></select>
+        </div>
+        <div class="field check">
+          <label><input id="text-time" type="checkbox" checked> <span data-i18n="text_time_label">Godzina przy odczycie</span></label>
+        </div>
+        <div class="field check">
+          <label data-i18n-title="show_qso_notes_tip" title=""><input id="qso-notes-check" type="checkbox"> <span data-i18n="show_qso_notes">Pokaż notatnik QSO</span></label>
+        </div>
+        <div class="field check">
+          <label data-i18n-title="per_channel_cards_tip" title=""><input id="per-channel-check" type="checkbox"> <span data-i18n="per_channel_cards">Karta na każdy kanał</span></label>
+        </div>
+        <details class="adv" id="adv-text">
+          <summary data-i18n="advanced">Zaawansowane</summary>
+          <div class="field"><label for="history-input"><span data-i18n="history_label">Długość historii tekstu (znaki)</span></label>
+            <input id="history-input" type="number" min="0" max="100000" step="500" value="4000" inputmode="numeric">
+            <small data-i18n="history_page_hint"></small></div>
+          <div class="field"><label for="chips-input" data-i18n="chips_max_label">Liczba znaków na liście</label>
+            <input id="chips-input" type="number" min="4" max="40" step="1" value="12" inputmode="numeric"></div>
+          <div class="field"><label for="fade-input" data-i18n="chip_fade_label" data-i18n-title="chip_fade_tip" title="">Znak znika po (s)</label>
+            <input id="fade-input" type="number" min="90" max="1800" step="30" value="300" inputmode="numeric"></div>
+          <div class="field"><label for="unc-input" data-i18n="uncertain_lt" data-i18n-title="uncertain_tip" title="">niepewne &lt;</label>
+            <input id="unc-input" type="text" value="0.60" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
+          <div class="field"><label for="unr-input" data-i18n="unreadable_lt" data-i18n-title="unreadable_tip" title="">„?” dla</label>
+            <input id="unr-input" type="text" value="0.30" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
+          <div class="field"><label for="altmin-input" data-i18n="alt_min_label">pokaż od prawdopodobieństwa</label>
+            <input id="altmin-input" type="text" value="0.25" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
+          <div class="field"><label for="altmax-input" data-i18n="alt_max_label">dla znaków o pewności poniżej</label>
+            <input id="altmax-input" type="text" value="0.90" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
+          <p class="hint" id="marking-hint" role="status" data-i18n="thr_hint"></p>
+        </details>
+        <hr>
+        <h3 data-i18n="shortcuts_title">Skróty klawiszowe</h3>
+        <pre id="shortcuts-text" class="shortcuts-text"></pre>
+      </section>
+
+      <section class="tab-panel" id="tab-mycall" role="tabpanel" aria-labelledby="tab-btn-mycall" hidden>
+        <div id="cw-mycall">
+          <div class="field">
+            <label for="my-call-input" data-i18n="my_call_label">Mój znak</label>
+            <input id="my-call-input" type="text" maxlength="14" size="10" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="np. SP9XYZ" data-i18n-placeholder="my_call_hint">
+            <small id="my-call-error" class="error-text" role="alert" hidden></small>
+          </div>
+          <div class="field check"><label data-i18n-title="listen_only_tip" title=""><input id="listen-only-check" type="checkbox"> <span data-i18n="listen_only">Nie mam znaku (tylko słucham)</span></label></div>
+          <div class="field">
+            <label for="watch-input" data-i18n="watch_label">Obserwowane znaki</label>
+            <input id="watch-input" type="text" maxlength="200" size="28" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="3Y0J, ZL7DX" data-i18n-placeholder="watch_hint">
+            <small data-i18n="watch_help"></small>
+            <small id="watch-error" class="error-text" role="alert" hidden></small>
+          </div>
+          <hr>
+          <div class="field check"><label><input id="alert-near" type="checkbox" checked> <span data-i18n="alert_near_label">Alarm przy znaku o jeden błąd od mojego</span></label></div>
+          <div class="field check"><label><input id="alert-partial" type="checkbox" checked> <span data-i18n="alert_partial_label">Alarm przy fragmencie mojego znaku (np. SP9?)</span></label></div>
+          <hr>
+          <div class="field check"><label><input id="alert-sound" type="checkbox"> <span data-i18n="alert_sound_label">Dźwięk przy alarmie</span></label>
+            <small data-i18n="alert_sound_web"></small></div>
+          <div class="field"><label for="alert-volume"><span data-i18n="alert_volume_label">Głośność</span></label>
+            <span class="row-inline"><input id="alert-volume" type="range" min="0" max="1" step="0.05" value="0.3"><output id="volume-out" class="range-value" for="alert-volume"></output>
+            <button id="alert-test-btn" type="button" data-i18n="alert_test">Próba</button></span></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-session" role="tabpanel" aria-labelledby="tab-btn-session" hidden>
+        <div class="field">
+          <span class="row-inline"><button id="journal-btn" type="button" data-i18n="journal_btn" data-i18n-title="journal_tip">Pobierz dziennik</button></span>
+          <small data-i18n="session_web_help">Dziennik sesji (JSONL) pobierasz ręcznie; strona niczego nie zapisuje na dysku sama.</small>
+        </div>
+        <div class="field">
+          <span class="row-inline"><button id="install-btn" type="button" hidden data-i18n="install">Zainstaluj aplikację</button></span>
+        </div>
+        <p class="hint" data-i18n="privacy"></p>
+      </section>
+
+      <section class="tab-panel tnc" id="tab-n1mm" role="tabpanel" aria-labelledby="tab-btn-n1mm" hidden>
+        <div id="cw-tnc">
+          <div class="row-inline">
+            <button id="tnc-connect-btn" type="button" data-i18n="tnc_connect">Połącz z portem TNC</button>
+            <button id="tnc-disconnect-btn" type="button" data-i18n="tnc_disconnect" disabled>Rozłącz</button>
+            <button id="tnc-test-btn" type="button" data-i18n="tnc_test" disabled>Wyślij test</button>
+            <button id="tnc-forget-btn" type="button" data-i18n="tnc_forget" disabled>Zapomnij uprawnienia portów</button>
+            <span id="tnc-status" role="status" aria-live="polite"></span>
+            <span id="tnc-forget-result" class="hint" role="status" aria-live="polite"></span>
+          </div>
+          <p id="tnc-forget-hint" class="hint" data-i18n="tnc_forget_hint"></p>
+          <p id="tnc-wait-note" class="hint warn-text" role="status" hidden></p>
+          <p id="tnc-single-only" class="hint warn-text" hidden data-i18n="tnc_single_only"></p>
+          <p id="tnc-help" class="hint" data-i18n="tnc_help" data-i18n-title="tnc_format_tip" title=""></p>
+          <p id="tnc-unsupported" class="hint warn-text" hidden data-i18n="tnc_no_serial"></p>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-rig" role="tabpanel" aria-labelledby="tab-btn-rig" hidden>
+        <div class="field">
+          <label for="rig-source" data-i18n="rig_source">Źródło częstotliwości radia</label>
+          <select id="rig-source">
+            <option value="off" data-i18n="rig_source_off">Wyłączone</option>
+            <option value="manual" data-i18n="rig_source_manual">Wpisana ręcznie</option>
+            <option value="bridge" data-i18n="rig_source_bridge">Most do radia (rigctld, flrig)</option>
+          </select>
+        </div>
+        <div class="field" id="rig-bridge-field" hidden>
+          <label for="rig-bridge" data-i18n="rig_bridge_addr">Adres mostu</label>
+          <input id="rig-bridge" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="rig_bridge_here" placeholder="ten sam serwer">
+        </div>
+        <div class="field" id="rig-manual-field" hidden>
+          <label for="rig-manual" data-i18n="rig_manual">Częstotliwość radia (kHz)</label>
+          <input id="rig-manual" type="text" inputmode="decimal" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field" id="rig-conv-field" hidden>
+          <label for="rig-display" data-i18n="rig_display">Wyświetlacz radia pokazuje</label>
+          <select id="rig-display">
+            <option value="signal" data-i18n="rig_display_signal">sygnał słyszany tonem nasłuchu</option>
+            <option value="carrier" data-i18n="rig_display_carrier">nośną (BFO)</option>
+          </select>
+          <label for="rig-pitch" data-i18n="rig_pitch">Ton nasłuchu radia</label>
+          <input id="rig-pitch" type="number" min="200" max="1500" step="10">
+        </div>
+        <div class="field check" id="rig-axis-field" hidden>
+          <label><input id="rig-axis" type="checkbox"> <span data-i18n="rig_axis_rf">Oś waterfalla w kHz radia</span></label>
+        </div>
+        <div class="field check" id="rig-tune-field" hidden>
+          <label><input id="rig-tune" type="checkbox"> <span data-i18n="rig_tune">Kliknięcie może stroić radio</span></label>
+        </div>
+        <p id="rig-status" class="hint" role="status" aria-live="polite"></p>
+        <hr>
+        <h3 data-i18n="spots_title">Spoty dla loggera (telnet)</h3>
+        <p id="spots-category" class="hint" data-i18n="spots_category"></p>
+        <div class="field check">
+          <label><input id="spots-enable" type="checkbox" data-i18n-title="spots_tip" title=""> <span data-i18n="spots_enable">Podawaj spoty loggerowi na tym komputerze</span></label>
+        </div>
+        <div id="spots-details" hidden>
+          <p class="hint" data-i18n="spots_bridge_help"></p>
+          <p class="hint spots-command-line"><code id="spots-command"></code> <button id="spots-copy" type="button" data-i18n="spots_copy_command">Kopiuj polecenie</button></p>
+          <p class="hint"><button id="spots-fill" type="button" hidden></button></p>
+          <p id="spots-howto" class="hint"></p>
+          <p id="spots-status" class="hint"></p>
+          <p class="hint"><button id="spots-mycall" type="button" data-i18n="tab_mycall" hidden>Mój znak i alarm</button></p>
+          <span id="spots-announce" class="visually-hidden" role="status" aria-live="polite"></span>
+          <p class="hint" data-i18n="spots_provisional"></p>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
+        <p id="about-name" class="about-name"></p>
+        <dl class="about-list">
+          <dt data-i18n="about_author">Autor</dt>
+          <dd><a href="https://www.qrz.com/db/SP9EPS" target="_blank" rel="noopener">Paweł SP9EPS</a></dd>
+          <dt data-i18n="about_contact">Kontakt</dt>
+          <dd><a href="mailto:sp9eps@interia.pl">sp9eps@interia.pl</a></dd>
+          <dt data-i18n="about_license">Licencja</dt>
+          <dd><a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/LICENSE" target="_blank" rel="noopener" data-i18n="about_license_link">Apache-2.0 (plik LICENSE)</a></dd>
+          <dt data-i18n="about_repo">Repozytorium</dt>
+          <dd><a href="https://github.com/SP9EPS/modern-cw-decoder" target="_blank" rel="noopener">github.com/SP9EPS/modern-cw-decoder</a></dd>
+          <dt data-i18n="about_scp_label">Baza znaków</dt>
+          <dd id="about-scp"></dd>
+          <dt data-i18n="about_data_label">Podziękowania</dt>
+          <dd id="about-data"></dd>
+        </dl>
+        <p><a id="about-coffee" class="button-link" target="_blank" rel="noopener" hidden data-i18n="about_coffee">Postaw mi kawę</a></p>
+        <p><button id="tutorial-btn" type="button" data-i18n="tut_show_again">Pokaż samouczek ponownie</button></p>
+      </section>
+      <p id="tab-rtty-note" class="hint" hidden data-i18n="tab_rtty_none">Dla RTTY ta karta nie ma ustawień.</p>
+      </div>
+    </div>
+  </div>
+
+
+  <div id="tutorial-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="tut-title" hidden>
+    <div class="dialog-box mark-box tut-box">
+      <div class="dialog-head"><h2 id="tut-title">Pierwsze uruchomienie: krok 1 z 7</h2></div>
+      <div class="tut-body">
+      <section id="tut-step-1">
+        <h3 data-i18n="tut_call_head">Twój znak</h3>
+        <p data-i18n="tut_call_text"></p>
+        <div class="field">
+          <label for="tut-call" data-i18n="my_call_label">Mój znak</label>
+          <input id="tut-call" type="text" maxlength="14" size="10" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="np. SP9XYZ" data-i18n-placeholder="my_call_hint">
+        </div>
+        <p id="tut-call-error" class="hint error-text" hidden data-i18n="my_call_invalid"></p>
+      </section>
+      <section id="tut-step-2" hidden>
+        <h3 data-i18n="tut_audio_head">Wejście dźwięku</h3>
+        <p data-i18n="tut_audio_text"></p>
+        <div class="field">
+          <label for="tut-device" data-i18n="input_device">Urządzenie wejściowe</label>
+          <select id="tut-device"></select>
+        </div>
+        <div class="row-inline">
+          <button id="tut-check" type="button" data-i18n="tut_check">Sprawdź poziom</button>
+          <span id="tut-meter" class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        </div>
+        <p id="tut-check-error" class="hint error-text" hidden></p>
+        <p class="hint" data-i18n="tut_check_help"></p>
+      </section>
+      <section id="tut-step-3" hidden>
+        <h3 data-i18n="tut_mode_head">Tryb pracy</h3>
+        <p data-i18n="tut_mode_text"></p>
+        <span class="segmented" role="group" data-i18n-aria="channel_mode_label" aria-label="Tryb kanałów">
+          <button id="tut-one" type="button" data-i18n="bar_one" aria-pressed="true">Jeden</button>
+          <button id="tut-many" type="button" data-i18n="bar_many" aria-pressed="false">Wiele</button>
+        </span>
+        <hr>
+        <p data-i18n="tut_where"></p>
+      </section>
+      <section id="tut-step-4" hidden>
+        <h3 data-i18n="tut_areas_head">Obszary robocze</h3>
+        <p data-i18n="tut_areas_text"></p>
+        <div class="tut-areas">
+          <button id="tut-ws-ragchew" type="button" data-ws="ragchew" data-i18n="ws_ragchew" aria-pressed="true">Ragchew</button>
+          <button id="tut-ws-contest" type="button" data-ws="contest" data-i18n="ws_contest" aria-pressed="false">Contest</button>
+          <button id="tut-ws-dx" type="button" data-ws="dx" data-i18n="ws_dx" aria-pressed="false">DX</button>
+        </div>
+        <p class="tut-area" id="tut-area-ragchew" data-i18n="tut_area_ragchew"></p>
+        <p class="tut-area" id="tut-area-contest" data-i18n="tut_area_contest"></p>
+        <p class="tut-area" id="tut-area-dx" data-i18n="tut_area_dx"></p>
+      </section>
+      <section id="tut-step-5" hidden>
+        <h3 data-i18n="tut_marks_head">Odczyty niepewne</h3>
+        <p data-i18n="tut_marks_text"></p>
+        <p class="txt tut-example">CQ DE SP<span class="u">9</span><span class="rev">A</span> <span class="alt-mark">B</span><span class="alt-sup">8</span>C<span class="q">?</span></p>
+        <p data-i18n="tut_marks_example"></p>
+        <p data-i18n="tut_marks_grey"></p>
+        <p data-i18n="tut_marks_q"></p>
+        <p data-i18n="tut_marks_orange"></p>
+        <p data-i18n="tut_marks_purple"></p>
+      </section>
+      <section id="tut-step-6" hidden>
+        <h3 data-i18n="tut_panel_head">Ustawienia waterfalla</h3>
+        <p data-i18n="tut_panel_where"></p>
+        <p data-i18n="tut_panel_now"></p>
+        <p data-i18n="tut_panel_presets"></p>
+        <p data-i18n="tut_panel_esc"></p>
+        <p data-i18n="tut_about"></p>
+      </section>
+      <section id="tut-step-7" hidden>
+        <h3 data-i18n="tut_rtty_head">RTTY (dalekopis)</h3>
+        <p data-i18n="tut_rtty_text"></p>
+      </section>
+      </div>
+      <div class="dialog-foot tut-foot">
+        <button id="tut-skip" type="button" data-i18n="tut_skip" data-i18n-title="tut_skip_tip" title="">Pomiń samouczek</button>
+        <span class="spacer"></span>
+        <button id="tut-back" type="button" data-i18n="tut_back">Wstecz</button>
+        <button id="tut-next" type="button" data-i18n="tut_next">Dalej</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mark-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="mark-title" hidden>
+    <div class="dialog-box mark-box">
+      <div class="dialog-head">
+        <h2 id="mark-title" data-i18n="mark_title">Źle zdekodowane</h2>
+        <button id="mark-close" type="button" class="icon-btn" aria-label="Zamknij" data-i18n-aria="settings_close">✕</button>
+      </div>
+      <form id="mark-form">
+        <label for="mark-input" data-i18n="mark_prompt">Co było naprawdę nadane:</label>
+        <input id="mark-input" type="text" autocomplete="off" maxlength="200" spellcheck="false">
+        <div class="dialog-foot"><button id="mark-ok" type="submit" data-i18n="mark_ok">Zapisz</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="compact-bar" class="compact-bar" hidden>
+    <!-- two rows from 96 px of height (T39.43): the text, then the state and the small items; in one row the text comes last -->
+    <div class="cb-row2">
+      <span id="cb-state" class="cb-state" hidden></span>
+      <span id="cb-wpm" class="cb-wpm">--</span><span id="cb-unit" class="unit">WPM</span>
+      <span id="cb-meter" class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span id="cb-level" class="cb-level" hidden></span>
+      <span id="cb-alert" class="cb-alert" hidden></span>
+      <span id="cb-next" class="cb-next" hidden></span>
+      <span id="cb-spots" class="cb-spots" hidden>●</span>
+      <span id="cb-kbd" class="cb-kbd" data-i18n="bar_keyboard" hidden>klawiatura: dekoder</span>
+      <button id="cb-back" type="button" data-i18n-title="compact_back_tip">⤢</button>
+    </div>
+    <span id="cb-text" class="cb-text txt"></span>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

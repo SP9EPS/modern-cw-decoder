@@ -1,0 +1,323 @@
+[
+ {
+  "id": "roles-caller-known-by-the-addressee",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row run-two-callers",
+  "status": "ok",
+  "own_call": "DL1ABC",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 25,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 25.8,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 28,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 32,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "OK1ABC",
+    "role": "caller",
+    "evidence": "addressee"
+   },
+   "previous": [
+    {
+     "sender": "S52AB",
+     "role": "caller",
+     "evidence": "addressee"
+    }
+   ]
+  }
+ },
+ {
+  "id": "roles-run-station-known-by-its-cq",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row sp-caller-pinned-to-cq-station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "SP9XYZ "
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 14 "
+   },
+   {
+    "t": 9.5,
+    "call": "SP9XYZ"
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "R 5NN 15 TU "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "role": "run",
+    "evidence": "runcq"
+   }
+  }
+ },
+ {
+  "id": "roles-sender-named-by-de",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row de-sender-keeps-its-exchange",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "W1AW DE DL1XYZ DL1XYZ 599 14 14 K "
+   },
+   {
+    "t": 1.2,
+    "call": "W1AW"
+   },
+   {
+    "t": 1.8,
+    "call": "DL1XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1XYZ",
+    "role": "caller",
+    "evidence": "named"
+   }
+  }
+ },
+ {
+  "id": "roles-nobody-named-is-unknown",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row basic-report-field-heard-twice",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 15 15 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "?",
+    "role": "unknown",
+    "evidence": "none"
+   }
+  }
+ },
+ {
+  "id": "roles-run-station-known-by-tu-in-two-overs",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row tu-call-in-two-overs-names-the-run-station",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 8,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 14,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 14.5,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 20,
+    "ch": 0,
+    "words": "OK1ABC "
+   },
+   {
+    "t": 20.5,
+    "call": "OK1ABC"
+   },
+   {
+    "t": 23,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   },
+   {
+    "t": 29,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 35,
+    "ch": 0,
+    "words": "TU DL1ABC "
+   },
+   {
+    "t": 41,
+    "ch": 0,
+    "words": "EA3XYZ 5NN 14 "
+   },
+   {
+    "t": 41.5,
+    "call": "EA3XYZ"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "role": "run",
+    "evidence": "runtu"
+   }
+  }
+ },
+ {
+  "id": "roles-run-station-heard-long-ago-is-weak",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row a3-unconfirmed-cq-memory-after-a-silent-qsy",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 100,
+    "ch": 0,
+    "words": "SP9XYZ 5NN 05 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "DL1ABC",
+    "role": "run",
+    "evidence": "runstale"
+   }
+  }
+ },
+ {
+  "id": "roles-caller-heard-once-is-weak",
+  "source": "owner decision 2026-11-30 (explicit roles with evidence), events of row serial-format; R5 RC-8: the caller's answer comes in a later over (a repeat inside the same over is the same sender's)",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 001 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "5NN 001 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB",
+    "role": "caller",
+    "evidence": "addresseeonce"
+   }
+  }
+ },
+ {
+  "id": "roles-the-same-over-twice-is-one-sender",
+  "source": "R5 RC-8, probe q1: one station repeating its exchange inside one over is not the addressed callsign answering",
+  "status": "ok",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "S52AB 5NN 001 5NN 001 "
+   },
+   {
+    "t": 1.5,
+    "call": "S52AB"
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "?",
+    "role": "unknown",
+    "evidence": "none",
+    "seen": 2,
+    "field": "001"
+   }
+  },
+  "format": "rst_serial"
+ }
+]

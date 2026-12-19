@@ -1,0 +1,70 @@
+# ARRL International DX Contest: state/province sent by W/VE stations (63).
+# 48 contiguous states + DC (Alaska and Hawaii are DX stations in this contest) and
+# the Canadian provinces and territories plus Labrador (LB).
+# Sources (read 2026-11-21): https://contests.arrl.org/ContestRules/DX-Rules.pdf (Version 2.0),
+# https://contests.arrl.org/contestmultipliers.php?a=usa (Version 1.2.0, revised 2023-05-12) and ?a=ve.
+# United States
+AL
+AZ
+AR
+CA
+CO
+CT
+DC
+DE
+FL
+GA
+ID
+IL
+IN
+IA
+KS
+KY
+LA
+ME
+MD
+MA
+MI
+MN
+MS
+MO
+MT
+NE
+NV
+NH
+NJ
+NM
+NY
+NC
+ND
+OH
+OK
+OR
+PA
+RI
+SC
+SD
+TN
+TX
+UT
+VT
+VA
+WA
+WV
+WI
+WY
+# Canada
+AB
+BC
+LB
+MB
+NB
+NF
+NS
+NT
+NU
+ON
+PE
+QC
+SK
+YT

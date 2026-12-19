@@ -1,0 +1,106 @@
+[
+ {
+  "id": "file-over-capture-cards-start-fresh",
+  "source": "owner decision 2026-11-30 (b): a file opened over a capture keeps the text and starts fresh cards; QsoModel::fresh is the one implementation (program: AppState::begin_session, page: SideCards.reset)",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 6,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 6.5,
+    "call": "S52AB"
+   },
+   {
+    "t": 9,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   },
+   {
+    "t": 13,
+    "ch": 0,
+    "words": "TU 5NN 15 "
+   },
+   {
+    "t": 30,
+    "new_file": true
+   },
+   {
+    "t": 35,
+    "ch": 0,
+    "words": "OK1ABC 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": null,
+    "field": "14",
+    "role": "unknown"
+   },
+   "previous": []
+  },
+  "forbid": [
+   {
+    "sender": "S52AB"
+   },
+   {
+    "sender": "DL1ABC"
+   }
+  ]
+ },
+ {
+  "id": "file-over-capture-forgets-the-run-station",
+  "source": "same decision: the CQ station of the capture names nobody in the file",
+  "status": "ok",
+  "own_call": "SP9XYZ",
+  "events": [
+   {
+    "t": 1,
+    "ch": 0,
+    "words": "CQ TEST DL1ABC TEST "
+   },
+   {
+    "t": 1.8,
+    "call": "DL1ABC"
+   },
+   {
+    "t": 30,
+    "new_file": true
+   },
+   {
+    "t": 35,
+    "ch": 0,
+    "words": "S52AB "
+   },
+   {
+    "t": 36,
+    "ch": 0,
+    "words": "S52AB 5NN 14 "
+   }
+  ],
+  "expect": {
+   "card": {
+    "sender": "S52AB",
+    "role": "caller",
+    "pinned": false
+   }
+  },
+  "forbid": [
+   {
+    "sender": "DL1ABC"
+   }
+  ]
+ }
+]

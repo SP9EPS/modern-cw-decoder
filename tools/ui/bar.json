@@ -1,0 +1,56 @@
+{
+  "comment": "The top bar of both editions (R3, 2026-11-30): the order in which its parts give way and the widths that decide which parts exist. One source; tools/ui/gen.py writes crates/cw-app/src/bardata.rs and web/bar-plan.js from it. Do not put these numbers anywhere else.",
+  "steps": [
+    "file-full",
+    "file-short",
+    "file-icon",
+    "no-meter",
+    "rec-dot",
+    "no-tempo"
+  ],
+  "steps_comment": "Each step is applied on top of the earlier ones; the bar takes the first state in which it fits in one row.",
+  "thresholds": {
+    "phone_below_px": {
+      "px": 760,
+      "app": true,
+      "web": true,
+      "what": "Narrower windows have no file button in the bar (the Audio tab has it) and the page lays the bar out for a phone."
+    },
+    "on_top_min_px": {
+      "px": 1180,
+      "app": true,
+      "web": false,
+      "what": "The 'On top' switch may be drawn from this window width (the page has no such switch)."
+    },
+    "reminder_min_px": {
+      "px": 1180,
+      "app": true,
+      "web": false,
+      "what": "The reminder of the context profile is drawn from this window width."
+    },
+    "mark_label_min_px": {
+      "px": 900,
+      "app": true,
+      "web": false,
+      "what": "The word 'Mark' stands before the mark tone field in RTTY."
+    },
+    "assisted_tag_min_px": {
+      "px": 900,
+      "app": true,
+      "web": false,
+      "what": "The Assisted tag is drawn by the many-signals button."
+    },
+    "settings_gear_max_px": {
+      "px": 600,
+      "app": false,
+      "web": true,
+      "what": "Up to this width the Settings button is a gear (phones)."
+    },
+    "level_text_min_px": {
+      "px": 1280,
+      "app": true,
+      "web": true,
+      "what": "The number beside the level meter is drawn from this width, in both editions (narrower: the meter only, and the word of an overload hangs under it). The page sets the class level-narrow on the body from it; there is no media query for it."
+    }
+  }
+}

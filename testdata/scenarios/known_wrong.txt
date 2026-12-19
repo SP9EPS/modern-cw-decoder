@@ -1,0 +1,14 @@
+# Zapadka znanych błędów karty (T38.20, krok 0a; decyzja właściciela 2026-12-03).
+# Format: id<TAB>odnośnik (id defektu i plik źródłowy). Id: id wiersza known_wrong albo "I<n> w scenie <id wiersza>".
+# Lista rośnie tylko przez dopisanie (z odnośnikiem). Wpis, który przestał się powtarzać, test zgłasza jako „naprawiony — usuń z listy”.
+rc2-bare-repeat-after-agn-is-the-callers	RC-2 (testdata/scenarios/REFERENCES.md), crates/cw-lang/src/sender.rs
+spec18-caller-after-a-lost-cq-is-not-the-run-station	SPEC §18 (testdata/scenarios/REFERENCES.md, SPEC18-lost-cq), crates/cw-lang/src/sender.rs
+spec18-own-free-cq-then-own-call-is-not-recognised	testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-2, SPEC18-own-cq)
+spec18-rtty-cq-cq-test-line-break-then-dl1abc	testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-1, SPEC18-rtty-cq-cq)
+a3-unconfirmed-cq-memory-after-a-silent-qsy	L8-a3 (pamięć stacji CQ 120 s po cichym QSY), testdata/scenarios/REFERENCES.md
+a12-serial-number-with-cut-numbers-is-not-a-callsign	L8-a12 (numer seryjny z cięciem cyfr), testdata/scenarios/REFERENCES.md
+a14-two-runners-on-two-channels	L8-a14 (dwie stacje run na dwóch kanałach, tryb multi), testdata/scenarios/REFERENCES.md
+at-retune-keeps-the-exchange-until-the-next-report	testdata/scenarios/REFERENCES.md (L8-a3, Q-2026-12-04-T38.20-0a-3)
+I4 w scenie areas-retune-clears-both-areas	testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-3): wiersz ok, koniec stanu zgodny; w czasie po przestrojeniu karta trzyma wymianę
+I4 w scenie at-retune-keeps-the-exchange-until-the-next-report	testdata/scenarios/REFERENCES.md (L8-a3, Q-2026-12-04-T38.20-0a-3)
+I4 w scenie retune-forgets-the-cq-station	testdata/scenarios/REFERENCES.md (Q-2026-12-04-T38.20-0a-3): wiersz ok, koniec zgodny; w czasie po przestrojeniu obszar trzyma znak stacji CQ

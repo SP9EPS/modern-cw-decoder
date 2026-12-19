@@ -1,0 +1,38 @@
+[package]
+name = "cw-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "cw-cli"
+path = "src/main.rs"
+
+[dependencies]
+cw-core = { workspace = true }
+cw-sim = { workspace = true }
+cw-engine = { workspace = true }
+cw-decode = { workspace = true }
+cw-dsp = { workspace = true }
+cw-lang = { workspace = true }
+cw-iq = { workspace = true }
+cw-sdr = { workspace = true }
+cw-rtty = { workspace = true }
+cw-rig = { workspace = true }
+cw-spots = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+cw-audio = { workspace = true, optional = true }
+
+[features]
+# `record` needs the sound card library (ALSA headers on Linux); off by default
+audio = ["dep:cw-audio"]
+
+[dev-dependencies]
+cw-testkit = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,700 @@
+//! The status bar (T15.4): input, model, TNC, overruns and the two error fields.
+
+use crate::app::CwApp;
+use crate::rxstate::{rec_label, rx_state, rx_tip, rx_word, RxInputs, RxState};
+use crate::settings::ModeChoice;
+use crate::settings_ui::truncate_chars;
+use crate::strings::{fill, s as txt};
+use cw_engine::DecoderKind;
+use cw_engine::FileControl;
+
+/// Longest error text drawn in the bar; the tooltip carries all of it.
+pub const ERROR_CHARS: usize = 70;
+
+/// The peak (dBFS) above which the level is "too loud": the meter's advice is to keep the peaks below -6 dBFS (T39.46).
+pub const LOUD_DBFS: f32 = -6.0;
+/// The peak (dBFS) below which the level is "too quiet" once it has been so for [`QUIET_AFTER_S`] (T23.13).
+pub const QUIET_DBFS: f32 = -40.0;
+/// How long the peak stays below [`QUIET_DBFS`] before the word "too quiet" shows, seconds.
+pub const QUIET_AFTER_S: f64 = 5.0;
+/// The peak (dBFS) of a silent input: the meter's floor (T23.5).
+pub const SILENT_DBFS: f32 = -100.0;
+
+/// The level in words (T39.46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LevelWord {
+    /// Too quiet for [`QUIET_AFTER_S`] seconds.
+    Quiet,
+    /// Neither too quiet nor too loud.
+    Good,
+    /// Peaks above [`LOUD_DBFS`], or the overload light.
+    Loud,
+}
+
+/// When the input's peak was last above the quiet and the silent limits (the window's clock, seconds). The update loop keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LevelClock {
+    /// Last time the peak was at or above [`QUIET_DBFS`] (or nothing ran).
+    pub above_quiet_s: f64,
+    /// Last time the peak was above [`SILENT_DBFS`] (or nothing ran).
+    pub above_silent_s: f64,
+}
+
+impl LevelClock {
+    /// One frame at `now`: while nothing runs both clocks stay at `now`, so counting starts with the input.
+    pub fn tick(&mut self, now: f64, running: bool, peak_dbfs: f32) {
+        if !running || peak_dbfs >= QUIET_DBFS {
+            self.above_quiet_s = now;
+        }
+        if !running || peak_dbfs > SILENT_DBFS {
+            self.above_silent_s = now;
+        }
+    }
+}
+
+/// The level in words for a running input (`None` without a running input or with silence). Overload and peaks above
+/// [`LOUD_DBFS`] are "too loud"; a peak below [`QUIET_DBFS`] for [`QUIET_AFTER_S`] is "too quiet"; otherwise "good".
+pub fn level_word(
+    running: bool,
+    peak_dbfs: f32,
+    over: bool,
+    clock: &LevelClock,
+    now: f64,
+) -> Option<LevelWord> {
+    if !running || (peak_dbfs <= SILENT_DBFS && !over) {
+        return None;
+    }
+    if over || peak_dbfs > LOUD_DBFS {
+        return Some(LevelWord::Loud);
+    }
+    if peak_dbfs < QUIET_DBFS && now - clock.above_quiet_s >= QUIET_AFTER_S {
+        return Some(LevelWord::Quiet);
+    }
+    Some(LevelWord::Good)
+}
+
+/// The state of the TNC port as the status bar and the bar say it (T39.46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TncMark {
+    /// The port is open: `● TNC COM16`.
+    Open,
+    /// The port is not open yet or the other side (N1MM) closed its end while the decoder runs: `◐ TNC COM16: waiting for N1MM`.
+    /// Not an error: the decoding goes on and the port is retried by itself.
+    Waiting,
+    /// The port could not be opened while the decoder runs (an error): `✕ TNC COM16: closed`.
+    ClosedWhileRunning,
+    /// The port is closed and nothing runs: `○ TNC COM16`.
+    Idle,
+}
+
+/// The TNC mark for the port's state; `running` is whether the decoder runs and the port was not disconnected on purpose;
+/// `failed` is a failure of the port itself (it cannot be opened), not "the other side takes no text".
+pub fn tnc_mark(open: bool, running: bool, failed: bool) -> TncMark {
+    if open {
+        TncMark::Open
+    } else if !running {
+        TncMark::Idle
+    } else if failed {
+        TncMark::ClosedWhileRunning
+    } else {
+        TncMark::Waiting
+    }
+}
+
+/// The level word of the status bar (T51.9): the same as the compact bar's, except while the reception indicator says "overload"
+/// (`▲ Overload` already tells what "level: too loud" would), so the footer does not say the same thing twice.
+pub fn level_word_for_footer(rx: RxState, w: Option<LevelWord>) -> Option<LevelWord> {
+    if rx == RxState::Overload {
+        None
+    } else {
+        w
+    }
+}
+
+/// The word of a level (`too quiet`, `good`, `too loud`) in the language of the window.
+pub fn level_word_text(w: LevelWord) -> &'static str {
+    match w {
+        LevelWord::Quiet => txt().level_quiet,
+        LevelWord::Good => txt().level_good,
+        LevelWord::Loud => txt().level_loud,
+    }
+}
+
+/// The advice that goes with a level word (too quiet and too loud only): what to turn (T39.46).
+pub fn level_word_tip(w: LevelWord) -> Option<&'static str> {
+    match w {
+        LevelWord::Quiet => Some(txt().level_quiet_tip),
+        LevelWord::Loud => Some(txt().level_loud_tip),
+        LevelWord::Good => None,
+    }
+}
+
+/// The TNC port as it is said in the status bar and the bar: `● TNC COM16`, `✕ TNC COM16: closed`, `○ TNC COM16` (T39.46).
+pub fn tnc_label(mark: TncMark, port: &str) -> String {
+    let name = fill(txt().tnc_status, &[port]);
+    match mark {
+        TncMark::Open => format!("● {name}"),
+        TncMark::Waiting => format!("◐ {name}: {}", txt().tnc_waiting_word),
+        TncMark::ClosedWhileRunning => format!("✕ {name}: {}", txt().tnc_closed_word),
+        TncMark::Idle => format!("○ {name}"),
+    }
+}
+
+/// Name of a model directory path for display (`cw-v1-s-v5`), or the classic label.
+pub fn model_label(kind: &DecoderKind) -> String {
+    match kind {
+        DecoderKind::Neural { model_dir } => model_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        _ => txt().model_classic.to_string(),
+    }
+}
+
+impl CwApp {
+    /// Name of the current channel mode for the bar and the status bar.
+    pub(crate) fn mode_label(&self) -> &'static str {
+        // an open IQ file has the many-signals view only (the single-signal and RTTY modes are inactive there)
+        if self.wide_view_shown() {
+            return txt().mode_multi;
+        }
+        if self.extra.rtty_enabled {
+            return txt().mode_rtty;
+        }
+        match self.mode {
+            ModeChoice::Single => txt().mode_single,
+            ModeChoice::Multi => txt().mode_multi,
+        }
+    }
+
+    /// The RTTY receiver as the status bar and the compact bar say it (rate, shift, polarity, mark tone).
+    pub(crate) fn rtty_status(&self) -> String {
+        rtty_status_text(
+            self.extra.rtty.baud,
+            self.extra.rtty.shift_hz,
+            self.extra.rtty.reverse,
+            self.extra.rtty.mark_hz(),
+            crate::strings::lang(),
+        )
+    }
+
+    /// "AFC on" or "AFC off" in CW; `None` in RTTY, whose receiver has no AFC.
+    pub(crate) fn afc_status_text(&self) -> Option<&'static str> {
+        if self.extra.rtty_enabled {
+            None
+        } else if self.extra.afc {
+            Some(txt().afc_on)
+        } else {
+            Some(txt().afc_off)
+        }
+    }
+
+    /// The level in words now (T39.46): `None` without a running input or with silence.
+    pub(crate) fn level_word_now(&self) -> Option<LevelWord> {
+        let running = self.worker.is_some() && self.state.stream_time_s > 0.0;
+        level_word(
+            running,
+            self.state.input_peak_dbfs,
+            self.overload_now(),
+            &self.level_clock,
+            self.ui_time_s,
+        )
+    }
+
+    /// The colour of a level word: too quiet is a warning, too loud the error, good the text colour.
+    pub(crate) fn level_word_colour(&self, w: LevelWord) -> egui::Color32 {
+        match w {
+            LevelWord::Quiet => self.theme.warn,
+            LevelWord::Good => self.theme.text,
+            LevelWord::Loud => self.theme.error,
+        }
+    }
+
+    /// What the reception-state indicator reads now (T51.2).
+    pub(crate) fn rx_inputs(&self) -> RxInputs {
+        let band = self.band.is_some();
+        // an IQ file of the wide view that is decoded or played runs without an engine worker (the page: `app.iqRun`)
+        let iq = self
+            .wide
+            .as_ref()
+            .is_some_and(|w| w.bar.running() || w.bar.playing);
+        let running = self.worker.is_some() || band || iq;
+        RxInputs {
+            running,
+            file: running && !band && !self.live_source(),
+            overload: self.overload_now() || (band && self.band_ui.overload),
+            // the band scanner decodes in a thread of its own and feeds no stream time to the window: the stream time and the
+            // characters in the window are those of an earlier session, so they say nothing about the band
+            quiet_s: if band { 0.0 } else { self.state.quiet_for_s() },
+            started: band || self.state.session_begun(),
+        }
+    }
+
+    /// The word of the reception state in the bar: a file that is paused says so, as the page's state does (T55.6).
+    pub(crate) fn rx_word_shown(&self, rx: RxState) -> &'static str {
+        if rx == RxState::File && self.file_ctl.as_ref().is_some_and(FileControl::is_paused) {
+            txt().file_pause
+        } else {
+            rx_word(rx)
+        }
+    }
+
+    /// The colour of a reception state: the palette's state colours, the symbol and the word say it too.
+    pub(crate) fn rx_colour(&self, s: RxState) -> egui::Color32 {
+        match s {
+            RxState::Stopped => self.theme.text_dim,
+            RxState::File => self.theme.text,
+            RxState::Overload => self.theme.error,
+            RxState::Waiting => self.theme.warn,
+            RxState::Receiving => self.theme.ok,
+        }
+    }
+
+    /// The TNC port now: its label and colour (T39.46). A port the user disconnected is not an error.
+    pub(crate) fn tnc_state_now(&self) -> (String, egui::Color32) {
+        let port = self.extra.tnc_port.trim();
+        let running = self.worker.is_some() && !self.tnc_disconnected;
+        let failed = self.tnc_error.is_some() && !self.tnc.soft_error();
+        let mark = tnc_mark(self.tnc.is_open(), running, failed);
+        let colour = match mark {
+            TncMark::Open => self.theme.ok,
+            TncMark::Waiting => self.theme.warn,
+            TncMark::ClosedWhileRunning => self.theme.error,
+            TncMark::Idle => self.theme.text_dim,
+        };
+        (tnc_label(mark, port), colour)
+    }
+
+    /// "Time: 12,3 s": the place in the file that plays (or the running time of the capture), with the decimal mark of
+    /// the language (L5-3, L5-12). A file started over an earlier capture counts from its own start.
+    pub(crate) fn time_status_text(&self) -> String {
+        // an open IQ file: the place of its cursor (the file's time), not the time of the window's session
+        let t = match self.wide.as_ref().filter(|_| self.wide_view_shown()) {
+            Some(w) => w.wf.cursor_s,
+            // a file that was jumped in (a seek, or a start past its beginning): the place in the file; else the time of the session
+            None if self.file_ctl.as_ref().is_some_and(FileControl::jumped) => {
+                self.file_ctl.as_ref().map_or(0.0, FileControl::position_s)
+            }
+            // a file that waits for Start after Stop: its place, as the bar of the file shows it (T57.1, D4)
+            None if self.worker.is_none()
+                && self.file_resume.as_ref().is_some_and(|r| !r.ended()) =>
+            {
+                self.file_resume
+                    .as_ref()
+                    .map_or(0.0, |r| r.frame as f64 / f64::from(r.rate.max(1)))
+            }
+            None => self.state.session_time_s(),
+        };
+        fill(
+            txt().time,
+            &[&crate::settings_ui::decimal_text_in(
+                t,
+                1,
+                crate::strings::lang(),
+            )],
+        )
+    }
+
+    /// Draws the status bar. True when "Open as IQ" was clicked (the offer of a two-channel file that plays as audio, T43.2b).
+    pub(crate) fn status_bar(&self, ui: &mut egui::Ui) -> bool {
+        let mut open_as_iq = false;
+        ui.horizontal(|ui| {
+            // the time stands at the right edge, as the page's (V4); what is left of it is clipped before it, never over it
+            let time = self.time_status_text();
+            let time_ink = ui.visuals().text_color();
+            let time_font = egui::TextStyle::Body.resolve(ui.style());
+            let time_w = ui
+                .painter()
+                .layout_no_wrap(time.clone(), time_font.clone(), time_ink)
+                .size()
+                .x;
+            let full_clip = ui.clip_rect();
+            let bar_right = ui.max_rect().right();
+            let mut left_clip = full_clip;
+            left_clip.max.x = left_clip
+                .max
+                .x
+                .min(bar_right - time_w - 16.0)
+                .max(left_clip.min.x);
+            ui.set_clip_rect(left_clip);
+            // the reception state first and always (T51.2), the recording beside it while one runs
+            let rx = rx_state(&self.rx_inputs());
+            // the symbol is drawn at one size for all five states (T51.9: the half circle is painted)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let colour = self.rx_colour(rx);
+                crate::rxstate::symbol_ui(ui, rx, colour, 13.0).on_hover_text(rx_tip(rx));
+                ui.label(
+                    egui::RichText::new(self.rx_word_shown(rx))
+                        .color(colour)
+                        .size(13.0),
+                )
+                .on_hover_text(rx_tip(rx));
+            });
+            // the error colour, as on the page: the recording colour is a fill (the record button) and reads under 4.5 : 1 as
+            // small text on the footer of the dark palette
+            if let Some(t) = self.state.recording_s {
+                ui.colored_label(self.theme.error, rec_label(t));
+            } else if self.rec_path.is_some() {
+                ui.colored_label(self.theme.error, rec_label(0.0));
+            }
+            // the note stands first, so that on a narrow window, where the right end of the bar is cut, it is not the part
+            // that goes; it is on for six seconds only
+            if let Some(note) = self.rtty_note_text() {
+                crate::topbar::bar_gap(ui);
+                // the note stands off the other segments of the bar: the warning colour on a tint of it, so that it is seen
+                // on every palette (the night included)
+                ui.label(
+                    egui::RichText::new(note)
+                        .color(self.theme.warn)
+                        .background_color(self.theme.warn.gamma_multiply(0.18)),
+                );
+                ui.ctx().request_repaint_after(crate::app::RTTY_NOTE_SHOWN);
+            }
+            if let (Some(open), true) = (&self.iq_file, self.worker.is_none()) {
+                crate::topbar::bar_gap(ui);
+                ui.label(fill(
+                    txt().iq_status,
+                    &[
+                        &open.info.name,
+                        &crate::iq_file::local(&open.info.rate_text),
+                    ],
+                ));
+            }
+            // the strip under the bar says what the SDR is; its 8 kHz audio is not the rate of any device
+            if let Some(rate) = self.source_rate.filter(|_| self.sdr.is_none()) {
+                crate::topbar::bar_gap(ui);
+                ui.label(fill(
+                    txt().input_label,
+                    &[&self.input_name, &rate.to_string()],
+                ));
+                // the card's rate is the card's to change: a file that plays at 96 kHz has no such advice
+                if self.capture.is_some() && cw_audio::rate_is_high(rate) {
+                    let hint = fill(txt().rate_hint, &[&rate.to_string()]);
+                    ui.colored_label(self.theme.warn, truncate_chars(&hint, ERROR_CHARS))
+                        .on_hover_text(hint);
+                }
+            }
+            // a file with two channels plays as its left channel; it may be an IQ recording without the marks of a recorder
+            // (the offer stays after the file has played to its end)
+            if self.iq_offer.is_some() {
+                crate::topbar::bar_gap(ui);
+                if ui
+                    .small_button(txt().iq_open_as_iq)
+                    .on_hover_text(txt().iq_open_as_iq_tip)
+                    .clicked()
+                {
+                    open_as_iq = true;
+                }
+            }
+            crate::topbar::bar_gap(ui);
+            if self.extra.rtty_enabled {
+                ui.label(self.rtty_status());
+            } else {
+                ui.label(fill(
+                    txt().model_label,
+                    &[&model_label(&self.effective_decoder())],
+                ));
+            }
+            crate::topbar::bar_gap(ui);
+            ui.label(fill(txt().status_mode, &[self.mode_label()]));
+            // automatic tuning: always said in CW, on or off; not in RTTY (its receiver has no AFC)
+            if let Some(afc) = self.afc_status_text() {
+                crate::topbar::bar_gap(ui);
+                ui.label(afc);
+            }
+            // the radio's frequency (T40.5): in the warning colour when it is stale or the link is down
+            let rig = self.rig_status_text();
+            if !rig.is_empty() {
+                crate::topbar::bar_gap(ui);
+                let bad = self.rig_reading().is_none_or(|r| r.stale());
+                let tx = self
+                    .rig_reading()
+                    .is_some_and(|r| r.state.ptt == Some(true));
+                let colour = if bad || tx {
+                    self.theme.warn
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.colored_label(colour, rig);
+            }
+            let port = self.extra.tnc_port.trim();
+            if !port.is_empty() && self.mode == ModeChoice::Single && !self.extra.rtty_enabled {
+                crate::topbar::bar_gap(ui);
+                let (label, colour) = self.tnc_state_now();
+                let r = ui.colored_label(colour, label);
+                if let Some(tip) = self.tnc_wait_hover().filter(|_| self.tnc_waiting()) {
+                    r.on_hover_text(tip);
+                }
+            }
+            // the level in words beside the meter's state (T39.46), with the advice on hover
+            if let Some(w) = level_word_for_footer(rx, self.level_word_now()) {
+                crate::topbar::bar_gap(ui);
+                let r = ui.colored_label(
+                    self.level_word_colour(w),
+                    fill(txt().level_status, &[level_word_text(w)]),
+                );
+                if let Some(tip) = level_word_tip(w) {
+                    r.on_hover_text(tip);
+                }
+            }
+            // the spot server for a logger (M41): clients and spots sent, or why it is silent; short, after the warnings that matter more
+            // (the level, the TNC); the whole sentence is the hover text
+            if let (Some(t), Some(full)) = (self.spots_bar_text(), self.spots_status_text()) {
+                crate::topbar::bar_gap(ui);
+                let colour = self
+                    .spots_colour()
+                    .unwrap_or_else(|| ui.visuals().text_color());
+                ui.colored_label(colour, t).on_hover_text(full);
+            }
+            if let Some(c) = &self.capture {
+                let n = c.overruns();
+                if n > 0 {
+                    crate::topbar::bar_gap(ui);
+                    ui.colored_label(self.theme.warn, fill(txt().overruns, &[&n.to_string()]));
+                }
+            }
+            if let Some(note) = self.marks_note() {
+                crate::topbar::bar_gap(ui);
+                ui.colored_label(self.theme.text_dim, self.marks_status_text())
+                    .on_hover_text(note);
+            }
+            if let Some(w) = self.rule_warning() {
+                crate::topbar::bar_gap(ui);
+                ui.colored_label(self.theme.warn, w);
+            }
+            if let Some(note) = self.mark_notice_text() {
+                crate::topbar::bar_gap(ui);
+                ui.colored_label(self.theme.ok, note);
+            }
+            if let Some((call, _)) = &self.copied {
+                crate::topbar::bar_gap(ui);
+                ui.colored_label(self.theme.ok, fill(txt().copied_call, &[call]));
+            }
+            // the errors of the start are the banner over the picture (T39.44), not text here
+            ui.set_clip_rect(full_clip);
+            ui.painter().text(
+                egui::pos2(bar_right, ui.min_rect().center().y),
+                egui::Align2::RIGHT_CENTER,
+                time,
+                time_font,
+                time_ink,
+            );
+        });
+        open_as_iq
+    }
+}
+
+/// A number as it is written, without trailing zeros, with the decimal mark of the language (a comma in
+/// Polish): `45,45`, `50`, `2252,5`.
+pub fn number_text(n: f64, lang: crate::strings::Lang) -> String {
+    let text = format!("{n}");
+    if lang.decimal_comma() {
+        text.replace('.', ",")
+    } else {
+        text
+    }
+}
+
+/// The RTTY receiver in the status bar: `45,45 Bd · 170 Hz · NOR · Mark 2125 Hz` (the decimal comma in Polish;
+/// `REV` for the reversed polarity). The page has the same function in `web/app.js`.
+pub fn rtty_status_text(
+    baud: f64,
+    shift_hz: f64,
+    reverse: bool,
+    mark_hz: f64,
+    lang: crate::strings::Lang,
+) -> String {
+    let number = |n: f64| number_text(n, lang);
+    fill(
+        lang.strings().status_rtty_baud,
+        &[
+            &number(baud),
+            &number(shift_hz),
+            if reverse { "REV" } else { "NOR" },
+            &number(mark_hz),
+        ],
+    )
+}
+
+/// Both tones of the RTTY pair: `Mark 2125 Hz · Space 2295 Hz` (the decimal comma in Polish). The same sentence
+/// is under the switches of the Decoder tab on the page.
+pub fn rtty_tones_text(cfg: &cw_rtty::RttyConfig) -> String {
+    let number = |n: f64| number_text(n, crate::strings::lang());
+    fill(
+        txt().rtty_tones,
+        &[&number(cfg.mark_hz()), &number(cfg.space_hz())],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_rtty_status_names_rate_shift_polarity_and_mark() {
+        use crate::strings::Lang;
+        assert_eq!(
+            rtty_status_text(45.45, 170.0, false, 2125.0, Lang::Pl),
+            "45,45 Bd · 170 Hz · NOR · Mark 2125 Hz"
+        );
+        assert_eq!(
+            rtty_status_text(45.45, 170.0, false, 2125.0, Lang::En),
+            "45.45 Bd · 170 Hz · NOR · Mark 2125 Hz"
+        );
+        assert_eq!(
+            rtty_status_text(50.0, 85.0, true, 2252.5, Lang::En),
+            "50 Bd · 85 Hz · REV · Mark 2252.5 Hz"
+        );
+        assert_eq!(
+            rtty_status_text(50.0, 85.0, true, 2252.5, Lang::Pl),
+            "50 Bd · 85 Hz · REV · Mark 2252,5 Hz"
+        );
+    }
+
+    #[test]
+    fn numbers_have_the_decimal_mark_of_the_language() {
+        use crate::strings::Lang;
+        assert_eq!(number_text(45.45, Lang::Pl), "45,45");
+        assert_eq!(number_text(45.45, Lang::En), "45.45");
+        assert_eq!(number_text(50.0, Lang::Pl), "50");
+    }
+
+    #[test]
+    fn the_tones_text_names_mark_and_space_for_both_polarities() {
+        let mut c = cw_rtty::RttyConfig::default();
+        assert!(rtty_tones_text(&c).contains("2125") && rtty_tones_text(&c).contains("2295"));
+        assert!(rtty_tones_text(&c).starts_with("Mark 2125"));
+        c.reverse = true;
+        assert!(
+            rtty_tones_text(&c).starts_with("Mark 2295"),
+            "{}",
+            rtty_tones_text(&c)
+        );
+    }
+
+    #[test]
+    fn the_status_bar_says_whether_the_afc_is_on_in_cw_and_nothing_in_rtty() {
+        let mut app = crate::app::CwApp::with_settings(
+            crate::settings::Settings::default(),
+            std::env::temp_dir().join(format!("cw-afc-status-{}.json", std::process::id())),
+        );
+        app.extra.afc = true;
+        assert_eq!(app.afc_status_text(), Some(txt().afc_on));
+        app.extra.afc = false;
+        assert_eq!(app.afc_status_text(), Some(txt().afc_off));
+        // not in RTTY (its receiver has no AFC), whatever the CW setting; back in CW it shows again
+        app.extra.rtty_enabled = true;
+        assert_eq!(app.afc_status_text(), None);
+        app.extra.afc = true;
+        assert_eq!(app.afc_status_text(), None);
+        app.extra.rtty_enabled = false;
+        assert_eq!(app.afc_status_text(), Some(txt().afc_on));
+        assert_ne!(txt().afc_on, txt().afc_off);
+    }
+
+    #[test]
+    fn the_level_is_said_in_words_only_while_an_input_runs() {
+        let mut clock = LevelClock::default();
+        clock.tick(0.0, true, -50.0);
+        // nothing runs, or the input is silent: no word
+        assert_eq!(level_word(false, -20.0, false, &clock, 9.0), None);
+        assert_eq!(level_word(true, SILENT_DBFS, false, &clock, 9.0), None);
+        // the overload light and peaks above -6 dBFS are too loud, at once
+        assert_eq!(
+            level_word(true, -3.0, false, &clock, 0.1),
+            Some(LevelWord::Loud)
+        );
+        assert_eq!(
+            level_word(true, -50.0, true, &clock, 0.1),
+            Some(LevelWord::Loud)
+        );
+        // a good level is good; a low one is too quiet only after five seconds
+        assert_eq!(
+            level_word(true, -20.0, false, &clock, 0.1),
+            Some(LevelWord::Good)
+        );
+        assert_eq!(
+            level_word(true, -50.0, false, &clock, 4.9),
+            Some(LevelWord::Good)
+        );
+        assert_eq!(
+            level_word(true, -50.0, false, &clock, 5.0),
+            Some(LevelWord::Quiet)
+        );
+    }
+
+    #[test]
+    fn the_quiet_clock_restarts_when_the_level_comes_up_or_nothing_runs() {
+        let mut clock = LevelClock::default();
+        clock.tick(1.0, true, -50.0);
+        assert_eq!(clock.above_quiet_s, 0.0, "below -40 dBFS: the clock stays");
+        assert_eq!(
+            clock.above_silent_s, 1.0,
+            "above -100 dBFS: the silence clock runs"
+        );
+        clock.tick(2.0, true, -20.0);
+        assert_eq!(clock.above_quiet_s, 2.0);
+        clock.tick(3.0, false, -20.0);
+        assert_eq!(
+            clock.above_silent_s, 3.0,
+            "nothing runs: both clocks follow the time"
+        );
+        assert_eq!(clock.above_quiet_s, 3.0);
+    }
+
+    #[test]
+    fn the_tnc_mark_is_open_closed_while_running_or_idle() {
+        assert_eq!(tnc_mark(true, true, false), TncMark::Open);
+        assert_eq!(tnc_mark(true, false, false), TncMark::Open);
+        assert_eq!(tnc_mark(false, true, true), TncMark::ClosedWhileRunning);
+        assert_eq!(tnc_mark(false, true, false), TncMark::Waiting);
+        assert_eq!(tnc_mark(false, false, true), TncMark::Idle);
+        assert_eq!(tnc_mark(false, false, false), TncMark::Idle);
+        assert_eq!(
+            tnc_label(TncMark::Waiting, "COM16"),
+            format!(
+                "◐ {}: {}",
+                fill(txt().tnc_status, &["COM16"]),
+                txt().tnc_waiting_word
+            )
+        );
+        let name = fill(txt().tnc_status, &["COM16"]);
+        assert_eq!(tnc_label(TncMark::Open, "COM16"), format!("● {name}"));
+        assert_eq!(tnc_label(TncMark::Idle, "COM16"), format!("○ {name}"));
+        assert_eq!(
+            tnc_label(TncMark::ClosedWhileRunning, "COM16"),
+            format!("✕ {name}: {}", txt().tnc_closed_word)
+        );
+    }
+
+    #[test]
+    fn only_too_quiet_and_too_loud_have_an_advice() {
+        assert!(level_word_tip(LevelWord::Quiet).is_some());
+        // T51.9: the footer does not say "overload" twice; the compact bar (no indicator) keeps the word
+        assert_eq!(
+            level_word_for_footer(RxState::Overload, Some(LevelWord::Loud)),
+            None
+        );
+        assert_eq!(
+            level_word_for_footer(RxState::Receiving, Some(LevelWord::Loud)),
+            Some(LevelWord::Loud)
+        );
+        assert_eq!(
+            level_word_for_footer(RxState::Waiting, Some(LevelWord::Quiet)),
+            Some(LevelWord::Quiet)
+        );
+        assert!(level_word_tip(LevelWord::Loud).is_some());
+        assert!(level_word_tip(LevelWord::Good).is_none());
+    }
+
+    #[test]
+    fn model_label_is_the_directory_name() {
+        let k = DecoderKind::Neural {
+            model_dir: PathBuf::from("models/cw-v1-s-v7"),
+        };
+        assert_eq!(model_label(&k), "cw-v1-s-v7");
+        assert_eq!(model_label(&DecoderKind::Classic), txt().model_classic);
+    }
+}

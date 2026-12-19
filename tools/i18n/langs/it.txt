@@ -1,0 +1,1126 @@
+device_default | (predefinito)
+refresh | Aggiorna
+start | Avvia
+stop | Ferma
+record | Registra
+recording | Registrazione
+context | Contesto
+context_tip | corregge le trasmissioni terminate con un modello linguistico; i caratteri corretti sono sottolineati e la versione grezza compare sotto il mouse
+context_needs_neural | il contesto funziona solo con il decoder neurale
+context_rolling | Correggi in corso
+context_rolling_tip | Il contesto corregge il testo mentre viene trasmesso, fino a 12 s indietro, invece che alla fine della trasmissione. Solo nell'area Ragchew. Il testo che può ancora cambiare è attenuato.
+context_rolling_general_only | funziona solo nell'area Ragchew; disattivato in Contest e DX
+context_rolling_needs_context | attiva prima il contesto
+context_rolling_inactive | funziona solo con il contesto attivo (vedi sopra)
+context_rolling_iq | non usato durante la decodifica di un file IQ
+context_rolling_hint | La fine attenuata del testo può ancora cambiare.
+context_rolling_weight_fixed | fisso a 0,3 finché Correggi in corso è attivo
+context_rolling_no_lm | {} non trovato: correzione in corso con il modello linguistico consueto e senza bonus per le parole.
+context_rolling_no_words | {} non trovato: correzione in corso senza bonus per le parole.
+context_missing_file | {} manca accanto al programma e nella cartella di lavoro
+tnc_port | Porta TNC
+tnc_hint | es. COM16
+tut_title | Primo avvio: passo {} di {}
+tut_call_head | Il tuo nominativo
+tut_call_text | Scrivi il tuo nominativo. Il programma ti avvisa quando lo sente in aria. Puoi saltare e scriverlo dopo nella barra in alto.
+tut_audio_head | Ingresso audio
+tut_audio_text | Scegli l'ingresso a cui è collegata la radio e controlla che si senta.
+tut_check | Controlla il livello
+tut_check_stop | Termina il controllo
+tut_check_help | L'ascolto dura fino alla fine di questo passo. L'indicatore deve accendersi con i segnali radio; tieni i picchi sotto -6 dBFS. Se resta spento, scegli un altro ingresso o alza il suo volume nel sistema.
+tut_mode_head | Modo di lavoro
+tut_mode_text | Uno: il programma decodifica un segnale, quello alla frequenza impostata. Tutti: ogni segnale della banda.
+app:tut_where | Dove sta cosa: il testo dei segnali ricevuti è nella trascrizione (al centro della finestra), i nominativi della lista nel pannello «Nominativi», l'allarme del proprio nominativo è il banner sotto la barra in alto, e le scorciatoie compaiono passando sopra «Impostazioni».
+web:tut_where | Dove sta cosa: il testo dei segnali ricevuti è nella trascrizione (al centro della finestra), i nominativi della lista nel pannello «Nominativi», l'allarme del proprio nominativo è il banner sotto la barra in alto, e le scorciatoie sono nelle Impostazioni, nella scheda Aspetto.
+tut_areas_head | Aree di lavoro
+tut_areas_text | Ragchew, Contest e DX sono tre aree di lavoro. Ciascuna mantiene le proprie impostazioni (contesto, dimensione del testo, scheda laterale, altezza della cascata) e cambiare area non cancella il testo. Sceglierne una qui sotto o premere Ctrl+1, Ctrl+2 o Ctrl+3.
+tut_area_ragchew | Ragchew è una conversazione. Il contesto usa il modello linguistico e il libro dei nominativi. La scheda laterale mostra le note del QSO (nome, QTH, rapporti); qui sono attive per impostazione predefinita.
+tut_area_contest | Contest serve agli scambi nei concorsi. Scegliere un concorso dal catalogo o un formato di scambio personalizzato (zona, numero progressivo, qualsiasi, o un elenco da file). La scheda laterale mostra lo scambio (CALL, RST, ZONE, NR, FIELD) e il contesto favorisce i campi dello scambio.
+tut_area_dx | DX serve per una stazione in spedizione. Inserire il suo nominativo (facoltativo): il contesto favorisce allora quel nominativo, le frasi fisse e «UP n». La scheda laterale segue il segnale proprio della stazione DX: la sua velocità in QSO all’ora e le stazioni già collegate. Non decodifica il pile-up.
+tut_marks_head | Leggere i caratteri incerti
+tut_marks_text | Il decodificatore indica quanto è sicuro di ogni carattere; un carattere sicuro appare normale. La riga qui sotto contiene tutti i segni; leggerla da sinistra a destra.
+tut_marks_example | Esempio, inventato per mostrare ogni segno: in CQ DE SP9ABC? il 9 è stato letto con il 45 % di affidabilità (grigio); la A è la correzione del contesto di una H (sottolineatura arancione; la prima lettura è nel suggerimento); la B è stata letta con il 58 % e la sua alternativa 8 con il 37 % (sottolineatura viola, 8 in apice); il ? non si è potuto leggere (affidabilità sotto il 30 %).
+tut_marks_grey | Grigio (9): il decodificatore non è sicuro del carattere; l’affidabilità è sotto la soglia del grigio (60 % di default).
+tut_marks_q | ? : l’affidabilità è sotto la soglia del punto interrogativo (30 % di default), quindi il carattere è illeggibile e il programma non indovina.
+tut_marks_orange | Sottolineatura arancione (A): il contesto ha cambiato questo carattere dopo la fine della trasmissione. Passarci sopra con il mouse per vedere la prima lettura.
+tut_marks_purple | Sottolineatura viola con un piccolo carattere in apice (B e 8): la seconda scelta del decodificatore. Con «nel testo» il carattere in apice è mostrato; con «al passaggio» solo nel suggerimento («B 58 % · 8 37 %»); con «disattivato» non è mostrato.
+tut_next | Avanti
+tut_back | Indietro
+tut_done | Fatto
+tut_skip | Salta il tutorial
+tut_skip_tip | chiude il tutorial; quanto inserito finora resta
+tut_show_again | Mostra di nuovo il tutorial
+about_line | Modern CW Decoder, versione {}
+tnc_ports_none | Nessuna porta seriale trovata; puoi comunque scrivere un nome.
+tnc_ports_failed | Elenco porte non disponibile ({}); puoi comunque scrivere un nome.
+tnc_tip | testo decodificato per la finestra CW Reader di N1MM (motore TNC, una coppia di porte com0com); vuoto = disattivato
+tnc_single_only | la porta TNC funziona solo nel modo a un segnale
+port_open | porta aperta
+model_dir_missing | La cartella {}/{} manca accanto al programma e nella cartella di lavoro
+model_missing | Il modello {} manca: si usa il decoder classico
+custom | Scambio manuale
+unverified | (non verificato)
+not_in_catalogue | {} (non nel catalogo)
+catalogue_error | Catalogo dei contest non disponibile: {}
+list_file_hint | file con l'elenco
+dx_call_hint | nominativo DX
+profile_reminder | profilo: {}
+settings_unreadable | impostazioni: {}; usati i valori predefiniti{}
+settings_backup_note | \s(vecchio file: settings.json.bak)
+settings_save_error | salvataggio delle impostazioni: {}
+time | Tempo: {} s
+overruns | overrun: {}
+clear | Cancella
+uncertain_lt | incerto <
+unreadable_for | «?» per
+marks_off_context | I segni √ e ≈ non compariranno: il contesto è disattivato nelle impostazioni.
+marks_off_lm | I segni √ e ≈ non compariranno: manca il file del modello linguistico (lm-v1.json).
+marks_off_classic | I segni √ e ≈ non compariranno: il decoder classico non usa l'elenco dei nominativi (scegli un modello neurale).
+marks_off_book | I segni √ e ≈ non compariranno: elenco dei nominativi non trovato ({}).
+marks_off_book_unreadable | I segni √ e ≈ non compariranno: l'elenco dei nominativi {} non è leggibile: {}.
+show_qso_notes | Mostra le note del QSO
+show_qso_notes_tip | la scheda con le note sul collegamento (nome, QTH, rapporti) accanto al testo; i dati si raccolgono anche con la scheda nascosta
+mode_single | Uno
+mode_multi | Tutti
+mode_tip | un segnale sulla frequenza scelta, ogni segnale rilevato o RTTY (Ctrl+M: uno/molti, Ctrl+Y: RTTY)
+status_mode | Segnali: {}
+on_top_label | In primo piano
+on_top_tip | La finestra intera resta sopra le altre (Ctrl+T). Non la barra: la barra è sempre in primo piano.
+on_top_bar_tip | La barra è sempre in primo piano; Ctrl+. torna alla finestra intera
+calls_header | Nominativi
+none | nessuno
+call_matches | corrispondenze: {}
+col_hz | =
+col_wpm | =
+col_text | Testo
+revised_fragment | frammento rivisto
+alert_exact | ⚑ IL TUO NOMINATIVO
+alert_near | ⚑ Forse il tuo nominativo
+alert_partial | ⚑ Parte del tuo nominativo
+alert_dismiss | chiudi
+alert_line | =
+alerts_header | Allarmi
+alert_hist_tip | clic per portare la trascrizione a questo punto
+tab_mycall | Il mio nominativo e allarme
+tab_session | Sessione
+session_log_label | Scrivi un registro di sessione
+session_log_tip | Ogni esecuzione del decoder con ingresso dal vivo lascia un file con testo, ora UTC, segni e allarmi.
+session_audio_label | Archivio di sessione su disco: registra anche l'audio
+session_audio_help | File WAV da {} min, 8 kHz, 16 bit: circa 58 MB all'ora. Va avanti da solo in secondo piano; il pulsante «Registra» sulla barra registra a richiesta.
+session_dir_label | Cartella delle sessioni
+session_dir_hint | =
+session_keep_label | Elimina i giorni più vecchi di
+session_keep_help | 0 = mai. Si eliminano solo le cartelle dei giorni (otto cifre) nella cartella delle sessioni.
+session_help | I file contengono nominativi di altre stazioni: non pubblicarli senza consenso.
+marked | segnato (Ctrl+B)
+marked_no_log | segnato (il registro di sessione è disattivato)
+mark_title | Decodificato male
+mark_prompt | Cosa è stato davvero trasmesso:
+mark_ok | Salva
+mark_margin_tip | segnato come decodificato male
+mark_btn | Segna errore
+mark_btn_tip | Ctrl+B: segna gli ultimi 15 s come decodificati male. Pressione prolungata, clic destro o Ctrl+Maiusc+B: scrivi ciò che è stato davvero trasmesso.
+no_text_yet | Ancora nessun testo.
+my_call_invite | Mio nominativo
+my_call_tip | il tuo nominativo (per l'allarme); clic per cambiarlo, Invio salva, Esc annulla
+my_call_label | Il mio nominativo
+my_call_hint | es. IZ1ABC
+my_call_help | Un campo vuoto disattiva l'allarme. Il programma cerca il tuo nominativo nel testo di tutti i segnali ricevuti.
+my_call_invalid | non è un nominativo: allarme disattivato
+alert_near_label | Allarme per un nominativo a un errore dal mio
+alert_partial_label | Allarme per una parte del mio nominativo (es. IZ1?)
+alert_attention_label | Fai lampeggiare la barra delle applicazioni quando la finestra è in secondo piano
+alert_sound_label | Suono all'allarme
+alert_volume_label | Volume
+alert_device_label | Dispositivo di uscita
+alert_test | Prova
+alert_sound_help | Scegli un dispositivo diverso da quello su cui ascolti la radio, oppure lascialo disattivato.
+sound_error | suono dell'allarme
+channel_label | =
+click_listen_tip | clic: decodifica solo questo segnale
+menu_listen | Decodifica qui
+menu_copy_freq | Copia la frequenza
+meter_tip | Regola il livello in modo che i picchi restino sotto −6 dBFS
+overload | sovraccarico
+wf_range_label | Contrasto della cascata
+wf_range_tip | Contrasto della cascata in dB. Con Auto attivo, è solo uno spostamento dell'intervallo automatico.
+rule_unknown | Controlla nel regolamento se un decoder CW cambia la categoria
+rule_rtty | Le regole sono verificate solo per i decoder CW; leggi le regole RTTY del contest
+rule_stamp | Al {}; le regole cambiano.
+rule_stamp_no_date | Le regole cambiano.
+rule_source | Regole: {}
+rule_multi_warn | modo più segnali = decoder multicanale secondo il regolamento
+card_exchange | Scambio
+card_call | NOMINATIVO
+card_rst | =
+card_zone | ZONA
+card_serial | N°
+card_field | CAMPO
+card_power | POTENZA
+card_state | STATO/PROV.
+card_exchange_none | in attesa di uno scambio (rapporto e campo)
+card_exchange_call_hint | Scrivi il tuo nominativo
+card_previous | Precedenti
+card_copy_tip | clic: copia
+card_zone_warn | la zona non corrisponde al paese del nominativo (cty.dat)
+card_dx | =
+card_dx_call | Nominativo DX
+card_dx_listens | In ascolto: {} ({})
+card_dx_listens_none | nessun UP/DN ancora sentito
+card_dx_rate | Ritmo: {} QSO/h
+card_dx_worked | Collegati
+card_dx_free | chiama ora
+card_dx_suggest | Impostare {} come stazione DX?
+card_dx_suggest_btn | Imposta
+card_dx_tip | Lavora sul segnale proprio della stazione DX (la sua frequenza di trasmissione). Non decodifica il pile-up e non sa su quale frequenza la stazione ascolta.
+ago_s | {} s fa
+ago_min | {} min fa
+card_notes | Note del QSO
+card_notes_tip | Estratte automaticamente: controllale. Un campo si può correggere a mano; la correzione non viene mai sovrascritta.
+notes_copy | Copia la nota
+notes_new | Nuovo QSO
+notes_history | QSO precedenti
+notes_edited_tip | modificato a mano
+sender_me | IO
+no_text | =
+compact_back_tip | torna alla finestra intera (Ctrl+.)
+compact_btn | Barra
+compact_back_btn | Finestra
+app:compact_tip | Riduce il programma a una barra stretta sempre in primo piano (Ctrl+.); lo stesso pulsante riporta la finestra intera.
+web:compact_tip | Barra (Ctrl+.): una finestra separata in primo piano se il browser la concede, altrimenti la pagina si ripiega in una barra
+ws_ragchew | =
+ws_contest | =
+ws_dx | =
+ws_learn | Studio
+ws_learn_name | Imparare in diretta
+learn_unit_chars | Caratteri
+learn_unit_words | Parole
+learn_lag | Ritardo
+learn_show_all | Mostra tutto
+learn_mask | Maschera
+learn_keybar | Punti e linee
+learn_keybar_tip | Una barra con il disegno del tasto degli ultimi secondi, in sincronia con il suono: le durate reali di punti, linee e pause, senza lettere. Richiede il decodificatore neurale; con il suono dal vivo è in ritardo di circa mezzo secondo.
+stations_title | Stazioni
+stations_tip | Solo frequenza, velocità e intensità del segnale: il testo delle altre stazioni non viene mostrato, per non suggerire la risposta. Fai clic su una riga per imparare con quella stazione.
+stations_level | Livello
+stations_level_beginner | Principiante
+stations_level_intermediate | Intermedio
+stations_level_advanced | Avanzato
+stations_levels_tip | Il livello imposta la velocità massima che leggi con scioltezza: 10, 18 o 28 WPM. Puoi correggere a mano la velocità e l'intensità minima (dB).
+stations_max_wpm | Vel. max
+stations_min_snr | Intens. min.
+field_note | Inserisci un numero da {} a {}; il valore in uso è {}.
+stations_ok | =
+stations_borderline | al limite
+stations_hard | troppo difficile
+stations_why_tempo | {} WPM con un limite di {}
+stations_why_strength | intensità {} dB con una soglia di {} dB
+stations_why_ok | velocità e intensità entro il tuo livello
+stations_why_unknown | ancora nessuna lettura di velocità o intensità (pochi caratteri)
+stations_none | Nessuna stazione per ora. In attesa di un segnale.
+glossary | AR|fine del messaggio\nSK|fine del collegamento\nBT|separazione tra parti del messaggio\nKN|avanti, solo la stazione chiamata\nCT|inizio della trasmissione, attenzione\nAS|attendere un momento\nBK|break, ritorno a te\nQRG|frequenza esatta\nQRL|frequenza occupata; sei occupato?\nQRM|interferenza di altre stazioni\nQRN|disturbi atmosferici\nQRO|potenza alta\nQRP|potenza bassa\nQRQ|trasmetti più veloce\nQRS|trasmetti più lentamente\nQRT|chiudo la stazione\nQRV|sono pronto\nQRX|attendi, richiamerò\nQRZ|chi mi chiama?\nQSB|il segnale va e viene (fading)\nQSK|break-in completo, ascolto tra i miei segni\nQSL|confermato; ricevuto\nQSO|collegamento tra due stazioni\nQSY|cambia frequenza\nQTH|località\nCQ|chiamata generale a ogni stazione\nDE|da, qui\nK|avanti, chiunque può rispondere\nR|ricevuto, capito\nTU|grazie\nTNX|grazie\nTKS|grazie\nFB|ottimo\nOM|collega operatore\nYL|operatrice\nXYL|moglie\nHI|risata\nHR|qui\nUR|tuo; sei\nES|e\nWX|meteo\nPWR|potenza\nRIG|l'apparato radio\nANT|antenna\nAGN|ancora, ripeti\nPSE|per favore\nRPT|ripeti\nCFM|conferma\nNR|numero\nSRI|scusa\nOP|operatore\nCUL|a più tardi\nGM|buongiorno\nGA|buon pomeriggio; anche: avanti\nGE|buonasera\nGN|buonanotte\nGL|buona fortuna\nDX|stazione lontana, lunga distanza\nTEST|gara\nHW|come mi ricevi?\nRST|rapporto: leggibilità, intensità, tono\n5NN|rapporto 599 (N sta per 9)\n599|il rapporto migliore: leggibile, fortissimo, tono perfetto\n73|cordiali saluti\n88|amore e baci
+learn_tip | [ e ] cambiano il ritardo di 1, R mostra tutto
+learn_monitor | Ascolto
+learn_monitor_tip | Riproduce il suono ricevuto sull'uscita di questo computer con un piccolo ritardo. Usa le cuffie: con gli altoparlanti il microfono li sente e il suono si autoinnesca. Vale per scheda audio e ingresso SDR.
+learn_file_nosound | Un file non ha l’audio di ascolto: la maschera nasconde un testo che non puoi sentire. Imposta il ritardo a 0 o disattiva la maschera per leggerlo.
+learn_replay_quiet | L’ascolto è disattivato: il testo è tornato indietro, ma non si sente nulla.
+learn_volume | Volume
+learn_output | Uscita
+learn_replay_tip | Riproduce di nuovo gli ultimi {} s; il suono dal vivo resta muto nel frattempo
+learn_replay_word | Ultima parola
+learn_pause | Pausa
+learn_resume | Riprendi
+learn_live | Dal vivo
+learn_speed | Velocità
+learn_speed_tip | Velocità di una ripetizione: 100, 75, 50 o 35 % della velocità del suono, con la stessa altezza. Il suono dal vivo va sempre a velocità piena.
+learn_behind_tip | Il suono è {} s indietro rispetto al segnale dal vivo
+learn_monitor_error | Nessuna uscita audio: {}
+app:ws_tip | Area di lavoro: Ctrl+1 Ragchew, Ctrl+2 Contest, Ctrl+3 DX, Ctrl+4 Studio
+web:ws_tip | Area di lavoro: Ragchew, Contest, DX o Studio
+ws_divider | =
+ws_general | Generale
+ws_no_context | Il contesto non funziona: servono il modello neurale e il file del modello linguistico, quindi quest'area decodifica senza contesto
+alt_label | Letture alternative dei caratteri
+alt_off | no
+alt_hover | al passaggio
+alt_inline | nel testo
+alt_min_label | mostra da probabilità
+alt_max_label | per caratteri con confidenza inferiore a
+sort_newest | recenti
+sort_surest | più sicuri
+sort_tip | clic per cambiare l'ordine
+chip_tip | {} Hz, confidenza min. {}, media {}\nsentito per la prima volta {}, l'ultima {}
+call_place | {} · zona CQ {}
+copied | copiato
+call_click_tip | clic per copiare
+new_paragraphs_tip | vai alla fine (Fine)
+copy_all | Copia tutto
+row_tip | clic per vedere tutto il testo di questo segnale
+settings_title | Impostazioni
+settings_tip | Impostazioni (Ctrl+,)
+sc_start_stop | Ctrl+Maiusc+Invio Avvia/Ferma
+sc_about | Ctrl+F1 informazioni
+sc_clear | Ctrl+Backspace cancella il testo
+sc_settings | Ctrl+, impostazioni
+sc_area | Ctrl+1/2/3/4 o Alt+1/2/3/4 area di lavoro: Ragchew / Contest / DX / Studio
+sc_learn_lag | [ / ] ritardo nell'area Studio
+sc_learn_show | R mostra tutto nell'area Studio
+sc_learn_replay | , ripeti gli ultimi secondi di suono nell'area Studio
+sc_learn_word | W ripeti dall'ultima parola nell'area Studio
+sc_learn_pause | P pausa o ripresa del suono nell'area Studio
+sc_learn_live | L torna al suono dal vivo nell'area Studio
+sc_learn_speed | S velocità della ripetizione nell’area Studio (100, 75, 50, 35 %)
+sc_bar | Ctrl+. barra (finestra piccola, in primo piano dove il sistema lo consente)
+sc_mode | Ctrl+M un segnale / tutti i segnali
+sc_rtty | Ctrl+Y CW / RTTY
+sc_on_top | Ctrl+T finestra intera sempre in primo piano
+sc_mark | Ctrl+B segna gli ultimi 15 s come decodificati male
+sc_mark_text | Ctrl+Maiusc+B lo stesso, scrivendo il testo vero
+sc_tune | Frecce ←/→ frequenza -/+ {} Hz (non nella modalità «Tutti»)
+sc_tune_big | Maiusc+frecce ←/→ -/+ {} Hz
+sc_end | Fine alla fine del testo
+sc_sdr_dial | Pag↑/Pag↓ frequenza SDR +/- 1 kHz (Maiusc: 10 kHz)
+sc_text_size | Ctrl +/-/0 dimensione del testo
+tab_audio | Audio
+tab_decoder | Decoder
+tab_context | Contesto
+tab_text | Aspetto
+tab_n1mm | =
+tab_rig | =
+rig_source | Fonte della frequenza della radio
+rig_source_off | Disattivato
+rig_source_manual | Digitata a mano
+rig_source_rigctld | =
+rig_source_flrig | =
+rig_addr | Indirizzo di rigctld
+rig_addr_tip | host:porta; predefinito 127.0.0.1:4532 (questo computer)
+rig_addr_remote | Indirizzo esterno a questo computer: chiunque lo raggiunga può comunicare con la radio.
+rig_manual | Frequenza della radio (kHz)
+rig_display | Il display della radio mostra
+rig_display_signal | il segnale udito sul tono
+rig_display_carrier | la portante (BFO)
+rig_pitch | Tono di ascolto della radio
+rig_tune | Un clic può sintonizzare la radio
+rig_tune_tip | Solo su comando esplicito dell’operatore; la sintonia dalla cascata arriva in un passo successivo.
+rig_axis_rf | Asse della cascata in kHz della radio
+rig_status_qrg | =
+rig_status_stale | {} (non aggiornato)
+rig_status_tx | =
+rig_status_error | Radio: nessuna connessione
+menu_tune_radio | Sintonizza la radio qui
+menu_tune_sdr | Sintonizza il ricevitore qui
+rig_tuning | Sintonia della radio…
+rig_refuse_off | La sintonia dalla cascata è disattivata (Impostazioni, Radio)
+rig_refuse_source | Nessuna radio collegata (Impostazioni, Radio)
+rig_refuse_stale | Nessuna frequenza recente dalla radio
+rig_refuse_tx | La radio trasmette: nessuna sintonia
+rig_refuse_ptt | La radio non indica se trasmette: nessuna sintonia
+rig_refuse_range | Fuori dalla gamma della radio o modo senza regola di conversione
+rig_tune_failed | La radio non si è sintonizzata ({})
+spots_title | Spot per il logger (telnet)
+spots_enable | Fornisci spot a un logger su questo computer
+spots_tip | Un logger (ad es. N1MM Logger+) si collega a questa porta come a un cluster DX e riceve i nominativi decodificati dal programma. Possono collegarsi solo programmi di questo computer.
+spots_port | Porta
+spots_port_tip | Porta TCP su 127.0.0.1. Nella voce Telnet del logger indica 127.0.0.1 e questa porta; accedi con un nominativo qualsiasi.
+spots_provisional | Un nominativo va al logger solo dopo che il decodificatore lo ha letto due volte (meno spot falsi).
+spots_category | Gli spot del decodificatore funzionano come uno skimmer o un cluster DX: nei contest usali solo in una categoria Assisted, salvo diversa indicazione del regolamento.
+spots_no_call | Spot in attesa: inserisci il tuo nominativo (scheda «{}»)
+spots_no_qrg | Spot in attesa della frequenza della radio: imposta la sorgente qui sopra
+spots_bar | Spot → logger: {} logger collegati, {} spot inviati (Assisted)
+spots_busy | Spot: la porta {} è usata da un altro programma
+spots_fill_address | Inserisci {}
+spots_copy_command | Copia comando
+spots_bridge_no_spots | Spot: il ponte funziona senza spot (avvialo con --spots-port)
+spots_bar_wait | Spot: in attesa
+spots_bar_short | Spot: {} logger, {} inviati
+spots_wait_live | Gli spot aspettano la ricezione CW in diretta (Avvia)
+spots_no_bridge | Spot: nessun ponte risponde all’indirizzo qui sopra
+spots_bridge_help | La pagina consegna i nominativi a un ponte su questo computer, che li serve al logger. 1) Avvia il ponte con il comando qui sotto. 2) Inserisci il suo indirizzo nel campo qui sopra (di solito http://127.0.0.1:8765).
+spots_busy_help | Un altro programma (client cluster DX, secondo decodificatore) occupa la porta {}. Scegli qui un'altra porta e usala anche nel logger.
+spots_failed | Spot: impossibile ascoltare sulla porta {} ({})
+spots_howto | Nel logger aggiungi una connessione a un cluster DX (Telnet): 127.0.0.1:{}, e accedi con un nominativo qualsiasi.
+input_device | Dispositivo di ingresso
+wav_file | File WAV
+app:drop_hint | Puoi anche trascinare un file WAV o una registrazione IQ (con il suo file .xattr) sulla finestra.
+web:drop_hint | Puoi anche trascinare un file WAV o una registrazione IQ (con il suo file .xattr) sulla pagina.
+mode_rtty | =
+rtty_heading | =
+rtty_shift | Shift
+rtty_baud | Velocità (baud)
+rtty_reverse | Inverti mark e space
+rtty_usos | Ritorno alle lettere dopo lo spazio (USOS)
+rtty_usos_tip | dopo uno spazio il ricevitore torna alle lettere; disattiva per i trasmettitori che inviano esplicitamente il cambio alle lettere
+status_rtty_baud | =
+afc | Sintonia automatica (AFC)
+capture_range | Intervallo di cattura
+decoder_multi_label | Decoder nel modo Più (scelta separata)
+max_channels | Massimo di canali
+models_dir | Cartella dei modelli
+context_files | File di contesto
+lm_path | Modello linguistico
+scp_path | Elenco dei nominativi (MASTER.SCP)
+cty_path | Paesi e zone (cty.dat)
+lm_weight | Peso del modello linguistico
+call_bonus | Bonus per un nominativo noto
+text_size | Dimensione del testo
+theme_label | Tema
+theme_dark | scuro
+theme_light | chiaro
+theme_system | sistema
+rx_divider | — ricevitore: {} · {} —
+card_alt | o: {}
+marks_off_book_status | Elenco dei nominativi: nessuno
+marks_off_book_short | I segni √ e ≈ non compariranno: l'elenco dei nominativi non è stato trovato (il suggerimento dice dove è stato cercato).
+marks_off_book_unreadable_short | I segni √ e ≈ non compariranno: l'elenco dei nominativi non è leggibile (dettagli nel suggerimento).
+input_locked_hint | Ferma il decoder per cambiare dispositivo e canale di ingresso.
+text_time_label | Mostra l'ora nella trascrizione
+assisted_tag | =
+wf_brightness_label | Luminosità della cascata
+wf_brightness_tip | Solo l'immagine: attenua la cascata (per la notte). Non cambia la decodifica.
+wf_auto_label | Auto
+wf_auto_tip | Scala automatica: il rumore resta scuro, i segnali risaltano, mai bianco. Il contrasto diventa uno scostamento. La decodifica non cambia.
+wf_orient_label | Direzione della cascata
+wf_orient_vertical | Verticale
+wf_orient_horizontal | Orizzontale
+shortcuts_heading | Scorciatoie da tastiera
+tnc_state_closed | porta chiusa
+tnc_state_off | disattivato
+tnc_state_connected | connesso a {}
+tnc_state_disconnected | disconnesso
+tnc_state_error | errore: {}
+app:tnc_connect | Connetti
+web:tnc_connect | Connetti la porta TNC
+tnc_disconnect | Disconnetti
+tnc_button_tip | Disconnetti chiude subito la porta e non la riapre finché non fai clic su Connetti
+app:tnc_help | Il programma scrive il testo decodificato su una porta seriale che N1MM legge come TNC. Crea una coppia di porte virtuali (com0com), scrivi qui una delle due e dai l'altra a N1MM come porta del CW Reader.
+web:tnc_help | La pagina scrive il testo decodificato su una porta seriale che N1MM legge come TNC (una coppia di porte virtuali, es. com0com). Dalla porta non si legge nulla.
+input_label | Ingresso: {} {} Hz
+input_file | file
+model_label | Modello: {}
+model_classic | classico
+tnc_status | =
+interface_error | interfaccia
+engine_error | motore
+no_wpm | =
+wpm_unit | =
+profile_tip | Profilo di contesto; clic per cambiarlo
+rec_interrupted | registrazione interrotta: {}
+zone_mismatch | la zona {} non corrisponde a {} (zone del paese: {})
+note_no_contest | il contest «{}» non è nel catalogo; si usa l'impostazione manuale
+note_catalogue | catalogo dei contest: {}; si usa l'impostazione manuale
+note_list_missing | il file dell'elenco «{}» manca
+note_list_error | elenco degli scambi: {}; si usa «qualsiasi»
+note_bad_dx_call | «{}» non sembra un nominativo; profilo DX senza nominativo
+catalogue_missing | contests.json manca
+tnc_open_error | porta TNC {}: {}
+tnc_write_error | N1MM ha chiuso la porta {}; attendo che torni
+tnc_not_answering | N1MM non riceve testo dalla porta TNC {}. Avvia N1MM e controlla che l’altra porta della coppia sia impostata come CW Reader. La decodifica continua; mi collegherò da solo.
+tnc_previous_busy | Porta TNC {}: la connessione precedente è ancora occupata, attendo l’altro lato (N1MM)
+exch_zone | zona
+exch_serial | numero progressivo
+exch_list | elenco da un file
+exch_any | qualsiasi
+dec_classic | Classico
+dec_small | Neurale (consigliato)
+dec_large | Neurale (grande)
+language_label | Lingua
+about_btn | Informazioni
+about_tip | informazioni sul programma, sull'autore e sulla licenza (Ctrl+F1)
+about_author | Autore
+about_contact | Contatto
+about_license | Licenza
+about_license_link | Apache-2.0 (il file LICENSE)
+about_repo | Repository
+about_coffee | Offrimi un caffè
+about_scp_label | Database dei nominativi
+about_scp_release | , versione {}
+about_scp_missing | , non caricata
+about_data_label | Ringraziamenti
+about_rbn | Nello sviluppo del decoder sono stati usati dati di Reverse Beacon Network ({}).
+record_tip | Registra ora l'audio in ingresso in un file WAV (a richiesta). L'archivio automatico di sessione su disco si attiva nelle impostazioni, nella scheda Sessione.
+card_seen | sentito {}×
+device_locked_tip | Ferma il decoder per cambiare il dispositivo di ingresso.
+advanced | Avanzate
+decoder_label | Decoder
+mode_multi_help | Più: il programma decodifica ogni segnale della banda (un modo di aiuto). In molti contest è la categoria Assisted: controlla il regolamento.
+marking_label | Segnalazione dei caratteri dubbi
+marking_off | no
+marking_soft | leggera
+marking_strong | netta
+marking_custom | soglie proprie
+marking_tip | I caratteri dubbi sono grigi e quelli molto dubbi appaiono come «?». Le soglie esatte sono nella sezione Avanzate.
+dim_label | Attenua le trasmissioni a bassa confidenza
+dim_tip | Una trasmissione conclusa i cui caratteri hanno una confidenza media inferiore a 0,7 viene disegnata attenuata. Il testo, gli allarmi, l'elenco delle stazioni e i dati per il log non cambiano.
+dim_inactive_tip | Solo per il decodificatore neurale in CW. Il decodificatore classico e il RTTY hanno un'altra scala di confidenza, quindi lì non si attenua nulla.
+dim_row_tip | Bassa confidenza della trasmissione (media {})
+dim_hint | Una riga attenuata ha alla sua sinistra un cerchio riempito a metà.
+dim_multi_tip | Nella modalità "Tutti" non si attenua nulla: mostra canali, non trasmissioni.
+marks_off_status | segni √ ≈ inattivi
+tnc_port_list_tip | Le porte seriali rilevate (aggiornate all'apertura). Puoi anche scrivere il nome.
+ctx_area_general | L'area Ragchew usa il modello linguistico generale e l'elenco dei nominativi. Il contest (Contest) e il nominativo DX si impostano dopo il cambio di area sulla barra.
+tune_step_label | Passo di sintonia di frecce e rotellina
+tune_step_tip | Maiusc con una freccia o la rotellina vale cinque passi.
+open_wav | Apri WAV…
+browse | Sfoglia…
+input_channel_label | Canale di ingresso
+channel_left | sinistro
+channel_right | destro
+channel_mix | somma
+input_channel_tip | Quale canale di un ingresso stereo viene decodificato; «somma» li mescola tutti. Una modifica ha effetto al prossimo avvio.
+history_label | Lunghezza della cronologia del testo (caratteri)
+history_tip | Il testo più vecchio viene scartato quando un canale supera questo numero di caratteri (di circa 1000); i canali chiusi spariscono dopo un'ora.
+chips_max_label | Numero di nominativi nell'elenco
+chip_fade_label | Un nominativo sbiadisce dopo (s)
+chip_fade_tip | Un nominativo inizia a ingrigire 60 s dopo l'ultimo ascolto ed è del tutto sbiadito dopo questo tempo.
+session_segment_label | Durata di un file WAV di sessione (minuti)
+alert_watch_exact | ⚑ Nominativo sorvegliato {}
+alert_watch_near | ⚑ Forse il nominativo sorvegliato {}
+alert_watch_partial | ⚑ Frammento del nominativo sorvegliato {}
+watch_label | Nominativi sorvegliati
+watch_hint | es. 3Y0J, ZL7DX
+watch_help | Un allarme come quello per il tuo nominativo (stessi tipi, banner e suono) per ogni nominativo dell'elenco. Il nominativo DX dell'area DX è sorvegliato insieme all'elenco finché quell'area è attiva.
+watch_invalid | Non sono nominativi: {}
+theme_contrast | alto contrasto
+safe_colors_label | Colori leggibili con deficit della visione dei colori
+safe_colors_tip | Buono, avviso ed errore differiscono per luminosità e usano tinte che restano distinte senza separare il rosso dal verde (la tavolozza Okabe-Ito).
+wf_span_label | Intervallo della cascata
+wf_span_full | tutta la banda
+wf_span_wide | CW largo
+wf_span_cw | CW stretto
+wf_span_wide_any | largo
+wf_span_narrow_any | stretto
+cleared | Cancellato
+undo | Annulla
+undo_tip | Riporta il testo, i nominativi e le schede cancellati (per 10 s)
+zone_inline | {} ≠ {} (zone: {})
+theme_night | notte
+rtty_mark | =
+rtty_tones | =
+tone_out_of_band | tono fuori banda
+rtty_fit_note | Mark spostato a {} Hz perché entrambi i toni stiano in 100–3900 Hz
+cw_tone_range | tono fuori da {}–{} Hz, resta {} Hz
+wf_out_of_range | fuori gamma
+wf_station_far | stazione a {} Hz, fuori portata
+iq_run_decode | Decodifica selezione
+iq_run_from | Da
+iq_run_to | a
+iq_run_time_tip | Inizio e fine del tratto da decodificare: secondi, m:ss o h:mm:ss. Vuoto: tutta la registrazione.
+iq_run_stop | Ferma
+iq_run_stats | Lettura dei livelli…
+iq_run_scan | Ricerca tracce {}%
+iq_run_decoding | Decodifica {}%
+iq_run_done | {} tracce decodificate
+iq_run_aborted | Fermato: {} tracce decodificate su {}
+iq_run_failed | Decodifica non riuscita: {}
+iq_run_bad_time | Tempo non valido (ad esempio 1:30)
+iq_run_play | Riproduci
+iq_run_pause | Pausa
+iq_run_from_cursor | Dal cursore
+iq_run_speed_tip | Velocità di riproduzione
+iq_run_whole | Tutto
+iq_run_wait | in attesa della decodifica
+iq_run_decode_tip | Cerca i segnali nel tratto scelto e li decodifica, come la modalità a più segnali. Trascinare con Maiusc nell’immagine sceglie tratto e banda.
+iq_run_no_model | Manca il modello di decodifica
+iq_listen_label | Ascolti: {} kHz
+iq_listen_off | Smetti di ascoltare
+iq_listen_volume | Volume
+iq_listen_pitch | Tono
+iq_listen_width | Filtro
+iq_listen_tip | Clic sulla traccia di un segnale o sui kHz di una riga della tabella: l’audio di quel segnale, uno alla volta. Se la riproduzione è ferma o non va a 1×, riparte dall’inizio della stazione a 1×. Per smettere: lo stesso segnale ancora una volta, Esc o «Smetti di ascoltare».
+iq_listen_paused | Audio solo a velocità 1×
+iq_listen_no_device | Nessun audio: {}
+afc_on | AFC attivo
+afc_off | AFC disattivo
+no_file_dialog | La finestra di scelta file non si è aperta su questo sistema. Trascina un file WAV sulla finestra del programma.
+iq_title | Registrazione IQ
+iq_name | File
+iq_size | Dimensione
+iq_duration | Durata
+iq_rate | Frequenza di campionamento
+iq_format | Formato
+iq_center | Frequenza centrale
+iq_start | Inizio
+iq_unknown | non indicata
+iq_decode | Decodifica
+iq_decode_ok | frequenza di campionamento supportata
+iq_decode_no | non possibile: la frequenza di campionamento deve essere un multiplo di 4000 Hz tra 16000 e 384000 Hz (la banda può comunque essere mostrata)
+iq_center_tip | Il file non la indica. Scrivi la frequenza centrale: 7048 (kHz), 7,048 MHz o 7048000 Hz. Le frequenze radio della banda la useranno.
+iq_center_bad | Frequenza fuori da 1 kHz – 6 GHz
+iq_close | Chiudi file
+iq_notes | Osservazioni
+iq_rate_range | Frequenza di campionamento {} Hz: si possono mostrare solo file da 1 a 2000 kHz
+iq_empty | Il file non contiene campioni
+iq_soon | La decodifica delle registrazioni IQ arriverà in seguito.
+iq_length_page | {} (pagina: solo i primi {}; limite del browser 256 MiB, il programma legge tutto il file)
+iq_used | usato: {}
+iq_src_xattr | =
+iq_src_name | nome del file
+iq_src_header | intestazione
+iq_center_not_number | Non è un numero
+iq_center_hint_mhz | Letto come {}. Intendevi MHz? Aggiungi «MHz».
+iq_center_hint_high | {} è oltre 30 MHz. Sono davvero kHz?
+iq_center_help | Scrivi i kHz, per esempio 7048 (va bene anche «7,048 MHz»). Invio conferma.
+iq_note_wrapped | La dimensione dei dati nell'intestazione è andata in overflow (file oltre 4 GiB); si usa la lunghezza del file
+iq_note_trailing | Byte ignorati dopo l'ultimo frame completo: {}
+iq_note_unquoted | Il valore di «{}» nel file .xattr non è tra virgolette
+iq_note_line | Una riga del file .xattr non è stata capita: {}
+iq_note_rate | Frequenza di campionamento: {} nell'intestazione, {} nel file .xattr
+iq_note_start | L'ora di inizio differisce di {} (fonti: {} e {})
+iq_note_center | La frequenza centrale differisce di {} (fonti: {} e {})
+iq_note_more | … e altri {}
+iq_note_xattr_large | Il file .xattr supera 1 MiB e non è stato usato
+iq_note_xattr_utf8 | Il file .xattr non è testo UTF-8 e non è stato usato
+iq_decode_low | non possibile: la frequenza di campionamento è troppo bassa ({}); il decodificatore richiede almeno 16 kHz (la banda si può comunque mostrare)
+iq_header_long | {}: l'intestazione del file supera 1 MiB, quindi la pagina non può leggerla. Il programma apre questo file.
+iq_busy | {}: non si può aprire ora, la sorgente precedente si sta ancora fermando. Riprova tra un momento.
+iq_only_dump | {} è la descrizione di una registrazione (.xattr), non una registrazione. Scegli insieme il file WAV.
+iq_status | File IQ: {} ({})
+open_wav_tip | Apri un file WAV o una registrazione IQ (24 bit, frequenza di campionamento sopra 48 kHz o segni di un registratore). Il normale stereo a 16 bit fino a 48 kHz si apre come suono, con la proposta «Apri come IQ»; la registrazione si può scegliere insieme al suo file .xattr.
+card_to | per {}
+file_divider | — file: {} —
+note_0 | Nominativo
+note_1 | Nome
+note_2 | =
+note_3 | =
+note_4 | Apparato
+note_5 | Potenza
+note_6 | Antenna
+note_7 | Meteo
+note_8 | Età
+text_size_label | Dimensione del testo
+side_toggle | Schede
+side_toggle_tip | mostra o nasconde le schede sopra il testo (note, scambio, DX)
+channel_filter | Canale della trascrizione
+all_channels | Tutti i canali
+record_audio | Registra
+save_recording | Salva WAV
+recording_limit | Registrazione salvata al limite di 64 MiB.
+receiver | Ricevitore
+decoder_neural | Neurale (consigliato)
+decoder_classic | Classico
+wav_label | File WAV
+wav_progress | Avanzamento della riproduzione
+wav_failed | Impossibile aprire {}: {}. Sono supportati file WAV a 16 bit, 24 bit o virgola mobile a 32 bit, mono o stereo.
+wf_title | Spettro audio
+transcript_title | Testo decodificato
+cw_tuning | Sintonia CW
+rtty_empty | Avvia il decoder RTTY per leggere il testo dalla sorgente scelta.
+app_title | =
+download | Scarica .txt
+mode_label | Modo
+mode_fixed | Frequenza fissa
+freq_label | Frequenza
+simd_on | =
+simd_off | senza SIMD
+state_idle | Fermo
+state_loading | Caricamento del modello…
+state_starting | Avvio dell'ingresso audio…
+state_running | In ascolto
+state_stopping | Arresto…
+loaded | Modello caricato in {} ms
+privacy | L'audio è elaborato in questo browser e non viene mai inviato altrove.
+text_empty | Il testo decodificato apparirà qui.
+err_unsupported | Questo browser non supporta: {}. Usa un Chrome o Edge aggiornato su un computer e apri la pagina via HTTPS o http://localhost.
+err_secure | un contesto sicuro (HTTPS o localhost)
+err_denied | L'accesso al microfono non è stato consentito. Consentilo nelle impostazioni del sito e riprova.
+err_no_device | Il dispositivo di ingresso «{}» non è stato trovato. Aggiorna l'elenco e scegline un altro.
+err_rate | Il browser ha avviato l'audio a {} Hz, che il decoder non supporta.
+err_start | Impossibile avviare: {}
+err_worker | Errore del decoder: {}
+err_load | Impossibile caricare il decoder o il modello: {}
+warn_processing | Il browser ha attivato l'elaborazione audio ({}); disattivala nelle impostazioni del dispositivo, rovina un segnale CW.
+warn_echo | cancellazione dell'eco
+warn_noise | soppressione del rumore
+warn_agc | guadagno automatico
+input_channels_info | Il dispositivo fornisce {} canali. Canale scelto: {}.
+setup_title | Impostazioni
+settings_close | Chiudi
+channel_mode_label | Modo dei canali
+bar_one | Uno
+bar_many | Tutti
+tab_rtty_none | Questa scheda non ha impostazioni per RTTY.
+session_web_help | Il diario di sessione lo scarichi tu; la pagina non scrive mai sul disco da sola.
+status_baud | =
+call_none | Mio nominativo
+journal_btn | Scarica il diario
+journal_tip | diario di sessione (JSONL, SPEC §12.5): caratteri, ora UTC, segni e allarmi; senza audio
+journal_none | ancora nessun diario: avvia il decoder
+journal_full | Il diario di sessione ha raggiunto 20 MB e non cresce più: i nuovi eventi non vi vengono scritti (scaricalo e avvia una nuova sessione).
+mark_line | ⚑ decodificato male {}
+shortcuts_title | Scorciatoie da tastiera
+contest_label | Contest
+contest_none | Scambio manuale
+alert_sound_web | Il suono viene riprodotto in questa scheda del browser (si attiva con un clic; disattivato per impostazione predefinita).
+alert_none | nessun allarme
+mycall_title_mark | =
+call_tip | clic: copia
+copied_call | copiato {}
+new_tip | scorri in fondo (tasto Fine)
+wf_aria | Cascata: il clic sintonizza, la rotellina cambia la frequenza di {} Hz ({} Hz con Maiusc)
+tnc_test | Invia prova
+tnc_state_open | porta aperta
+tnc_no_serial | Questo browser non ha Web Serial (usa Chrome o Edge su un computer): nessun testo sarà inviato a N1MM.
+tnc_format_tip | ASCII, righe terminate con CRLF
+tnc_error_open | Porta TNC: impossibile aprire: {}
+tnc_error_write | Porta TNC: errore di scrittura: {}. Scrittura in pausa; fai clic su Connetti per riprendere.
+tnc_lost | La porta TNC è stata disconnessa.
+tnc_stalled | N1MM non riceve testo dalla porta TNC. Avvia N1MM e controlla che l’altra porta della coppia sia impostata come CW Reader. La decodifica continua; mi collegherò da solo.
+tnc_forget | Dimentica i permessi delle porte
+tnc_forget_done | Permessi delle porte dimenticati: {}
+tnc_forget_unsupported | Questo browser non può dimenticare i permessi delle porte; rimuovili nelle impostazioni del browser (impostazioni sito, porte seriali).
+tnc_port_busy | Il browser trattiene ancora la porta TNC. Chiudi questa scheda (o ricarica la pagina), poi riavvia N1MM.
+tnc_dropped | {} caratteri non sono arrivati a N1MM (il testo nel decodificatore è completo)
+tnc_title | N1MM (porta TNC)
+ws_label | Area di lavoro
+context_loading | Caricamento dei dati di contesto…
+context_error | Contesto non disponibile: {}
+scp_label | Il tuo file MASTER.SCP (facoltativo)
+scp_loaded | elenco dei nominativi: file {}
+context_ready | contesto: modello linguistico caricato ({} ms), elenco dei nominativi: {}
+book_bundled | incluso
+book_file | da un file
+book_none | nessuno
+exchange_label | Scambio
+dx_call_label | Nominativo DX
+install | Installa l'app
+offline_ready | Pronto a lavorare offline.
+update_ready | È disponibile una nuova versione della pagina.
+update_now | Aggiorna
+unreadable_lt | «?» per
+mode_select_help | No: un segnale sulla frequenza impostata. Sì: la sintonia segue il segnale. Ogni segnale della banda è «Tutti» sulla barra.
+track_help | La sintonia segue il segnale entro l'intervallo di cattura (scheda Audio, Avanzate).
+adv_audio_empty | L'intervallo di cattura agisce nel modo «Segui segnale» (scheda Decoder, Avanzate).
+history_page_hint | 0 = nessun limite (il valore predefinito è 4000, come nel programma)
+side_aria | Pannello laterale
+
+
+rule_assisted | Un decodificatore CW conta come aiuto; gareggia nella categoria Assisted.
+rule_multi_forbidden | I decodificatori multicanale sono vietati fuori dalla categoria Unlimited; un programma che mostra più segnali insieme (la modalità a più segnali) è multicanale.
+rule_allowed_all | L'aiuto è consentito in tutte le categorie.
+rule_allowed_no_classic | L'aiuto è consentito in tutte le categorie tranne l'overlay Classic, dove è vietato.
+state_file | Riproduzione di un file
+state_capture_stopped | Acquisizione dalla scheda audio ferma; Avvia riprende
+zone_hint | {}: zona CQ {}?
+area_run | Stazione CQ (run)
+area_caller | Chiamante (QSO)
+per_channel_cards | Una scheda per canale (Tutti)
+per_channel_cards_tip | modalità più segnali: ogni canale ha la sua scheda di scambio, le parole di canali diversi non si mescolano mai su una scheda; disattivata: una scheda come prima. La cascata orizzontale mostra i nominativi sui canali solo con questa opzione attiva
+card_channels | Schede dei canali
+card_follow | Segui l'ultima
+card_follow_tip | La scheda segue il canale che ha trasmesso per ultimo (un clic su una riga ne mantiene la scheda)
+rev_raw | grezzo: {}
+rev_other | altre: {}
+listen_only | Non ho un nominativo (solo ascolto)
+listen_only_tip | Spegne l'invito «Il mio nominativo» nella barra e il suggerimento accanto alla scheda dello scambio
+wf_look_label | Aspetto della cascata
+wf_look_classic | Classico
+wf_look_ice | Ghiaccio
+wf_look_magma | Magma
+wf_look_neon | =
+wf_look_amber | Ambra CRT
+wf_look_phosphor | Fosforo verde
+wf_look_viridis | =
+wf_look_aurora | Aurora
+wf_look_paper | Carta
+wf_look_ridges | Creste
+wf_anim_head | Animazione
+wf_scroll_label | Scorrimento
+wf_scroll_smooth | Fluido
+wf_scroll_stepped | A scatti
+wf_image_label | Immagine
+wf_image_smooth | Morbida
+wf_image_sharp | Pixel netti
+wf_fade_label | Dissolvenza delle righe vecchie
+wf_bloom_label | Alone (bloom)
+wf_edge_label | Lampo sul bordo al tasto
+wf_labels_label | Nominativi accanto al tono
+wf_preset_label | Impostazioni pronte
+wf_preset_calm | Calma
+wf_preset_live | Vivace
+wf_preset_crt | =
+wf_panel_button | Cascata
+wf_panel_tip | Pannello delle impostazioni della cascata: aspetto, animazione, contrasto, intervallo, direzione. Non blocca il resto della finestra.
+wf_panel_title | Impostazioni della cascata
+wf_panel_close | Chiudi il pannello
+tut_panel_head | Impostazioni della cascata
+tut_panel_where | Il pulsante «Cascata», a destra della barra sotto la cascata, apre il pannello con tutte le impostazioni della cascata. Non blocca il resto della finestra: si può continuare a cliccare, scrivere e scorrere.
+tut_panel_now | Ogni modifica si applica subito, e le impostazioni sono le stesse della scheda Aspetto nelle Impostazioni. La cascata ha dieci stili; Carta è uno sfondo chiaro per il giorno.
+tut_panel_presets | Impostazioni pronte per l'animazione: Calma (scorrimento fluido, un po' di dissolvenza), Vivace (alone e lampo al bordo quando si manipola), Retro CRT (a scatti, pixel netti, forte dissolvenza). Un'impostazione cambia solo l'animazione, non l'aspetto.
+side_split_aria | Cambia la larghezza del pannello laterale
+tut_about | Versione, autore e licenza sono nell’ultima scheda delle Impostazioni: Informazioni (Ctrl+F1).
+tut_panel_esc | Il pannello si chiude con la croce (✕) della sua intestazione, o con Esc, finché la tastiera è nel pannello.
+tut_rtty_head | RTTY (telescrivente)
+tut_rtty_text | Il programma riceve anche RTTY (telescrivente). Si attiva con il pulsante «RTTY» nella barra o con Ctrl+Y.
+sc_copy_call | Ctrl+Maiusc+C copia il nominativo più recente
+pick_input_btn | Scegli l'ingresso
+audio_settings_btn | Impostazioni audio
+decoder_settings_btn | Impostazioni del decodificatore
+close_error_btn | Chiudi (Esc)
+state_load_failed | Caricamento non riuscito
+no_input_hint | Nessun ingresso audio trovato. Collega una scheda audio o l'interfaccia della radio e premi «Aggiorna».
+level_status | livello: {}
+level_quiet | troppo debole
+level_good | bene
+level_loud | troppo forte
+level_quiet_tip | Alza il livello di uscita della radio o quello d'ingresso della scheda audio.
+level_loud_tip | Abbassa il livello di uscita della radio o quello d'ingresso della scheda audio perché i picchi restino sotto −6 dBFS.
+tnc_closed_word | chiuso
+tnc_forget_hint | Usalo quando N1MM segnala che la porta è occupata: la pagina rilascia le porte che non usa. Al prossimo collegamento sceglierai di nuovo la porta.
+tnc_forget_none | La pagina non trattiene altre porte
+tnc_state_busy | porta trattenuta dal browser
+tnc_waiting_word | attendo N1MM
+bar_stopped | ■ FERMO · Ctrl+Maiusc+Invio
+bar_no_input | nessun segnale in ingresso
+bar_keyboard | tastiera: decodificatore
+card_dx_listen_caption | ASCOLTA
+new_paragraphs | ↓ nuovo: {}
+copy_all_tip | copia tutto il testo con gli orari, un paragrafo per riga
+uncertain_tip | i caratteri con una confidenza inferiore a questo valore sono grigi
+unreadable_tip | i caratteri con una confidenza inferiore a questo valore sono mostrati come ?
+thr_hint | Scrivi una soglia da 0 a 1 (virgola o punto) oppure in percentuale, ad es. 60 = 0,60.
+thr_percent | Scritto {} come percentuale: il campo ha {}.
+thr_refused | Valore «{}» rifiutato (consentito: 0–1 o 1–100 %): resta {}.
+bridge_bad_address | L'indirizzo del bridge non è valido: scrivi ad es. http://127.0.0.1:8799.
+storage_blocked | Il browser non ricorderà le impostazioni (l'archiviazione del sito è bloccata o piena): al ricaricamento della pagina tornano i valori predefiniti.
+input_short | nessun ingresso audio, scegli l’ingresso
+input_stream_error | ingresso audio
+stream_overrun | sovraccarico, campioni persi; chiudi gli altri programmi
+stream_busy | occupato, forse lo usa un altro programma
+stream_permission | nessun permesso; controlla le impostazioni del microfono
+retry_load | Riprova
+sc_wf_speed | + / − velocità della cascata
+wf_speed_label | Velocità
+wf_speed_unit | righe/s
+wf_speed_tip | + e − cambiano la velocità mentre la cascata è visibile
+card_swap | Scambia
+card_swap_tip | Scambia la stazione che chiama e quella che risponde in questo scambio (tasto X)
+card_swapped | scambiato a mano (X annulla)
+card_swapped_touch | scambiato a mano (⇄ annulla)
+sc_swap | X scambia la stazione che chiama e quella che risponde (Contest)
+wav_why_empty | il file è vuoto (0 B)
+wav_why_not_wav | non è un file WAV
+wav_why_truncated | il file è troncato
+wav_why_format | formato dei campioni non supportato (ad esempio 8 bit)
+wav_why_other | altro errore ({})
+file_pause | Pausa
+file_resume | Riprendi
+file_back | =
+file_fwd | =
+file_back_tip | Indietro di 10 secondi
+file_fwd_tip | Avanti di 10 secondi
+wav_why_no_audio | il file non contiene audio
+files_extra | Si riproduce un solo file alla volta: altri {} non sono stati aperti.
+iq_center_hint_hz | Intendevi Hz? {} = {}. Aggiungi «Hz».
+iq_decode_soon | (la decodifica delle registrazioni IQ arriverà più avanti)
+iq_open_as_audio | Apri come audio
+iq_open_as_audio_tip | Riproduce questo file come suono (il canale sinistro) e lo decodifica come audio, non come registrazione IQ.
+iq_open_as_iq | Apri come IQ
+iq_open_as_iq_tip | Questo file ha due canali. Se è una registrazione IQ (I e Q), aprilo nel pannello IQ; la frequenza centrale viene dal file oppure la scrivi tu.
+iq_offer_note | Questo file ha due canali: la barra di stato propone «Apri come IQ».
+iq_why_audio | Se è una registrazione di scheda audio, usa «Apri come audio».
+iq_why_chosen | Aperto come IQ su tua richiesta.
+iq_why_marks | Aperto come IQ: un registratore ha lasciato i suoi segni (un file .xattr o il nome del file).
+iq_why_rate | Aperto come IQ per la frequenza di campionamento ({} supera 48 kHz).
+iq_why_bits | Aperto come IQ: lo stereo a 24 bit è di solito una registrazione IQ.
+wav_rate | la frequenza di campionamento di {} Hz non è supportata (supportate: 8, 12, 16, 22,05, 44,1, 48, 88,2, 96, 176,4, 192 kHz)
+rate_hint | La scheda lavora a {} Hz; 48 kHz bastano e riducono il carico (Windows: Suono → dispositivo → Proprietà → Avanzate)
+wide_building | Preparo la cascata: {} %
+wide_cancel | Interrompi
+wide_cancel_tip | Interrompe la preparazione dell’immagine (Esc). Ciò che è pronto resta.
+wide_cancelled | Interrotto: l’immagine mostra ciò che era pronto ({} %).
+wide_failed | Non è stato possibile preparare la cascata: {}
+wide_detail | Immagine più fine: {} %
+wide_plane_label | Livello
+wide_plane_mean | medio
+wide_plane_peak | di picco
+wide_plane_tip | La media mostra l’occupazione e i segnali deboli e costanti; i picchi mostrano le trasmissioni brevi e i colpi.
+wide_na_iq | non si applica a un file IQ
+wide_only_iq | vale solo per un file IQ
+wide_mode_iq | Un file IQ funziona solo nella modalità «{}».
+wide_follow | Segui la riproduzione
+wide_follow_tip | La vista segue il segnaposto di riproduzione. Spostare la vista lo disattiva, ingrandire il tempo no; «Al segnaposto» lo riattiva.
+wide_to_cursor | Al segnaposto
+wide_zoom_t | Tempo
+wide_zoom_f | Banda
+wide_whole | Tutto il file
+wide_zt_in | Ingrandisci il tempo
+wide_zt_out | Riduci il tempo
+wide_zf_in | Ingrandisci la frequenza
+wide_zf_out | Riduci la frequenza
+wide_gap_tip | lacuna nella registrazione: {} s
+wide_pad_tip | zeri al bordo della registrazione: {} s
+wide_center_unknown | Frequenza centrale sconosciuta: l’asse mostra i kHz dal centro.
+wide_unusable_tip | fuori dalla banda utile della registrazione
+wide_info_button | File IQ
+wide_title | Cascata del file IQ (vista RF)
+wide_info_tip | Mostra o nascondi i dati del file aperto.
+wide_map_tip | Tutto il file. Fai clic o trascina per spostare la vista.
+wide_view_tip | Clic: segnaposto qui. Trascina: sposta. Rotella: tempo. Maiusc+rotella: frequenza. Ctrl+rotella: zoom del tempo. Ctrl+Maiusc+rotella: zoom della banda. Doppio clic: tutto il file. Maiusc+trascina: scegli cosa decodificare.
+sc_wide_keys | File IQ: le frecce spostano la vista, + e − ingrandiscono il tempo, [ e ] la banda, 0 tutto il file, Home l’inizio, Fine il segnaposto, Spazio riproduci / pausa
+wide_mem_note | L’indice è solo in memoria (la cartella della cache non è utilizzabile).
+wide_busy_note | Un’altra finestra sta indicizzando questo file; questo indice è solo in memoria.
+iq_run_no_context | In questa pagina un file IQ viene decodificato senza contesto; il programma usa la sua impostazione Contesto.
+iq_run_band_clear | Rimuovi la selezione: tutta la registrazione e tutta la banda
+iq_run_no_n1mm | La riproduzione va solo in questa finestra, non a N1MM né alla porta TNC
+iq_run_band_khz | =
+iq_run_band_hz | =
+wf_snap_to | =
+listen_device_label | Uscita di ascolto
+listen_device_help | Qui suona l’audio di una traccia della registrazione IQ; il dispositivo degli allarmi è separato. L’uscita predefinita del sistema è spesso il codec USB della radio: con il VOX l’audio arriverebbe al trasmettitore, quindi scegli altoparlanti o cuffie.
+listen_device_web_none | Questo browser non permette di scegliere l’uscita di ascolto: l’audio va sull’uscita predefinita del sistema. Se è il codec USB della radio e la radio ha il VOX, cambia l’uscita nel sistema.
+iq_listen_offset | Ascolti: scostamento {} kHz
+iq_listen_on_device | Uscita: {}
+iq_listen_underruns | Interruzioni dell’audio: {}
+iq_listen_err_no_output | Nessuna uscita audio
+iq_listen_err_device | Uscita di ascolto «{}» non disponibile
+iq_listen_err_file | Impossibile leggere il file per l’ascolto: {}
+iq_listen_gesture | Il browser ha bloccato l’audio: fai di nuovo clic per attivarlo
+iq_listen_mute | Disattiva audio
+iq_listen_unmute | Riattiva audio
+iq_listen_pause_note | Riproduzione in pausa: l’audio torna alla ripresa
+iq_listen_pitch_raised | Tono alzato a {} Hz: è quanto richiede questo filtro
+iq_listen_hover | clic: audio
+wide_view_tip_track | Clic sulla traccia di una stazione: l’audio di quella stazione.
+iq_listen_no_rf | Nessuna traccia per questa riga. Scegli la traccia nell’immagine.
+row_tip_iq | fai clic per vedere il testo di questo segnale e ascoltarlo; un altro clic spegne l’audio
+rig_source_bridge | Ponte verso la radio (rigctld, flrig)
+rig_bridge_addr | Indirizzo del ponte
+rig_bridge_here | questo server
+tab_sdr | SDR
+sdr_source | Sorgente
+sdr_src_card | Scheda audio o file
+sdr_src_sdr | Ricevitore SDR
+sdr_receiver | Ricevitore
+sdr_demo | Demo (ricevitore simulato)
+sdr_no_helper | Il programma ausiliario SDR non è accanto al programma. SoapySDR e l'ausiliario si installano come descritto in SDR.md.
+sdr_no_device | L'ausiliario non vede alcun ricevitore SDR. Collegalo e premi Aggiorna.
+sdr_dial | Frequenza (kHz)
+sdr_dial_tip | La frequenza del ricevitore, come su una radio: un segnale a frequenza + 700 Hz si sente come un tono di 700 Hz. Scrivi kHz o aggiungi un'unità (7,03 MHz).
+sdr_dial_bad | Non è una frequenza: scrivi kHz, per esempio 7030.
+sdr_dial_unit | {} Hz? Aggiungi l'unità (Hz, kHz o MHz) per confermare.
+sdr_rate | Frequenza di campionamento
+sdr_rate_tip | Più largo copre più banda e costa più processore. 96 kS/s bastano per un intero segmento CW.
+sdr_gain | Guadagno (dB)
+sdr_gain_keep | come nel ricevitore
+sdr_device_agc | AGC del ricevitore (se il driver ce l'ha)
+sdr_follow_rig | Segui la frequenza della radio (panadapter)
+sdr_follow_rig_tip | La frequenza dell'SDR segue quella della radio della scheda Radio e un clic sulla cascata sintonizza la radio. Richiede un collegamento a una radio.
+sdr_audio_agc | Controllo del livello dell'audio (AGC)
+sdr_antenna | Antenna
+sdr_helper | Programma ausiliario
+sdr_helper_default | (accanto al programma)
+sdr_driver_head | Impostazione del driver (chiave=valore)
+sdr_driver_warn | Un bias-T mette tensione continua sulla presa d'antenna: usalo solo con un'antenna attiva che ne ha bisogno. Il programma non lo attiva mai da solo ed è spento a ogni avvio.
+sdr_driver_confirm | Ho capito, attiva
+sdr_driver_later | Le impostazioni del driver richiedono l'ausiliario SoapySDR; questa versione non le accetta ancora.
+sdr_link_connecting | connessione
+sdr_link_running | ricezione
+sdr_link_stuck | non risponde
+sdr_link_reconnecting | dispositivo perso, riapertura
+sdr_link_ended | terminato
+sdr_lost | frame persi: {}
+sdr_rf | Tono {} Hz = RF {} kHz
+sdr_rec | Registra IQ
+sdr_rec_stop | Ferma IQ
+sdr_rec_state | IQ: {} MB
+sdr_rec_tip | Scrive il flusso grezzo del ricevitore in un file WAV nella cartella delle registrazioni (un nuovo file a ogni cambio del centro). Poi si apre con Apri WAV.
+sdr_status | SDR {} · {} kS/s · {}
+sdr_overload_tip | L'ingresso dell'SDR è saturo: abbassa il guadagno.
+sdr_mode | Modalità
+sdr_mode_receiver | Ricevitore (un segnale)
+sdr_mode_band | Banda (tutti i segnali)
+sdr_mode_tip | Ricevitore decodifica un segnale alla frequenza impostata, come una radio. Banda scandisce tutto il flusso, trova i segnali e decodifica ciascuno; fai clic su uno per ascoltarlo.
+sdr_max_tracks | Segnali decodificati insieme
+sdr_rtty | Decodifica anche RTTY
+sdr_rtty_tip | Le coppie di toni distanti 170 Hz (mark = il tono basso, senza inversione automatica) sono decodificate come RTTY (45,45, 50, 75 Bd) invece che CW, e i loro spot riportano RTTY. Vale dal prossimo avvio; richiede un po' più di calcolo.
+band_centre | Centro (kHz)
+band_centre_tip | Il centro del flusso coperto dal ricevitore. A 96 kS/s si vedono segnali fino a circa 45 kHz per lato.
+band_status | {} trovati · {} decodificati
+band_listening | In ascolto: {} kHz
+band_listen_stop | Ferma
+band_click_tip | Fai clic sull'immagine o su un segnale della tabella per ascoltarlo.
+band_volume | Volume audio
+band_empty | Ancora nessun segnale. Un segnale compare quando è manipolato da qualche secondo.
+band_col_freq | Frequenza (kHz)
+band_col_snr | SNR
+band_col_state | Stato
+band_col_text | Testo decodificato
+band_state_decoding | in decodifica
+band_state_ended | terminato
+band_state_skipped | nessun decodificatore libero
+band_state_shed | sostituito
+band_state_broken | interrotto
+sdr_page_use | Ricezione da SDR tramite il ponte
+sdr_page_tip | Un ricevitore SDR su questo computer; la pagina legge il suo audio dal ponte `cw-cli bridge --sdr` e non apre nulla da sola.
+sdr_page_help | Avvia su questo computer: cw-cli bridge --sdr (senza indirizzo la pagina cerca il ponte sul proprio server). La pagina decodifica un segnale alla frequenza del ricevitore; la modalità «Banda» (tutti i segnali) è nel programma.
+sdr_page_no_bridge | Nessun ponte SDR risponde a questo indirizzo: avvia cw-cli bridge --sdr e controlla l'indirizzo.
+sdr_page_no_sdr | Questo ponte non ha un SDR: avvialo con --sdr.
+sdr_page_failed | Impossibile impostare l'SDR: {}
+learn_unit_blind | Alla cieca
+learn_unit_blind_tip | Alla cieca: il testo resta nascosto finché non premi R (Mostra tutto) o riproduci una ripetizione; dopo un silenzio non si rivela nulla da solo.
+learn_tone | Tono scelto
+learn_tone_tip | Riproduce la stazione sempre al tono scelto, qualunque sia il tono con cui trasmette; si sente solo una banda stretta intorno ad essa (come un filtro CW). Vale per il suono dal vivo, la ripetizione e la ripetizione lenta. Il decodificatore riceve il suono invariato.
+learn_loop | Ciclo
+learn_loop_tip | Ciclo: riproduce in continuo l'ultimo frammento scelto (5, 10, 20 s o dall'ultima parola), con la velocità e il tono scelti. Il testo resta nascosto finché non premi R. Per terminare: lo stesso pulsante, O, Esc o In diretta.
+learn_loop_hidden | Il testo del frammento è nascosto. R lo mostra al ritmo del suono.
+sc_learn_loop | O ciclo dell'ultimo frammento nell'area Studio (fine: O, Esc o L)
+learn_quiz | Quiz
+learn_quiz_tip | Quiz: quando uno scambio è finito e tutto il suo testo è visibile, chiede quale nominativo ha inviato la stazione (risposte da 1 a 4, Esc chiude). Non viene salvato nulla. Non compare in modalità alla cieca, né durante una ripetizione o un ciclo.
+quiz_title | Quale nominativo ha inviato la stazione?
+quiz_right | Esatto.
+quiz_wrong | Non proprio. Il nominativo era {}.
+quiz_chosen | Hai scelto {}.
+quiz_close | Chiudi (Esc)
+sc_learn_quiz | 1-4 rispondere al quiz nell'area Studio (Esc lo chiude)
+learn_origin | Da dove
+learn_origin_tip | Sotto un nominativo già scoperto: il paese, la zona CQ e la divisione in prefisso e suffisso. Solo per un nominativo senza ? letto almeno due volte.
+learn_origin_hint | Suggerimento paese
+learn_origin_hint_tip | Indica il paese di un nominativo mentre le sue lettere sono ancora punti (solo il paese, senza lettere). Non nella modalità alla cieca.
+learn_origin_line | {}: {} · zona CQ {} · prefisso {} + suffisso {}
+learn_origin_hint_line | Paese: {}
+learn_repeats | Ripetizioni
+learn_repeats_tip | Quando una stazione invia sempre lo stesso messaggio (ciclo CQ, beacon), una riga dice «è la N-esima volta» e il testo della ripetizione resta nascosto finché non premi Mostra tutto (R).
+learn_repeat_line | è la volta n. {}
+learn_repeat_held_line | è la volta n. {} — R scopre
+learn_trace | Traccia di velocità e intensità
+learn_trace_tip | Sotto il testo: due linee sottili, la velocità (WPM) e l'intensità (dB) della stazione durante l'ultima trasmissione. Un clic riproduce il suono da quel punto.
+learn_trace_legend | velocità {}–{} WPM (linea spessa) · intensità {}–{} dB (linea sottile)
+learn_trace_hover | {} s: {} WPM, {} dB. Un clic riproduce da qui.
+learn_hand | Mano dell'operatore
+learn_hand_tip | Sotto il testo: quanto è regolare la manipolazione della stazione, in base alla durata dei suoi punti. «regolare» indica un keyer o un paddle (i punti differiscono appena), «manuale» un tasto azionato a mano (i punti variano). Dice come viene azionato il tasto, non cosa viene trasmesso né quanto bene.
+learn_hand_even_line | Mano dell'operatore: regolare · variazione dei punti {} %
+learn_hand_manual_line | Mano dell'operatore: manuale · variazione dei punti {} %
+learn_auto | Ritmo auto
+learn_auto_tip | Rallenta il suono alla velocità che leggi (i WPM massimi della scheda Stazioni divisi per la velocità della stazione) e recupera il ritardo tagliando i silenzi più lunghi di 1,5 s (restano 0,35 s per lato). Da 30 s di ritardo il rallentamento è escluso finché scende sotto 24 s. I pulsanti di velocità sono inattivi; «Dal vivo» resta manuale.
+learn_farns | =
+learn_farns_tip | Farnsworth: le pause tra i caratteri e tra le parole di una ripetizione vengono allungate di 1,5, 2 o 3 volte; i caratteri mantengono velocità e altezza. Agisce in una ripetizione, in un ciclo e dopo una pausa, non sul suono dal vivo. I confini dei caratteri vengono dalla traccia del tasto del decodificatore; se sono incerti il suono va com’è. Non disponibile con Ritmo auto.
+learn_aids | Aiuti
+stations_collapse | Comprimi la scheda Stazioni
+stations_expand | Espandi la scheda Stazioni
+stations_no_pick | Nessuna stazione selezionata
+learn_slow_off | Rallentamento non disponibile: la ripetizione suona a piena velocità
+radar_title | =
+radar_tip | Le stazioni della porzione ricevuta, CW e RTTY. Mostra ciò che è stato sentito, non chi ha risposto a chi.
+radar_collapse | Comprimi la scheda Radar
+radar_expand | Espandi la scheda Radar
+radar_summary | Stazioni: {}
+radar_live | letta proprio ora
+radar_recent | letta poco fa
+radar_old | letta un po' di tempo fa
+radar_stopped | ferma
+radar_closed | scomparsa
+radar_phase_cq | =
+radar_phase_exchange | scambio
+radar_phase_repeat | richiesta di ripetizione
+radar_phase_closing | probabile fine
+radar_phase_none | nessuna fase riconosciuta
+radar_fact | fatto
+radar_guess | supposizione
+radar_src_words | dalle parole
+radar_src_automaton | dallo scambio
+radar_src_station | dalle parole e da un nominativo noto
+radar_ongoing | ora
+radar_call_unsure | nominativo ancora incerto
+radar_doubt | {} segni incerti su {}
+radar_level_tip | livello del segnale e velocità
+sap_own_tempo | La tua velocità
+sap_own_tempo_tip | La velocità che copi con comodità, in WPM. Le stazioni vicine ottengono più punti. 10, 18 o 28 WPM, oppure un valore tuo.
+sap_strategy | Strategia
+sap_strategy_easy | QSO facile
+sap_strategy_fast | QSO veloce
+sap_strategy_quiet | poca concorrenza
+sap_strategy_tip | Cosa conta di più: facile = velocità vicina alla tua, veloce = un CQ appena finito, poca concorrenza = un CQ ripetuto senza risposta sentita.
+sap_group_window | finestra per chiamare
+sap_group_prepare | preparati
+sap_group_watch | osserva
+sap_points | {} pt
+sap_no_points | nessun punteggio
+sap_why | Motivi
+sap_care | Attenzione
+sap_note | I punti mostrano la tua preferenza, non la probabilità di un contatto. Una finestra è un CQ terminato al massimo 8 s fa; la fine di un contatto è una supposizione.
+sap_parts | Componenti (peso × valore)
+sap_c_phase | fase
+sap_c_tempo | velocità
+sap_c_quality | lettura
+sap_c_cq | CQ ripetuto
+sap_c_call | nominativo
+sap_r_cq_ended | il CQ è appena finito
+sap_r_cq_going | trasmette CQ
+sap_r_ending | probabilmente chiude il contatto
+sap_r_exchange | uno scambio è in corso
+sap_r_repeat | chiede di ripetere
+sap_r_tempo_ok | {} WPM, vicina alla tua
+sap_r_tempo_fast | veloce: {} WPM
+sap_r_tempo_slow | lenta: {} WPM
+sap_r_strong | segnale forte ({} dB)
+sap_r_weak | segnale debole ({} dB)
+sap_r_text_clean | testo pulito
+sap_r_cq_repeat | {} CQ di fila, nessuno scambio sentito
+sap_r_call_sure | nominativo sicuro
+sap_r_call_unsure | nominativo incerto
+sap_r_call_none | nessun nominativo
+sap_r_doubt | {} segni dubbi
+sap_r_no_data | troppe poche misure
+sap_q_title | Prossime stazioni
+sap_q_empty | Nessuna proposta ora
+sap_q_pinned | fissata
+sap_q_lost | la stazione fissata non c'è più
+sap_q_next | Avanti
+sap_q_pin | Fissa
+sap_q_unpin | Sblocca
+sap_q_skip | Salta
+sap_q_listen | Ascolta
+sap_q_back | Indietro
+sap_q_tip | Le tre migliori proposte secondo i punti qui sotto. Una stazione fissata resta finché non sparisce. Nulla va alla radio o al log; Ascolta sposta solo il tono di questo programma.
+sc_sap_next | N proposta successiva (Contest)
+sc_sap_pin | F fissa o sblocca la stazione scelta (Contest)
+sc_sap_skip | K salta la stazione scelta fino al suo prossimo CQ (Contest)
+sc_sap_listen | H ascolta la stazione scelta (tono del programma, senza radio) (Contest)
+sc_sap_back | B torna alla scelta precedente (Contest)
+fc_setting | Previsione della fine (esperimento)
+fc_setting_tip | Mostra «la chiusura finirà tra circa A–B s» per una stazione che ha mostrato almeno tre cicli precedenti dalla fine dello scambio alla fine della chiusura. Una supposizione, misurata solo su sessioni generate; solo CW; disattivata per impostazione predefinita.
+fc_label | la chiusura finirà tra circa {} s
+fc_tip | Una supposizione da {} cicli precedenti di questa stazione (dalla fine dello scambio alla fine della chiusura). Scompare con una ripetizione, un CQ, un cambio di velocità o allo scadere del tempo.
+mg_title | Selezione magica
+mg_hint | Trascina sulla cascata per segnare una parte, o premi Z per gli ultimi 6 s attorno alla sintonia.
+mg_sel | {} s, {} - {} Hz
+mg_confirm | Rileggi
+mg_play | Riproduci
+mg_stop | Ferma
+mg_tone | Con il mio tono
+mg_tone_tip | Riproduce la selezione al tono impostato per l'area Impara, qualunque sia il tono della stazione.
+mg_original | Lettura originale
+mg_reread | Nuova lettura della selezione
+mg_reading | Lettura...
+mg_empty | (niente letto)
+mg_close | Chiudi
+mg_keys | Frecce spostano, Maiusc+frecce ridimensionano, Invio legge, Spazio riproduce, S velocità, Esc chiude
+mg_ref_time | Una selezione dura da 0,5 a 20 s.
+mg_ref_band | La banda è larga da 40 a 1000 Hz e termina sotto 3900 Hz.
+mg_ref_expired | Quella parte è uscita dal buffer (tiene 5 minuti).
+mg_ref_nosound | Lì non c'è ancora suono.
+mg_no_monitor | La selezione richiede il suono dal vivo (ingresso dal vivo, demo o file riprodotto).
+sc_magnify | Z selezione magica: segna una parte della cascata, ascoltala, rileggila (frecce spostano, Maiusc+frecce dimensione, Invio, Spazio, S, Esc)
+sc_file_pause | Spazio mettere in pausa o riprendere il file WAV in riproduzione
+file_pause_tip | Metti in pausa o riprendi il file (Spazio)
+start_file_tip | Avvia: il file riprende da {}
+radar_idle | Non in ascolto. Premi Avvia.
+rx_stopped | Fermo
+rx_file | Riproduzione di un file
+rx_overload | Sovraccarico
+rx_waiting | In attesa di segnale
+rx_receiving | Ricezione
+rx_stopped_tip | Non si riceve nulla. Avvia inizia la ricezione.
+rx_file_tip | Si riproduce un file: il testo viene dalla registrazione, non dalla radio.
+rx_overload_tip | Il picco d'ingresso ha superato −1 dBFS negli ultimi 2 s. Abbassa il livello d'ingresso o il guadagno RF, altrimenti i segnali saranno distorti.
+rx_waiting_tip | Da 10 s non viene decodificato alcun carattere: nessun segnale, segnale troppo debole per essere letto o sintonia sbagliata.
+rx_receiving_tip | Ricezione in corso: negli ultimi 10 s è stato decodificato del testo.
+sap_window_left | ancora {} s
+sap_settings | Impostazioni del punteggio
+bar_next | Prossima: {}
+card_exchange_contest_hint | Scegli una gara nelle impostazioni (scheda Contesto)
+learn_panel_sound | Suono
+learn_panel_show | Mostra il pannello (la scelta viene ricordata)
+learn_panel_hide | Nascondi il pannello
+transcript_label | Trascrizione
+learn_rows_label | Righe di apprendimento

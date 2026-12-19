@@ -1,0 +1,77 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/SP9EPS/modern-cw-decoder"
+
+[workspace.dependencies]
+cw-core = { path = "crates/cw-core" }
+cw-testkit = { path = "crates/cw-testkit" }
+cw-sim = { path = "crates/cw-sim" }
+cw-dsp = { path = "crates/cw-dsp" }
+cw-classic = { path = "crates/cw-classic" }
+cw-engine = { path = "crates/cw-engine" }
+cw-decode = { path = "crates/cw-decode" }
+cw-audio = { path = "crates/cw-audio" }
+cw-stretch = { path = "crates/cw-stretch" }
+cw-lang = { path = "crates/cw-lang" }
+cw-iq = { path = "crates/cw-iq" }
+cw-rtty = { path = "crates/cw-rtty" }
+cw-rig = { path = "crates/cw-rig" }
+cw-spots = { path = "crates/cw-spots" }
+cw-sdr = { path = "crates/cw-sdr" }
+cw-cli = { path = "crates/cw-cli" }
+
+rustfft = "6.4"
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+tract-onnx = "=0.23.10"
+cpal = "0.18"
+rtrb = "0.4"
+eframe = "0.37"
+egui = "0.37"
+serialport = { version = "4.10", default-features = false }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+wasm-bindgen = "=0.2.130"
+soapysdr = { version = "=0.5.1", default-features = false }
+num-complex = "0.4"
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Globalization"] }
+
+# `crates/cw-app` does not use `workspace = true` for its lints: Cargo does not mix it with an own table, and that crate
+# needs `unsafe_code = "deny"` for the one Windows call of `src/syslang.rs`. It copies these three clippy lints; add a
+# new lint here AND in `crates/cw-app/Cargo.toml`. The test `the_one_unsafe_function_is_the_only_one_in_the_crate`
+# scans the crate for any other use of the keyword. The same holds for `crates/cw-decode` (one call of `vzeroupper` in
+# `src/vecstate.rs`, T44.25; test `the_one_unsafe_block_is_the_only_one_in_the_crate`): add a new lint there as well.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+# `release` is the everyday profile (gates, bench, selftest, tools): no cross-crate LTO and incremental, so a
+# change in one crate rebuilds the binaries in 5-15 s instead of 3.5 min. Decoded text and gate results are
+# identical with and without both (measured 2026-12-02/03). Shipped builds (Windows package,
+# the page) use `dist`: thin LTO and no incremental, as `release` was before 2026-12-02.
+[profile.release]
+opt-level = 3
+incremental = true
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+incremental = false
+
+[profile.dev]
+opt-level = 1
+# line tables only: with the full debug information of every dependency `cargo test --workspace` needed more than 20 GB in target/debug
+debug = "line-tables-only"

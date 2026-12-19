@@ -1,0 +1,26 @@
+cty.dat — amateur radio country file (CTY-3637, VER20261114, 14 November 2026)
+by Jim Reisert AD1C, https://www.country-files.com/
+Downloaded 2026-11-21 from https://www.country-files.com/cty/cty.dat
+(linked from https://www.country-files.com/cty-3637-14-november-2026/),
+sha256 5e9dad3e4a04d868dda22bf42cfbebc196c6df655f3f10b641d851ff22a1784b.
+
+The copyright notice and permission notice below are copied from
+https://www.country-files.com/copyright/ as published there on 2026-11-21
+(the page shows the notice as "Copyright © 1994-").
+
+Copyright © 1994-
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
