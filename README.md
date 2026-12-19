@@ -46,6 +46,26 @@ What has **not** been measured: a head-to-head comparison with human operators c
 same recordings, and results for signals at the edge of readability on the real band.
 Until we do, treat the text as help and check what matters to you.
 
+## Learn mode: copy CW from real stations, with an answer key
+
+Learn is the fourth work area (Ctrl+4; Alt+4 in the browser). It trains your ear on **real stations on the air right
+now**, not on generated text, and the decoder is your answer key. It has **three ways to practise**, set with the reveal
+delay (`[` and `]`):
+
+1. **Words.** The text of a station appears one word behind your ears: you read first, then check.
+2. **Characters.** The same, but only a few characters behind: for a faster, tighter check.
+3. **Blind.** Nothing shows until you press `R`: copy on paper or in your head, then reveal everything.
+
+What makes it more than a trainer:
+
+- **Replay and loop** of the last 5 minutes (5, 10 or 20 seconds, from the last word, loop a fragment), with the text following the sound.
+- **Slow-down** to 75, 50 or 35 % **without changing the pitch**, and **Farnsworth** spacing.
+- **Own tone:** every station at the same comfortable pitch through a narrow filter.
+- **Stations card** with a traffic light (green, yellow, red) against your level (beginner 10, intermediate 18, advanced 28 WPM); it never shows the text.
+- **Helpers** on separate switches: dots and dashes, hover explanations of abbreviations and Q-codes, and a **callsign quiz**.
+
+See [Learn](#learn-practise-reading-cw-on-the-live-band) for the full list and the honest limits.
+
 ## Highlights
 
 - **A Machine Learning model, not a set of timing rules.** A small neural network

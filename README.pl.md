@@ -47,6 +47,26 @@ bezpośredniego porównania z operatorami, którzy czytają te same nagrania, an
 sygnałów na granicy czytelności na prawdziwym paśmie. Do tego czasu traktuj tekst jako
 pomoc i sprawdzaj to, co dla Ciebie ważne.
 
+## Tryb Nauka: czytaj CW z prawdziwych stacji, z kluczem odpowiedzi
+
+Nauka to czwarty obszar pracy (Ctrl+4; Alt+4 w przeglądarce). Ćwiczy ucho na **prawdziwych stacjach nadających właśnie teraz**,
+a nie na wygenerowanym tekście, a dekoder jest Twoim kluczem odpowiedzi. Ma **trzy sposoby ćwiczenia**, ustawiane opóźnieniem
+odsłaniania (`[` i `]`):
+
+1. **Słowa.** Tekst stacji pojawia się o słowo za Twoim uchem: najpierw czytasz, potem sprawdzasz.
+2. **Znaki.** Tak samo, ale tylko kilka znaków za uchem: szybsze, ciaśniejsze sprawdzanie.
+3. **Na ślepo.** Nic się nie pokazuje, dopóki nie naciśniesz `R`: zapisz na kartce albo w głowie, potem odkryj całość.
+
+Co jeszcze:
+
+- **Powtórka i pętla** ostatnich 5 minut (5, 10 albo 20 sekund, od ostatniego słowa, pętla fragmentu); tekst podąża za dźwiękiem.
+- **Zwolnienie** do 75, 50 lub 35 % **bez zmiany wysokości tonu** i odstępy **Farnswortha**.
+- **Własny ton:** każda stacja tym samym, wygodnym tonem przez wąski filtr.
+- **Karta stacji** z sygnalizacją (zielony, żółty, czerwony) względem Twojego poziomu (początkujący 10, średni 18, zaawansowany 28 WPM); nie pokazuje tekstu.
+- **Pomocniki** na osobnych przełącznikach: kropki i kreski, objaśnienia skrótów i kodów Q po najechaniu oraz **quiz ze znaku**.
+
+Pełna lista i uczciwe ograniczenia: [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
+
 ## Najważniejsze cechy
 
 - **Model Machine Learning zamiast zestawu reguł czasowych.** Mała sieć neuronowa
