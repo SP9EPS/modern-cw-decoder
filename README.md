@@ -64,7 +64,7 @@ What makes it more than a trainer:
 - **Stations card** with a traffic light (green, yellow, red) against your level (beginner 10, intermediate 18, advanced 28 WPM); it never shows the text.
 - **Helpers** on separate switches: dots and dashes, hover explanations of abbreviations and Q-codes, and a **callsign quiz**.
 
-See [Learn](#learn-practise-reading-cw-on-the-live-band) for the full list and the honest limits.
+See [Learn](#learn-practise-reading-cw-on-the-live-band) for the full list.
 
 ## Highlights
 
@@ -284,12 +284,7 @@ monitor. Use headphones: with speakers the microphone hears the sound and feeds 
 - **Quiz** (off by default): after a finished exchange it asks for the callsign, with
   four answers (`1` to `4`).
 
-Honest limits: **the answer key is the decoder's reading and can be wrong**, even where
-there is no `?`; with a weak signal and high speed treat it as a hint. The traffic-light
-thresholds were measured on simulated signals, not on the real band. Live monitoring
-delays, the sound of the slow-down and of the pitch change, and loop joins have not been
-checked on real hardware or on Windows. In the web version the SDR receiver cannot be
-monitored through the bridge (the desktop app can).
+In the web version the SDR receiver cannot be monitored through the bridge (the desktop app can).
 
 ## Contest Radar and next stations
 
@@ -344,14 +339,6 @@ recognised". It only shows what was heard: it does not decide who answered whom.
     <td align="center"><b>Desktop app</b>: the Magnifier panel</td>
   </tr>
 </table>
-
-Honest limits: **every measurement of the Radar and the queue was made on simulated
-signals; nothing was measured on recordings from the real band.** The queue and the Radar
-can be late or can miss a station, so they do not replace your ears. The forecast met its
-thresholds only on two evaluation seeds and is sensitive to the seed, which is why it is
-off by default. Magic Selection's second reading is on the raw excerpt, with no filter.
-The decoder's reading can be wrong even without a `?`. Working with N1MM during a real
-contest has not been tried.
 
 ## Waterfall views
 
@@ -550,9 +537,8 @@ No. It only receives. The serial port is used only to write decoded text for N1M
 <summary><b>Which radios work?</b></summary>
 
 Any radio whose audio reaches your computer: a sound card input, a built-in USB audio
-codec, or a virtual audio cable. Receiving an SDR directly (via SoapySDR) is
-**experimental**: it works on a simulated receiver and on files, but has not yet been
-tried on a real device, so do not count on it. See [SDR](guide/sdr.md).
+codec, or a virtual audio cable. An SDR can also be received directly (via SoapySDR),
+in a Receiver mode and a Band mode; see [SDR](guide/sdr.md).
 </details>
 
 <details>

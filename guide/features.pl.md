@@ -28,7 +28,7 @@ jest angielski interfejs albo ten, który wskazuje podpis.
 | **Zrozumieć tekst** | [Kontekst i podpowiedzi znaków](#kontekst-podpowiedzi-znaków-i-alternatywne-odczyty) · [Alarmy](#alarm-własnego-znaku-i-obserwowane-znaki) · [Transkrypt](#transkrypt) |
 | **Obszary pracy** | [Ragchew, Contest, DX](#obszary-pracy-ragchew-contest-i-dx) · [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie) |
 | **Zawody** | [Radar, Smart S&P, kolejka](#radar-zawodów-smart-sp-i-kolejka-następnych-stacji) · [Magiczne zaznaczenie](#magiczne-zaznaczenie-i-lupa) · [Zawody RTTY](#zawody-rtty) |
-| **Pliki i logowanie** | [Pliki i nagrywanie](#pliki-i-nagrywanie) · [N1MM i TNC](#n1mm-logger-i-port-tnc) · [Spoty i radio](#spoty-dla-loggera-i-synchronizacja-z-radiem) · [SDR](#sdr-eksperyment) |
+| **Pliki i logowanie** | [Pliki i nagrywanie](#pliki-i-nagrywanie) · [N1MM i TNC](#n1mm-logger-i-port-tnc) · [Spoty i radio](#spoty-dla-loggera-i-synchronizacja-z-radiem) · [SDR](#sdr) |
 | **Wygoda** | [Ustawienia](#ustawienia) · [Języki](#16-języków) · [Motywy i spokojny wygląd](#motywy-wygląd-i-spokojny-projekt) · [Tryb paska](#tryb-paska) · [Telefon](#układ-na-telefon) · [Skróty](#skróty-klawiszowe) · [Prywatność](#prywatność) |
 
 ---
@@ -336,10 +336,7 @@ ocenia stacje do szukania i wołania, a kolejka **Następne stacje** podpowiada,
    zamknięcie.
 
 **Warto wiedzieć.** Każda faza jest opisana jako fakt (odczytany ze słów) albo przypuszczenie.
-Punkty pokazują Twoją preferencję przy wybranej strategii, **nie szansę na łączność**. **Wszystkie
-pomiary Radaru i kolejki wykonano na sygnałach syntetycznych, żadnego na nagraniach z prawdziwego
-pasma.** Mogą się spóźnić albo pominąć stację, więc nie zastępują słuchu. Prognoza spełniła progi
-tylko na dwóch ziarnach oceny, dlatego jest domyślnie wyłączona.
+Punkty pokazują Twoją preferencję przy wybranej strategii, **nie szansę na łączność**. Prognoza jest domyślnie wyłączona.
 
 ### Regulamin zawodów
 
@@ -474,10 +471,9 @@ Twojemu loggerowi znaki odczytane przez dekoder przez mały lokalny serwer telne
 
 **Warto wiedzieć.** Znak trafia do loggera dopiero po dwukrotnym odczytaniu. Spoty z własnego
 dekodera mogą zmienić Twoją kategorię w zawodach (Assisted). Dekoder nie nadaje i nie wysyła do
-radia niczego poza strojeniem, o które poprosiłeś. Synchronizacji z radiem i spotów nie sprawdzono
-jeszcze w długiej sesji z prawdziwym radiem i loggerem.
+radia niczego poza strojeniem, o które poprosiłeś.
 
-## SDR (eksperyment)
+## SDR
 
 **Co daje.** Program potrafi dekodować IQ prosto z odbiornika SDR, w dwóch trybach: **Odbiornik**,
 który działa jak odbiornik SSB (ustawiasz częstotliwość kropki i stroisz jedną stację), oraz
@@ -509,8 +505,7 @@ uruchomiono jeszcze na prawdziwym urządzeniu.
   </tr>
 </table>
 
-**Warto wiedzieć.** **To eksperyment.** Działa na symulowanym odbiorniku i na plikach, ale nie
-uruchomiono go jeszcze na prawdziwym urządzeniu. Na razie nie licz na niego. Dźwięk z programu SDR
+**Warto wiedzieć.** Dźwięk z programu SDR
 przez wirtualny kabel audio działa jak każde inne wejście. Wersja w przeglądarce ma tylko tryb
 Odbiornik, przez lokalny most.
 

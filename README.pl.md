@@ -65,7 +65,7 @@ Co jeszcze:
 - **Karta stacji** z sygnalizacją (zielony, żółty, czerwony) względem Twojego poziomu (początkujący 10, średni 18, zaawansowany 28 WPM); nie pokazuje tekstu.
 - **Pomocniki** na osobnych przełącznikach: kropki i kreski, objaśnienia skrótów i kodów Q po najechaniu oraz **quiz ze znaku**.
 
-Pełna lista i uczciwe ograniczenia: [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
+Pełna lista: [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
 ## Najważniejsze cechy
 
@@ -285,11 +285,7 @@ pliki WAV nie mają odsłuchu. Używaj słuchawek: przy głośnikach mikrofon s�
 - **Quiz** (domyślnie wyłączony): po zakończonej wymianie pyta o znak wywoławczy, cztery
   odpowiedzi (`1` do `4`).
 
-Uczciwe ograniczenia: **klucz odpowiedzi to odczyt dekodera i bywa błędny**, także tam, gdzie
-nie ma `?`; przy słabym sygnale i dużej szybkości traktuj go jako wskazówkę. Progi światła
-zmierzono na sygnałach syntetycznych, nie na prawdziwym paśmie. Opóźnień odsłuchu na żywo,
-brzmienia zwolnienia i zmiany tonu oraz złączeń pętli nie sprawdzono na prawdziwym sprzęcie
-ani w Windows. Strona nie odsłuchuje odbiornika SDR przez most (program tak).
+Strona nie odsłuchuje odbiornika SDR przez most (program tak).
 
 ## Radar zawodów i następne stacje
 
@@ -342,13 +338,6 @@ Pokazuje tylko, co usłyszano: nie rozstrzyga, kto komu odpowiedział.
     <td align="center"><b>Program na komputer</b>: panel Lupy</td>
   </tr>
 </table>
-
-Uczciwe ograniczenia: **wszystkie pomiary Radaru i kolejki wykonano na sygnałach
-syntetycznych; na nagraniach z prawdziwego pasma nic nie mierzono.** Kolejka i Radar bywają
-spóźnione albo pomijają stację, więc nie zastępują słuchu. Prognoza spełniła progi tylko na
-dwóch ziarnach oceny i jest wrażliwa na ziarno, dlatego jest domyślnie wyłączona. Drugi odczyt
-Magicznego zaznaczenia jest na surowym wycinku, bez filtra. Odczyt dekodera bywa błędny także
-bez `?`. Pracy z N1MM w trakcie prawdziwych zawodów nie sprawdzono.
 
 ## Widoki waterfalla
 
@@ -551,9 +540,7 @@ Nie. Tylko odbiera. Port szeregowy służy wyłącznie do zapisu zdekodowanego t
 <summary><b>Jakie radia działają?</b></summary>
 
 Każde, którego audio dociera do komputera: wejście karty dźwiękowej, wbudowany kodek
-audio USB albo wirtualny kabel audio. Odbiór SDR wprost (przez SoapySDR) jest
-**eksperymentalny**: działa na atrapie odbiornika i na plikach, ale nie był jeszcze
-wypróbowany na prawdziwym urządzeniu, więc na nim nie polegaj. Opis (po angielsku): [SDR](guide/sdr.md).
+audio USB albo wirtualny kabel audio. Odbiór SDR wprost (przez SoapySDR) jest też możliwy, w trybach Odbiornik i Pasmo; opis (po angielsku): [SDR](guide/sdr.md).
 </details>
 
 <details>

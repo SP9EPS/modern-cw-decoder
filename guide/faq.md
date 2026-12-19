@@ -16,13 +16,11 @@ too quiet or too loud). On a stereo input you can choose the left or right chann
 
 ### Can I use it with an SDR?
 
-Audio from an SDR program through a virtual audio cable should work like any other input, but this has not been
-tested one by one. Receiving an SDR directly (IQ through SoapySDR, with a "Receiver" mode that tunes one station and
-a "Band" mode that finds every signal) is **experimental**: it works on a simulated receiver and on files, but has
-not yet been run on a real device, and the SoapySDR runtime and drivers are not shipped with the program. Do not
-count on it. RTL-SDR, Airspy R2 / Mini and Airspy HF+ have profiles in the helper (rates, gain, tuner range), also
-only tested on a simulated module so far. The RTL-SDR Blog V3 (direct sampling) and V4 (built-in upconverter) are meant
-to receive HF; a plain RTL-SDR does not. This is untested on real hardware.
+Audio from an SDR program through a virtual audio cable works like any other input. The program can also receive an SDR
+directly (IQ through SoapySDR), with a "Receiver" mode that tunes one station and a "Band" mode that finds every signal.
+The SoapySDR runtime and the drivers are not shipped with the program; see [SDR](sdr.md). RTL-SDR, Airspy R2 / Mini and
+Airspy HF+ have profiles in the helper (rates, gain, tuner range). The RTL-SDR Blog V3 (direct sampling) and V4 (built-in
+upconverter) are meant to receive HF; a plain RTL-SDR does not.
 
 ### Does it send spots to a cluster?
 

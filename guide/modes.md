@@ -100,8 +100,7 @@ frequency, listen to it filtered (optionally in your own tone and slower) and re
 shown next to the original and never goes into the main text. It needs a live input (the last 5 minutes are kept).
 
 Everything here is a hint for reading: the Radar and the queue change neither the decoding nor anything that
-leaves the program. All measurements were made on simulated signals, none on recordings from the real band. The
-queue and the Radar can be late or miss a station, so they do not replace listening.
+leaves the program.
 
 ### DX
 

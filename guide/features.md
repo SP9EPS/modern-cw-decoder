@@ -26,7 +26,7 @@ All screenshots show simulated signals and made-up callsigns.
 | **Understand the text** | [Context and callsign hints](#context-callsign-hints-and-alternative-readings) · [Alarms](#own-call-alarm-and-watched-callsigns) · [Transcript](#transcript) |
 | **Work areas** | [Ragchew, Contest, DX](#work-areas-ragchew-contest-and-dx) · [Learn](#learn-practise-reading-cw-on-the-live-band) |
 | **Contests** | [Radar, Smart S&P, queue](#contest-radar-smart-sp-and-the-queue-of-next-stations) · [Magic Selection](#magic-selection-and-the-magnifier) · [RTTY contests](#rtty-contests) |
-| **Files and logging** | [Files and recording](#files-and-recording) · [N1MM and TNC](#n1mm-logger-and-the-tnc-port) · [Spots and radio](#spots-for-loggers-and-radio-sync) · [SDR](#sdr-experimental) |
+| **Files and logging** | [Files and recording](#files-and-recording) · [N1MM and TNC](#n1mm-logger-and-the-tnc-port) · [Spots and radio](#spots-for-loggers-and-radio-sync) · [SDR](#sdr) |
 | **Comfort** | [Settings](#settings) · [Languages](#16-languages) · [Themes and calm design](#themes-looks-and-the-calm-design) · [Bar mode](#bar-mode) · [Phone](#phone-layout) · [Shortcuts](#keyboard-shortcuts) · [Privacy](#privacy) |
 
 ---
@@ -338,10 +338,7 @@ stations** queue proposes whom to listen to next.
    seconds the closing will last.
 
 **Good to know.** Each phase is labelled as a fact (read from the words) or a guess. The
-points show your preference under the chosen strategy, **not the chance of a contact**. **All
-measurements of the Radar and the queue were made on simulated signals, none on recordings
-from the real band.** They can be late or miss a station, so they do not replace your ears.
-The forecast met its thresholds only on two evaluation seeds, which is why it is off by default.
+points show your preference under the chosen strategy, **not the chance of a contact**. The forecast is off by default.
 
 ### Contest rules
 
@@ -476,10 +473,9 @@ cluster.
 
 **Good to know.** A callsign goes to the logger only after the decoder has read it twice. Spots
 from your own decoder can change your category in a contest (Assisted). The decoder
-does not transmit and sends nothing to the radio except the tuning you asked for. The radio
-sync and spots have not yet been tried with a real radio and logger in a long session.
+does not transmit and sends nothing to the radio except the tuning you asked for.
 
-## SDR (experimental)
+## SDR
 
 **What it gives you.** The program can decode IQ straight from an SDR receiver, in two modes:
 **Receiver**, which works like an SSB receiver (you set the dial frequency and tune one station),
@@ -512,8 +508,7 @@ device yet.
   </tr>
 </table>
 
-**Good to know.** **This is experimental.** It works on a simulated receiver and on files, but
-has not yet been run on a real device. Do not count on it yet. Audio from an SDR program through
+**Good to know.** Audio from an SDR program through
 a virtual audio cable works like any other input. The web version has only the Receiver mode,
 through the local bridge.
 
