@@ -2490,10 +2490,7 @@ mod tests {
     #[test]
     fn dimming_low_confidence_transmissions_is_on_by_default_and_a_setting() {
         let mut s = Settings::default();
-        assert!(
-            s.dim_low_confidence,
-            "on by default (B2)"
-        );
+        assert!(s.dim_low_confidence, "on by default (B2)");
         assert!(apply_setting(&mut s, Setting::DimLowConfidence(false)));
         assert!(!s.dim_low_confidence);
         assert!(!apply_setting(&mut s, Setting::DimLowConfidence(false)));
