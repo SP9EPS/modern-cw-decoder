@@ -24,7 +24,6 @@ cw-rtty = { path = "crates/cw-rtty" }
 cw-rig = { path = "crates/cw-rig" }
 cw-spots = { path = "crates/cw-spots" }
 cw-sdr = { path = "crates/cw-sdr" }
-cw-cli = { path = "crates/cw-cli" }
 
 rustfft = "6.4"
 hound = "3.5"
