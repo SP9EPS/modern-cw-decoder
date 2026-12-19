@@ -170,15 +170,28 @@ fn the_receiver_mode_decodes_the_signal_at_the_dial() {
 }
 
 fn helper() -> String {
-    // the helper is a binary of cw-sdr: build it next to the test programs
+    // the helper is a binary of cw-sdr: build it, and take its path from the artifact messages of cargo (newer cargo keeps
+    // the test programs in `target/debug/build/<package>/<hash>/out`, so the folder of the test program is not the folder of
+    // the other binaries any more)
     let o = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "-q", "-p", "cw-sdr", "--bin", "cw-sdr-sim"])
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "cw-sdr",
+            "--bin",
+            "cw-sdr-sim",
+            "--message-format=json-render-diagnostics",
+        ])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap();
-    dir.join("cw-sdr-sim").to_str().unwrap().to_string()
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == "cw-sdr-sim")
+        .find_map(|v| v["executable"].as_str().map(str::to_string))
+        .expect("cargo reported no executable for cw-sdr-sim")
 }
 
 #[test]
