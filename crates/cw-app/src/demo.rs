@@ -127,7 +127,7 @@ pub struct Args {
     pub wf_px: Option<f32>,
     /// `--wf-panel`: the settings panel of the waterfall is open (T39.23, for the screenshots).
     pub wf_panel: bool,
-    /// `--tutorial-step N` (with `--tutorial`): the step the tutorial opens at, 1 to 7 (T39.24, T39.53, for the screenshots).
+    /// `--tutorial-step N` (with `--tutorial`): the step the tutorial opens at, 1 to 8 (T39.24, T39.53, for the screenshots).
     pub tutorial_step: Option<usize>,
     /// `--workspace ragchew|contest|dx|learn`: the work area of the demo window.
     pub workspace: Option<crate::workspace::Workspace>,

@@ -1139,6 +1139,10 @@ pub struct Strings {
     pub tut_rtty_head: &'static str,
     /// Tutorial step 7 text (T39.53).
     pub tut_rtty_text: &'static str,
+    /// Tutorial step 8 title: the Learn area.
+    pub tut_learn_head: &'static str,
+    /// Tutorial step 8 text: the Learn area.
+    pub tut_learn_text: &'static str,
     /// Waterfall panel text (T39.23).
     pub wf_panel_button: &'static str,
     /// Waterfall panel text (T39.23).
@@ -2960,6 +2964,8 @@ impl Strings {
             ("tut_panel_esc".to_string(), self.tut_panel_esc),
             ("tut_rtty_head".to_string(), self.tut_rtty_head),
             ("tut_rtty_text".to_string(), self.tut_rtty_text),
+            ("tut_learn_head".to_string(), self.tut_learn_head),
+            ("tut_learn_text".to_string(), self.tut_learn_text),
             ("wf_panel_button".to_string(), self.wf_panel_button),
             ("wf_panel_tip".to_string(), self.wf_panel_tip),
             ("wf_panel_title".to_string(), self.wf_panel_title),

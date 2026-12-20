@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: 'Panelen stängs med krysset (✕) i dess rubrik, eller med Esc, så länge tangentbordet är i panelen.',
   tut_rtty_head: 'RTTY (fjärrskrivare)',
   tut_rtty_text: 'Programmet tar också emot RTTY (fjärrskrivare). Slå på det med knappen „RTTY“ i listen eller med Ctrl+Y.',
+  tut_learn_head: 'Lär dig live',
+  tut_learn_text: 'Området Lära (Ctrl+4) tränar dig att läsa CW på gehör på live-signaler: avkodaren är facit. Slå på Lyssna, ta på hörlurar, lyssna och läs själv. Texten avslöjas med fördröjning (tills dess är det punkter •), R visar allt och « 5 s spelar upp de sista sekunderna igen. En live-källa behövs (ljudkort eller SDR); filer har inget lyssningsljud.',
   wf_panel_button: 'Vattenfall',
   wf_panel_tip: 'Panel med vattenfallets inställningar: utseende, animation, kontrast, område, riktning. Det blockerar inte resten av fönstret.',
   wf_panel_title: 'Vattenfallets inställningar',

@@ -720,6 +720,8 @@ pub const EN: Strings = Strings {
     tut_panel_esc: "The panel closes with its cross (✕) in the head, or with Esc while the keyboard is in it.",
     tut_rtty_head: "RTTY (teleprinter)",
     tut_rtty_text: "The program also receives RTTY (teleprinter). Switch it on with the „RTTY” button on the bar or with Ctrl+Y.",
+    tut_learn_head: "Learn on Air",
+    tut_learn_text: "The Learn area (Ctrl+4) trains you to read CW by ear on live signals: the decoder is the answer key. Switch Listen on and wear headphones, listen and read for yourself. The text is revealed after a delay (until then it is dots •), R shows everything, « 5 s replays the last seconds. A live source is needed (sound card or SDR); files have no listening sound.",
     wf_panel_button: "Waterfall",
     wf_panel_tip: "Waterfall settings: look, animation, contrast, span, direction. The rest of the window stays usable.",
     wf_panel_title: "Waterfall settings",

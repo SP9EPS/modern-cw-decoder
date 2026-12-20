@@ -719,6 +719,8 @@ pub const KO: Strings = Strings {
     tut_panel_esc: "패널은 머리글의 ✕ 로 닫거나, 키보드가 패널 안에 있을 때 Esc로 닫습니다.",
     tut_rtty_head: "RTTY (텔레프린터)",
     tut_rtty_text: "프로그램은 RTTY(텔레프린터)도 수신합니다. 막대의 „RTTY“ 단추나 Ctrl+Y로 켭니다.",
+    tut_learn_head: "온에어 학습",
+    tut_learn_text: "학습 영역(Ctrl+4)은 실시간 신호로 CW 청취 판독을 연습하는 곳입니다. 디코더가 정답지입니다. 청취를 켜고 헤드폰을 착용하고 직접 듣고 읽으세요. 글자는 지연 후에 나타나며(그때까지는 점 •), R 는 모두 보여 주고 « 5 s 는 마지막 몇 초를 다시 재생합니다. 실시간 입력(사운드 카드 또는 SDR)이 필요하며 파일에는 청취 소리가 없습니다.",
     wf_panel_button: "워터폴",
     wf_panel_tip: "워터폴 설정 패널: 모양, 애니메이션, 대비, 범위, 방향. 창의 나머지 부분을 막지 않습니다.",
     wf_panel_title: "워터폴 설정",

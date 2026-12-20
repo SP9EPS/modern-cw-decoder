@@ -719,6 +719,8 @@ pub const ES: Strings = Strings {
     tut_panel_esc: "El panel se cierra con la cruz (✕) de su cabecera, o con Esc, mientras el teclado esté en el panel.",
     tut_rtty_head: "RTTY (teletipo)",
     tut_rtty_text: "El programa también recibe RTTY (teletipo). Se activa con el botón «RTTY» de la barra o con Ctrl+Y.",
+    tut_learn_head: "Aprender en vivo",
+    tut_learn_text: "El área Estudio (Ctrl+4) enseña a leer CW de oído en señales en vivo: el decodificador es la clave de respuestas. Active Escuchar, póngase auriculares, escuche y lea usted mismo. El texto se revela con retraso (hasta entonces son puntos •), R lo muestra todo y « 5 s repite los últimos segundos. Hace falta una fuente en vivo (tarjeta de sonido o SDR); los archivos no tienen audio de escucha.",
     wf_panel_button: "Cascada",
     wf_panel_tip: "Panel de ajustes de la cascada: aspecto, animación, contraste, rango, dirección. No bloquea el resto de la ventana.",
     wf_panel_title: "Ajustes de la cascada",

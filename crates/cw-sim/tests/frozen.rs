@@ -755,6 +755,53 @@ fn train_v10_equals_the_draft_stream() {
     }
 }
 
+/// Digest of the scenario JSON of `train-v11` (T64.6): the same seeds as `train-v10`. Frozen at the start of the night of
+/// M64; a change = a new preset name.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn train_v11_digest() -> u64 {
+    let d = ScenarioDist::preset("train-v11").unwrap();
+    let mut h = fold(0, b"train-v11");
+    for seed in (0..100u64).chain(9000..9100) {
+        let s = sample_scenario(&d, seed);
+        h = fold(h, serde_json::to_string(&s).unwrap().as_bytes());
+    }
+    h
+}
+
+#[cfg(target_os = "linux")]
+const TRAIN_V11_DIGEST: u64 = 11_477_136_611_873_516_165;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn train_v11_scenarios_unchanged() {
+    assert_eq!(train_v11_digest(), TRAIN_V11_DIGEST);
+}
+
+/// `train-v11` is the stream of `train-v11-draft` without parameters, bit for bit, and differs from `train-v10` only in the SNR
+/// of the clips of the law (all other draws are those of `train-v10`).
+#[test]
+fn train_v11_equals_the_draft_stream_and_changes_only_the_snr() {
+    let (a, b, v10) = (
+        ScenarioDist::preset("train-v11").unwrap(),
+        ScenarioDist::preset_with_params("train-v11-draft")
+            .unwrap()
+            .unwrap(),
+        ScenarioDist::preset("train-v10").unwrap(),
+    );
+    assert_eq!(a, b);
+    for seed in (0..300u64).chain(9000..9100) {
+        let (x, y) = (sample_scenario(&a, seed), sample_scenario(&b, seed));
+        assert_eq!(
+            serde_json::to_string(&x).unwrap(),
+            serde_json::to_string(&y).unwrap(),
+            "seed {seed}"
+        );
+        let mut z = sample_scenario(&v10, seed);
+        z.snr_db = x.snr_db;
+        assert_eq!(x, z, "seed {seed}: only the SNR may differ from train-v10");
+    }
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 /// Digest of `ragchew-open-v1` (T47.17): the scenario JSON of both halves, every SNR and speed,
 /// clips 0 to 3 (the four lead-in phases, `1.5 + 0.004 * (clip mod 4)` s), and the audio bits of

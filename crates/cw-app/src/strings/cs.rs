@@ -719,6 +719,8 @@ pub const CS: Strings = Strings {
     tut_panel_esc: "Panel se zavře křížkem (✕) v jeho záhlaví nebo klávesou Esc, dokud je klávesnice v panelu.",
     tut_rtty_head: "RTTY (dálnopis)",
     tut_rtty_text: "Program přijímá také RTTY (dálnopis). Zapnete ho tlačítkem „RTTY“ na liště nebo klávesou Ctrl+Y.",
+    tut_learn_head: "Učení v éteru",
+    tut_learn_text: "Oblast Výuka (Ctrl+4) učí číst CW poslechem na živo: dekodér je klíč k odpovědím. Zapněte Poslech, nasaďte si sluchátka, poslouchejte a čtěte sami. Text se odkryje se zpožděním (do té doby jsou to tečky •), R ukáže vše, « 5 s zopakuje posledních pár sekund. Potřebujete živý zdroj (zvukovou kartu nebo SDR); soubory poslech nemají.",
     wf_panel_button: "Vodopád",
     wf_panel_tip: "Panel nastavení vodopádu: vzhled, animace, kontrast, rozsah, směr. Nebrání ostatním částem okna.",
     wf_panel_title: "Nastavení vodopádu",

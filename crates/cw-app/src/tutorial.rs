@@ -1,4 +1,4 @@
-//! First-run tutorial (T24.7, minimum variant, extended by T39.8, T39.9, T39.24 and T39.53): seven steps, nothing about the TNC
+//! First-run tutorial (T24.7, minimum variant, extended by T39.8, T39.9, T39.24, T39.53 and the Learn step): eight steps, nothing about the TNC
 //! port. Step 1 the callsign, step 2 the audio input with a level check, step 3 the mode and a short map of the
 //! window, step 4 the three work areas (Ragchew, Contest, DX), step 5 how uncertain characters are drawn, with
 //! a sample line, step 6 the settings panel of the waterfall (T39.24), step 7 that RTTY is supported and how to switch it on
@@ -14,7 +14,7 @@ use crate::workspace::Workspace;
 use std::path::Path;
 
 /// The number of steps of the tutorial (the title says "step n of N").
-pub const STEPS: usize = 7;
+pub const STEPS: usize = 8;
 
 /// Distance of the tutorial window from the top edge of the program (T39.20).
 const TUT_TOP: f32 = 40.0;
@@ -54,6 +54,8 @@ pub enum Step {
     Panel,
     /// RTTY is supported and how to switch it on (T39.53).
     Rtty,
+    /// The Learn area: reading by ear with the decoder as the answer key.
+    Learn,
 }
 
 impl Step {
@@ -67,6 +69,7 @@ impl Step {
             Step::Marks => 5,
             Step::Panel => 6,
             Step::Rtty => 7,
+            Step::Learn => 8,
         }
     }
 
@@ -78,7 +81,8 @@ impl Step {
             Step::Areas => Some(Step::Marks),
             Step::Marks => Some(Step::Panel),
             Step::Panel => Some(Step::Rtty),
-            Step::Rtty => None,
+            Step::Rtty => Some(Step::Learn),
+            Step::Learn => None,
         }
     }
 
@@ -90,6 +94,7 @@ impl Step {
             Step::Marks => Step::Areas,
             Step::Panel => Step::Marks,
             Step::Rtty => Step::Panel,
+            Step::Learn => Step::Rtty,
         }
     }
 }
@@ -269,6 +274,7 @@ impl CwApp {
                     Step::Marks => self.tutorial_marks(ui),
                     Step::Panel => self.tutorial_panel(ui),
                     Step::Rtty => self.tutorial_rtty(ui),
+                    Step::Learn => self.tutorial_learn(ui),
                 });
             ui.separator();
             self.tutorial_buttons(ui, step);
@@ -437,6 +443,12 @@ impl CwApp {
         ui.label(txt().tut_rtty_text);
     }
 
+    /// Step 8: the Learn area (Ctrl+4): what it is for and how to start.
+    fn tutorial_learn(&mut self, ui: &mut egui::Ui) {
+        ui.heading(txt().tut_learn_head);
+        ui.label(txt().tut_learn_text);
+    }
+
     fn tutorial_buttons(&mut self, ui: &mut egui::Ui, step: Step) {
         ui.horizontal(|ui| {
             if ui
@@ -573,7 +585,7 @@ mod tests {
             numbers.push(step.number());
         }
         assert_eq!(numbers, (1..=STEPS).collect::<Vec<_>>());
-        assert_eq!(step, Step::Rtty);
+        assert_eq!(step, Step::Learn);
     }
 
     /// T39.20: the lead-in is the first sentence of the work area, in every language (the page splits the same way).
@@ -697,6 +709,8 @@ mod tests {
             app.tutorial_next(),
             "the panel of the waterfall, then the RTTY step"
         );
+        assert!(app.tutorial_next(), "the RTTY step, then the Learn step");
+        assert_eq!(app.tutorial.as_ref().map(|t| t.step), Some(Step::Learn));
         assert!(app.tutorial_next(), "Done");
         assert!(app.tutorial.is_none());
         assert!(!is_first_run(&app.settings_path));

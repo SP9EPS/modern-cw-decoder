@@ -1,4 +1,4 @@
-// The first-run tutorial of the page (the program's T24.7, seven steps since T39.53), shown once, "Pokaż samouczek ponownie"
+// The first-run tutorial of the page (the program's T24.7, eight steps since the Learn step), shown once, "Pokaż samouczek ponownie"
 // in About. usage: node tools/web/test-tutorial.mjs
 import { start } from './harness.mjs';
 
@@ -6,7 +6,7 @@ const t = await start('tutorial', { fakeAudio: true });
 const { check } = t;
 try {
   const page = await t.open({ width: 1200, height: 700, tutorial: true });
-  check('the first visit opens the tutorial at step 1', (await page.isVisible('#tutorial-dialog')) && (await page.textContent('#tut-title')) === 'Pierwsze uruchomienie: krok 1 z 7');
+  check('the first visit opens the tutorial at step 1', (await page.isVisible('#tutorial-dialog')) && (await page.textContent('#tut-title')) === 'Pierwsze uruchomienie: krok 1 z 8');
   check('step 1 has the callsign field and no Back', (await page.isVisible('#tut-call')) && (await page.isHidden('#tut-back')));
   // T39.14: the tutorial is a modal dialog: Tab goes round its own controls and never reaches the page behind it
   const inside = [];
@@ -53,10 +53,13 @@ try {
   check('step 6: the settings panel of the waterfall; the next step follows', (await page.textContent('#tut-title')).includes('krok 6') && (await page.textContent('#tut-next')) === 'Dalej' && (await page.isVisible('#tut-step-6')));
   check('T39.26: step 6 marks the Waterfall button of the waterfall', (await page.evaluate(() => document.getElementById('wf-panel-btn').classList.contains('tut-hl'))) === true);
   await page.click('#tut-next');
-  // T39.53: step 7 says that RTTY is supported and how to switch it on; the last step says "Gotowe" and clears the mark
-  check('T39.53: step 7 is RTTY, the last step says "Gotowe"', (await page.textContent('#tut-title')).includes('krok 7') && (await page.textContent('#tut-next')) === 'Gotowe' && (await page.isVisible('#tut-step-7')) && (await page.textContent('#tut-step-7')).includes('Ctrl+Y'));
+  // T39.53: step 7 says that RTTY is supported and how to switch it on, and marks the RTTY button
+  check('T39.53: step 7 is RTTY and the next step follows', (await page.textContent('#tut-title')).includes('krok 7') && (await page.textContent('#tut-next')) === 'Dalej' && (await page.isVisible('#tut-step-7')) && (await page.textContent('#tut-step-7')).includes('Ctrl+Y'));
   check('T39.53: step 7 does not mark the Waterfall button', (await page.evaluate(() => document.getElementById('wf-panel-btn').classList.contains('tut-hl'))) === false);
   check('S-8: step 7 marks the RTTY button', (await page.evaluate(() => document.getElementById('mode-rtty-btn').classList.contains('tut-hl'))) === true);
+  await page.click('#tut-next');
+  // step 8 describes the Learn area; the last step says "Gotowe" and clears the mark
+  check('step 8 is the Learn area, the last step says "Gotowe"', (await page.textContent('#tut-title')).includes('krok 8') && (await page.textContent('#tut-next')) === 'Gotowe' && (await page.isVisible('#tut-step-8')) && (await page.textContent('#tut-step-8')).includes('Ctrl+4'));
   await page.click('#tut-next');
   check('the RTTY mark is gone after Gotowe', (await page.evaluate(() => document.getElementById('mode-rtty-btn').classList.contains('tut-hl'))) === false);
   check('Gotowe closes it and it does not come back', (await page.isHidden('#tutorial-dialog')) && (await page.evaluate(() => localStorage.getItem('cw.setup'))) === '1');
@@ -124,7 +127,7 @@ try {
   check('R10: a reload before it was closed shows it again (what the first visit wrote itself does not count)', await fresh.isVisible('#tutorial-dialog'));
   // English
   const en = await t.open({ width: 1200, height: 700, lang: 'en', tutorial: true });
-  check('English: the same words as the program', (await en.textContent('#tut-title')) === 'First start: step 1 of 7' && (await en.textContent('#tut-skip')) === 'Skip the tutorial');
+  check('English: the same words as the program', (await en.textContent('#tut-title')) === 'First start: step 1 of 8' && (await en.textContent('#tut-skip')) === 'Skip the tutorial');
   await en.keyboard.press('Escape');
   check('Esc closes it', await en.isHidden('#tutorial-dialog'));
   check('no page errors', page.errors.length === 0 && en.errors.length === 0, [...page.errors, ...en.errors].join('|'));

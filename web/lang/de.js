@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: 'Das Panel schließt sich mit dem Kreuz (✕) in seiner Kopfzeile oder mit Esc, solange die Tastatur im Panel ist.',
   tut_rtty_head: 'RTTY (Funkfernschreiben)',
   tut_rtty_text: 'Das Programm empfängt auch RTTY (Funkfernschreiben). Einschalten mit der Schaltfläche „RTTY“ in der Leiste oder mit Strg+Y.',
+  tut_learn_head: 'Live lernen',
+  tut_learn_text: 'Der Bereich Lernen (Strg+4) übt das Lesen von CW nach Gehör live: der Decoder ist der Lösungsschlüssel. Mithören einschalten, Kopfhörer aufsetzen, zuhören und selbst lesen. Der Text wird mit Verzögerung aufgedeckt (bis dahin Punkte •), R zeigt alles, « 5 s wiederholt die letzten Sekunden. Nötig ist eine Live-Quelle (Soundkarte oder SDR); Dateien haben keinen Mithörton.',
   wf_panel_button: 'Wasserfall',
   wf_panel_tip: 'Das Panel mit den Einstellungen des Wasserfalls: Darstellung, Animation, Kontrast, Bereich, Richtung. Es sperrt den Rest des Fensters nicht.',
   wf_panel_title: 'Einstellungen des Wasserfalls',

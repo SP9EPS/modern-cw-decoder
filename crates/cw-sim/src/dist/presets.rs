@@ -52,6 +52,8 @@ impl ScenarioDist {
             v10_p_short: 0.0,
             p_ratio: 0.0,
             ratio_gap: (0.0, 0.0),
+            snr_near_p: 0.0,
+            snr_near_margin: (0.0, 0.0),
             p_fuse: 0.0,
             fuse_boundary_p: 0.0,
             fuse_gap: (0.0, 0.0),
@@ -302,6 +304,16 @@ impl ScenarioDist {
     /// bit (pinned in `tests/frozen.rs`); a change = a new preset name.
     pub fn train_v10() -> Self {
         Self::train_v10_draft()
+    }
+
+    /// `train-v11` (T64.6, SPEC §15.16): FROZEN at the start of the night of M64: exactly
+    /// [`ScenarioDist::train_v10`] with the near-bound SNR law of T64.3 (`near = 0.35`, margin `-1 ..= 7` dB over
+    /// the bound of the clip's speed), built by the same function as `train-v11-draft` without parameters, so the two
+    /// streams are identical bit for bit (pinned in `tests/frozen.rs`). A change = a new preset name.
+    pub fn train_v11() -> Self {
+        let mut d = Self::train_v10();
+        d.set_snr_near(V11_NEAR_DEFAULT.0, (V11_NEAR_DEFAULT.1, V11_NEAR_DEFAULT.2));
+        d
     }
 
     /// DRAFT variant of `train-v10-draft` with counter-examples (T47.15, SPEC §15.15): in 15 % of

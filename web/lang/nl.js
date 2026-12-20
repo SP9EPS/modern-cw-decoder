@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: 'Het paneel sluit met het kruisje (✕) in de kop, of met Esc zolang het toetsenbord in het paneel is.',
   tut_rtty_head: 'RTTY (telex)',
   tut_rtty_text: 'Het programma ontvangt ook RTTY (telex). Schakel het in met de knop „RTTY” in de balk of met Ctrl+Y.',
+  tut_learn_head: 'Live leren',
+  tut_learn_text: 'Het gebied Leren (Ctrl+4) leert u CW op het gehoor te lezen op live signalen: de decoder is de antwoordsleutel. Zet Meeluisteren aan, zet een koptelefoon op, luister en lees zelf. De tekst verschijnt met vertraging (tot dan zijn het punten •), R toont alles, « 5 s herhaalt de laatste seconden. Een live bron is nodig (geluidskaart of SDR); bestanden hebben geen meeluistergeluid.',
   wf_panel_button: 'Waterval',
   wf_panel_tip: 'Paneel met instellingen van de waterval: uiterlijk, animatie, contrast, bereik, richting. Het blokkeert de rest van het venster niet.',
   wf_panel_title: 'Instellingen van de waterval',

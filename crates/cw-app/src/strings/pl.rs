@@ -720,6 +720,8 @@ pub const PL: Strings = Strings {
     tut_panel_esc: "Panel zamyka się krzyżykiem (✕) w jego nagłówku albo klawiszem Esc, gdy klawiatura jest w panelu.",
     tut_rtty_head: "RTTY (dalekopis)",
     tut_rtty_text: "Program odbiera też RTTY (dalekopis). Włącza się go przyciskiem „RTTY” na pasku albo skrótem Ctrl+Y.",
+    tut_learn_head: "Nauka na żywo",
+    tut_learn_text: "Obszar Nauka (Ctrl+4) uczy czytać CW ze słuchu na żywo: dekoder jest kluczem odpowiedzi. Włącz Odsłuch i załóż słuchawki, słuchaj i czytaj sam. Tekst odsłania się z opóźnieniem (do tego czasu to kropki •), R pokazuje wszystko, « 5 s powtarza ostatnie sekundy. Potrzebne jest źródło na żywo (karta dźwiękowa albo SDR); pliki nie mają odsłuchu.",
     wf_panel_button: "Waterfall",
     wf_panel_tip: "Panel ustawień waterfalla: wygląd, animacja, kontrast, zakres, kierunek. Nie blokuje reszty okna.",
     wf_panel_title: "Waterfall: ustawienia",

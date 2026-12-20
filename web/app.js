@@ -6885,7 +6885,7 @@ function initSideSplit() {
 
 // ---------- the first-run tutorial (the program's T24.7: three steps) ----------
 
-const TUTORIAL_STEPS = 7;
+const TUTORIAL_STEPS = 8;
 
 /** Opens the tutorial at step 1 (the first visit, or "Pokaż samouczek ponownie" in About). */
 function openTutorial() {

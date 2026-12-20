@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: 'O painel fecha-se com a cruz (✕) do seu cabeçalho, ou com Esc, enquanto o teclado estiver no painel.',
   tut_rtty_head: 'RTTY (teleimpressora)',
   tut_rtty_text: 'O programa também recebe RTTY (teleimpressora). Active-o com o botão «RTTY» da barra ou com Ctrl+Y.',
+  tut_learn_head: 'Aprender em direto',
+  tut_learn_text: 'A área Aula (Ctrl+4) treina a leitura de CW de ouvido em sinais em direto: o descodificador é a chave de respostas. Active Escutar, ponha os auscultadores, ouça e leia por si. O texto é revelado com atraso (até lá são pontos •), R mostra tudo e « 5 s repete os últimos segundos. É preciso uma fonte em direto (placa de som ou SDR); os ficheiros não têm som de escuta.',
   wf_panel_button: 'Cascata',
   wf_panel_tip: 'Painel de definições da cascata: aspeto, animação, contraste, intervalo, direção. Não bloqueia o resto da janela.',
   wf_panel_title: 'Definições da cascata',

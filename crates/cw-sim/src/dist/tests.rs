@@ -7,7 +7,7 @@ fn every_preset_name_is_a_preset() {
     for name in ScenarioDist::PRESET_NAMES {
         assert!(ScenarioDist::preset(name).is_some(), "{name}");
     }
-    assert!(ScenarioDist::preset("train-v11").is_none());
+    assert!(ScenarioDist::preset("train-v12").is_none());
 }
 
 #[test]
@@ -1704,12 +1704,12 @@ mod v10 {
             let json = serde_json::to_string(&d).unwrap();
             assert_eq!(
                 json.contains("v10_text"),
-                name == "train-v10-draft" || name == "train-v10",
+                name == "train-v10-draft" || name == "train-v10" || name == "train-v11",
                 "{name}"
             );
             assert_eq!(serde_json::from_str::<ScenarioDist>(&json).unwrap(), d);
             // the scenarios of a preset without the flag do not depend on it
-            if name != "train-v10-draft" && name != "train-v10" {
+            if name != "train-v10-draft" && name != "train-v10" && name != "train-v11" {
                 assert!(!d.v10_text && d.mix.as_ref().is_none_or(|m| !m.with.v10_text));
             }
         }
@@ -1836,6 +1836,131 @@ mod v10 {
                 "{seed}"
             );
         }
+    }
+
+    #[test]
+    fn v11_draft_changes_only_the_snr_of_the_clips_of_the_law() {
+        let (a, b) = (
+            ScenarioDist::preset("train-v10").unwrap(),
+            spec("train-v11-draft"),
+        );
+        assert_eq!(b, spec("train-v11-draft@near=0.35@lo=-1@hi=7"));
+        assert_eq!((b.snr_near_p, b.snr_near_margin), (0.35, (-1.0, 7.0)));
+        let (mut changed, mut noisy, mut near) = (0, 0, 0);
+        for seed in 0..3000 {
+            let (x, mut y) = (sample_scenario(&a, seed), sample_scenario(&b, seed));
+            if x.snr_db < NO_NOISE_SNR_DB {
+                noisy += 1;
+                let m = y.snr_db - snr_bound_db(y.primary.fist.wpm);
+                near += usize::from((-1.0..=7.0).contains(&m));
+                changed += usize::from(x.snr_db != y.snr_db);
+            } else {
+                assert_eq!(x.snr_db, y.snr_db, "no-noise clips keep their SNR");
+            }
+            // everything but the SNR is what `train-v10` draws
+            y.snr_db = x.snr_db;
+            assert_eq!(x, y, "{seed}");
+        }
+        let share = near as f64 / noisy as f64;
+        assert!(
+            (0.38..0.54).contains(&share),
+            "share near the bound {share}"
+        );
+        assert!(changed as f64 / noisy as f64 > 0.25);
+        // the earlier presets and `train-v10` write no field of the law
+        for name in ScenarioDist::PRESET_NAMES {
+            let j = serde_json::to_string(&ScenarioDist::preset(name).unwrap()).unwrap();
+            assert_eq!(j.contains("snr_near"), name == "train-v11", "{name}");
+        }
+        assert!(serde_json::to_string(&b).unwrap().contains("snr_near_p"));
+        let r: ScenarioDist = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(r, b);
+    }
+
+    #[test]
+    fn v11_draft_law_matches_the_bound_fit() {
+        assert!((snr_bound_db(28.0) + 12.18).abs() < 1e-12);
+        assert!((snr_bound_db(14.0) + 12.18 + 3.0103).abs() < 1e-3);
+        // near=0.9 at lo = hi - 0.5: the clips of the law sit in a narrow band over the bound
+        let d = spec("train-v11-draft@near=0.9@lo=2@hi=2.5");
+        let (mut inside, mut n) = (0, 0);
+        for seed in 0..600 {
+            let s = sample_scenario(&d, seed);
+            if s.snr_db < NO_NOISE_SNR_DB {
+                n += 1;
+                let m = s.snr_db - snr_bound_db(s.primary.fist.wpm);
+                inside += usize::from((2.0..=2.5).contains(&m));
+            }
+        }
+        assert!(inside as f64 / n as f64 > 0.85);
+    }
+
+    #[test]
+    fn v11_draft_measurement_arms_narrow_speed_and_conditions() {
+        let d = spec("train-v11-draft@wlo=14@whi=16@clean=1");
+        for seed in 0..300 {
+            let s = sample_scenario(&d, seed);
+            assert!(s.qrm.is_empty() && s.qrn.is_empty() && s.carriers.is_empty());
+            assert_eq!(s.primary.fist.kind, FistKind::Machine);
+            assert!(matches!(s.primary.fading, Fading::None));
+            assert!((14.0..=16.0).contains(&s.primary.fist.wpm), "{seed}");
+        }
+        // without the narrowing parameters the arm is the law only
+        assert_eq!(spec("train-v11-draft").wpm_core, spec("train-v10").wpm_core);
+    }
+
+    #[test]
+    fn v11_spec_errors() {
+        for bad in [
+            "train-v11-draft@near=0",
+            "train-v11-draft@near=1.5",
+            "train-v11-draft@wlo=4@whi=16",
+            "train-v11-draft@wlo=30@whi=60",
+            "train-v11-draft@lo=3@hi=2",
+            "train-v11-draft@lo=x",
+            "train-v11-draft@lo=-99",
+            "train-v11-draft@near=0.2@near=0.3",
+            "train-v11-draft@wlo=14",
+            "train-v11-draft@wlo=16@whi=14",
+            "train-v11-draft@clean=0",
+            "train-v11-draft@foo=1",
+            "train-v10@near=0.3",
+            "train-v10-draft@lo=1",
+        ] {
+            assert!(ScenarioDist::preset_with_params(bad).is_err(), "{bad}");
+        }
+        assert_eq!(ScenarioDist::preset("train-v11-draft"), None);
+        // the frozen `train-v11` is the draft without parameters (the two streams are equal, pinned in tests/frozen.rs)
+        assert_eq!(
+            ScenarioDist::preset("train-v11").unwrap(),
+            spec("train-v11-draft")
+        );
+        // `near=1`: every clip with noise (the arms S1 and S2 of T64.5); order of lo/hi is free
+        let d = spec("train-v11-draft@hi=6@lo=-2@near=1");
+        assert_eq!((d.snr_near_p, d.snr_near_margin), (1.0, (-2.0, 6.0)));
+        let m = &d.mix.as_ref().unwrap().with;
+        assert_eq!((m.snr_near_p, m.snr_near_margin), (1.0, (-2.0, 6.0)));
+        for seed in 0..200 {
+            let s = sample_scenario(&d, seed);
+            if s.snr_db < NO_NOISE_SNR_DB {
+                let m = s.snr_db - snr_bound_db(s.primary.fist.wpm);
+                assert!((-2.0..=6.0).contains(&m), "{seed} {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn v11_check_refuses_a_bad_law_from_a_file() {
+        let mut d = spec("train-v11-draft");
+        assert_eq!(d.check_ratio(), Ok(()));
+        d.snr_near_margin = (0.0, 0.0);
+        assert_eq!(d.check_ratio(), Err(SpecError::BadSnrNear));
+        let mut d = spec("train-v11-draft");
+        d.snr_near_p = 1.5;
+        assert_eq!(d.check_ratio(), Err(SpecError::BadSnrNear));
+        let mut d = spec("train-v10");
+        d.mix.as_mut().unwrap().with.snr_near_p = 0.3;
+        assert_eq!(d.check_ratio(), Err(SpecError::BadSnrNear));
     }
 
     #[test]

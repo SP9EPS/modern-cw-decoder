@@ -344,6 +344,18 @@ pub fn sample_scenario(d: &ScenarioDist, seed: u64) -> Scenario {
     } else {
         uni(d.snr_db, rng)
     };
+    // `train-v11-draft` (T64.6): near the bound of the clip's speed; an own stream, so the clips
+    // outside the law (and every later draw) are what `train-v10` draws
+    let snr_db = if d.snr_near_p > 0.0 && snr_db < NO_NOISE_SNR_DB {
+        let mut g = rng.fork(SNR_NEAR_STREAM);
+        if g.bool(d.snr_near_p) {
+            snr_bound_db(wpm) + g.range(d.snr_near_margin.0, d.snr_near_margin.1)
+        } else {
+            snr_db
+        }
+    } else {
+        snr_db
+    };
     let mut tx = sample_tx(d, freq_hz, rng);
     if rng.bool(d.p_chirp) {
         tx.chirp_hz = rng.range(-30.0, 30.0);

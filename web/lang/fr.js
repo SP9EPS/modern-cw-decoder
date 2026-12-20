@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: 'Le panneau se ferme avec la croix (✕) de son en-tête, ou avec Échap, tant que le clavier est dans le panneau.',
   tut_rtty_head: 'RTTY (téléimprimeur)',
   tut_rtty_text: 'Le programme reçoit aussi le RTTY (téléimprimeur). Activez-le avec le bouton « RTTY » de la barre ou avec Ctrl+Y.',
+  tut_learn_head: 'Apprendre en direct',
+  tut_learn_text: 'La zone Étude (Ctrl+4) apprend à lire le CW à l\'oreille sur des signaux en direct : le décodeur est le corrigé. Activez Écoute, mettez un casque, écoutez et lisez vous-même. Le texte se dévoile avec un retard (jusque-là, ce sont des points •), R montre tout, « 5 s rejoue les dernières secondes. Il faut une source en direct (carte son ou SDR) ; les fichiers n\'ont pas d\'écoute.',
   wf_panel_button: 'Cascade',
   wf_panel_tip: 'Panneau des réglages de la cascade : aspect, animation, contraste, plage, sens. Il ne bloque pas le reste de la fenêtre.',
   wf_panel_title: 'Réglages de la cascade',

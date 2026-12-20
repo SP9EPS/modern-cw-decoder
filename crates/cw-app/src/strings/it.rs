@@ -719,6 +719,8 @@ pub const IT: Strings = Strings {
     tut_panel_esc: "Il pannello si chiude con la croce (✕) della sua intestazione, o con Esc, finché la tastiera è nel pannello.",
     tut_rtty_head: "RTTY (telescrivente)",
     tut_rtty_text: "Il programma riceve anche RTTY (telescrivente). Si attiva con il pulsante «RTTY» nella barra o con Ctrl+Y.",
+    tut_learn_head: "Imparare in diretta",
+    tut_learn_text: "L'area Studio (Ctrl+4) allena a leggere il CW ad orecchio su segnali in diretta: il decodificatore è la chiave delle risposte. Attiva Ascolto, metti le cuffie, ascolta e leggi da solo. Il testo si svela con ritardo (fino ad allora sono punti •), R mostra tutto, « 5 s ripete gli ultimi secondi. Serve una sorgente in diretta (scheda audio o SDR); i file non hanno ascolto.",
     wf_panel_button: "Cascata",
     wf_panel_tip: "Pannello delle impostazioni della cascata: aspetto, animazione, contrasto, intervallo, direzione. Non blocca il resto della finestra.",
     wf_panel_title: "Impostazioni della cascata",

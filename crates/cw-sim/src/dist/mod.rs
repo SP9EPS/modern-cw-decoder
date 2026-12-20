@@ -251,7 +251,32 @@ pub struct ScenarioDist {
     /// Range of the ratio word gap / character gap of such a clip (`1.3`-`2.0`).
     #[serde(default, skip_serializing_if = "is_zero_pair")]
     pub ratio_gap: (f64, f64),
+    /// Candidate SNR law of `train-v11-draft` (T64.3, T64.6): with this probability a clip that
+    /// has noise takes its SNR as `snr_bound_db(wpm) + U(snr_near_margin)` (the margin over the
+    /// bound of the detector at the clip's speed) instead of the SNR drawn by the main law. Drawn
+    /// from an own stream, so every other draw of the clip is what it was; `0` = no extra draw,
+    /// field not written (the earlier presets stay bit for bit).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub snr_near_p: f64,
+    /// Range `(lo, hi)` in dB of the margin of the clips of `snr_near_p`.
+    #[serde(default, skip_serializing_if = "is_zero_pair")]
+    pub snr_near_margin: (f64, f64),
 }
+
+/// SNR in dB of the bound of the non-coherent detector at 28 WPM (`docs/results/t46-rozklad-dziury.md`, T46.2).
+pub const SNR_BOUND_28_DB: f64 = -12.18;
+
+/// Bound of the non-coherent detector at `wpm`: `-12.18 + 10 log10(wpm / 28)` dB (a fit to
+/// T46.2 at 15, 20, 28 and 40 WPM; T64.3).
+pub fn snr_bound_db(wpm: f64) -> f64 {
+    SNR_BOUND_28_DB + 10.0 * (wpm / 28.0).log10()
+}
+
+/// Defaults of `train-v11-draft` (T64.3): `near`, `lo`, `hi`.
+pub const V11_NEAR_DEFAULT: (f64, f64, f64) = (0.35, -1.0, 7.0);
+
+/// Label of the random stream of the near-bound SNR draw (T64.6).
+const SNR_NEAR_STREAM: u64 = 2124;
 
 /// Keying kind -> speed range in WPM (`train-v6`): straight key, bug, paddle, machine.
 pub const FIST_WPM_RANGES: [(FistKind, f64, f64); 4] = [
@@ -314,10 +339,10 @@ pub const RATIO_GAP_RANGE: (f64, f64) = (1.3, 2.0);
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SpecError {
     /// A parameter is not `key=value`, is repeated or has an unknown key.
-    #[error("bad parameter '{0}' (known: short=P, ratio=P)")]
+    #[error("bad parameter '{0}' (known: short=P, ratio=P; train-v11-draft: near=P, lo=DB, hi=DB, wlo=WPM, whi=WPM, clean=1)")]
     BadParam(String),
     /// The value is not a number in range.
-    #[error("parameter '{0}': value must be a number in (0, 1)")]
+    #[error("parameter '{0}': value out of range (short, ratio: 0 < P < 1; near: 0 < P <= 1; lo, hi: -30..60 dB, lo < hi; wlo, whi: 8..50 WPM, wlo < whi; clean: 1)")]
     BadValue(String),
     /// The preset has no such feature (`short` needs the `v10_text` of the train-v10 family;
     /// `ratio` needs `v6_text`).
@@ -331,6 +356,10 @@ pub enum SpecError {
     /// would no longer be the stated ones, so the combination is refused.
     #[error("p_ratio cannot be combined with p_stretch")]
     RatioWithStretch,
+    /// `snr_near_p` outside `[0, 1]`, or `snr_near_p > 0` with a margin that is not a range
+    /// `lo < hi` (`train-v11-draft`, T64.6).
+    #[error("snr_near_p must be in [0, 1], and snr_near_p > 0 needs snr_near_margin = (lo, hi) with lo < hi")]
+    BadSnrNear,
 }
 
 /// Label of the random stream of the short-dah draw (`train-v8`).
@@ -347,7 +376,7 @@ impl ScenarioDist {
     }
 
     /// Names accepted by [`ScenarioDist::preset`].
-    pub const PRESET_NAMES: [&'static str; 13] = [
+    pub const PRESET_NAMES: [&'static str; 14] = [
         "train-v1",
         "train-v2",
         "train-v3",
@@ -360,6 +389,7 @@ impl ScenarioDist {
         "train-v9",
         "train-v10-draft",
         "train-v10",
+        "train-v11",
         "train-easy",
     ];
 
@@ -378,6 +408,7 @@ impl ScenarioDist {
             "train-v9" => Some(Self::train_v9()),
             "train-v10-draft" => Some(Self::train_v10_draft()),
             "train-v10" => Some(Self::train_v10()),
+            "train-v11" => Some(Self::train_v11()),
             // a variant for one trial (T47.15): accepted here, not listed in `PRESET_NAMES`
             "train-v10-draft-stretch" => Some(Self::train_v10_draft_stretch()),
             "train-v9-stretch" => Some(Self::train_v9_stretch()),
@@ -388,7 +419,15 @@ impl ScenarioDist {
 
     /// Checks the ratio fields of a distribution (and of its mixed-in part): `p_ratio > 0` needs
     /// `ratio_gap = (lo, hi)` with `1 <= lo <= hi`, and is refused together with `p_stretch`.
+    /// Also checks the near-bound SNR law (T64.6): `0 <= snr_near_p <= 1`, and `snr_near_p > 0`
+    /// needs `snr_near_margin = (lo, hi)` with `lo < hi`.
     pub fn check_ratio(&self) -> Result<(), SpecError> {
+        let (lo, hi) = self.snr_near_margin;
+        if !(0.0..=1.0).contains(&self.snr_near_p)
+            || (self.snr_near_p > 0.0 && !(lo.is_finite() && hi.is_finite() && lo < hi))
+        {
+            return Err(SpecError::BadSnrNear);
+        }
         if self.p_ratio > 0.0 {
             let (lo, hi) = self.ratio_gap;
             if !(lo >= 1.0 && hi >= lo) {
@@ -413,19 +452,66 @@ impl ScenarioDist {
     /// - `ratio=P` sets `p_ratio = P` and `ratio_gap =` [`RATIO_GAP_RANGE`] (share of the main part
     ///   whose word gap is 1.3-2.0 times the character gap); needs `v6_text`.
     ///
-    /// Without parameters nothing changes, so every stream stays what it was. The spec string is
-    /// the full record of the parameters (it is stored in the training configuration).
+    /// `train-v11-draft` (T64.6, SPEC §15.16) is `train-v10` with the near-bound SNR law
+    /// (`snr_near_p`, `snr_near_margin`; defaults [`V11_NEAR_DEFAULT`]) and accepts besides:
+    ///
+    /// - `near=P` (0 < P <= 1; `1` = every clip with noise), `lo=DB`, `hi=DB` (-30..60, `lo < hi`);
+    /// - for the measurement arms of T64.5 only: `wlo=WPM`, `whi=WPM` (8..50, both or none,
+    ///   `wlo < whi`; the fist kinds whose own range is narrower still re-draw outside it) and
+    ///   `clean=1` (machine key only, no fading, QRM, impulses, crashes or carriers).
+    ///
+    /// Without parameters nothing changes, so every stream stays what it was (`train-v11-draft`
+    /// without parameters is `train-v10` with the default law). The spec string is the full
+    /// record of the parameters (it is stored in the training configuration).
     pub fn preset_with_params(spec: &str) -> Result<Option<Self>, SpecError> {
         let mut parts = spec.split('@');
         let name = parts.next().unwrap_or("");
-        let Some(mut d) = Self::preset(name) else {
+        let v11 = name == "train-v11-draft";
+        let Some(mut d) = Self::preset(if v11 { "train-v10" } else { name }) else {
             return Ok(None);
         };
+        if v11 {
+            d.set_snr_near(V11_NEAR_DEFAULT.0, (V11_NEAR_DEFAULT.1, V11_NEAR_DEFAULT.2));
+        }
         let (mut seen_short, mut seen_ratio) = (false, false);
+        let mut seen = Vec::new();
         for part in parts {
             let (key, val) = part
                 .split_once('=')
                 .ok_or_else(|| SpecError::BadParam(part.to_string()))?;
+            if matches!(key, "near" | "lo" | "hi" | "wlo" | "whi" | "clean") {
+                if !v11 {
+                    return Err(SpecError::Unsupported(name.into(), key.into()));
+                }
+                if seen.contains(&key) {
+                    return Err(SpecError::BadParam(part.to_string()));
+                }
+                seen.push(key);
+                let v: f64 = val
+                    .parse()
+                    .ok()
+                    .filter(|v: &f64| v.is_finite())
+                    .ok_or_else(|| SpecError::BadValue(part.to_string()))?;
+                let ok = match key {
+                    "near" => v > 0.0 && v <= 1.0,
+                    "lo" | "hi" => (-30.0..=60.0).contains(&v),
+                    // the range of the machine key (`FIST_WPM_RANGES`) and of `wpm_wide`: wider
+                    // values would be re-drawn silently
+                    "wlo" | "whi" => (8.0..=50.0).contains(&v),
+                    _ => v == 1.0,
+                };
+                if !ok {
+                    return Err(SpecError::BadValue(part.to_string()));
+                }
+                let (near, (lo, hi)) = (d.snr_near_p, d.snr_near_margin);
+                match key {
+                    "near" => d.set_snr_near(v, (lo, hi)),
+                    "lo" => d.set_snr_near(near, (v, hi)),
+                    "hi" => d.set_snr_near(near, (lo, v)),
+                    _ => {}
+                }
+                continue;
+            }
             let v: f64 = val
                 .parse()
                 .ok()
@@ -453,8 +539,75 @@ impl ScenarioDist {
                 _ => return Err(SpecError::BadParam(part.to_string())),
             }
         }
+        if v11 {
+            let (lo, hi) = d.snr_near_margin;
+            if lo >= hi {
+                return Err(SpecError::BadValue(format!("lo={lo}@hi={hi}")));
+            }
+            let wlo = Self::spec_value(spec, "wlo");
+            let whi = Self::spec_value(spec, "whi");
+            match (wlo, whi) {
+                (Some(a), Some(b)) if a < b => d.narrow_wpm(a, b),
+                (None, None) => {}
+                (a, b) => return Err(SpecError::BadValue(format!("wlo={a:?}@whi={b:?}"))),
+            }
+            if Self::spec_value(spec, "clean").is_some() {
+                d.narrow_clean();
+            }
+        }
         d.check_ratio()?;
         Ok(Some(d))
+    }
+
+    /// Value of the parameter `key` of a preset spec (already validated), if present.
+    fn spec_value(spec: &str, key: &str) -> Option<f64> {
+        spec.split('@')
+            .skip(1)
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| v.parse().ok())
+    }
+
+    /// Sets the near-bound SNR law on the distribution and on its mixed-in distribution.
+    fn set_snr_near(&mut self, p: f64, margin: (f64, f64)) {
+        self.snr_near_p = p;
+        self.snr_near_margin = margin;
+        if let Some(m) = self.mix.as_mut() {
+            m.with.snr_near_p = p;
+            m.with.snr_near_margin = margin;
+        }
+    }
+
+    /// Measurement arms of T64.5 (`wlo=`, `whi=`): all clips at one speed range (the fist kinds
+    /// still re-draw a speed outside their own range).
+    fn narrow_wpm(&mut self, lo: f64, hi: f64) {
+        let apply = |d: &mut ScenarioDist| {
+            d.wpm_core = (lo, hi);
+            d.wpm_wide = (lo, hi);
+            d.p_wpm_core = 1.0;
+        };
+        apply(self);
+        if let Some(m) = self.mix.as_mut() {
+            apply(&mut m.with);
+        }
+    }
+
+    /// Measurement arms of T64.5 (`clean=1`): machine key only, no fading, no interference, no
+    /// impulses, crashes or carriers (the conditions of the M46 ladder).
+    fn narrow_clean(&mut self) {
+        let apply = |d: &mut ScenarioDist| {
+            d.fist_weights = [1.0, 0.0, 0.0, 0.0];
+            d.fading_weights = [1.0, 0.0, 0.0, 0.0];
+            d.p_qrm = 0.0;
+            d.p_zero_beat = 0.0;
+            d.p_impulses = 0.0;
+            d.p_crashes = 0.0;
+            d.p_carrier = 0.0;
+        };
+        apply(self);
+        if let Some(m) = self.mix.as_mut() {
+            apply(&mut m.with);
+        }
     }
 }
 

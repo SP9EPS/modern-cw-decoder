@@ -553,6 +553,8 @@ export default {
   tut_panel_esc: '面板可用标题栏中的 ✕ 关闭，或在键盘焦点位于面板内时按 Esc 关闭。',
   tut_rtty_head: 'RTTY（电传打字）',
   tut_rtty_text: '本程序也能接收 RTTY（电传打字）。用栏中的“RTTY”按钮或 Ctrl+Y 开启。',
+  tut_learn_head: '实时学习',
+  tut_learn_text: '学习区域（Ctrl+4）在实时信号上听抄 CW：解码器就是答案。打开“监听”，带上耳机，自己听并抄。文字会延迟显示（此前是圆点 •），R 可全部显示，« 5 s 重播最后几秒。需要实时输入源（声卡或 SDR）；文件没有监听声音。',
   wf_panel_button: '瀑布图',
   wf_panel_tip: '瀑布图设置面板：外观、动画、对比度、范围、方向。不会挡住窗口的其他部分。',
   wf_panel_title: '瀑布图设置',
