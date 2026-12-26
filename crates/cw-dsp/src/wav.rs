@@ -1,16 +1,32 @@
-//! WAV reading for the engine's file input (16-bit or 24-bit PCM, or 32-bit float).
+//! WAV reading for the engine's file input and the simulator's noise library (16-bit or 24-bit PCM, or 32-bit float). Here,
+//! in the light DSP crate, since T34.21 (it was `cw_engine::wav`, which still gives it under that name), so that `cw-sim`
+//! reads with the same rules instead of its own copy.
 //!
 //! The header rules are the same as the page's reader (`web/wav.js`; T55.3): a RIFF size of 0 or `0xFFFFFFFF` is a writer that
 //! could not go back and fix the header, and the file goes on to its end; then a `data` size of `0xFFFFFFFF` or 0 runs to the
 //! end of the file too (with a final RIFF size they are what they say: too large is a file cut short, 0 is no audio); a file that
 //! is cut short (the sizes promise more than there is) is an error and is not read.
 
-use crate::error::WavError;
 use cw_core::limits::MAX_WAV_SAMPLES_IN_MEMORY;
 use hound::{SampleFormat, WavReader};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use thiserror::Error;
+
+/// Errors from reading a WAV file.
+#[derive(Debug, Error)]
+pub enum WavError {
+    /// The file could not be opened or decoded.
+    #[error("wav error: {0}")]
+    Wav(#[from] hound::Error),
+    /// The sample format is not 16-bit PCM or 32-bit float.
+    #[error("unsupported wav format: {0}")]
+    Unsupported(String),
+    /// The header is not usable (sample rate 0) or the file is longer than the in-memory limit.
+    #[error("invalid wav file: {0}")]
+    Invalid(String),
+}
 
 /// Which channel of a file with more than one is decoded (the "Input channel" setting; T55.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -303,7 +319,7 @@ mod tests {
     use hound::{WavSpec, WavWriter};
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cw-engine-wav-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("cw-dsp-wav-{}-{name}", std::process::id()))
     }
 
     fn write(path: &Path, channels: u16, bits: u16, format: SampleFormat, frames: usize) {

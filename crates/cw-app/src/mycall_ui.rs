@@ -292,4 +292,38 @@ mod tests {
         });
         assert_eq!(a.state.exch.own_call(), None);
     }
+
+    #[test]
+    fn the_tracker_knows_the_countries_whatever_card_is_drawn() {
+        // T67.18: both stations are in zone 14, so only their countries tell that the second 14 is the number of DK5AB and not the
+        // repeat of the first
+        let table = "Fed. Rep. of Germany: 14: 28: EU: 51: -10: -1.0: DL:\n    DL,DK;\n";
+        let table = std::sync::Arc::new(cw_lang::cty::CtyTable::parse(table).expect("a table"));
+        for (cty, want) in [(None, None), (Some(table), Some("14"))] {
+            let mut a = app();
+            a.cty = cty;
+            let format = cw_lang::exchange::ExchangeFormat::RstZone;
+            a.state.exch.set_format(format);
+            a.apply_event(EngineEvent::ChannelOpened {
+                channel: 0,
+                freq_hz: 600.0,
+                time_s: 0.0,
+            });
+            for (t0, text) in [
+                (1.0, "CQ TEST DL1ABC TEST "),
+                (8.0, "DK5AB DK5AB 5NN 14 5NN 14 TU "),
+            ] {
+                let letters = cw_core::token::encode(text).expect("tokens");
+                for (i, token) in letters.into_iter().enumerate() {
+                    let at = t0 + 0.1 * i as f64;
+                    let ch = cw_core::decoder::DecodedChar::new(token, at, 0.9);
+                    a.apply_event(EngineEvent::Char { channel: 0, ch });
+                }
+            }
+            let caller = a.state.exch.areas(None).caller;
+            assert_eq!(caller.call.as_deref(), Some("DK5AB"));
+            let field = caller.exchange.and_then(|v| v.field);
+            assert_eq!(field.as_deref(), want);
+        }
+    }
 }

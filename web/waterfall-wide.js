@@ -518,7 +518,7 @@ export class WidePanel {
       this.drag = { map: true };
       this.mapMove(lay, p);
     } else if (this.inRect(lay.pic, p)) {
-      this.drag = { x: p.x, y: p.y, moved: false, view: { ...this.view } };
+      this.drag = { x: p.x, y: p.y, moved: false, view: { ...this.view }, epoch: this.epoch };
     } else return;
     this.canvas.setPointerCapture(e.pointerId);
   }
@@ -578,11 +578,13 @@ export class WidePanel {
       const sf = v0.f1 - v0.f0;
       const [dt, df] = lay.horizontal ? [(-dx * st) / lay.pic.w, (-dy * sf) / lay.pic.h] : [(dy * st) / lay.pic.h, (-dx * sf) / lay.pic.w];
       const nv = await this.call({ op: 'clamped', ext: this.extRequest(), t0: v0.t0 + dt, t1: v0.t1 + dt, f0: v0.f0 + df, f1: v0.f1 + df });
-      if (!nv.error && this.drag === d) {
-        this.view = nv;
-        this.follow = false;
-        this.requestView();
-      }
+      // an answer that comes after the button was let go counts too: a quick drag ends where the pointer ended, as in the program. The worker
+      // answers in the order it is asked, so a key or a click made later still wins. Only what is for a file that closed, or for the drag
+      // before the present one, is dropped.
+      if (nv.error || d.epoch !== this.epoch || (this.drag && this.drag !== d)) return;
+      this.view = nv;
+      this.follow = false;
+      this.requestView();
       return;
     }
     this.requestDraw();

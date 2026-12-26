@@ -35,6 +35,17 @@ export function markOf(grade) {
   return { ok: ['●', 'stations_ok'], borderline: ['▲', 'stations_borderline'], hard: ['■', 'stations_hard'] }[grade] || ['?', null];
 }
 
+/**
+ * The key of the word of the class of a station (M66, T66.8a; `cw_lang::station_grade::reach`): within reach, too fast, too weak or both; null while the
+ * light is grey. A part that is not `ok` (even slightly beyond the limit) counts.
+ */
+export function reachKey(row) {
+  if (!row || row.grade === 'unknown') return null;
+  const fast = row.tempo !== 'ok';
+  const weak = row.strength !== 'ok';
+  return fast && weak ? 'stations_reach_both' : fast ? 'stations_reach_fast' : weak ? 'stations_reach_weak' : 'stations_reach_ok';
+}
+
 /** The frequency of a row: kHz with three decimals for a radio frequency, else Hz (as the program's table). */
 export function freqText(hz) {
   return hz >= 100000 ? `${(hz / 1000).toFixed(3)} kHz` : `${Math.round(hz)} Hz`;
@@ -137,7 +148,8 @@ export class StationsView {
     // one decimal, as the threshold (T49.19): a whole number could read 12 dB under a threshold of 11.7
     const snr = r.snr_db === null || r.snr_db === undefined ? '--' : oneDecimal(r.snr_db, this.comma());
     const parts = [mark];
-    for (const [cls, text] of [['st-freq', freqText(r.freq_hz)], ['st-wpm', `${wpm} WPM`], ['st-snr', `${snr} dB`]]) {
+    const rk = reachKey(r);
+    for (const [cls, text] of [['st-freq', freqText(r.freq_hz)], ['st-wpm', `${wpm} WPM`], ['st-snr', `${snr} dB`], ...(rk ? [['st-reach', this.t(rk)]] : [])]) {
       const s = document.createElement('span');
       s.className = cls;
       s.textContent = text;

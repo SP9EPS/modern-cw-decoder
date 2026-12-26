@@ -123,6 +123,138 @@ pub struct Word {
     pub prosign: bool,
 }
 
+/// When the word being keyed on one channel ends without a space: the rule of [`ChannelWords`]
+/// (T21.15), also the rule of the transcript in both editions (T34.31). The word ends when no
+/// character arrived for `max(`[`IDLE_S`]`, `[`IDLE_K`]` ×` the median gap between the stamps of the
+/// characters of the channel`)`, counted from the first [`WordEnd::tick`] after the last one
+/// arrived; on a channel with a key silence, at [`KEY_SILENCE_S`] of it or [`KEY_SAFETY_S`] after
+/// the stamp of the last character. The keying speed survives the end of a word.
+#[derive(Clone, Debug, Default)]
+pub struct WordEnd {
+    keying: KeyingGaps,
+    /// Characters of the open word (0: no word is open).
+    chars: usize,
+    /// Stamp of its last character.
+    t_last: f64,
+    /// A character arrived since the last tick.
+    touched: bool,
+    /// Stream time of the first tick after the last character arrived.
+    arrived_s: f64,
+}
+
+impl WordEnd {
+    /// A character of the open word (or the first of a new one) was stamped at `t_s`.
+    pub fn on_char(&mut self, t_s: f64) {
+        self.keying.push(t_s);
+        self.chars += 1;
+        self.t_last = t_s;
+        self.touched = true;
+    }
+
+    /// The word ended otherwise (a space, a prosign, a new paragraph): the next character starts a
+    /// new one and makes no gap with the last.
+    pub fn end_word(&mut self) {
+        self.keying.end_word();
+        self.chars = 0;
+        self.touched = false;
+    }
+
+    /// Whether a word is open (it has characters and has not ended).
+    pub fn is_open(&self) -> bool {
+        self.chars > 0
+    }
+
+    /// Stream time advanced to `now_s`; `key_silence_s` is the key silence of the channel, if it
+    /// has a key mask. Returns true when this tick ends the open word (the word is then closed).
+    pub fn tick(&mut self, now_s: f64, key_silence_s: Option<f64>) -> bool {
+        if self.touched {
+            self.touched = false;
+            self.arrived_s = now_s;
+            return false;
+        }
+        if self.chars == 0 {
+            return false;
+        }
+        let done = match key_silence_s {
+            Some(silence) => silence >= KEY_SILENCE_S || now_s - self.t_last >= KEY_SAFETY_S,
+            None => now_s - self.arrived_s >= self.keying.idle_s(self.chars, IDLE_K),
+        };
+        if done {
+            self.end_word();
+        }
+        done
+    }
+}
+
+/// [`WordEnd`] of every channel, with the key silences and the stream clock: what the transcript
+/// of both editions asks (is the last word of a channel still being keyed?).
+#[derive(Clone, Debug, Default)]
+pub struct WordEnds {
+    ends: BTreeMap<u32, WordEnd>,
+    key_silence: BTreeMap<u32, f64>,
+    clock_s: f64,
+}
+
+impl WordEnds {
+    /// No channels.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A decoded character of `channel`: a space ends the open word, any other character (a
+    /// prosign too) belongs to it.
+    pub fn push(&mut self, channel: u32, ch: &DecodedChar) {
+        let e = self.ends.entry(channel).or_default();
+        if ch.token == SPACE {
+            e.end_word();
+        } else {
+            e.on_char(ch.time_s);
+        }
+    }
+
+    /// A character of `channel` other than a space, stamped at `t_s`.
+    pub fn on_char(&mut self, channel: u32, t_s: f64) {
+        self.ends.entry(channel).or_default().on_char(t_s);
+    }
+
+    /// The word of `channel` ended otherwise (a new paragraph).
+    pub fn end_word(&mut self, channel: u32) {
+        if let Some(e) = self.ends.get_mut(&channel) {
+            e.end_word();
+        }
+    }
+
+    /// The key silence of `channel`, as [`ChannelWords::set_key_silence`].
+    pub fn set_key_silence(&mut self, channel: u32, silence_s: Option<f64>) {
+        match silence_s {
+            Some(s) => self.key_silence.insert(channel, s),
+            None => self.key_silence.remove(&channel),
+        };
+    }
+
+    /// Stream time advanced to `now_s`: the channels whose open word ended now.
+    pub fn tick(&mut self, now_s: f64) -> Vec<u32> {
+        self.clock_s = self.clock_s.max(now_s);
+        let now = self.clock_s;
+        let key_silence = &self.key_silence;
+        self.ends
+            .iter_mut()
+            .filter_map(|(&id, e)| e.tick(now, key_silence.get(&id).copied()).then_some(id))
+            .collect()
+    }
+
+    /// Whether a word of `channel` is open.
+    pub fn is_open(&self, channel: u32) -> bool {
+        self.ends.get(&channel).is_some_and(WordEnd::is_open)
+    }
+
+    /// The channel closed: forgets it.
+    pub fn forget(&mut self, channel: u32) {
+        self.ends.remove(&channel);
+        self.key_silence.remove(&channel);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Feed {
     text: String,
@@ -130,14 +262,14 @@ struct Feed {
     t0: f64,
     t1: f64,
     min_conf: f32,
-    touched: bool,
-    arrived_s: f64,
-    keying: KeyingGaps,
+    end: WordEnd,
+    /// Only a space ends its words ([`ChannelWords::end_with_spaces`]).
+    spaced: bool,
 }
 
 impl Feed {
     fn take(&mut self) -> Option<Word> {
-        self.keying.end_word();
+        self.end.end_word();
         if self.text.is_empty() {
             return None;
         }
@@ -149,7 +281,6 @@ impl Feed {
             min_conf: self.min_conf,
             prosign: false,
         };
-        self.touched = false;
         Some(w)
     }
 }
@@ -199,7 +330,7 @@ impl ChannelWords {
             });
             return out;
         }
-        f.keying.push(ch.time_s);
+        f.end.on_char(ch.time_s);
         if f.text.is_empty() {
             f.t0 = ch.time_s;
             f.min_conf = ch.confidence;
@@ -213,7 +344,6 @@ impl ChannelWords {
             text
         });
         f.t1 = ch.time_s;
-        f.touched = true;
         out
     }
 
@@ -238,21 +368,18 @@ impl ChannelWords {
         let now = self.clock_s;
         let mut out = Vec::new();
         let key_silence = &self.key_silence;
-        for (&id, f) in self.feeds.iter_mut() {
-            if f.touched {
-                f.touched = false;
-                f.arrived_s = now;
-            } else if !f.text.is_empty() {
-                let done = match key_silence.get(&id) {
-                    Some(&silence) => silence >= KEY_SILENCE_S || now - f.t1 >= KEY_SAFETY_S,
-                    None => now - f.arrived_s >= f.keying.idle_s(f.text.chars().count(), IDLE_K),
-                };
-                if done {
-                    out.extend(f.take().map(|w| (id, w)));
-                }
+        for (&id, f) in self.feeds.iter_mut().filter(|(_, f)| !f.spaced) {
+            if f.end.tick(now, key_silence.get(&id).copied()) {
+                out.extend(f.take().map(|w| (id, w)));
             }
         }
         out
+    }
+
+    /// The text of `channel` is the final one (T67.16): it comes transmission by transmission, seconds late, and a space stands after each that is over.
+    /// The silence says nothing of its words.
+    pub fn end_with_spaces(&mut self, channel: u32) {
+        self.feeds.entry(channel).or_default().spaced = true;
     }
 
     /// The channel closed: finishes its word.
@@ -288,6 +415,24 @@ pub(crate) mod tests {
 
     fn texts(v: &[Word]) -> Vec<&str> {
         v.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_words_of_a_final_text_end_with_a_space_whatever_the_silence() {
+        let mut w = ChannelWords::new();
+        w.end_with_spaces(0);
+        for (channel, waits) in [(0, true), (1, false)] {
+            assert!(feed(&mut w, channel, 1.0, "SP9").is_empty());
+            w.set_key_silence(channel, Some(5.0));
+            // a cut inside of a long transmission: the rest of the word comes seconds later
+            let ended = w.tick(6.0).len() + w.tick(12.0).len();
+            assert_eq!(ended == 0, waits);
+        }
+        assert_eq!(texts(&feed(&mut w, 0, 1.3, "ABC ")), ["SP9ABC"]);
+        // the channel closed: the next one with that number is an ordinary one
+        assert!(w.end_channel(0).is_none());
+        feed(&mut w, 0, 20.0, "K");
+        assert_eq!(w.tick(20.5).len() + w.tick(30.0).len(), 1);
     }
 
     #[test]
@@ -368,6 +513,68 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(i, c)| (t0 + gap_s * i as f64, c))
             .collect()
+    }
+
+    #[test]
+    fn word_ends_close_a_word_exactly_when_the_feed_does() {
+        // random keying on three channels: letters, spaces and pauses, ticks every 0.5 s, some
+        // channels with a key silence; the transcript's rule must end the same words at the same ticks
+        let letters: Vec<u8> = "ABCDEKNQRST0159".bytes().collect();
+        for seed in 0..200u64 {
+            let mut rng = cw_core::rng::Rng::from_seed(seed);
+            let mut feed = ChannelWords::new();
+            let mut ends = WordEnds::new();
+            let mut t = 0.0;
+            let mut tick = 0.5;
+            for _ in 0..300 {
+                t += rng.range(0.05, 2.5);
+                while tick <= t {
+                    for ch in 0..3u32 {
+                        let silence = (ch == 2).then(|| rng.range(0.0, 1.5));
+                        feed.set_key_silence(ch, silence);
+                        ends.set_key_silence(ch, silence);
+                    }
+                    let mut a: Vec<u32> = feed.tick(tick).into_iter().map(|(c, _)| c).collect();
+                    a.sort_unstable();
+                    assert_eq!(a, ends.tick(tick), "seed {seed} tick {tick}");
+                    tick += 0.5;
+                }
+                let ch = (rng.range(0.0, 3.0) as u32).min(2);
+                let tok = if rng.range(0.0, 1.0) < 0.2 {
+                    SPACE
+                } else {
+                    let i = (rng.range(0.0, letters.len() as f64) as usize).min(letters.len() - 1);
+                    encode(&(letters[i] as char).to_string()).unwrap()[0]
+                };
+                let c = DecodedChar::new(tok, t, 0.9);
+                feed.push(ch, &c);
+                ends.push(ch, &c);
+                assert!(ends.is_open(ch) == (tok != SPACE), "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn word_ends_follow_the_key_and_forget_a_closed_channel() {
+        let mut e = WordEnds::new();
+        assert!(!e.is_open(4));
+        e.push(4, &DecodedChar::new(encode("K").unwrap()[0], 1.0, 0.9));
+        assert!(e.is_open(4));
+        e.set_key_silence(4, Some(0.4));
+        assert!(e.tick(1.5).is_empty(), "arrived at this tick");
+        assert!(e.tick(2.0).is_empty(), "the key is still busy");
+        e.set_key_silence(4, Some(KEY_SILENCE_S));
+        assert_eq!(e.tick(2.5), vec![4]);
+        assert!(!e.is_open(4));
+        e.push(4, &DecodedChar::new(encode("R").unwrap()[0], 3.0, 0.9));
+        e.end_word(4);
+        assert!(!e.is_open(4), "a new paragraph ends the word");
+        e.push(4, &DecodedChar::new(encode("R").unwrap()[0], 4.0, 0.9));
+        e.forget(4);
+        assert!(!e.is_open(4));
+        e.on_char(5, 11.0);
+        assert!(e.is_open(5), "on_char is a character other than a space");
+        assert!(e.tick(10.0).is_empty());
     }
 
     #[test]
@@ -473,7 +680,7 @@ pub(crate) mod tests {
         let mut w = ChannelWords::new();
         w.push(0, &DecodedChar::new(encode("A").unwrap()[0], 1.0, 0.9));
         w.push(0, &DecodedChar::new(encode("<BT>").unwrap()[0], 9.0, 0.9));
-        assert!(w.feeds[&0].keying.gaps_s.is_empty());
+        assert!(w.feeds[&0].end.keying.gaps_s.is_empty());
     }
 
     /// The key silence at `t` of the key-down intervals `keys` (seconds since the last key-up); `None`

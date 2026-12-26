@@ -1,6 +1,8 @@
 // T18.3: colours of finished words (kind from the decoder), callsign click copies to the clipboard.
 // usage: node tools/web/test-words.mjs (after tools/web/build.sh)
-import { start } from './harness.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { start, root } from './harness.mjs';
 import { setMode, withSettings, openSettings, closeSettings } from './ui.mjs';
 
 const t = await start('words');
@@ -118,6 +120,95 @@ try {
   });
   check('after a revision the words event colours the revised callsign', rev.length === 6 && rev.every((c) => c === 'SP9A8C'), JSON.stringify(rev));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
+  await page.context().close();
+
+  // T67.7: the words of a text revised in parts. The events are the ones the library makes (`testdata/ui/words-sequences.json`, written by a test of
+  // cw-web); after EVERY event the whole page is checked: each word that looks like a callsign and has ended is drawn as one, and a click on any letter of it
+  // copies exactly the word that is shown; no letter carries the click text of another word.
+  const pg = await t.open({ width: 1200, height: 700, init: CLIPBOARD });
+  const seqs = JSON.parse(fs.readFileSync(path.join(root, 'testdata/ui/words-sequences.json'), 'utf8'));
+  check('the sequences are there', Object.keys(seqs).length >= 9);
+  const audit = () =>
+    pg.evaluate(async () => {
+      const tr = window.__cw.transcript;
+      const bad = [];
+      const looksCall = (w) => /^[A-Z]{1,2}\d[A-Z]{1,3}$/.test(w) && !/[?]/.test(w);
+      const newest = new Map();
+      for (const row of tr.rows) newest.set(row.channel, row);
+      for (const row of tr.rows) {
+        // the words of the row: runs of characters between spaces (a prosign is one character)
+        const runs = [];
+        let cur = [];
+        for (const c of row.chars) {
+          if (c.raw === ' ') {
+            if (cur.length) runs.push(cur);
+            cur = [];
+          } else cur.push(c);
+        }
+        if (cur.length) runs.push(cur);
+        for (const cs of runs) {
+          const w = cs.map((c) => c.raw).join('');
+          const n = cs.length;
+          // the word still being sent (last of the newest row, no space after it) has no look yet
+          const open = row.chars.indexOf(cs[0]) + n === row.chars.length && newest.get(row.channel) === row && !row.closed && !row.channelClosed;
+          const classes = cs.map((c) => c.span.classList.contains('k-call'));
+          const clicks = cs.map((c) => c.span.dataset.call ?? '');
+          if (clicks.some((c) => c !== '' && c !== w)) bad.push(`${w}: a letter has the click text ${[...new Set(clicks)].join(',')}`);
+          if (classes.some((x) => x) && !classes.every((x) => x)) bad.push(`${w}: only some letters are drawn as a callsign`);
+          if (cs.some((c) => tr.shownWord(c.span) !== w)) bad.push(`${w}: the shown word of a letter is ${tr.shownWord(cs[0].span)}`);
+          if (looksCall(w) && !open) {
+            if (!classes.every((x) => x)) bad.push(`${w}: not drawn as a callsign`);
+            if (!clicks.every((c) => c === w)) bad.push(`${w}: the click text is ${[...new Set(clicks)].join(',')}`);
+            window.__clip.length = 0;
+            cs[0].span.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 20));
+            if (window.__clip.at(-1) !== w) bad.push(`${w}: a click copied ${window.__clip.at(-1)}`);
+          }
+        }
+      }
+      return bad;
+    });
+  for (const [name, steps] of Object.entries(seqs)) {
+    await pg.click('#clear-btn');
+    await pg.evaluate(() => window.__cw.transcript.beginSession?.());
+    const problems = [];
+    for (const [k, e] of steps.entries()) {
+      await pg.evaluate((e) => {
+        const tr = window.__cw.transcript;
+        if (e.op === 'clear') window.__taken = tr.clear();
+        else if (e.op === 'undo') tr.restore(window.__taken);
+        else window.__cwTest.inject([e]);
+      }, e);
+      // between a revision (or a space) and the `words` event that follows it the page is in the middle of the library's answer
+      if (steps[k + 1]?.type === 'words') continue;
+      for (const b of await audit()) problems.push(`#${k} ${e.type ?? e.op}: ${b}`);
+    }
+    check(`${name}: after every event every word is as shown and a click copies it`, problems.length === 0, problems.slice(0, 6).join(' | '));
+  }
+  // the end state of some of them
+  const final = (name) =>
+    pg.evaluate(async (steps) => {
+      await window.__cw.transcript.clear();
+      for (const e of steps) {
+        if (e.op === 'clear') window.__taken = window.__cw.transcript.clear();
+        else if (e.op === 'undo') window.__cw.transcript.restore(window.__taken);
+        else window.__cwTest.inject([e]);
+      }
+      return window.__cw.transcript.rows.map((r) => ({ text: r.chars.map((c) => c.raw).join(''), sender: r.sender.textContent, calls: [...new Set([...r.body.querySelectorAll('[data-call]')].map((s) => s.dataset.call))] }));
+    }, seqs[name]);
+  let rowsOf = await final('cut_forward');
+  check('a word cut by the border of two parts is one callsign', rowsOf.length === 1 && rowsOf[0].text === 'CQ DE SP9ABC K ' && rowsOf[0].calls.join() === 'SP9ABC', JSON.stringify(rowsOf));
+  rowsOf = await final('sender_older_paragraph');
+  check('the label of the older paragraph follows the corrected text', rowsOf.length === 2 && rowsOf[0].sender === 'DL1ABC', JSON.stringify(rowsOf));
+  rowsOf = await final('clear_mid');
+  check('after Clear in the middle of a transmission the revision is refused and nothing wrong is copied', rowsOf.length === 1 && rowsOf[0].text === 'C K ' && rowsOf[0].calls.length === 0, JSON.stringify(rowsOf));
+  rowsOf = await final('second');
+  check('the second opinion takes the text of a paragraph away and corrects the word of the next', rowsOf.length === 2 && rowsOf[0].text === '' && rowsOf[1].text === 'CQ DE SP9ABC' && rowsOf[1].calls.join() === 'SP9ABC', JSON.stringify(rowsOf));
+  rowsOf = await final('gone_between');
+  check('a text that is taken away between two letters leaves two words', rowsOf.length === 1 && rowsOf[0].text === 'CQ DE SP9ABC K R ' && rowsOf[0].calls.join() === 'SP9ABC', JSON.stringify(rowsOf));
+  rowsOf = await final('gone_before');
+  check('... also when the second one comes after it', rowsOf.length === 1 && rowsOf[0].text === 'CQ DE SP9ABC DL1ABC K ' && rowsOf[0].calls.join() === 'SP9ABC,DL1ABC', JSON.stringify(rowsOf));
+  check('no page errors in the sequences', pg.errors.length === 0, pg.errors.join(' | '));
 
   // the screenshot: the contest scene with its callsigns
   const shot = await t.open({ width: 1200, height: 700 });

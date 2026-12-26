@@ -64,6 +64,7 @@ try {
     check('L3: a stored pair out of band keeps the shift, the rate and the polarity and fits the centre', got.join() === '3475,850,50,true', got.join());
     const old = await t.open({ width: 1100, height: 700, init: () => { try { localStorage.setItem('cw.rtty-center', '2210'); localStorage.setItem('cw.rtty-shift', '170'); } catch {} } });
     check('L3: a stored centre of an old page loads as it was (the mark shows 2125)', (await old.evaluate(() => document.getElementById('rtty-center').value)) === '2210' && (await old.evaluate(() => document.getElementById('rtty-mark').value)) === '2125');
+    await stored.context().close(); await old.context().close();
   }
 
   // U1: the status bar says whether the AFC is on in CW (not in RTTY, checked below)
@@ -217,6 +218,7 @@ try {
   const c3 = await colors();
   check('K9: both are remembered', c3.theme === 'contrast' && c3.ok === '#56b4e9', JSON.stringify(c3));
   check('no page errors', page.errors.length === 0, page.errors.join('|'));
+  await page.context().close();
 
   // K5: a stored 0 of the old page becomes 4000 once; another stored value stays;
   // a 0 typed afterwards stays; a first visit gets 4000 and stores no history until the person types one

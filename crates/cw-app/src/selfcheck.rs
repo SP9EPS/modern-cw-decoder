@@ -125,7 +125,7 @@ fn decode_scenario(decoder: DecoderKind) -> Result<String, String> {
     for ev in rx.iter() {
         match ev {
             EngineEvent::Char { ch, .. } => chars.push(ch),
-            EngineEvent::Error(e) => errors.push(e),
+            EngineEvent::Error(e) | EngineEvent::DecoderStopped(e) => errors.push(e),
             _ => {}
         }
     }
@@ -293,7 +293,7 @@ mod tests {
             "--expect-model",
             "cw-v1-s",
             "--expect-model",
-            "cw-v1-l",
+            "cw-v1-s-v7",
             "--models-dir",
             "m",
             "--out",
@@ -303,7 +303,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(o.settings, Some(PathBuf::from("s.json")));
-        assert_eq!(o.expect, vec!["cw-v1-s", "cw-v1-l"]);
+        assert_eq!(o.expect, vec!["cw-v1-s", "cw-v1-s-v7"]);
         assert_eq!(o.models_dir.as_deref(), Some("m"));
         assert_eq!(o.out, Some(PathBuf::from("r.txt")));
         assert!(parse_args(&s(&["--self-check", "--bogus"])).is_err());
@@ -383,7 +383,7 @@ mod tests {
         let file = d.join("settings.json");
         std::fs::write(
             &file,
-            r#"{"decoder_single": "neural-l", "decoder_multi": "classic"}"#,
+            r#"{"decoder_single": "neural-s", "decoder_multi": "classic"}"#,
         )
         .unwrap();
         let r = run(&Options {
@@ -396,7 +396,7 @@ mod tests {
         assert!(
             r.lines
                 .iter()
-                .any(|l| l.starts_with("FAIL model cw-v1-l") && l.contains("settings")),
+                .any(|l| l.starts_with("FAIL model cw-v1-s-v7") && l.contains("settings")),
             "{:?}",
             r.lines
         );

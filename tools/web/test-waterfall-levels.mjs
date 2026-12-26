@@ -202,7 +202,6 @@ check('a step past the history gives no tick, and a zero step none', timeTicks(R
   check('UX38-3: 4 rows/s on 1000 px: 5 s (the labels of 2 s would overlap)', timeStepS(ROWS, 0.25, 1000, (s) => label(s), 16) === 5);
 }
 
-// D-4: the default speeds: 4 columns a second for the horizontal view, 8 rows for the vertical one
 // CR38-1: the flash on the light look (paper) is dark with a light outline; on the dark looks the label colour with the backing
 check('CR38-1: the flash on the light look is dark ink with a light outline', JSON.stringify(flashColours(true, '#ffffff', [2, 3, 15])) === JSON.stringify({ fill: '#12234a', outline: 'rgba(255,255,255,0.878)' }));
 check('CR38-1: the flash on a dark look is the label colour with the backing as its outline', JSON.stringify(flashColours(false, '#ffffff', [2, 3, 15])) === JSON.stringify({ fill: '#ffffff', outline: 'rgb(2,3,15)' }));
@@ -219,9 +218,9 @@ check('CR38-1: the flash on a dark look is the label colour with the backing as 
   h.setNow(quiet);
   check('CR38-6: a new row after the clear is read again', h.levelNow(1, DEFAULT_RANGE_DB, true) < 0.2);
 }
-// UX38b-2: the vertical flash starts below the label row (17 px, as the program's LABEL_ROW_H) so that it does not cover the label
-check('UX38b-2: the vertical flash is below the label row', FLASH_V_TOP >= 2 + 17 + 1, `${FLASH_V_TOP}`);
-check('D-4: the default speeds are 4 (horizontal) and 16 (vertical, T39.66)', SPEED_DEFAULT === 4 && SPEED_DEFAULT_V === 16);
+// UX38b-2: the vertical flash does not cover the label of its tone: it is on the newest rows, the labels are at the axis (FUNC6.4; test-wf-lines.mjs draws both)
+check('UX38b-2: the vertical flash is on the newest rows', FLASH_V_TOP === 2, `${FLASH_V_TOP}`);
+check('D-4: the default speeds are 8 (horizontal, FUNC6.3) and 16 (vertical, T39.66)', SPEED_DEFAULT === 8 && SPEED_DEFAULT_V === 16);
 
 console.log(failed === 0 ? 'ALL PASS (waterfall-levels)' : `${failed} FAILED (waterfall-levels)`);
 process.exit(failed === 0 ? 0 : 1);

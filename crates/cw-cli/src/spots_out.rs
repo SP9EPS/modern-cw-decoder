@@ -3,8 +3,9 @@
 //! a local telnet node (`--spots-port`, [`cw_spots::server`]) for a logger.
 //!
 //! Decoded characters go through [`LiveReadings`] (a fresh `CallTracker` per transmission, no
-//! callsign book: D3 variant a) and [`SpotStream`]. The radio frequency is `--qrg` plus the tone of
-//! the channel by the rule of `cw-rig` (CW, display shows the signal, pitch `--pitch`).
+//! callsign book: D3 variant a) and [`SpotStream`]; with a second opinion they are those of the
+//! final text (T67.16). The radio frequency is `--qrg` plus the tone of the channel by the rule of
+//! `cw-rig` (CW, display shows the signal, pitch `--pitch`).
 
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -251,6 +252,10 @@ impl SpotsOut {
                         ));
                     }
                 }
+                // the spots of a channel with a second opinion are made of the text that it has judged (T67.16)
+                EngineEvent::FinalText {
+                    channel, t, chars, ..
+                } => readings.extend(self.live.final_text(*channel, *t, chars)),
                 EngineEvent::ChannelClosed { channel, .. } => {
                     readings.extend(self.live.close_channel(*channel));
                     self.known.remove(channel);
@@ -334,6 +339,89 @@ mod tests {
             ..SpotsArgs::default()
         };
         assert!(a.open(0.0, false).is_err());
+    }
+
+    /// Two transmissions whose first reading has a wrong callsign; the second opinion has it right.
+    #[test]
+    fn with_a_second_opinion_the_spots_are_those_of_the_final_text() {
+        use cw_core::decoder::DecodedChar;
+        use cw_core::token::encode;
+        let typed = |text: &str, t0: f64| -> Vec<DecodedChar> {
+            let of = |(i, &k): (usize, &u8)| DecodedChar::new(k, t0 + 0.1 * i as f64, 0.9);
+            encode(text).unwrap().iter().enumerate().map(of).collect()
+        };
+        let spots = |second: bool| {
+            let dir = std::env::temp_dir();
+            let path = dir.join(format!(
+                "cw-cli-spots-{}-{second}.jsonl",
+                std::process::id()
+            ));
+            let args = SpotsArgs {
+                spots_out: Some(path.clone()),
+                qrg: Some(7.01e6),
+                pitch: 600.0,
+                ..SpotsArgs::default()
+            };
+            let mut out = args.open(0.0, true).unwrap().unwrap();
+            let open = [ChannelInfo {
+                channel: 0,
+                freq_hz: 600.0,
+                wpm: Some(25.0),
+                key_silence_s: None,
+                snr_db: Some(12.0),
+            }];
+            let judged = |t: f64, chars: Vec<DecodedChar>| EngineEvent::FinalText {
+                channel: 0,
+                t,
+                chars,
+                calls: Vec::new(),
+            };
+            let mut events = vec![EngineEvent::ChannelOpened {
+                channel: 0,
+                freq_hz: 600.0,
+                time_s: 1.0,
+            }];
+            if second {
+                events.push(judged(1.0, Vec::new()));
+            }
+            out.block(&events, &open, 1.0).unwrap();
+            for t0 in [1.0, 11.0] {
+                let raw = typed("CQ TEST DL1ABE DL1ABE TEST ", t0);
+                let block: Vec<EngineEvent> = raw
+                    .iter()
+                    .map(|ch| EngineEvent::Char {
+                        channel: 0,
+                        ch: ch.clone(),
+                    })
+                    .collect();
+                out.block(&block, &open, t0 + 3.0).unwrap();
+                if second {
+                    let text = typed("CQ TEST DL1ABC DL1ABC TEST ", t0);
+                    out.block(&[judged(t0 + 4.5, text)], &open, t0 + 4.5)
+                        .unwrap();
+                }
+            }
+            let closed = EngineEvent::ChannelClosed {
+                channel: 0,
+                time_s: 25.0,
+            };
+            out.block(&[closed], &[], 25.0).unwrap();
+            assert!(out.finish().unwrap() > 0);
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+            text
+        };
+        let (first, last) = (spots(false), spots(true));
+        assert!(
+            first.contains("DL1ABE") && !first.contains("DL1ABC"),
+            "{first}"
+        );
+        assert!(
+            last.contains("DL1ABC") && !last.contains("DL1ABE"),
+            "{last}"
+        );
+        // the same places and times: only the letters differ
+        assert_eq!(first.replace("DL1ABE", "DL1ABC"), last);
     }
 
     #[test]

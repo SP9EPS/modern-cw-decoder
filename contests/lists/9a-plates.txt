@@ -1,0 +1,36 @@
+# 9A DX Contest: car plate codes sent by Croatian stations.
+# Source: https://www.hamradio.hr/9a-dx-contest/, read 2026-12-23.
+BJ
+KT
+SL
+BM
+KZ
+ST
+CK
+MA
+SI
+DA
+NA
+VK
+DE
+NG
+VT
+DU
+OG
+VU
+DJ
+OS
+VZ
+GS
+PU
+ZD
+IM
+PZ
+ZG
+KA
+RI
+ZU
+KC
+SB
+KR
+SK

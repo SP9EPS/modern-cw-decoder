@@ -1,5 +1,5 @@
 //! "I am transmitting now" (T40.9): one answer for the whole program, fed by any source that knows the transmit state (the radio's PTT
-//! from `rigctld`/`flrig`; later the logger, M16). What the receiver decodes while the operator transmits is the operator's own signal
+//! from `rigctld`/`flrig`; and the logger, FUNC2.4). What the receiver decodes while the operator transmits is the operator's own signal
 //! (a sidetone or the transmitter heard in the receiver): it must not raise the "my callsign" alarm, make chips or cards, or be labelled
 //! as somebody else's text.
 //!
@@ -17,9 +17,9 @@ pub const MAX_STRETCHES: usize = 512;
 /// Who reports the transmit state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxSource {
-    /// The PTT of the radio, read through `rigctld` or `flrig`.
+    /// The PTT of the radio, read through `rigctld` or `flrig`, or the state N1MM reports when it is the source of the radio.
     Radio,
-    /// The logger (N1MM `IsTransmitting`, M16); not used before T16.4.
+    /// The logger (N1MM `IsTransmitting`, FUNC2.4), when the radio is read another way.
     Logger,
 }
 
@@ -84,6 +84,16 @@ impl TxGate {
             .iter()
             .rev()
             .any(|&(a, b)| t1 >= a - TX_LEAD_S && t0 <= b + TX_HOLD_S)
+    }
+
+    /// The transmissions of the operator inside `t0..=t1`, as reported (without the lead and the hold) and cut to that range, in order;
+    /// one that is going on ends at `t1`.
+    pub fn stretches_in(&self, t0: f64, t1: f64) -> Vec<(f64, f64)> {
+        self.stretches
+            .iter()
+            .map(|&(a, b)| (a.max(t0), b.min(t1)))
+            .filter(|(a, b)| b > a)
+            .collect()
     }
 
     /// Forgets the stretches that ended before `t` (and the hold after them), as the text is pruned.
@@ -172,6 +182,16 @@ mod tests {
             "a paragraph that reaches into the second one"
         );
         assert!(!g.overlaps(3.0, 9.0));
+    }
+
+    #[test]
+    fn the_stretches_of_a_range_are_cut_to_it() {
+        let mut g = TxGate::new();
+        for (t, on) in [(1.0, true), (3.0, false), (10.0, true)] {
+            g.report(TxSource::Radio, t, on);
+        }
+        assert_eq!(g.stretches_in(2.0, 20.0), [(2.0, 3.0), (10.0, 20.0)]);
+        assert!(g.stretches_in(4.0, 9.0).is_empty());
     }
 
     #[test]

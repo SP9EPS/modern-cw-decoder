@@ -11,7 +11,7 @@
 //! Only the operator's tune request sets the frequency: never while the radio transmits or does not say, within 0.1-60 MHz, read back after.
 //! No page is served and nothing is listened on but `127.0.0.1`; a page from another origin is served only when it is on `--allow-origin`.
 
-use crate::cmd_bridge_sdr::{parse_set, SdrBridge};
+use crate::cmd_bridge_sdr::{parse_set, SdrBridge, SetFailure};
 use crate::cmd_rig::{may_set, Where};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -556,10 +556,14 @@ impl Bridge {
                     (None, _) => error(404, "sdr off"),
                     (_, false) => error(403, "key"),
                     (Some(s), true) => match parse_set(&req.body) {
-                        Ok(r) => {
-                            s.apply(&r);
-                            reply(200, json!({ "ok": true }))
-                        }
+                        Ok(r) => match s.apply(&r) {
+                            Ok(now) => reply(
+                                200,
+                                json!({ "ok": true, "gain_db": now.gain_db, "agc": now.agc }),
+                            ),
+                            Err(SetFailure::Refused(why)) => error(409, &why),
+                            Err(SetFailure::NoAnswer) => error(504, "no answer"),
+                        },
                         Err(why) => error(400, why),
                     },
                 }
@@ -644,10 +648,12 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Bad Gateway",
     }
 }

@@ -1,9 +1,10 @@
 //! Decoded text: grouping by confidence, rows for the multi-signal table, drawing.
 
-use crate::revision::{display_chars_settled, AppliedRevision, DChar};
+use crate::revision::{display_chars_settled, AppliedRevision, DChar, SecondMark};
 use crate::state::ChannelView;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
+use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_lang::owncall::OwnCallKind;
 use cw_lang::words::{classify_masked, mask_low_confidence, WordKind, CALL_MIN_CONF};
 
@@ -44,6 +45,28 @@ pub struct Span {
     /// The span is the small raised runner-up after such a character; it is not part of the
     /// text (copying leaves it out).
     pub sup: bool,
+    /// The span is the sign of a text that a second opinion took away (T67.7), with the text in `hover`; it is not part of the text either.
+    pub gone: bool,
+}
+
+/// The span of the sign of a text that a second opinion took away, or of several in a row (`raw`: the texts, a line each); `alone` when nothing else is
+/// left of the paragraph ([`SecondMark::sign`]).
+pub fn gone_span(raw: &str, alone: bool) -> Span {
+    let mark = SecondMark::Gone(raw.to_string());
+    Span {
+        text: mark.sign(alone),
+        low_confidence: false,
+        changed: false,
+        hover: Some(mark.hover()),
+        warning: false,
+        kind: WordKind::Plain,
+        call: None,
+        alarm: None,
+        unsettled: false,
+        alt_mark: None,
+        sup: false,
+        gone: true,
+    }
 }
 
 /// What the runner-up reading of a character looks like (T15.15).
@@ -154,11 +177,17 @@ impl Default for Policy {
 /// Spans of the characters as drawn (some of them revised by the context): a character below
 /// `unreadable_below` is replaced by `?` (and counts as low confidence), the others are grouped
 /// by `uncertain_below`;
-/// consecutive characters with the same look, revision and change flag form one span.
+/// consecutive characters with the same look, revision and change flag form one span. The tooltip of a revision of the context is on
+/// all of its characters, that of a second opinion on the underlined ones.
 pub fn display_spans(chars: &[DChar], revs: &[AppliedRevision], policy: &Policy) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
-    let mut keys: Vec<Option<usize>> = Vec::new();
+    let mut keys: Vec<(Option<usize>, Option<&SecondMark>)> = Vec::new();
     for c in chars {
+        if let Some(raw) = c.gone() {
+            out.push(gone_span(raw, false));
+            keys.push((None, None));
+            continue;
+        }
         let unreadable = policy.unreadable_below.is_some_and(|t| c.confidence < t);
         let low = unreadable || c.confidence < policy.uncertain_below;
         let text = if unreadable { "?" } else { c.text.as_str() };
@@ -175,9 +204,10 @@ pub fn display_spans(chars: &[DChar], revs: &[AppliedRevision], policy: &Policy)
                 alarm: None,
                 alt_mark: None,
                 sup: false,
+                gone: false,
                 unsettled: false,
             });
-            keys.push(None);
+            keys.push((None, None));
             continue;
         }
         if let Some(mark) = alt_mark_for(c, &policy.alt) {
@@ -199,20 +229,23 @@ pub fn display_spans(chars: &[DChar], revs: &[AppliedRevision], policy: &Policy)
                 alarm: c.alarm,
                 alt_mark: Some(mark),
                 sup: false,
+                gone: false,
                 unsettled: c.unsettled,
             });
-            keys.push(None);
+            keys.push((None, None));
             continue;
         }
         match (out.last_mut(), keys.last()) {
-            (Some(last), Some(&rev))
+            (Some(last), Some(&(rev, second)))
                 if !last.warning
+                    && !last.gone
                     && last.alt_mark.is_none()
                     && last.low_confidence == low
                     && last.changed == c.changed
                     && last.unsettled == c.unsettled
                     && last.alarm == c.alarm
-                    && rev == c.rev =>
+                    && rev == c.rev
+                    && second == c.second.as_ref() =>
             {
                 last.text.push_str(text)
             }
@@ -221,16 +254,24 @@ pub fn display_spans(chars: &[DChar], revs: &[AppliedRevision], policy: &Policy)
                     text: text.to_string(),
                     low_confidence: low,
                     changed: c.changed,
-                    hover: c.rev.and_then(|i| revs.get(i)).map(AppliedRevision::hover),
+                    hover: match &c.second {
+                        Some(mark) => Some(mark.hover()),
+                        None => c
+                            .rev
+                            .and_then(|i| revs.get(i))
+                            .filter(|r| !r.second)
+                            .map(AppliedRevision::hover),
+                    },
                     warning: false,
                     kind: WordKind::Plain,
                     call: None,
                     alarm: c.alarm,
                     alt_mark: None,
                     sup: false,
+                    gone: false,
                     unsettled: c.unsettled,
                 });
-                keys.push(c.rev);
+                keys.push((c.rev, c.second.as_ref()));
             }
         }
     }
@@ -272,7 +313,7 @@ pub struct IqTable {
     pub listened_rf_hz: Option<f64>,
 }
 
-/// Rows sorted by frequency; channels closed more than [`TABLE_KEEP_S`] ago are left out, unless `keep_closed` (over an IQ file the
+/// Rows sorted by frequency; channels closed more than [`TABLE_KEEP_S`] ago, or at a tone that the radio was tuned away from, are left out, unless `keep_closed` (over an IQ file the
 /// table stays what the playback made: a station is picked from it also after the whole file was played).
 pub fn table_rows(
     channels: &[ChannelView],
@@ -284,18 +325,24 @@ pub fn table_rows(
     let mut rows: Vec<TableRow> = channels
         .iter()
         .filter(|c| {
-            keep_closed || !c.closed || c.closed_at_s.is_none_or(|t| now_s - t <= TABLE_KEEP_S)
+            // the radio was tuned away from it: it is not heard, and the cards leave it out as well
+            let out = c.tuned_out
+                || c.moved_hz != 0.0 && !TUNE_BAND_HZ.contains(&(c.freq_hz + c.moved_hz));
+            let recent = c.closed_at_s.is_none_or(|t| now_s - t <= TABLE_KEEP_S);
+            keep_closed || !c.closed || recent && !out
         })
         .map(|c| {
             let shown: Vec<DChar> =
                 display_chars_settled(&c.chars, &c.revisions, revised, &c.zone_marks, c.settled_t)
                     .into_iter()
                     .map(|(_, d)| d)
+                    // (a cell has one tooltip for all of its text: a sign could not say what is gone there, it would only be a riddle)
+                    .filter(|d| d.gone().is_none())
                     .collect();
             let from = shown.len().saturating_sub(TABLE_CHARS);
             TableRow {
                 id: c.id,
-                freq_hz: c.freq_hz,
+                freq_hz: c.freq_hz + c.moved_hz,
                 wpm: c.wpm,
                 spans: display_spans(&shown[from..], &c.revisions, policy),
             }
@@ -314,6 +361,8 @@ pub const SUP_SCALE: f32 = 0.55;
 pub fn span_color(s: &Span, theme: &Theme) -> egui::Color32 {
     if s.warning {
         theme.zone_warn
+    } else if s.gone {
+        theme.text_faint
     } else if s.alarm == Some(OwnCallKind::Exact) {
         // the alarm shows even on doubtful characters: it is the point of the alarm
         theme.mycall_fg
@@ -330,6 +379,11 @@ pub fn span_color(s: &Span, theme: &Theme) -> egui::Color32 {
         }
     }
 }
+
+/// How far the ground of a callsign reaches beyond the box of its letters, points: it ends inside it. The line under a letter lies on the border of two
+/// lines of text or a pixel below it (the base line is rounded to whole pixels), and the ground of a callsign on the lower one is painted after it: a
+/// ground that reached the line would hide it. One point is not enough at some sizes, 20 pt among them.
+const GROUND_REACH: f32 = -1.5;
 
 /// The format of one span (T23.2, the page's marks in `web/style.css`): a doubtful character is italic (the second carrier
 /// beside its colour); a finished callsign stands on the callsign ground, also under its doubtful characters; the own
@@ -368,12 +422,28 @@ pub fn span_format(s: &Span, size: f32, theme: &Theme) -> egui::TextFormat {
         expand_bg: if background == egui::Color32::TRANSPARENT {
             0.0
         } else {
-            1.0
+            GROUND_REACH
         },
         italics: s.low_confidence && !blank,
         underline,
         ..Default::default()
     }
+}
+
+/// The lines of the tooltips of `spans`, each once: every piece of a corrected callsign carries the tooltip of the whole correction, and that of a
+/// second opinion begins with what it is.
+pub fn hover_lines(spans: &[Span]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for line in spans
+        .iter()
+        .filter_map(|s| s.hover.as_deref())
+        .flat_map(str::lines)
+    {
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// Builds a selectable, colour-coded text job from spans.
@@ -412,7 +482,7 @@ pub fn classified_spans(
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let separator = |c: &DChar| c.text == " " || c.mark.is_some();
+        let separator = |c: &DChar| c.text == " " || c.mark.is_some() || c.gone().is_some();
         if separator(&chars[i]) {
             out.extend(display_spans(&chars[i..=i], revs, policy));
             i += 1;
@@ -431,7 +501,11 @@ pub fn classified_spans(
                 chars[i..j].iter().map(|c| (c.text.as_str(), c.confidence)),
                 CALL_MIN_CONF,
             );
-            classify_masked(&word, &masked)
+            match classify_masked(&word, &masked) {
+                // read while the band went by: it names nobody
+                WordKind::Call if chars[i..j].iter().any(|c| c.turned) => WordKind::Plain,
+                kind => kind,
+            }
         } else {
             WordKind::Plain
         };
@@ -459,6 +533,7 @@ pub fn classified_spans(
                 alarm: None,
                 alt_mark: None,
                 sup: true,
+                gone: false,
                 unsettled: false,
             });
             out.push(sp);
@@ -479,6 +554,25 @@ pub enum Segment {
     Hovered(Span),
     /// The spans of one callsign (clickable).
     Call(String, Vec<Span>),
+}
+
+impl Segment {
+    /// Whether its text begins (`start`) or ends with a space.
+    pub fn has_space(&self, start: bool) -> bool {
+        let spans = match self {
+            Segment::Job(v) | Segment::Call(_, v) => v.as_slice(),
+            Segment::Hovered(s) => std::slice::from_ref(s),
+        };
+        let mut texts = spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .filter(|t| !t.is_empty());
+        if start {
+            texts.next().is_some_and(|t| t.starts_with(' '))
+        } else {
+            texts.next_back().is_some_and(|t| t.ends_with(' '))
+        }
+    }
 }
 
 /// Groups spans into segments.
@@ -705,8 +799,13 @@ pub fn show_table(
                     let cell = fill_cell(ui, right, |ui| {
                         ui.add(egui::Label::new(job).selectable(true))
                     });
-                    if let Some(h) = r.spans.iter().find_map(|s| s.hover.as_ref()) {
-                        cell.on_hover_text(format!("{}\n{h}", txt().revised_fragment));
+                    let tips = hover_lines(&r.spans);
+                    if !tips.is_empty() {
+                        cell.on_hover_text(format!(
+                            "{}\n{}",
+                            txt().revised_fragment,
+                            tips.join("\n")
+                        ));
                     }
                     ui.end_row();
                 }
@@ -836,7 +935,9 @@ mod tests {
             mark: None,
             alarm: None,
             unsettled: false,
+            turned: false,
             alt: Some((alt.into(), alt_prob)),
+            second: None,
         }
     }
 
@@ -990,7 +1091,9 @@ mod tests {
                 mark: None,
                 alarm: None,
                 unsettled: false,
+                turned: false,
                 alt: None,
+                second: None,
             })
             .collect()
     }
@@ -1116,6 +1219,27 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_knows_the_spaces_at_its_ends() {
+        let of = |texts: &[&str]| -> Vec<Span> {
+            let span = |t: &&str| Span {
+                text: t.to_string(),
+                ..gone_span("E", false)
+            };
+            texts.iter().map(span).collect()
+        };
+        let ends = |s: Segment| (s.has_space(true), s.has_space(false));
+        // (a span without a text says nothing)
+        assert_eq!(ends(Segment::Job(of(&["", " ", "DE", ""]))), (true, false));
+        assert_eq!(ends(Segment::Job(of(&["DE", "K "]))), (false, true));
+        assert_eq!(ends(Segment::Hovered(of(&[" "]).remove(0))), (true, true));
+        assert_eq!(
+            ends(Segment::Call("DL1".into(), of(&["DL1"]))),
+            (false, false)
+        );
+        assert_eq!(ends(Segment::Job(Vec::new())), (false, false));
+    }
+
+    #[test]
     fn a_callsign_with_mixed_confidence_is_one_clickable_segment() {
         let mut chars = dchars("SP9XYZ ", 1.0);
         chars[3].confidence = 0.2;
@@ -1163,6 +1287,9 @@ mod tests {
             settled_t: None,
             closed: false,
             closed_at_s: None,
+            moved_hz: 0.0,
+            tuned_out: false,
+            word_open: false,
         }
     }
 
@@ -1204,7 +1331,9 @@ mod tests {
             mark: None,
             alarm: None,
             unsettled,
+            turned: false,
             alt: None,
+            second: None,
         };
         let policy = Policy::default();
         let spans = display_spans(&[mk(false), mk(false), mk(true), mk(true)], &[], &policy);
@@ -1371,6 +1500,7 @@ mod tests {
             alarm: None,
             alt_mark: None,
             sup: false,
+            gone: false,
             unsettled: false,
         }
     }
@@ -1420,7 +1550,10 @@ mod tests {
         call.kind = WordKind::Call;
         let sure = span_format(&call, 16.0, &theme);
         assert_eq!(sure.background, theme.call_bg);
-        assert_eq!(sure.expand_bg, 1.0);
+        assert!(
+            sure.expand_bg < 0.0,
+            "the ground ends inside the line of its letters"
+        );
         assert_eq!(sure.color, theme.call);
         call.low_confidence = true;
         assert_eq!(span_format(&call, 16.0, &theme).background, theme.call_bg);
@@ -1488,14 +1621,17 @@ mod tests {
         for (i, x) in c.chars.iter_mut().enumerate() {
             x.time_s = 5.0 + 0.1 * i as f64;
         }
-        c.revisions.push(AppliedRevision {
+        let mut r = AppliedRevision {
             t_start: 5.0,
             t_end: 5.2,
             raw: "RAW".into(),
             alternatives: vec!["ALT".into()],
             raw_tokens: vec![2, 3, 4],
             ctx_tokens: vec![2, 9, 4],
-        });
+            ..Default::default()
+        };
+        assert!(r.place(&c.chars));
+        c.revisions.push(r);
         let policy = Policy::default();
         let revised = channel(&c, &policy, true);
         // unchanged, changed, unchanged: three spans, the middle one underlined
@@ -1526,6 +1662,54 @@ mod tests {
         // the table shows the revised text as well
         let rows = table_rows(&[c], 10.0, &policy, true, false);
         assert!(rows[0].spans.iter().any(|s| s.changed));
+    }
+
+    /// T67.7: the tooltip of a second opinion is on the characters it underlines only (the rest of its text was confirmed, there is nothing to tell), the
+    /// sign of a gone text stands apart from the words, and the table, whose cells have one tooltip for all of their text, has no sign.
+    #[test]
+    fn a_second_opinion_has_its_tooltip_where_it_changed_the_text_and_the_table_has_no_sign() {
+        let mut c = view(0, 600.0, &[2, 3, 4, 5]);
+        for (i, x) in c.chars.iter_mut().enumerate() {
+            x.time_s = 5.0 + 0.1 * i as f64;
+        }
+        let mut second = |(from, to): (f64, f64), raw: &[u8], ctx: &[u8]| {
+            let mut r = AppliedRevision {
+                t_start: from,
+                t_end: to,
+                raw_tokens: raw.to_vec(),
+                ctx_tokens: ctx.to_vec(),
+                second: true,
+                ..Default::default()
+            };
+            assert!(r.place(&c.chars));
+            c.revisions.push(r);
+        };
+        second((5.0, 5.2), &[2, 3, 4], &[2, 9, 4]);
+        second((5.3, 5.3), &[5], &[]);
+        let word: String = [2, 3, 4].iter().filter_map(|&t| token_str(t)).collect();
+        let spans = channel(&c, &Policy::default(), true);
+        let shown: Vec<_> = spans
+            .iter()
+            .map(|s| (s.changed, s.gone, s.hover.clone()))
+            .collect();
+        let tip = SecondMark::Word(word).hover();
+        let gone = gone_span(token_str(5).unwrap(), false);
+        let sign = (false, true, gone.hover.clone());
+        assert_eq!(
+            shown,
+            [
+                (false, false, None),
+                (true, false, Some(tip)),
+                (false, false, None),
+                sign
+            ]
+        );
+        assert_eq!(spans[3], gone);
+        let theme = Theme::dark();
+        assert_eq!(span_color(&gone, &theme), theme.text_faint);
+        let rows = table_rows(&[c], 10.0, &Policy::default(), true, false);
+        assert_eq!(rows[0].spans.len(), 3);
+        assert!(rows[0].spans.iter().all(|s| !s.gone));
     }
 
     #[test]
@@ -1570,6 +1754,15 @@ mod tests {
         assert_eq!(ids, vec![2, 0]); // sorted by frequency, old closed row dropped
         let n: usize = rows[1].spans.iter().map(|s| s.text.chars().count()).sum();
         assert_eq!(n, TABLE_CHARS);
+        // the radio was tuned: the row goes with its station, and at once when that is outside the sound
+        for (moved_hz, shown) in [(-490.0, Some(210.0)), (-560.0, None)] {
+            let mut gone = view(3, 700.0, &[2]);
+            (gone.closed, gone.closed_at_s, gone.moved_hz) = (true, Some(99.0), moved_hz);
+            let rows = table_rows(&[gone.clone()], 100.0, &Policy::default(), false, false);
+            assert_eq!(rows.first().map(|r| r.freq_hz), shown);
+            let kept = table_rows(&[gone], 100.0, &Policy::default(), false, true);
+            assert_eq!(kept.len(), 1);
+        }
         // over an IQ file the closed channels stay: a station is picked from the table after the whole file was played
         let mut old = view(1, 500.0, &[2]);
         old.closed = true;
@@ -1594,6 +1787,7 @@ mod tests {
             alarm: None,
             alt_mark: None,
             sup: false,
+            gone: false,
             unsettled: false,
         };
         let gap = Segment::Job(vec![sp(" ")]);

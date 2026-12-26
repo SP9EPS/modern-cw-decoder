@@ -90,6 +90,22 @@ fn ngram_from_json_hostile() {
 }
 
 #[test]
+fn smoothed_ngram_from_json_hostile() {
+    let text = cw_core::token::encode("CQ CQ DE SP9ABC SP9ABC K").unwrap();
+    let valid = NgramModel::kneser_ney(&[text], 3, &[]).unwrap();
+    for c in hostile::all_for(valid.to_json().unwrap().as_bytes(), 5) {
+        if let Ok(m) = NgramModel::from_json(&String::from_utf8_lossy(&c)) {
+            // a model that loaded must also score, also a token it cannot know
+            for h in [&[][..], &[1, 2, 3], &[48, 48, 48, 48]] {
+                for t in 0..=49 {
+                    assert!(m.log_score(h, t) <= 0.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn catalogue_hostile() {
     let valid = br#"{"version":1,"contests":[{"id":"a-b","name":"A","exchange":{"zone":true},"source":"t"},{"id":"c","name":"C","exchange":{"list":"lists/x.txt"},"source":"t"}]}"#;
     let none = |_: &str| Err::<String, String>("no file".into());

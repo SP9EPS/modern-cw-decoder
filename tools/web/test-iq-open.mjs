@@ -156,6 +156,7 @@ try {
   await page.waitForFunction(() => document.getElementById('status-state')?.textContent !== 'Zatrzymany' || document.getElementById('wav-time')?.textContent, null, { timeout: 20000 }).catch(() => {});
   s = await state();
   check('a stereo 16-bit file at 48 kHz without marks is not opened as IQ', !s.iqShown, JSON.stringify([s.iqShown, s.running]));
+  await page.context().close();
 
   // 7. the file is not read whole: only its start is asked for (a file of 1.2 GiB, the piece of 256 MiB)
   const page2 = await t.open({ width: 1200, height: 700, lang: 'en' });
@@ -188,6 +189,7 @@ try {
   check('a large file says in its length which piece the page works on (at most 256 MiB)', s.iqShown && s.size === '1.2 GiB' && s.duration === '0:36:24 (page: only the first 0:07:46; the browser limit is 256 MiB, the program reads the whole file)', JSON.stringify(s));
   check('the English labels', JSON.stringify(s.labels) === JSON.stringify(['File', 'Size', 'Length', 'Sample rate', 'Format', 'Centre frequency', 'Start', 'Decoding']), JSON.stringify(s.labels));
   await page2.shot('iq-open-fragment-en.png');
+  await page2.context().close();
 
   // 8. a file dropped on the page together with its `.xattr` dump: the dump gives the frequency and the time
   const page3 = await t.open({ width: 1200, height: 700, lang: 'en' });
@@ -206,6 +208,7 @@ try {
   }, iqWav({ rate: 96000, bits: 24, frames: 9600 }).toString('base64'));
   check('a dropped file and its dump: the centre frequency and the start come from the dump', dropped.shown && dropped.center === '3573 kHz (80 m) ± 48 kHz → 3525–3621 kHz (used: .xattr)' && dropped.start === '2026-11-28 00:00:00 UTC – 00:00:00 UTC (used: .xattr)', JSON.stringify(dropped));
   await page3.keyboard.press('Escape').catch(() => {});
+  await page3.context().close();
 
   // 9. Start (the sound card) takes the place of the panel and keeps what was typed
   const page4 = await t.open({ width: 1200, height: 700, lang: 'pl' });
@@ -220,6 +223,7 @@ try {
   await page4.waitForTimeout(1500);
   const afterStop = await page4.evaluate(() => ({ iq: (!document.getElementById('iq-panel').hidden || !document.getElementById('wide-panel').hidden), wf: !document.getElementById('wf-panel').hidden, hz: window.__cwTest.iq()?.centerHz ?? null }));
   check('the panel is back when the source stops, with the entry', afterStop.iq && !afterStop.wf && afterStop.hz === 14025000, JSON.stringify(afterStop));
+  await page4.context().close();
 
   // 10. a drop of files: the browser never gets to open the file in the tab, and a `.xattr` alone says what is wrong
   const page5 = await t.open({ width: 1200, height: 700, lang: 'pl' });
@@ -294,6 +298,7 @@ try {
   await page5.waitForFunction(() => !document.getElementById('error-banner').hidden, null, { timeout: 20000 });
   const tooLong = await page5.evaluate(() => document.getElementById('error-banner').textContent);
   check('a header longer than 1 MiB is named, with the file', /longheader\.wav/.test(tooLong) && /1 MiB/.test(tooLong), tooLong);
+  await page5.context().close();
 
   // 14. a dump of a million lines: a short list of remarks (not a million), and fast; a dump that is too large or not text is not used
   const page6 = await t.open({ width: 1200, height: 700, lang: 'pl' });
@@ -329,9 +334,11 @@ try {
   await page7.waitForFunction(() => window.__cwTest.iq() !== null, null, { timeout: 20000 });
   const unnamed = await page7.evaluate(() => window.__cwTest.compact().stateText);
   check('without a frequency the compact bar says IQ and the start and the end of the name', unnamed === 'IQ 2026112…ar.wav' || /^IQ .{7}…/.test(unnamed) && [...unnamed].length === 17, unnamed);
+  await page7.context().close();
   // 16. one scroll for the remarks (the panel's own), not a second one inside it
   const scroll = await page6.evaluate(() => ({ notes: getComputedStyle(document.getElementById('iq-notes')).overflowY, max: getComputedStyle(document.getElementById('iq-notes')).maxHeight, panel: getComputedStyle(document.getElementById('iq-panel')).overflowY }));
   check('the remarks do not scroll inside the panel', scroll.notes === 'visible' && scroll.max === 'none' && scroll.panel === 'auto', JSON.stringify(scroll));
+  await page6.context().close();
 
   // 17. "Open as IQ" for a two-channel file that plays as audio, and "Open as audio" for one that opened as IQ (T43.2b)
   const page8 = await t.open({ width: 1200, height: 700, lang: 'pl' });
@@ -397,6 +404,7 @@ try {
   v8 = await view8();
   check('a mono file plays as audio and offers nothing', !v8.iqShown && !v8.offer && v8.error === null, JSON.stringify(v8));
   check('no uncaught page error (offers)', page8.errors.length === 0, JSON.stringify(page8.errors.slice(0, 3)));
+  await page8.context().close();
 
   // 18. the review of T43.2b: the offer follows every attempt, a failed one keeps it, the panel says why, the focus and the frequency
   const page9 = await t.open({ width: 1200, height: 700, lang: 'pl' });

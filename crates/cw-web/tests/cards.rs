@@ -29,9 +29,9 @@ fn scene(name: &str) -> Vec<f32> {
     a.iter().flat_map(|&x| [x; 6]).collect()
 }
 
-/// Runs the scene through a session and returns the last cards JSON and the number of times the
-/// cards were handed out.
-fn run(config: &str, clip: &str) -> (serde_json::Value, String, usize) {
+/// Runs the scene through a session and returns the last cards JSON, the number of times the
+/// cards were handed out and the labels of the tracks just before the end (the end closes them).
+fn run(config: &str, clip: &str) -> (serde_json::Value, String, usize, String) {
     let mut s = Session::new(&parse_config(config).unwrap(), &assets()).unwrap();
     let (mut last, mut n) = (String::new(), 0);
     for b in scene(clip).chunks(2048) {
@@ -41,23 +41,29 @@ fn run(config: &str, clip: &str) -> (serde_json::Value, String, usize) {
             n += 1;
         }
     }
+    let labels =
+        serde_json::from_str::<serde_json::Value>(&last).unwrap()["channel_calls"].to_string();
     s.finish();
     if let Some(c) = s.take_cards() {
         last = c;
         n += 1;
     }
-    (serde_json::from_str(&last).unwrap(), last, n)
+    (serde_json::from_str(&last).unwrap(), last, n, labels)
 }
 
-const ANCHOR: &str = r#""anchor_unix_s":1700000000"#;
+/// What the page sends with every CW session: the clock, and the models of the channels fed (the label at the tone reads them).
+const PAGE: &str = r#""anchor_unix_s":1700000000,"collect_channels":true"#;
+/// The label at the tone of the ragchew and the contest scene.
+const DL1ABC_RUNS: &str = r#"[{"call":"CQ DL1ABC","channel":0}]"#;
 
 #[test]
 fn the_ragchew_scene_gives_the_notes_card() {
-    let config = format!(r#"{{"mode":"fixed",{ANCHOR},"workspace":"ragchew"}}"#);
-    let (v, raw, n) = run(&config, "scene-ragchew-8k.wav");
+    let config = format!(r#"{{"mode":"fixed",{PAGE},"workspace":"ragchew"}}"#);
+    let (v, raw, n, labels) = run(&config, "scene-ragchew-8k.wav");
+    assert_eq!(labels, DL1ABC_RUNS);
     assert_eq!(
         raw,
-        r#"{"workspace":"ragchew","calls":[{"id":0,"call":"DL1ABC","count":4,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":56.055},{"id":1,"call":"G3XYZ","count":3,"exact":false,"partial":false,"country":"England","prefix":"G","alts":[],"min_conf":1.0,"t_last":50.151}],"main_call":"CQ DL1ABC","channel_calls":[],"exchange":null,"dx":null,"notes":{"fields":[{"id":"their_call","value":"DL1ABC","seen":1,"edited":false},{"id":"name","value":"HANS","seen":2,"edited":false},{"id":"qth","value":"BERLIN","seen":1,"edited":false},{"id":"rst_for_me","value":"579","seen":2,"edited":false},{"id":"rig","value":"","seen":0,"edited":false},{"id":"pwr","value":"","seen":0,"edited":false},{"id":"ant","value":"","seen":0,"edited":false},{"id":"wx","value":"","seen":0,"edited":false},{"id":"age","value":"","seen":0,"edited":false}],"rst_display":"579","line":"22:13:34 DL1ABC HANS BERLIN 579","history":[]}}"#
+        r#"{"workspace":"ragchew","calls":[{"id":0,"call":"DL1ABC","count":4,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":56.055},{"id":1,"call":"G3XYZ","count":3,"exact":false,"partial":false,"country":"England","prefix":"G","alts":[],"min_conf":1.0,"t_last":50.151}],"channel_calls":[],"exchange":null,"dx":null,"notes":{"fields":[{"id":"their_call","value":"DL1ABC","seen":1,"edited":false},{"id":"name","value":"HANS","seen":2,"edited":false},{"id":"qth","value":"BERLIN","seen":1,"edited":false},{"id":"rst_for_me","value":"579","seen":2,"edited":false},{"id":"rig","value":"","seen":0,"edited":false},{"id":"pwr","value":"","seen":0,"edited":false},{"id":"ant","value":"","seen":0,"edited":false},{"id":"wx","value":"","seen":0,"edited":false},{"id":"age","value":"","seen":0,"edited":false}],"rst_display":"579","line":"22:13:34 DL1ABC HANS BERLIN 579","history":[]}}"#
     );
     assert!(
         v["exchange"].is_null() && v["dx"].is_null(),
@@ -72,12 +78,12 @@ fn the_ragchew_scene_gives_the_notes_card() {
 /// the one wrong zone is deliberate.)
 #[test]
 fn the_contest_scene_gives_the_exchange_card() {
-    let config =
-        format!(r#"{{"mode":"fixed",{ANCHOR},"workspace":"contest","exchange":"RstZone"}}"#);
-    let (v, raw, _) = run(&config, "scene-contest-8k.wav");
+    let config = format!(r#"{{"mode":"fixed",{PAGE},"workspace":"contest","exchange":"RstZone"}}"#);
+    let (v, raw, _, labels) = run(&config, "scene-contest-8k.wav");
+    assert_eq!(labels, DL1ABC_RUNS);
     assert_eq!(
         raw,
-        r#"{"workspace":"contest","calls":[{"id":2,"call":"S52AB","count":2,"exact":false,"partial":false,"country":"Slovenia","prefix":"S5","alts":[],"min_conf":1.0,"t_last":55.559},{"id":0,"call":"DL1ABC","count":2,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":43.351},{"id":1,"call":"OK1ABC","count":2,"exact":false,"partial":false,"country":"Czech Republic","prefix":"OK","alts":[],"min_conf":1.0,"t_last":24.647}],"main_call":"CQ DL1ABC","channel_calls":[],"exchange":{"caption":"zone","call":"DL1ABC","report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null,"sender":true,"run":{"call":"DL1ABC","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"caller":{"call":"S52AB","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"swapped":false,"swappable":true,"previous":[{"clock":"22:14:21","call":"S52AB","report":"5NN","field":"15"},{"clock":"22:13:51","call":"OK1ABC","report":"5NN","field":"15"},{"clock":"22:13:41","call":"DL1ABC","report":"5NN","field":"14"}]},"dx":null,"notes":null}"#
+        r#"{"workspace":"contest","calls":[{"id":2,"call":"S52AB","count":2,"exact":false,"partial":false,"country":"Slovenia","prefix":"S5","alts":[],"min_conf":1.0,"t_last":55.559},{"id":0,"call":"DL1ABC","count":2,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":43.351},{"id":1,"call":"OK1ABC","count":2,"exact":false,"partial":false,"country":"Czech Republic","prefix":"OK","alts":[],"min_conf":1.0,"t_last":24.647}],"channel_calls":[],"exchange":{"caption":"zone","call":"DL1ABC","report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null,"sender":true,"run":{"call":"DL1ABC","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"caller":{"call":"S52AB","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"swapped":false,"swappable":true,"previous":[{"clock":"22:14:21","call":"S52AB","report":"5NN","field":"15"},{"clock":"22:13:51","call":"OK1ABC","report":"5NN","field":"15"},{"clock":"22:13:41","call":"DL1ABC","report":"5NN","field":"14"}]},"dx":null,"notes":null}"#
     );
     assert!(v["notes"].is_null() && v["dx"].is_null());
 }
@@ -87,12 +93,13 @@ fn the_contest_scene_gives_the_exchange_card() {
 #[test]
 fn the_contest_scene_with_the_context_flags_the_one_wrong_zone() {
     let config = format!(
-        r#"{{"mode":"fixed",{ANCHOR},"workspace":"contest","exchange":"RstZone","context":{{"profile":{{"Contest":{{"exchange":"RstZone"}}}}}}}}"#
+        r#"{{"mode":"fixed",{PAGE},"workspace":"contest","exchange":"RstZone","context":{{"profile":{{"Contest":{{"exchange":"RstZone"}}}}}}}}"#
     );
-    let (v, raw, _) = run(&config, "scene-contest-8k.wav");
+    let (v, raw, _, labels) = run(&config, "scene-contest-8k.wav");
+    assert_eq!(labels, DL1ABC_RUNS);
     assert_eq!(
         raw,
-        r#"{"workspace":"contest","calls":[{"id":2,"call":"S52AB","count":2,"exact":false,"partial":false,"country":"Slovenia","prefix":"S5","alts":[],"min_conf":1.0,"t_last":55.559},{"id":0,"call":"DL1ABC","count":2,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":43.351},{"id":1,"call":"OK1ABC","count":2,"exact":false,"partial":false,"country":"Czech Republic","prefix":"OK","alts":[],"min_conf":1.0,"t_last":24.647}],"main_call":"CQ DL1ABC","channel_calls":[],"exchange":{"caption":"zone","call":"DL1ABC","report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":false,"zone_note":{"zone":15,"call":"DL1ABC","allowed":[14]},"sender":true,"run":{"call":"DL1ABC","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":false,"zone_note":{"zone":15,"call":"DL1ABC","allowed":[14]}},"caller":{"call":"S52AB","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"swapped":false,"swappable":true,"previous":[{"clock":"22:14:21","call":"S52AB","report":"5NN","field":"15"},{"clock":"22:13:51","call":"OK1ABC","report":"5NN","field":"15"},{"clock":"22:13:41","call":"DL1ABC","report":"5NN","field":"14"}]},"dx":null,"notes":null}"#
+        r#"{"workspace":"contest","calls":[{"id":2,"call":"S52AB","count":2,"exact":false,"partial":false,"country":"Slovenia","prefix":"S5","alts":[],"min_conf":1.0,"t_last":55.559},{"id":0,"call":"DL1ABC","count":2,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":1.0,"t_last":43.351},{"id":1,"call":"OK1ABC","count":2,"exact":false,"partial":false,"country":"Czech Republic","prefix":"OK","alts":[],"min_conf":1.0,"t_last":24.647}],"channel_calls":[],"exchange":{"caption":"zone","call":"DL1ABC","report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":false,"zone_note":{"zone":15,"call":"DL1ABC","allowed":[14]},"sender":true,"run":{"call":"DL1ABC","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":false,"zone_note":{"zone":15,"call":"DL1ABC","allowed":[14]}},"caller":{"call":"S52AB","to":null,"report":"5NN","field":"15","field_display":"15","times":1,"alts":[],"zone_ok":null,"zone_note":null},"swapped":false,"swappable":true,"previous":[{"clock":"22:14:21","call":"S52AB","report":"5NN","field":"15"},{"clock":"22:13:51","call":"OK1ABC","report":"5NN","field":"15"},{"clock":"22:13:41","call":"DL1ABC","report":"5NN","field":"14"}]},"dx":null,"notes":null}"#
     );
     assert_eq!(v["exchange"]["zone_ok"], false);
     assert!(v["notes"].is_null() && v["dx"].is_null());
@@ -101,12 +108,13 @@ fn the_contest_scene_with_the_context_flags_the_one_wrong_zone() {
 #[test]
 fn the_dx_scene_gives_the_dx_card_with_the_own_callsign_marked() {
     let config = format!(
-        r#"{{"mode":"fixed",{ANCHOR},"workspace":"dx","dx_call":"ZL7DX","my_call":"SP9XYZ"}}"#
+        r#"{{"mode":"fixed",{PAGE},"workspace":"dx","dx_call":"ZL7DX","my_call":"SP9XYZ"}}"#
     );
-    let (v, raw, _) = run(&config, "scene-dx-8k.wav");
+    let (v, raw, _, labels) = run(&config, "scene-dx-8k.wav");
+    assert_eq!(labels, r#"[{"call":"CQ ZL7DX","channel":0}]"#);
     assert_eq!(
         raw,
-        r#"{"workspace":"dx","calls":[{"id":4,"call":"SP9XYZ","count":1,"exact":false,"partial":false,"country":"Poland","prefix":"SP","alts":[],"min_conf":0.998,"t_last":86.839},{"id":0,"call":"ZL7DX","count":4,"exact":false,"partial":false,"country":"Chatham Islands","prefix":"ZL7","alts":[],"min_conf":1.0,"t_last":70.487},{"id":3,"call":"DL5XX","count":1,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":0.999,"t_last":57.799},{"id":2,"call":"K3ABC","count":1,"exact":false,"partial":false,"country":"United States","prefix":"K","alts":[],"min_conf":0.998,"t_last":48.631},{"id":1,"call":"JA1ABC","count":1,"exact":false,"partial":false,"country":"Japan","prefix":"JA","alts":[],"min_conf":0.998,"t_last":38.487}],"main_call":"CQ ZL7DX","channel_calls":[],"exchange":null,"dx":{"dx_call":"ZL7DX","free":false,"listening":{"text":"UP 2","t":67.159},"rate_per_min":1.3,"rate_per_hour":80,"suggest":null,"rst":"5NN","worked":[{"clock":"22:14:42","call":"SP9XYZ","country":"Poland","partial":false,"mine":true},{"clock":"22:14:15","call":"DL5XX","country":"Fed. Rep. of Germany","partial":false,"mine":false},{"clock":"22:14:05","call":"K3ABC","country":"United States","partial":false,"mine":false},{"clock":"22:13:55","call":"JA1ABC","country":"Japan","partial":false,"mine":false}]},"notes":null}"#
+        r#"{"workspace":"dx","calls":[{"id":4,"call":"SP9XYZ","count":1,"exact":false,"partial":false,"country":"Poland","prefix":"SP","alts":[],"min_conf":0.998,"t_last":86.839},{"id":0,"call":"ZL7DX","count":4,"exact":false,"partial":false,"country":"Chatham Islands","prefix":"ZL7","alts":[],"min_conf":1.0,"t_last":70.487},{"id":3,"call":"DL5XX","count":1,"exact":false,"partial":false,"country":"Fed. Rep. of Germany","prefix":"DL","alts":[],"min_conf":0.999,"t_last":57.799},{"id":2,"call":"K3ABC","count":1,"exact":false,"partial":false,"country":"United States","prefix":"K","alts":[],"min_conf":0.998,"t_last":48.631},{"id":1,"call":"JA1ABC","count":1,"exact":false,"partial":false,"country":"Japan","prefix":"JA","alts":[],"min_conf":0.998,"t_last":38.487}],"channel_calls":[],"exchange":null,"dx":{"dx_call":"ZL7DX","free":false,"listening":{"text":"UP 2","t":67.159},"rate_per_min":1.3,"rate_per_hour":80,"suggest":null,"rst":"5NN","worked":[{"clock":"22:14:42","call":"SP9XYZ","country":"Poland","partial":false,"mine":true},{"clock":"22:14:15","call":"DL5XX","country":"Fed. Rep. of Germany","partial":false,"mine":false},{"clock":"22:14:05","call":"K3ABC","country":"United States","partial":false,"mine":false},{"clock":"22:13:55","call":"JA1ABC","country":"Japan","partial":false,"mine":false}]},"notes":null}"#
     );
     assert!(v["notes"].is_null() && v["exchange"].is_null());
     // L7-B4: the times of the list are those of the start of the transmission (the earlier ones of the lines of the text)
@@ -252,8 +260,7 @@ fn the_learning_view_shows_the_text_at_the_time_of_a_replay() {
 /// is kept and shows the right index, and a closed question is gone. Nothing is asked with the quiz off.
 #[test]
 fn the_quiz_asks_about_a_finished_exchange_of_the_contest_scene() {
-    let config =
-        format!(r#"{{"mode":"fixed",{ANCHOR},"workspace":"contest","exchange":"RstZone"}}"#);
+    let config = format!(r#"{{"mode":"fixed",{PAGE},"workspace":"contest","exchange":"RstZone"}}"#);
     let known = ["DL1ABC", "OK1ABC", "S52AB"];
     let asked = |quiz: bool| -> Option<(serde_json::Value, Session)> {
         let mut s = Session::new(&parse_config(&config).unwrap(), &assets()).unwrap();

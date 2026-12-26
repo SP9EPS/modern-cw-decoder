@@ -25,6 +25,7 @@ try {
   // M6: the status bar is one row, also in the contrast theme at a narrow width
   const night = await t.open({ width: 1000, height: 700, theme: 'contrast' });
   check('M6: the status bar does not wrap in the contrast theme at 1000 px', (await night.evaluate(() => document.getElementById('status').offsetHeight)) < 40);
+  await night.context().close();
   // O1: the bar is one row from 1000 px up, with a long callsign, in each work area and in both languages
   for (const lang of ['pl', 'en']) {
     const narrow = await t.open({ width: 1280, height: 700, lang, init: () => { try { localStorage.setItem('cw.mycall', 'SP9XYZ/QRP'); } catch {} } });

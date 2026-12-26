@@ -116,6 +116,16 @@ try {
   await page.waitForTimeout(250);
   s = await st();
   check('dragging moves the view and stops following', s.view.t0 !== before.t0 && s.follow === false, JSON.stringify([before, s.view]));
+  // the button is let go before the worker has answered the last moves: the view ends where the pointer ended all the same
+  const from = s.view;
+  const way = (100 * (from.t1 - from.t0)) / (await page.evaluate(() => window.__cw.wide.lay().pic.h));
+  await page.mouse.move(box.x + 300, box.y + 250);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 300, box.y + 150, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction((t0) => Math.abs(window.__cw.wide.view.t0 - t0) < 1e-6, from.t0 - way, { timeout: 5000 }).catch(() => {});
+  s = await st();
+  check('a quick drag moves the view the whole way of the pointer', from.t0 > way && Math.abs(from.t0 - way - s.view.t0) < 1e-6, `${(from.t0 - s.view.t0).toFixed(3)} s of ${way.toFixed(3)} s`);
   await page.mouse.dblclick(box.x + 300, box.y + 150);
   await page.waitForTimeout(250);
   s = await st();

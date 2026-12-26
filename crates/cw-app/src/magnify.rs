@@ -137,6 +137,8 @@ pub fn reread_config(mut cfg: EngineConfig, centre_hz: f64) -> EngineConfig {
 pub struct Geo {
     /// The picture.
     pub pic: Rect,
+    /// The part of it that is seen: a banner over the top of the vertical view moves the picture down, and the axis hides the rest (FUNC6.4).
+    pub shown: Rect,
     /// Time runs to the right (the newest at the right edge) and the frequency down.
     pub horizontal: bool,
     /// The span of the picture (the name of the preset).
@@ -402,20 +404,23 @@ impl CwApp {
             return;
         }
         if resp.drag_started() {
-            if let Some(p) = resp.interact_pointer_pos().filter(|p| geo.pic.contains(*p)) {
+            if let Some(p) = resp
+                .interact_pointer_pos()
+                .filter(|p| geo.shown.contains(*p))
+            {
                 self.magnify.drag_from = Some(geo.to_tf(p));
                 self.magnify.reread = None;
             }
         }
         if let (Some((t, hz)), Some(p)) = (self.magnify.drag_from, resp.interact_pointer_pos()) {
-            let (t2, hz2) = geo.to_tf(geo.pic.clamp(p));
+            let (t2, hz2) = geo.to_tf(geo.shown.clamp(p));
             self.magnify.sel = Some(Selection::new(t, t2, hz, hz2));
         }
         if resp.drag_stopped() && self.magnify.drag_from.take().is_some() {
             self.magnify_confirm();
         }
         if let Some(sel) = self.magnify.sel {
-            let r = geo.rect_of(&sel).intersect(geo.pic);
+            let r = geo.rect_of(&sel).intersect(geo.shown);
             if r.width() > 0.0 && r.height() > 0.0 {
                 let ink = self.theme.ok;
                 painter.rect_filled(r, 0.0, ink.gamma_multiply(0.18));
@@ -684,8 +689,10 @@ mod tests {
     fn g3_the_picture_and_the_time_and_frequency_map_back_and_forth() {
         for horizontal in [false, true] {
             for span in ["full", "wide", "cw"] {
+                let pic = Rect::from_min_size(Pos2::new(50.0, 20.0), egui::vec2(800.0, 300.0));
                 let geo = Geo {
-                    pic: Rect::from_min_size(Pos2::new(50.0, 20.0), egui::vec2(800.0, 300.0)),
+                    pic,
+                    shown: pic,
                     horizontal,
                     span,
                     head_s: 123.4,

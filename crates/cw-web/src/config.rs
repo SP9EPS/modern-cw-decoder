@@ -31,7 +31,8 @@ pub enum WebDecoder {
     Classic,
 }
 
-/// Decoding with context: language model weight, callsign bonus and the profile.
+/// Decoding with context: language model weight, callsign bonus and the profile. For the RTTY receiver (T69.2) only the
+/// profile counts: the weights and the search are the constants of `cw_engine::rtty_context`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebContext {
@@ -64,13 +65,19 @@ pub struct WebContext {
     /// has no switch for it yet (T48.5); default `false`.
     #[serde(default)]
     pub rolling: bool,
-    /// With `rolling` and the general profile: the configuration of T48.8 (`cw_engine::rolling_context`, T48.10): the
+    /// With `rolling` and the general profile: the configuration of `cw_engine::rolling_context` (T48.10, T48.13): the
     /// weights, the beam and the word bonus are the constants of the engine and `lm_weight`, `call_bonus`, `length_bonus`, `beam`
-    /// and `n_best` of this object are not used; the page gives the model `lm-ragchew-open-v1` and the word lists in the assets (a
+    /// and `n_best` of this object are not used; the page gives the model `lm-ragchew-open-v2` and the word lists in the assets (a
     /// missing word list means no word bonus). Default `false`: `rolling` alone cuts the transmission into segments with the
     /// weights of this object, as before. `true` without `rolling` is refused.
     #[serde(default)]
     pub rolling_preset: bool,
+    /// The second opinion (T67.7, SPEC §35): a transmission of which the network is not sure is read once more from its sound by
+    /// another decoder, with the callsigns of the book in the assets, and its text is the one of the revision (`"second":true`); with
+    /// `rolling_preset` hand keying is read again also when the network is sure. It needs its character model in the assets
+    /// (`set_second_lm`). Default `false`; the page has it on.
+    #[serde(default)]
+    pub second: bool,
     /// General, contest or DX (serde form of `cw_lang::ContextProfile`).
     #[serde(default)]
     pub profile: ContextProfile,
@@ -110,7 +117,7 @@ fn default_capture() -> f64 {
     100.0
 }
 fn default_max_channels() -> usize {
-    4
+    16
 }
 fn default_true() -> bool {
     true
@@ -132,6 +139,10 @@ pub struct WebConfig {
     /// Channel frequency (`fixed`) or target (`single`), Hz, 200..=3500.
     #[serde(default = "default_freq")]
     pub freq_hz: f64,
+    /// How much of the change of `freq_hz` since the last configuration came from steps of the arrow keys or of the wheel, Hz: fine tuning, not the
+    /// choice of another signal ([`cw_lang::qso::QsoBank::tune_signal`]). Read by [`crate::WebSession::set_mode`] only.
+    #[serde(default)]
+    pub stepped_hz: f64,
     /// Capture range around the target in `single`, Hz, 10..=500.
     #[serde(default = "default_capture")]
     pub capture_hz: f64,
@@ -185,7 +196,7 @@ pub struct WebConfig {
     /// Every channel has a card of its own (multi mode, a switch that is off by default).
     #[serde(default)]
     pub per_channel: bool,
-    /// The cards of the channels are fed whether or not they are drawn: the multi mode (RU5-6; a page from before this field has none).
+    /// The cards of the channels are fed whether or not they are drawn: CW in every mode (RU5-6; a page from before this field has none).
     #[serde(default)]
     pub collect_channels: bool,
     /// The hidden card engine flag of the page (`?card=b`, T38.20 B2–B4; empty is the old card; see `CardEngine::from_flag`).
@@ -200,6 +211,10 @@ pub struct WebConfig {
     /// The DX station for the DX card; `null` or empty = none.
     #[serde(default)]
     pub dx_call: Option<String>,
+    /// The callers of the DX station are read next to it (FUNC3.3, a switch that is off by default; only in the DX area, with one CW
+    /// station and the neural decoder).
+    #[serde(default)]
+    pub dx_listen: bool,
 }
 
 fn default_exchange() -> ExchangeFormat {
@@ -212,6 +227,7 @@ impl Default for WebConfig {
             sample_rate: default_rate(),
             mode: default_mode(),
             freq_hz: default_freq(),
+            stepped_hz: 0.0,
             capture_hz: default_capture(),
             max_channels: default_max_channels(),
             afc: true,
@@ -234,6 +250,7 @@ impl Default for WebConfig {
             card: String::new(),
             exchange: ExchangeFormat::RstAny,
             dx_call: None,
+            dx_listen: false,
         }
     }
 }
@@ -284,8 +301,8 @@ impl WebConfig {
             in_range("anchor_unix_s", a, 0.0, 1.0e11)?;
         }
         if let Some(c) = &self.context {
-            if self.decoder != WebDecoder::Neural {
-                return bad("context needs the neural decoder");
+            if self.decoder == WebDecoder::Classic {
+                return bad("context needs the neural decoder or the RTTY receiver");
             }
             in_range("lm_weight", f64::from(c.lm_weight), 0.0, 5.0)?;
             in_range("call_bonus", f64::from(c.call_bonus), 0.0, 20.0)?;
@@ -364,10 +381,14 @@ pub struct ViewConfig {
     /// The DX callsign.
     #[serde(default)]
     pub dx_call: Option<String>,
+    /// The callers of the DX station are read next to it (FUNC3.3, a switch that is off by default; only in the DX area, with one CW
+    /// station and the neural decoder).
+    #[serde(default)]
+    pub dx_listen: bool,
     /// Every channel has a card of its own (multi mode, a switch that is off by default; the page sends it only in that mode).
     #[serde(default)]
     pub per_channel: bool,
-    /// The cards of the channels are fed whether or not they are drawn (the multi mode, RU5-6).
+    /// The cards of the channels are fed whether or not they are drawn (CW in every mode, RU5-6).
     #[serde(default)]
     pub collect_channels: bool,
     /// The hidden card engine flag of the page (`?card=b`, T38.20 B2–B4; empty is the old card).
@@ -626,6 +647,21 @@ mod tests {
         let alone = parse_config(r#"{"context":{"rolling_preset":true}}"#);
         assert!(alone.unwrap_err().to_string().contains("needs rolling"));
         assert!(parse_config(r#"{"context":{"rolling":true,"rolling_preset":1}}"#).is_err());
+    }
+
+    #[test]
+    fn the_second_opinion_is_off_by_default_and_a_boolean() {
+        let d = parse_config(r#"{"context":{}}"#).unwrap();
+        assert!(!d.context.unwrap().second);
+        // with every profile, and with the segments
+        for json in [
+            r#"{"context":{"second":true}}"#,
+            r#"{"context":{"second":true,"rolling":true,"rolling_preset":true}}"#,
+            r#"{"context":{"second":true,"profile":{"Dx":{"dx_call":null}}}}"#,
+        ] {
+            assert!(parse_config(json).unwrap().context.unwrap().second);
+        }
+        assert!(parse_config(r#"{"context":{"second":1}}"#).is_err());
     }
 
     #[test]

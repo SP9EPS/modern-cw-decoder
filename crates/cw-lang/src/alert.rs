@@ -1,11 +1,15 @@
 //! The "my callsign" alarm (T15.9): the logic around `OwnCallMatcher` that decides what the
 //! window (and the web page) shows. Moved from `cw-app` in T18.4. Time comes in as arguments (stream time from the engine, "wall" seconds from
 //! the UI clock); nothing here reads a clock.
+//!
+//! With a second opinion the callsign alarms a second time when only the final text has it ([`AlertCenter::final_text`], T67.16). The alarms of the first
+//! reading stay as they are, at the same moment, and none is taken back.
 
 use crate::calls::CallBook;
-use crate::over::OverTracker;
+use crate::over::{OverTracker, OVER_GAP_S};
 use crate::owncall::{OwnCallConfig, OwnCallHit, OwnCallKind, OwnCallMatcher};
 use cw_core::decoder::DecodedChar;
+use cw_core::token::SPACE;
 use std::collections::VecDeque;
 
 /// The banner disappears after this many seconds (UI clock).
@@ -18,6 +22,12 @@ pub const HISTORY_MAX: usize = 20;
 pub const HIGHLIGHTS_MAX: usize = 200;
 /// An exact alarm blinks twice during the first second of the banner.
 pub const FLASH_S: f64 = 1.0;
+
+/// The final text has an alarm of its own only when the first reading had no exact callsign this near on the channel, seconds of stream time.
+pub const SECOND_NEAR_S: f64 = 8.0;
+
+/// The exact hits of the first reading and the starts of its paragraphs that are remembered: a transmission is judged at most 70 s after its start.
+const SEEN_MAX: usize = 256;
 
 /// A quiet watched callsign (the DX callsign of the card) alarms again after this many seconds without being heard.
 pub const QUIET_REARM_S: f64 = 120.0;
@@ -60,6 +70,8 @@ pub struct Alert {
     /// The callsign is a quiet one (the DX callsign of the card, PD-3): its words are underlined, not given the background of the
     /// own callsign.
     pub quiet: bool,
+    /// Only the second opinion has the callsign there (T67.16).
+    pub second: bool,
 }
 
 /// A part of the transcript to highlight.
@@ -86,31 +98,32 @@ pub struct PendingHit {
     pub watched: Option<String>,
     /// Stream time of the start of the transmission the hit is in: the time the text shows for its paragraph.
     pub t_para: f64,
+    /// It is of the final text, and the first reading did not have it.
+    pub second: bool,
 }
 
-/// The matcher and everything the alarm shows.
+/// An exact callsign that a text has, also one that raises no alarm (the operator's own over, a partner that is known).
+#[derive(Clone, Debug)]
+struct Exact {
+    channel: u32,
+    watched: Option<String>,
+    t_start: f64,
+    t_end: f64,
+}
+
+/// What reads one text of the channels, the first reading or the final one: the matchers and what they must know of the words around a hit.
 #[derive(Clone, Debug, Default)]
-pub struct AlertCenter {
+struct Ear {
     matcher: Option<OwnCallMatcher>,
     /// Matchers of the watched callsigns (a list kept next to the own callsign, K4).
     watch: Vec<OwnCallMatcher>,
-    /// Watched callsigns that alarm once and then stay quiet while they go on being heard: the DX callsign of the card, which the
-    /// DX station gives every ten seconds (PD-3). With the time of their latest hit.
-    quiet: Vec<(String, Option<f64>)>,
-    state: Option<AlertState>,
-    near_on: bool,
-    partial_on: bool,
     pending: Vec<PendingHit>,
-    banner: Option<(Alert, f64)>,
-    history: VecDeque<Alert>,
-    highlights: Vec<Highlight>,
-    marks: Vec<(u32, f64)>,
-    /// The strongest kind of the own-callsign alarms since the last [`AlertCenter::take_attention`].
-    attention: Option<OwnCallKind>,
-    /// The same for the watched callsigns: used only when no own-callsign alarm is waiting.
-    attention_watch: Option<OwnCallKind>,
+    /// The latest exact hits.
+    exact: VecDeque<Exact>,
     /// Per channel: where the paragraph of the text begins (letters only; pauses and RTTY line breaks, `crate::over`).
     para: Vec<(u32, OverTracker)>,
+    /// The latest starts of paragraphs with their channels, for [`AlertCenter::final_text`].
+    starts: VecDeque<(u32, f64)>,
     /// Per channel: the last words (upper case, the word being typed excluded), to tell the operator's own overs.
     words: Vec<(u32, OverWords)>,
     /// Per channel: the stream time the operator's own `CQ ... <mycall>` was last sent (he runs on it), RU-11.
@@ -120,6 +133,55 @@ pub struct AlertCenter {
     held: Vec<HeldHit>,
     /// Per channel: the station whose `<mycall> DE <partner>` has alarmed lately (the ragchew partner) and when.
     partners: Vec<(u32, String, f64)>,
+}
+
+/// A watched callsign that alarms once and then stays quiet while it goes on being heard, with the UI times at which it was last heard. The final text has
+/// a time of its own: it must not silence the first reading.
+#[derive(Clone, Debug, Default)]
+struct Quiet {
+    call: String,
+    first: Option<f64>,
+    second: Option<f64>,
+}
+
+impl Alert {
+    /// Whether this is an exact alarm of the final text, and `other` one of the first reading for a similar callsign there: they are one call.
+    fn corrects(&self, other: &Alert) -> bool {
+        self.second
+            && self.kind == OwnCallKind::Exact
+            && other.kind != OwnCallKind::Exact
+            && other.channel == self.channel
+            && other.watched == self.watched
+            && other.t_start - self.t_end <= SECOND_NEAR_S
+            && self.t_start - other.t_end <= SECOND_NEAR_S
+    }
+}
+
+/// The matcher and everything the alarm shows.
+#[derive(Clone, Debug, Default)]
+pub struct AlertCenter {
+    /// Reads the characters as they come; its hits are the alarms.
+    first: Ear,
+    /// Reads the final text of the channels that have a second opinion.
+    second: Ear,
+    /// Watched callsigns that alarm once and then stay quiet while they go on being heard: the DX callsign of the card, which the
+    /// DX station gives every ten seconds (PD-3).
+    quiet: Vec<Quiet>,
+    state: Option<AlertState>,
+    near_on: bool,
+    partial_on: bool,
+    banner: Option<(Alert, f64)>,
+    history: VecDeque<Alert>,
+    /// The latest alarms for a similar callsign whose row in the history an exact one of the final text has.
+    replaced: VecDeque<Alert>,
+    /// The alarm that was registered last.
+    latest: Option<Alert>,
+    highlights: Vec<Highlight>,
+    marks: Vec<(u32, f64)>,
+    /// The strongest kind of the own-callsign alarms since the last [`AlertCenter::take_attention`].
+    attention: Option<OwnCallKind>,
+    /// The same for the watched callsigns: used only when no own-callsign alarm is waiting.
+    attention_watch: Option<OwnCallKind>,
 }
 
 /// An own-callsign hit that waits for the words after it.
@@ -201,96 +263,29 @@ fn para_start(paras: &[(u32, OverTracker)], channel: u32) -> Option<f64> {
         .and_then(|p| p.1.paragraph_start())
 }
 
-impl AlertCenter {
-    /// Creates the matcher for the settings; an empty callsign switches the feature off and an
-    /// invalid one too (reported by the state). Replaces any earlier matcher, keeping history.
-    pub fn configure(
-        &mut self,
-        my_call: &str,
-        near_on: bool,
-        partial_on: bool,
-        book: Option<&CallBook>,
-    ) -> AlertState {
-        self.near_on = near_on;
-        self.partial_on = partial_on;
-        let call = my_call.trim();
-        let state = if call.is_empty() {
-            self.matcher = None;
-            AlertState::Off
-        } else {
-            match OwnCallMatcher::new(OwnCallConfig::with_call(call), book) {
-                Ok(m) => {
-                    self.matcher = Some(m);
-                    AlertState::Active
-                }
-                Err(_) => {
-                    self.matcher = None;
-                    AlertState::Invalid
-                }
-            }
-        };
-        self.state = Some(state);
-        state
+/// Keeps the newest [`SEEN_MAX`].
+fn keep_newest<T>(seen: &mut VecDeque<T>) {
+    if seen.len() > SEEN_MAX {
+        seen.pop_front();
     }
+}
 
-    /// Sets the list of watched callsigns (an alarm like the one for the own callsign, with the
-    /// same kinds); replaces the earlier list and keeps the history. Entries that are empty, are
-    /// the own callsign, repeat or are not callsigns are left out; the invalid ones are returned
-    /// (upper case) so the window can say so.
-    pub fn configure_watch(&mut self, calls: &[String], book: Option<&CallBook>) -> Vec<String> {
-        let own = self.matcher.as_ref().map(|m| m.call().to_string());
-        self.watch.clear();
-        let mut invalid = Vec::new();
-        for c in calls {
-            let call = c.trim().to_uppercase();
-            if call.is_empty()
-                || own.as_deref() == Some(call.as_str())
-                || self.watch.iter().any(|m| m.call() == call)
-            {
-                continue;
-            }
-            match OwnCallMatcher::new(OwnCallConfig::with_call(&call), book) {
-                Ok(m) => self.watch.push(m),
-                Err(_) => invalid.push(call),
-            }
-        }
-        invalid
+/// Remembers an exact hit; `watched`: of a watched callsign.
+fn note_exact(seen: &mut VecDeque<Exact>, hit: Option<&OwnCallHit>, watched: Option<&str>) {
+    if let Some(h) = hit.filter(|h| h.kind == OwnCallKind::Exact) {
+        seen.push_back(Exact {
+            channel: h.channel,
+            watched: watched.map(str::to_string),
+            t_start: h.t_start,
+            t_end: h.t_end,
+        });
+        keep_newest(seen);
     }
+}
 
-    /// Sets the watched callsigns that are quiet: they raise one alarm when they appear (or come back after [`QUIET_REARM_S`] of
-    /// silence) and not at every identification, and their words in the text are underlined, not given the background of the own
-    /// callsign (PD-3). A callsign that stays on the list keeps the time of its latest hit.
-    pub fn set_quiet(&mut self, calls: &[String]) {
-        let old = std::mem::take(&mut self.quiet);
-        self.quiet = calls
-            .iter()
-            .map(|c| c.trim().to_uppercase())
-            .filter(|c| !c.is_empty())
-            .map(|c| {
-                let t = old.iter().find(|(o, _)| *o == c).and_then(|(_, t)| *t);
-                (c, t)
-            })
-            .collect();
-    }
-
-    /// The watched callsigns that have a matcher.
-    pub fn watched(&self) -> Vec<String> {
-        self.watch.iter().map(|m| m.call().to_string()).collect()
-    }
-
-    /// The state set by the last [`AlertCenter::configure`] (off before the first).
-    pub fn state(&self) -> AlertState {
-        self.state.unwrap_or(AlertState::Off)
-    }
-
-    /// True when a matcher is watching.
-    #[cfg(test)]
-    pub fn active(&self) -> bool {
-        self.matcher.is_some()
-    }
-
+impl Ear {
     /// A decoded character of a channel.
-    pub fn on_char(&mut self, channel: u32, ch: &DecodedChar, freq_hz: f64) {
+    fn on_char(&mut self, channel: u32, ch: &DecodedChar, freq_hz: f64) {
         // the paragraph of the text: only letters count, a space stays with the earlier paragraph and an RTTY line break
         // starts the next one at its next letter (L8-a8, as `cw_engine::paragraph` and the page's text do)
         let is_space = ch.token == cw_core::token::SPACE;
@@ -299,7 +294,11 @@ impl AlertCenter {
         }
         if let Some((_, tracker)) = self.para.iter_mut().find(|p| p.0 == channel) {
             if !is_space {
-                tracker.advance(ch.time_s, ch.time_s);
+                let at = tracker.advance(ch.time_s, ch.time_s);
+                if at.new_paragraph {
+                    self.starts.push_back((channel, at.paragraph_start));
+                    keep_newest(&mut self.starts);
+                }
             } else if ch.line_break {
                 tracker.line_break(ch.time_s);
             }
@@ -313,7 +312,9 @@ impl AlertCenter {
             Self::is_own_over(&words, own_run, hit)
         };
         if let Some(m) = &mut self.matcher {
-            if let Some(hit) = m.push(channel, ch).filter(|h| !own_over(h, &mut own_run)) {
+            let hit = m.push(channel, ch);
+            note_exact(&mut self.exact, hit.as_ref(), None);
+            if let Some(hit) = hit.filter(|h| !own_over(h, &mut own_run)) {
                 // the word of the hit itself is finished by this very character or a later one: it is not one of the words after it
                 let count = 1 + words
                     .iter()
@@ -327,6 +328,7 @@ impl AlertCenter {
                     hit,
                     freq_hz,
                     watched: None,
+                    second: false,
                 };
                 if first {
                     // while a partner is known his next overs wait for the word after `DE`; the first call goes out at once
@@ -350,11 +352,13 @@ impl AlertCenter {
         }
         for m in &mut self.watch {
             if let Some(hit) = m.push(channel, ch) {
+                note_exact(&mut self.exact, Some(&hit), Some(m.call()));
                 self.pending.push(PendingHit {
                     t_para: para_start(&self.para, hit.channel).unwrap_or(hit.t_start),
                     hit,
                     freq_hz,
                     watched: Some(m.call().to_string()),
+                    second: false,
                 });
             }
         }
@@ -437,7 +441,7 @@ impl AlertCenter {
     }
 
     /// Stream time advanced (a status event).
-    pub fn on_tick(&mut self, now_s: f64, freq_of: impl Fn(u32) -> f64) {
+    fn on_tick(&mut self, now_s: f64, freq_of: impl Fn(u32) -> f64) {
         let channels: Vec<u32> = self.held.iter().map(|h| h.hit.hit.channel).collect();
         for c in channels {
             self.settle_held(c, now_s, false);
@@ -453,6 +457,7 @@ impl AlertCenter {
                     hit,
                     freq_hz,
                     watched: None,
+                    second: false,
                 });
             }
         }
@@ -464,13 +469,14 @@ impl AlertCenter {
                     hit,
                     freq_hz,
                     watched: Some(m.call().to_string()),
+                    second: false,
                 });
             }
         }
     }
 
     /// A channel was closed.
-    pub fn on_closed(&mut self, channel: u32, freq_hz: f64) {
+    fn on_closed(&mut self, channel: u32, freq_hz: f64) {
         self.settle_held(channel, f64::MAX, true);
         if let Some(m) = &mut self.matcher {
             if let Some(hit) = m
@@ -482,6 +488,7 @@ impl AlertCenter {
                     hit,
                     freq_hz,
                     watched: None,
+                    second: false,
                 });
             }
         }
@@ -492,6 +499,7 @@ impl AlertCenter {
                     hit,
                     freq_hz,
                     watched: Some(m.call().to_string()),
+                    second: false,
                 });
             }
         }
@@ -500,15 +508,173 @@ impl AlertCenter {
         self.words.retain(|w| w.0 != channel);
     }
 
+    /// Forgets what was heard; the callsigns stay.
+    fn forget_heard(&mut self) {
+        *self = Ear {
+            matcher: self.matcher.take(),
+            watch: std::mem::take(&mut self.watch),
+            ..Ear::default()
+        };
+    }
+}
+
+impl AlertCenter {
+    /// Creates the matcher for the settings; an empty callsign switches the feature off and an
+    /// invalid one too (reported by the state). Replaces any earlier matcher, keeping history.
+    pub fn configure(
+        &mut self,
+        my_call: &str,
+        near_on: bool,
+        partial_on: bool,
+        book: Option<&CallBook>,
+    ) -> AlertState {
+        self.near_on = near_on;
+        self.partial_on = partial_on;
+        let call = my_call.trim();
+        let (matcher, state) = if call.is_empty() {
+            (None, AlertState::Off)
+        } else {
+            match OwnCallMatcher::new(OwnCallConfig::with_call(call), book) {
+                Ok(m) => (Some(m), AlertState::Active),
+                Err(_) => (None, AlertState::Invalid),
+            }
+        };
+        self.second.matcher = matcher.clone();
+        self.first.matcher = matcher;
+        self.state = Some(state);
+        state
+    }
+
+    /// Sets the list of watched callsigns (an alarm like the one for the own callsign, with the
+    /// same kinds); replaces the earlier list and keeps the history. Entries that are empty, are
+    /// the own callsign, repeat or are not callsigns are left out; the invalid ones are returned
+    /// (upper case) so the window can say so.
+    pub fn configure_watch(&mut self, calls: &[String], book: Option<&CallBook>) -> Vec<String> {
+        let own = self.first.matcher.as_ref().map(|m| m.call().to_string());
+        let mut watch: Vec<OwnCallMatcher> = Vec::new();
+        let mut invalid = Vec::new();
+        for c in calls {
+            let call = c.trim().to_uppercase();
+            if call.is_empty()
+                || own.as_deref() == Some(call.as_str())
+                || watch.iter().any(|m| m.call() == call)
+            {
+                continue;
+            }
+            match OwnCallMatcher::new(OwnCallConfig::with_call(&call), book) {
+                Ok(m) => watch.push(m),
+                Err(_) => invalid.push(call),
+            }
+        }
+        self.second.watch = watch.clone();
+        self.first.watch = watch;
+        invalid
+    }
+
+    /// Sets the watched callsigns that are quiet: they raise one alarm when they appear (or come back after [`QUIET_REARM_S`] of
+    /// silence) and not at every identification, and their words in the text are underlined, not given the background of the own
+    /// callsign (PD-3). A callsign that stays on the list keeps the time of its latest hit.
+    pub fn set_quiet(&mut self, calls: &[String]) {
+        let old = std::mem::take(&mut self.quiet);
+        self.quiet = calls
+            .iter()
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty())
+            .map(|call| {
+                let had = old.iter().find(|q| q.call == call).cloned();
+                had.unwrap_or(Quiet {
+                    call,
+                    ..Quiet::default()
+                })
+            })
+            .collect();
+    }
+
+    /// The watched callsigns that have a matcher.
+    pub fn watched(&self) -> Vec<String> {
+        let calls = self.first.watch.iter().map(|m| m.call().to_string());
+        calls.collect()
+    }
+
+    /// The state set by the last [`AlertCenter::configure`] (off before the first).
+    pub fn state(&self) -> AlertState {
+        self.state.unwrap_or(AlertState::Off)
+    }
+
+    /// True when a matcher is watching.
+    #[cfg(test)]
+    pub fn active(&self) -> bool {
+        self.first.matcher.is_some()
+    }
+
+    /// A decoded character of a channel.
+    pub fn on_char(&mut self, channel: u32, ch: &DecodedChar, freq_hz: f64) {
+        self.first.on_char(channel, ch, freq_hz);
+    }
+
+    /// The final text of `channel` since the last time; it is judged up to `t` (T67.16). It gives an alarm only for an exact callsign that the first
+    /// reading did not have within [`SECOND_NEAR_S`], with the same exceptions as the first one.
+    pub fn final_text(&mut self, channel: u32, t: f64, chars: &[DecodedChar], freq_hz: f64) {
+        for ch in chars {
+            self.second.on_char(channel, ch, freq_hz);
+        }
+        // no word of the transmission comes any more after a hit that waits for one; the silence of a long sign ends no word
+        let ended = chars.last().is_some_and(|c| c.token == SPACE);
+        let last = chars.iter().rev().find(|c| c.token != SPACE);
+        let over = ended && last.is_some_and(|c| t - c.time_s >= OVER_GAP_S - 0.1);
+        self.second.settle_held(channel, t, over);
+        self.take_second();
+    }
+
+    /// The hits of the final text that are alarms.
+    fn take_second(&mut self) {
+        let first = &self.first;
+        let new = std::mem::take(&mut self.second.pending).into_iter();
+        let new = new.filter(|p| {
+            let had = first.exact.iter().any(|e| {
+                e.channel == p.hit.channel
+                    && e.watched == p.watched
+                    && p.hit.t_start - e.t_end <= SECOND_NEAR_S
+                    && e.t_start - p.hit.t_end <= SECOND_NEAR_S
+            });
+            p.hit.kind == OwnCallKind::Exact && !had
+        });
+        let new: Vec<PendingHit> = new
+            .map(|mut p| {
+                // the paragraph is that of the text on the screen, also when its first letters were taken away
+                let begins = |x: &&(u32, f64)| x.0 == p.hit.channel && x.1 <= p.hit.t_start + 1e-3;
+                if let Some(x) = first.starts.iter().rev().find(begins) {
+                    p.t_para = x.1;
+                }
+                p.second = true;
+                p
+            })
+            .collect();
+        self.first.pending.extend(new);
+    }
+
+    /// Stream time advanced (a status event).
+    pub fn on_tick(&mut self, now_s: f64, freq_of: impl Fn(u32) -> f64) {
+        self.first.on_tick(now_s, freq_of);
+    }
+
+    /// A channel was closed; its final text has come before.
+    pub fn on_closed(&mut self, channel: u32, freq_hz: f64) {
+        self.first.on_closed(channel, freq_hz);
+        self.second.on_closed(channel, freq_hz);
+        self.take_second();
+    }
+
     /// Takes the hits found since the last call.
     pub fn take_pending(&mut self) -> Vec<PendingHit> {
-        std::mem::take(&mut self.pending)
+        std::mem::take(&mut self.first.pending)
     }
 
     /// Registers a hit at UI time `now_s`. Returns true when it was accepted (its kind is
     /// enabled): it goes to the history and the transcript highlights, marks the channel on
     /// the waterfall and asks for the window's attention once; the banner is replaced only when
-    /// there is none, or the new alarm is of the same or a stronger kind.
+    /// there is none, or the new alarm is of the same or a stronger kind. An alarm of the final text never silences one of the first reading: that one comes
+    /// as it would without a second opinion (T67.16).
     pub fn register(&mut self, p: PendingHit, utc_anchor: Option<f64>, now_s: f64) -> bool {
         let hit = p.hit;
         let watched = p.watched;
@@ -524,12 +690,18 @@ impl AlertCenter {
         // underlined and never given the background of the own callsign (PD-3)
         let quiet_slot = watched
             .as_ref()
-            .and_then(|w| self.quiet.iter().position(|(c, _)| c == w));
+            .and_then(|w| self.quiet.iter().position(|q| q.call == *w));
         let mut hl_kind = hit.kind;
         if let Some(i) = quiet_slot {
             hl_kind = OwnCallKind::Near;
-            let before = self.quiet[i].1.replace(now_s);
-            if before.is_some_and(|t| now_s - t < QUIET_REARM_S) {
+            let q = &mut self.quiet[i];
+            let (before, slot) = if p.second {
+                ([q.first, q.second], &mut q.second)
+            } else {
+                ([q.first, None], &mut q.first)
+            };
+            *slot = Some(now_s);
+            if before.iter().flatten().any(|t| now_s - t < QUIET_REARM_S) {
                 self.highlights.push(Highlight {
                     channel: hit.channel,
                     t_start: hit.t_start,
@@ -554,6 +726,7 @@ impl AlertCenter {
             utc_para_unix_s: utc_anchor.map(|a| a + p.t_para),
             watched,
             quiet: quiet_slot.is_some(),
+            second: p.second,
         };
         self.highlights.push(Highlight {
             channel: alert.channel,
@@ -565,15 +738,31 @@ impl AlertCenter {
             self.highlights.remove(0);
         }
         // one row, one banner and one beep per transmission and kind (`SP9XYZ DE G3XYZ ... SP9XYZ DE G3XYZ` is one call, L8-d6); the
-        // second hit is still highlighted in the text
-        if self.history.iter().any(|h| {
+        // second hit is still highlighted in the text. One of the first reading takes the row of one of the final text. An exact one of that has the row of
+        // the similar callsign that the first reading had there, whichever came first: it is one call
+        let same = |h: &Alert| {
             h.channel == alert.channel
                 && (h.t_para - alert.t_para).abs() < 1e-9
                 && h.kind == alert.kind
                 && h.watched == alert.watched
-        }) {
+        };
+        let mut rows = self.history.iter().chain(&self.replaced);
+        if rows.any(|h| same(h) && (alert.second || !h.second)) {
             return false;
         }
+        self.history.retain(|h| !same(h));
+        let rows = std::mem::take(&mut self.history).into_iter();
+        let (mut gone, rows): (VecDeque<Alert>, _) = rows.partition(|h| alert.corrects(h));
+        self.history = rows;
+        if self.history.iter().any(|h| h.corrects(&alert)) {
+            gone.push_back(alert.clone());
+        } else {
+            self.history.push_front(alert.clone());
+            self.history.truncate(HISTORY_MAX);
+        }
+        self.replaced.extend(gone);
+        let old = self.replaced.len().saturating_sub(HISTORY_MAX);
+        self.replaced.drain(..old);
         self.marks.retain(|(c, _)| *c != alert.channel);
         self.marks.push((alert.channel, now_s + MARK_S));
         // an alarm for the own callsign is never pushed out of the banner by a watched one
@@ -584,14 +773,13 @@ impl AlertCenter {
         if replace {
             self.banner = Some((alert.clone(), now_s));
         }
-        self.history.push_front(alert.clone());
-        self.history.truncate(HISTORY_MAX);
         let slot = if alert.watched.is_none() {
             &mut self.attention
         } else {
             &mut self.attention_watch
         };
         *slot = Some(slot.map_or(alert.kind, |k| k.max(alert.kind)));
+        self.latest = Some(alert);
         true
     }
 
@@ -625,21 +813,24 @@ impl AlertCenter {
     /// callsigns that are watched, the own callsign and the switches stay. For a recording that is played again (T43.4c): its alarms
     /// are not counted twice.
     pub fn forget_heard(&mut self) {
-        self.pending.clear();
+        self.first.forget_heard();
+        self.second.forget_heard();
         self.banner = None;
         self.history.clear();
+        self.replaced.clear();
         self.highlights.clear();
         self.marks.clear();
         self.attention = None;
         self.attention_watch = None;
-        self.para.clear();
-        self.words.clear();
-        self.own_run.clear();
-        self.held.clear();
-        self.partners.clear();
         for q in &mut self.quiet {
-            q.1 = None;
+            (q.first, q.second) = (None, None);
         }
+    }
+
+    /// The alarm of the last [`AlertCenter::register`] that said true. It is not always the first row of [`AlertCenter::history`]: a similar callsign of the
+    /// first reading that comes after the exact one of the final text has no row (T67.16).
+    pub fn latest(&self) -> Option<&Alert> {
+        self.latest.as_ref()
     }
 
     /// The alarms, newest first.
@@ -669,23 +860,13 @@ pub fn flash_level(age_s: f64) -> f64 {
     0.5 * (1.0 - (4.0 * std::f64::consts::PI * age_s).cos())
 }
 
-/// True when a character at stream time `t` of `channel` lies in a highlight; returns the
-/// strongest kind. `span` is the interval of a revised group (its characters share one time),
-/// which counts when it overlaps the highlight.
-pub fn highlight_for(
-    highlights: &[Highlight],
-    channel: u32,
-    t: f64,
-    span: Option<(f64, f64)>,
-) -> Option<OwnCallKind> {
+/// Whether a character that was heard at stream time `t` on `channel` lies in a highlight: the strongest kind of those.
+pub fn highlight_for(highlights: &[Highlight], channel: u32, t: f64) -> Option<OwnCallKind> {
     const EPS: f64 = 1e-9;
     highlights
         .iter()
         .filter(|h| h.channel == channel)
-        .filter(|h| match span {
-            Some((a, b)) => a <= h.t_end + EPS && b >= h.t_start - EPS,
-            None => t >= h.t_start - EPS && t <= h.t_end + EPS,
-        })
+        .filter(|h| t >= h.t_start - EPS && t <= h.t_end + EPS)
         .map(|h| h.kind)
         .max()
 }
@@ -712,6 +893,7 @@ mod tests {
             freq_hz: 612.0,
             watched: None,
             t_para: t0,
+            second: false,
         }
     }
 
@@ -1156,21 +1338,15 @@ mod tests {
         let mut c = center();
         c.register(hit(OwnCallKind::Exact, 10.0, 10.5), None, 1.0);
         let h = c.highlights();
-        assert_eq!(highlight_for(h, 0, 10.0, None), Some(OwnCallKind::Exact));
-        assert_eq!(highlight_for(h, 0, 10.5, None), Some(OwnCallKind::Exact));
-        assert_eq!(highlight_for(h, 0, 10.6, None), None);
-        assert_eq!(highlight_for(h, 0, 9.9, None), None);
-        assert_eq!(highlight_for(h, 1, 10.2, None), None, "another channel");
-        // a revised group shares one time; it counts when its interval overlaps
-        assert_eq!(
-            highlight_for(h, 0, 9.0, Some((9.0, 11.0))),
-            Some(OwnCallKind::Exact)
-        );
-        assert_eq!(highlight_for(h, 0, 20.0, Some((20.0, 21.0))), None);
+        assert_eq!(highlight_for(h, 0, 10.0), Some(OwnCallKind::Exact));
+        assert_eq!(highlight_for(h, 0, 10.5), Some(OwnCallKind::Exact));
+        assert_eq!(highlight_for(h, 0, 10.6), None);
+        assert_eq!(highlight_for(h, 0, 9.9), None);
+        assert_eq!(highlight_for(h, 1, 10.2), None, "another channel");
         // the strongest kind wins where highlights overlap
         c.register(hit(OwnCallKind::Partial, 10.0, 10.2), None, 2.0);
         assert_eq!(
-            highlight_for(c.highlights(), 0, 10.1, None),
+            highlight_for(c.highlights(), 0, 10.1),
             Some(OwnCallKind::Exact)
         );
     }
@@ -1206,5 +1382,224 @@ mod tests {
         assert_eq!((p[0].hit.channel, p[0].freq_hz), (2, 640.0));
         assert!(c.take_pending().is_empty());
         assert!(c.history().next().is_none(), "nothing registered yet");
+    }
+
+    /// The final text `text` of channel 0, its letters from `t0` on, judged when its transmission is over.
+    fn judge(c: &mut AlertCenter, text: &str, t0: f64) -> Vec<PendingHit> {
+        let letter = |(i, x): (usize, char)| match (x, t0 + 0.1 * i as f64) {
+            (' ', t) => DecodedChar::new(SPACE, t, 1.0),
+            (x, t) => ch(&x.to_string(), t),
+        };
+        let mut chars: Vec<DecodedChar> = text.chars().enumerate().map(letter).collect();
+        let end = t0 + 0.1 * (chars.len() - 1) as f64;
+        chars.push(DecodedChar::new(SPACE, end, 1.0));
+        c.final_text(0, end + 1.5, &chars, 600.0);
+        c.take_pending()
+    }
+
+    /// The first reading of a transmission of channel 0; its alarms.
+    fn hear(c: &mut AlertCenter, text: &str, t0: f64) -> Vec<PendingHit> {
+        type_text(c, text, t0);
+        c.on_tick(t0 + 0.1 * text.len() as f64 + 7.0, |_| 600.0);
+        c.take_pending()
+    }
+
+    #[test]
+    fn a_callsign_that_only_the_final_text_has_alarms_a_second_time() {
+        let mut c = center();
+        assert!(hear(&mut c, "E SP9XYA", 10.0)
+            .iter()
+            .all(|p| p.hit.kind != OwnCallKind::Exact));
+        let hits = judge(&mut c, "SP9XYZ", 10.2);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let p = &hits[0];
+        assert!(p.second && p.hit.kind == OwnCallKind::Exact && p.hit.heard == "SP9XYZ");
+        // the paragraph is that of the text on the screen
+        assert!((p.t_para - 10.0).abs() < 1e-9, "{p:?}");
+        assert!(c.register(p.clone(), None, 1.0));
+        assert!(c.history().next().is_some_and(|a| a.second));
+        // a word of a watched callsign too
+        assert!(c.configure_watch(&["DL1ABC".into()], None).is_empty());
+        hear(&mut c, "R TU DL1ABO", 40.0);
+        let hits = judge(&mut c, "R TU DL1ABC", 40.0);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].second && hits[0].watched.as_deref() == Some("DL1ABC"));
+    }
+
+    #[test]
+    fn the_final_text_is_silent_where_the_first_reading_had_the_callsign_and_where_that_would_be() {
+        let mut c = center();
+        let first = hear(&mut c, "TEST SP9XYZ K", 10.0);
+        assert!(first.len() == 1 && !first[0].second);
+        assert!(judge(&mut c, "TEST SP9XYZ K", 10.0).is_empty());
+        // the caller repeats it and the first reading has it only then
+        hear(&mut c, "R SP9XYA", 60.0);
+        assert_eq!(hear(&mut c, "R SP9XYZ", 64.0).len(), 1);
+        assert!(judge(&mut c, "R SP9XYZ", 60.0).is_empty());
+        // like the callsign or a part of it
+        hear(&mut c, "TEST", 80.0);
+        assert!(judge(&mut c, "TEST SP9XYA", 80.0).is_empty());
+        assert!(judge(&mut c, "SP9XY", 90.0).is_empty());
+        // the operator's own over, read right or not
+        hear(&mut c, "CQ TEST SP9XYZ", 100.0);
+        assert!(judge(&mut c, "CQ TEST SP9XYZ", 100.0).is_empty());
+        hear(&mut c, "CQ TEST SP9XYA", 120.0);
+        assert!(judge(&mut c, "CQ TEST SP9XYZ", 120.0).is_empty());
+    }
+
+    #[test]
+    fn a_known_partner_and_a_transmission_that_has_alarmed_stay_silent_in_the_final_text_too() {
+        let mut c = center();
+        assert_eq!(hear(&mut c, "SP9XYZ DE DL1ABC K", 10.0).len(), 1);
+        assert!(judge(&mut c, "SP9XYZ DE DL1ABC K", 10.0).is_empty());
+        hear(&mut c, "SP9XYA DE DL1ABC K", 60.0);
+        assert!(
+            judge(&mut c, "SP9XYZ DE DL1ABC K", 60.0).is_empty(),
+            "the partner"
+        );
+        hear(&mut c, "SP9XYA DE G3XYZ K", 90.0);
+        assert_eq!(
+            judge(&mut c, "SP9XYZ DE G3XYZ K", 90.0).len(),
+            1,
+            "another one"
+        );
+        // nothing after it, so nobody says who it is: it does not wait for the next transmission
+        hear(&mut c, "SP9XYA", 120.0);
+        assert_eq!(judge(&mut c, "SP9XYZ", 120.0).len(), 1);
+        // the same transmission has alarmed 10 s before: marked in the text, no second row
+        let long = |last: &str| format!("SP9XYZ {}{last}", "R R ".repeat(25));
+        let mut c = center();
+        let first = hear(&mut c, &long("SP9XYA"), 10.0);
+        assert!(c.register(first[0].clone(), None, 1.0));
+        let hits = judge(&mut c, &long("SP9XYZ"), 10.0);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(!c.register(hits[0].clone(), None, 20.0));
+        assert_eq!((c.history().count(), c.highlights().len()), (1, 2));
+    }
+
+    #[test]
+    fn an_alarm_of_the_final_text_does_not_silence_one_of_the_first_reading() {
+        let mut c = center();
+        // the caller sends his callsign twice within a paragraph; the first reading has it only at the second time, after the final text of the first one
+        assert!(hear(&mut c, "E SPTTYZ", 2.0).is_empty());
+        let second = judge(&mut c, "R SP9XYZ", 2.0).remove(0);
+        assert!(c.register(second.clone(), None, 4.0));
+        assert_eq!(c.take_attention(), Some(OwnCallKind::Exact));
+        let first = hear(&mut c, "R SP9XYZ", 5.0).remove(0);
+        assert!(!first.second && (first.t_para - second.t_para).abs() < 1e-9);
+        assert!(c.register(first.clone(), None, 6.0), "as without it");
+        assert_eq!(c.take_attention(), Some(OwnCallKind::Exact), "it beeps");
+        // there is one row, that of the first reading, and nothing more comes for this transmission
+        let rows = |c: &AlertCenter| c.history().map(|a| a.second).collect::<Vec<_>>();
+        assert_eq!(rows(&c), [false]);
+        assert!(c.banner_at(6.0).is_some_and(|a| !a.second));
+        assert!(!c.register(second, None, 7.0) && !c.register(first, None, 8.0));
+        assert_eq!((rows(&c), c.highlights().len()), (vec![false], 4));
+        assert_eq!(c.take_attention(), None);
+    }
+
+    #[test]
+    fn an_exact_callsign_of_the_final_text_takes_the_row_of_the_similar_one_it_corrects() {
+        let mut c = center();
+        hear(&mut c, "TEST SP9XXZ", 10.0);
+        let near = hit(OwnCallKind::Near, 10.5, 11.0);
+        assert!(c.register(near.clone(), None, 12.0));
+        // another call long before stays
+        assert!(c.register(hit(OwnCallKind::Near, -60.0, -59.0), None, 12.0));
+        let exact = judge(&mut c, "TEST SP9XYZ", 10.0).remove(0);
+        assert_eq!(exact.hit.kind, OwnCallKind::Exact);
+        assert!(c.register(exact, None, 14.0));
+        let rows = |c: &AlertCenter| c.history().map(|a| a.kind).collect::<Vec<_>>();
+        assert_eq!(rows(&c), [OwnCallKind::Exact, OwnCallKind::Near]);
+        // the similar one has beeped: once more in its transmission is no second alarm
+        assert!(!c.register(near.clone(), None, 15.0));
+        assert_eq!(rows(&c).len(), 2);
+        c.forget_heard();
+        assert!(c.register(near, None, 16.0));
+    }
+
+    #[test]
+    fn a_similar_callsign_that_comes_after_the_exact_one_of_the_final_text_beeps_and_gets_no_row() {
+        let mut c = center();
+        hear(&mut c, "TEST SP9XXZ", 10.0);
+        let exact = judge(&mut c, "TEST SP9XYZ", 10.0).remove(0);
+        assert!(c.register(exact, None, 14.0));
+        assert_eq!(c.take_attention(), Some(OwnCallKind::Exact));
+        // the last word of a transmission is told after a silence: it comes as it would without a second opinion
+        let near = hit(OwnCallKind::Near, 10.5, 11.0);
+        assert!(c.register(near.clone(), None, 14.5));
+        assert_eq!(c.take_attention(), Some(OwnCallKind::Near));
+        // who tells of it (the session log, the page) gets the similar one, not the row that stands first
+        assert_eq!(c.latest().map(|a| a.kind), Some(OwnCallKind::Near));
+        let rows = |c: &AlertCenter| c.history().map(|a| a.kind).collect::<Vec<_>>();
+        assert_eq!(rows(&c), [OwnCallKind::Exact]);
+        assert_eq!(c.banner_at(15.0).map(|a| a.kind), Some(OwnCallKind::Exact));
+        assert!(!c.register(near, None, 15.0), "once");
+        // that of another call, of another channel and of a watched callsign have their own
+        let mut channel = hit(OwnCallKind::Near, 10.5, 11.0);
+        channel.hit.channel = 7;
+        let mut watched = hit(OwnCallKind::Near, 10.5, 11.0);
+        watched.watched = Some("SP9XYA".into());
+        let later = hit(OwnCallKind::Partial, 40.0, 41.0);
+        for (n, p) in [channel, watched, later].into_iter().enumerate() {
+            assert!(c.register(p, None, 16.0));
+            assert_eq!(rows(&c).len(), n + 2);
+        }
+    }
+
+    #[test]
+    fn a_quiet_callsign_of_the_final_text_does_not_keep_the_first_reading_quiet() {
+        let mut c = center();
+        c.configure_watch(&["3Y0J".into()], None);
+        c.set_quiet(&["3Y0J".into()]);
+        hear(&mut c, "TU 3YTTJ", 10.0);
+        let second = judge(&mut c, "TU 3Y0J", 10.0).remove(0);
+        assert!(second.second && c.register(second.clone(), None, 12.0));
+        // the next transmissions: the first reading has the callsign, and alarms once
+        let mut first = Vec::new();
+        for t in [20.0, 30.0] {
+            for p in hear(&mut c, "TU 3Y0J", t) {
+                first.push(c.register(p, None, t + 1.0));
+            }
+        }
+        assert_eq!(first, [true, false]);
+        // the final text is quiet while either of them hears it, and alarms again two minutes after that
+        let at = |t0: f64| PendingHit {
+            t_para: t0,
+            ..second.clone()
+        };
+        assert!(!c.register(at(100.0), None, 140.0));
+        assert!(!c.register(at(200.0), None, 250.0));
+        assert!(c.register(at(400.0), None, 371.0));
+        // the settings are applied again: the times stay
+        c.set_quiet(&["3y0j ".into(), "DL1ABC".into()]);
+        assert!(!c.register(at(500.0), None, 372.0));
+        c.forget_heard();
+        assert!(c.register(at(600.0), None, 373.0));
+    }
+
+    #[test]
+    fn the_first_alarms_are_the_same_with_and_without_a_second_opinion() {
+        let texts = [
+            "CQ TEST SP9XYZ",
+            "SP9XYZ DE DL1ABC",
+            "SP9XYA 5NN",
+            "TU SP9XYZ",
+            "SP9X",
+        ];
+        let run = |second: bool| {
+            let mut c = center();
+            let mut all = Vec::new();
+            for (i, text) in texts.iter().enumerate() {
+                let t0 = 20.0 * i as f64;
+                all.push(hear(&mut c, text, t0));
+                if second {
+                    judge(&mut c, "R SP9XYZ DE G3XYZ", t0);
+                }
+            }
+            c.on_closed(0, 600.0);
+            all
+        };
+        assert_eq!(run(true), run(false));
     }
 }

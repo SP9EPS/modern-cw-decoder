@@ -134,29 +134,29 @@ export async function record({ codes = CODES, widths = WIDTHS, states = STATES, 
   const rows = {};
   const round = (v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v);
   try {
-    for (const code of codes) {
-      for (const s of states) {
-        const p = await t.open({ width: widths[0], height: 700, lang: code, defaults: true });
-        await p.evaluate(([c, r]) => { if (c) localStorage.setItem('cw.mycall', c); else localStorage.removeItem('cw.mycall'); localStorage.setItem('cw.rtty', r ? '1' : '0'); }, [s.call, s.rtty]);
-        await p.reload();
-        await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
-        for (const width of widths) {
-          await p.setViewportSize({ width, height: 700 });
-          await p.evaluate(({ rec, clip }) => {
-            document.getElementById('record-time').textContent = rec ? '12:34' : '';
-            document.getElementById('clip-indicator').hidden = !clip;
-          }, s);
-          await p.waitForTimeout(120);
-          const v = await p.evaluate(inPage);
-          // put the bar back as the page's own fit has it
-          await p.evaluate(async () => { (await import('./app.js')).fitBarOptional(); });
-          const key = `${code}|${stateKey(s)}|${width}`;
-          rows[key] = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'plan' ? x : round(x)]));
-        }
-        await p.context().close();
+    // a page for every language and state, several at once; the widths one after the other on it
+    const left = Object.fromEntries(codes.map((code) => [code, states.length]));
+    const parts = await t.each(codes.flatMap((code) => states.map((s) => ({ code, s }))), async ({ code, s }) => {
+      const part = {};
+      const p = await t.open({ width: widths[0], height: 700, lang: code, defaults: true, storage: { mycall: s.call || null, rtty: s.rtty ? '1' : '0' } });
+      for (const width of widths) {
+        await p.setViewportSize({ width, height: 700 });
+        await p.evaluate(({ rec, clip }) => {
+          document.getElementById('record-time').textContent = rec ? '12:34' : '';
+          document.getElementById('clip-indicator').hidden = !clip;
+        }, s);
+        await p.waitForTimeout(120);
+        const v = await p.evaluate(inPage);
+        // put the bar back as the page's own fit has it
+        await p.evaluate(async () => { (await import('./app.js')).fitBarOptional(); });
+        const key = `${code}|${stateKey(s)}|${width}`;
+        part[key] = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'plan' ? x : round(x)]));
       }
-      log(code);
-    }
+      await p.context().close();
+      if (--left[code] === 0) log(code);
+      return part;
+    });
+    Object.assign(rows, ...parts); // in the order of the cases, so that the file has one order of rows
   } finally {
     await t.browser.close();
     await t.server.close();

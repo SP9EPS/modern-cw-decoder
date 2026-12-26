@@ -7,9 +7,9 @@ import { setMode, withSettings, openSettings, closeSettings } from './ui.mjs';
 
 const t = await start('receiver', { fakeAudio: true });
 
-function rttyFixture() {
+// `noise`: the seed of a noise 9 dB above the signal, so that some letters are read wrong (the same ones in every run)
+function rttyFixture({ message = 'CQ TEST DE W1AW W1AW K', noise = 0 } = {}) {
   const rate = 8000;
-  const message = 'CQ TEST DE W1AW W1AW K';
   // ITA2 (SPEC 17.2): letters, and the digits of the figures shift
   const letters = { ' ': 4, A: 3, B: 25, C: 14, D: 9, E: 1, F: 13, G: 26, H: 20, I: 6, J: 11, K: 15, L: 18, M: 28, N: 12, O: 24, P: 22, Q: 23, R: 10, S: 5, T: 16, U: 7, V: 30, W: 19, X: 29, Y: 21, Z: 17 };
   const digits = { 1: 23, 2: 19, 3: 1, 4: 10, 5: 16, 6: 21, 7: 7, 8: 6, 9: 24, 0: 22 };
@@ -41,6 +41,15 @@ function rttyFixture() {
     character(isDigit ? digits[ch] : letters[ch]);
   }
   tone(true, 20);
+  if (noise > 0) {
+    let seed = noise;
+    const uniform = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const sigma = 0.65 * Math.SQRT1_2 * Math.sqrt(10 ** 0.9 * (rate / 2) / 2500);
+    for (let i = 0; i < states.length; i++) {
+      const normal = Math.sqrt(-2 * Math.log(uniform())) * Math.cos(2 * Math.PI * uniform());
+      states[i] = 0.12 * (states[i] + sigma * normal);
+    }
+  }
   return { message, buffer: wavBuffer(states, rate) };
 }
 
@@ -63,6 +72,7 @@ try {
     await wide.feed('cq', { config: { mode: 'fixed', freq_hz: 600 } });
     t.check('U3: and back to CW another one', (await wide.$$('#decoded-text .divider-line')).length === 2);
     t.check('U3: no page errors', wide.errors.length === 0, wide.errors.join('|'));
+    await wide.context().close();
   }
   const page = await t.open({ width: 375, height: 800, lang: 'en', search: '?nosw=1&nosimd=1' });
   const neuralModelRequests = [];
@@ -126,6 +136,59 @@ try {
   assert.ok(await page.evaluate(() => (() => { const p = document.querySelector('#wav-progress'); return p.max - p.value < Number(p.step); })()));
   assert.deepEqual(neuralModelRequests, []);
   t.check('RTTY WAV validity, playback, cancellation and restart without neural assets', true);
+
+  // T69.2: off by default; switched on, the text of a transmission is corrected after its end, in the row where it was read
+  {
+    const play = async (fixture) => {
+      await page.click('#clear-btn');
+      await page.locator('#open-wav-input').setInputFiles({ name: 'rtty.wav', mimeType: 'audio/wav', buffer: fixture.buffer });
+      await page.waitForFunction(() => window.__cw.state === 'running');
+      await page.waitForFunction(() => window.__cw.state === 'idle');
+      return page.evaluate(() => ({
+        text: window.__cw.transcript.rows.map((r) => r.text).join('|'),
+        revised: [...document.querySelectorAll('#decoded-text .rev')].map((e) => ({ text: e.textContent, tip: e.title })),
+      }));
+    };
+    const spoiled = rttyFixture({ noise: 1010 });
+    const live = await play(spoiled);
+    t.check('T69.2: the context of RTTY is off by default: the text stays as it was read', live.text !== '' && !live.text.includes('CQ TEST DE W1AW') && live.revised.length === 0, JSON.stringify(live));
+    await withSettings(page, 'decoder', async () => {
+      assert.equal(await page.isChecked('#rtty-context'), false);
+      await page.check('#rtty-context');
+    });
+    const corrected = await play(spoiled);
+    t.check('T69.2: switched on, the wrong letters are corrected and marked, with the first reading in the tooltip', corrected.text.startsWith('CQ TEST DE W1AW') && corrected.revised.length > 0 && corrected.revised.every((r) => /^revised fragment: \S/.test(r.tip)), JSON.stringify(corrected));
+    const right = await play({ buffer });
+    t.check('T69.2: a text that was read right is not touched', right.text === message && right.revised.length === 0, JSON.stringify(right));
+    const profiles = await page.evaluate(() => {
+      const cw = window.__cw;
+      const was = [cw.ws, cw.contest];
+      const of = (ws, contest) => {
+        cw.ws = ws;
+        cw.contest = contest;
+        return window.__cwTest.config().context.profile;
+      };
+      const out = [of('contest', ''), of('contest', 'spdx'), of('contest', 'arrl-rtty-ru'), of('dx', 'arrl-rtty-ru')];
+      [cw.ws, cw.contest] = was;
+      return out;
+    });
+    t.check('T69.2: the exchange counts only in the Contest area with an RTTY contest chosen', profiles[0] === 'General' && profiles[1] === 'General' && Boolean(profiles[2].Contest) && profiles[3] === 'General', JSON.stringify(profiles));
+    t.check('T69.2: the choice is remembered', (await page.evaluate(() => localStorage.getItem('cw.rtty-context'))) === '1');
+    // the language model cannot be read: the session starts, the chips keep the marks of the book, the choice stays stored
+    const other = await t.open({ width: 1000, height: 800, lang: 'en', search: '?nosw=1&nosimd=1' });
+    await other.context().route(/lm-v1\.json/, (route) => route.abort());
+    await other.click('#mode-rtty-btn');
+    await withSettings(other, 'decoder', async () => other.check('#rtty-context'));
+    await other.locator('#open-wav-input').setInputFiles({ name: 'rtty.wav', mimeType: 'audio/wav', buffer });
+    await other.waitForFunction(() => window.__cw.state === 'running');
+    await other.waitForFunction(() => window.__cw.state === 'idle');
+    await other.waitForFunction(() => document.querySelector('#calls-list .chip-call'));
+    const failed = await other.evaluate(() => ({ text: window.__cw.transcript.rows.map((r) => r.text).join('|'), chips: document.querySelector('#calls-list').textContent, on: document.querySelector('#rtty-context').checked, stored: localStorage.getItem('cw.rtty-context'), error: document.querySelector('#error-banner').textContent }));
+    t.check('T69.2: without the language model the text is read as before, the chips keep their marks and the banner says why', failed.text === message && failed.chips.includes('✓') && !failed.on && failed.stored === '1' && failed.error.includes('The RTTY text will not be corrected'), JSON.stringify(failed));
+    await other.context().close();
+    await withSettings(page, 'decoder', async () => page.uncheck('#rtty-context'));
+    assert.deepEqual(neuralModelRequests, []);
+  }
 
   await page.click('#run-btn');
   await page.waitForFunction(() => window.__cw.state === 'running');

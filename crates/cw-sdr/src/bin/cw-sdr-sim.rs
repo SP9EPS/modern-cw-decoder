@@ -31,6 +31,7 @@ impl Host for SimHost {
                 amp: 0.5,
                 on_frames: 0,
                 off_frames: 0,
+                runs: Vec::new(),
             }],
             rates: Vec::new(),
         };

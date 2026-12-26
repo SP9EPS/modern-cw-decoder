@@ -7,6 +7,8 @@
 
 /** How long (ms) the list stays frozen after the pointer or the finger leaves it. */
 export const FREEZE_HOLD_MS = 1500;
+/** A mouse that rests on the list holds it this long after its last movement. */
+export const FREEZE_REST_MS = 3000;
 
 /** A freeze that follows the pointer: frozen while it is over the list and for `holdMs` after it leaves. */
 export class FreezeHold {

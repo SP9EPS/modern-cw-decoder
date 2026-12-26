@@ -1,11 +1,14 @@
 //! Device specs: the text that names a source of IQ frames, shared by `cw-cli sdr` and the program (T44.7, T44.10).
-//! `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200]` (tones at `center + offset` Hz, amplitude, optionally on/off in ms),
-//! `file:PATH` (a recording) and `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, such as `cw-sdr-sim` or `cw-sdr-soapy`).
+//! `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200,cw=700/0.3/20/CQ DE DL1ABC K]` (tones at `center + offset` Hz, amplitude,
+//! optionally on/off in ms; stations that send a text in Morse: offset, amplitude, WPM, text), `file:PATH` (a recording) and
+//! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, such as `cw-sdr-sim` or `cw-sdr-soapy`). A comma ends the text of a station and a
+//! plus begins the next station, so neither can be in a text (`<AR>` is the prosign of the plus).
 
 use crate::proto::SampleFormat;
+use crate::rx::CENTER_BELOW_DIAL_HZ;
 use crate::{
-    DeviceError, DeviceFactory, FileDevice, IqDevice, Remote, Settings, SimDevice, SimFaults,
-    SimScene, SimTone,
+    morse_runs, DeviceError, DeviceFactory, FileDevice, IqDevice, Remote, Settings, SimDevice,
+    SimFaults, SimScene, SimTone,
 };
 use cw_iq::iqfile::IqReader;
 use std::io::BufReader;
@@ -31,8 +34,37 @@ pub struct Source {
     pub lossless: bool,
 }
 
+/// The silence of a simulated station between two sendings of its text, seconds.
+const TEXT_PAUSE_S: f64 = 4.0;
+
+/// The speeds a simulated station may send at, WPM.
+const TEXT_WPM: std::ops::RangeInclusive<f64> = 5.0..=60.0;
+
+/// The Demo of the receiver mode, in the program and in the bridge of the page: three stations at 700, 1200 and 1900 Hz above the dial of a
+/// receiver whose centre is `center_for(dial)`.
+pub fn demo_receiver() -> String {
+    let up = CENTER_BELOW_DIAL_HZ;
+    format!(
+        "sim:noise=0.02,seed=7,cw={}/0.30/20/CQ CQ DE DL1ABC DL1ABC K+{}/0.22/26/TEST EA3XYZ EA3XYZ TEST+{}/0.26/16/\
+         OK1XYZ DE SP9ABC = TNX FER CALL = UR RST 579 579 = NAME JAN = QTH KRAKOW = HW? K",
+        up + 700.0,
+        up + 1200.0,
+        up + 1900.0
+    )
+}
+
+/// The Demo of the band mode: six stations all over a stream of 96 kS/s, each with a speed and a text of its own.
+pub const DEMO_BAND: &str = "sim:noise=0.02,seed=11,\
+    cw=-31000/0.14/26/TEST DL1ABC DL1ABC TEST+-17500/0.10/18/CQ CQ DE SP9ABC SP9ABC K+-4000/0.12/28/CQ DX DE EA3XYZ EA3XYZ K+\
+    6500/0.13/16/OK1XYZ DE G4ABC = TNX FER CALL = UR RST 579 579 = NAME TOM = QTH LEEDS = K+14000/0.09/22/CQ CQ DE OH2XYZ OH2XYZ K+\
+    27000/0.11/20/VVV VVV DE LA5ABC/B LA5ABC/B";
+
 /// Parses the part of a `sim` spec after the colon.
 pub fn parse_sim(rest: &str, center: f64, rate: u32) -> Result<SimScene, SpecError> {
+    let num = |s: &str, what: &str| -> Result<f64, SpecError> {
+        s.parse::<f64>()
+            .map_err(|_| SpecError(format!("sim: {what} `{s}`")))
+    };
     let (mut seed, mut noise, mut tones) = (1u64, 0.01f32, Vec::new());
     for kv in rest.split(',').filter(|s| !s.is_empty()) {
         let Some((k, v)) = kv.split_once('=') else {
@@ -49,12 +81,8 @@ pub fn parse_sim(rest: &str, center: f64, rate: u32) -> Result<SimScene, SpecErr
                             "sim: tone `{t}` is OFFSET/AMP or OFFSET/AMP/ON_MS/OFF_MS"
                         ));
                     }
-                    let num = |s: &str, what: &str| -> Result<f64, SpecError> {
-                        s.parse::<f64>()
-                            .map_err(|_| SpecError(format!("sim: tone {what} `{s}`")))
-                    };
                     let ms = |s: &str| -> Result<u64, SpecError> {
-                        Ok((num(s, "time")? * f64::from(rate) / 1000.0).round() as u64)
+                        Ok((num(s, "tone time")? * f64::from(rate) / 1000.0).round() as u64)
                     };
                     let (on, off) = if p.len() == 4 {
                         (ms(p[2])?, ms(p[3])?)
@@ -62,14 +90,39 @@ pub fn parse_sim(rest: &str, center: f64, rate: u32) -> Result<SimScene, SpecErr
                         (0, 0)
                     };
                     tones.push(SimTone {
-                        rf_hz: center + num(p[0], "offset")?,
-                        amp: num(p[1], "amplitude")? as f32,
+                        rf_hz: center + num(p[0], "tone offset")?,
+                        amp: num(p[1], "tone amplitude")? as f32,
                         on_frames: on,
                         off_frames: off,
+                        runs: Vec::new(),
                     });
                 }
             }
-            _ => return err(format!("sim: unknown key `{k}` (seed, noise, tone)")),
+            "cw" => {
+                for station in v.split('+') {
+                    let p: Vec<&str> = station.splitn(4, '/').collect();
+                    let [offset, amp, wpm, text] = p[..] else {
+                        return err(format!("sim: station `{station}` is OFFSET/AMP/WPM/TEXT"));
+                    };
+                    let speed = num(wpm, "speed")?;
+                    if !TEXT_WPM.contains(&speed) {
+                        return err(format!("sim: speed `{wpm}` is not 5 to 60 WPM"));
+                    }
+                    let runs = morse_runs(text, speed, TEXT_PAUSE_S, rate)
+                        .map_err(|e| SpecError(format!("sim: text `{text}`: {e}")))?;
+                    if runs.is_empty() {
+                        return err(format!("sim: station `{station}` has no text"));
+                    }
+                    tones.push(SimTone {
+                        rf_hz: center + num(offset, "station offset")?,
+                        amp: num(amp, "station amplitude")? as f32,
+                        on_frames: 0,
+                        off_frames: 0,
+                        runs,
+                    });
+                }
+            }
+            _ => return err(format!("sim: unknown key `{k}` (seed, noise, tone, cw)")),
         }
     }
     if tones.is_empty() {
@@ -78,6 +131,7 @@ pub fn parse_sim(rest: &str, center: f64, rate: u32) -> Result<SimScene, SpecErr
             amp: 0.5,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         });
     }
     Ok(SimScene {
@@ -233,7 +287,63 @@ mod tests {
     }
 
     #[test]
+    fn a_station_of_a_sim_spec_sends_its_text() {
+        let s = parse_sim(
+            "cw=700/0.3/20/CQ DE DL1ABC/P K+-1200/0.2/60/E",
+            7.0e6,
+            96_000,
+        )
+        .unwrap();
+        assert_eq!(s.tones.len(), 2);
+        assert!((s.tones[0].rf_hz - 7_000_700.0).abs() < 1e-6);
+        assert!((s.tones[1].rf_hz - 6_998_800.0).abs() < 1e-6);
+        // the text may hold a slash; a dit at 60 WPM is 20 ms, and the silence after the text is part of the keying
+        let whole = morse_runs("CQ DE DL1ABC/P K", 20.0, TEXT_PAUSE_S, 96_000).unwrap();
+        assert_eq!(s.tones[0].runs, whole);
+        assert_eq!(s.tones[1].runs, [1920, (TEXT_PAUSE_S * 96_000.0) as u64]);
+        // rhythms and texts go together
+        let s = parse_sim("tone=600/0.5,cw=700/0.3/20/TEST", 0.0, 96_000).unwrap();
+        assert!(s.tones[0].runs.is_empty() && !s.tones[1].runs.is_empty());
+    }
+
+    #[test]
+    fn the_demo_has_three_stations_for_the_receiver_and_six_for_the_band() {
+        let sim = |spec: &str| parse_sim(spec.strip_prefix("sim:").unwrap(), 0.0, 96_000).unwrap();
+        let at = |s: &SimScene, hz: &[f64]| {
+            let near = |(t, hz): (&SimTone, &f64)| (t.rf_hz - hz).abs() < 1e-6;
+            s.tones.len() == hz.len() && s.tones.iter().zip(hz).all(near)
+        };
+        let up = CENTER_BELOW_DIAL_HZ;
+        let receiver = sim(&demo_receiver());
+        assert!(at(&receiver, &[up + 700.0, up + 1200.0, up + 1900.0]));
+        let band = sim(DEMO_BAND);
+        let six = [-31_000.0, -17_500.0, -4_000.0, 6_500.0, 14_000.0, 27_000.0];
+        assert!(at(&band, &six));
+        // every one sends words
+        assert!(receiver
+            .tones
+            .iter()
+            .chain(&band.tones)
+            .all(|t| t.runs.len() > 100));
+    }
+
+    #[test]
     fn bad_specs_are_errors_not_panics() {
+        for bad in [
+            "cw=700/0.3/20",
+            "cw=700/0.3/20/",
+            "cw=700/0.3/20/ ",
+            "cw=700/0.3/2/CQ",
+            "cw=700/0.3/x/CQ",
+            "cw=700/0.3/NaN/CQ",
+            "cw=x/0.3/20/CQ",
+            "cw=700/0.3/20/C%Q",
+            // a comma ends the text and a plus starts a station
+            "cw=700/0.3/20/HELLO, WORLD",
+            "cw=700/0.3/20/DL1ABC + K",
+        ] {
+            assert!(parse_sim(bad, 0.0, 96_000).is_err(), "{bad}");
+        }
         assert!(parse_sim("tone=1/2/3", 0.0, 96_000).is_err());
         assert!(parse_sim("nope=1", 0.0, 96_000).is_err());
         assert!(parse_sim("noise=x", 0.0, 96_000).is_err());

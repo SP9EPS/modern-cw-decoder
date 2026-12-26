@@ -23,6 +23,7 @@ use crate::sender::{
     is_operator_call, near_station, same_station, SenderRule, CQ_CALL_MEMORY_S, EXCHANGE_WINDOW_S,
     SPELLING_SWITCH_MARGIN,
 };
+use crate::turns::FastTurns;
 use crate::wordfeed::{ChannelWords, Word};
 use crate::words::is_call_lookalike;
 use cw_core::decoder::DecodedChar;
@@ -312,6 +313,8 @@ enum Target {
 #[derive(Clone, Debug)]
 pub struct QsoFsm {
     format: ExchangeFormat,
+    /// When the dial was turned fast: a word from then is of no known station.
+    turns: FastTurns,
     mode: Mode,
     /// What the text comes from (T52.3). Every rule that is only for RTTY text reads it; with [`TextSource::Cw`] (the default) the
     /// machine does what it did before the RTTY rules existed.
@@ -479,10 +482,11 @@ impl QsoFsm {
     /// A card with no QSO for a format and the operator's callsign (empty: none), in mode [`Mode::Listen`].
     pub fn new(format: ExchangeFormat, own_call: &str) -> Self {
         let own = normalise_own(own_call);
-        let mut rule = SenderRule::new();
+        let mut rule = SenderRule::frozen();
         rule.set_own_call(own.as_deref());
         QsoFsm {
             format,
+            turns: FastTurns::default(),
             mode: Mode::Listen,
             source: TextSource::Cw,
             own,
@@ -667,6 +671,7 @@ impl QsoFsm {
         let mut f = QsoFsm::new(format, self.own.as_deref().unwrap_or(""));
         f.mode = self.mode;
         f.source = self.source;
+        f.turns = self.turns.clone();
         f
     }
 
@@ -725,6 +730,16 @@ impl QsoFsm {
         self.apply(t, Event::Retune);
     }
 
+    /// The dial of the radio moved the tones by `delta_hz`, read at `at_s`.
+    pub fn note_turn(&mut self, delta_hz: f64, at_s: f64) {
+        self.turns.note(delta_hz, at_s);
+    }
+
+    /// The same turns as another reader knows of (this one begins in the middle of one).
+    pub(crate) fn set_turns(&mut self, turns: FastTurns) {
+        self.turns = turns;
+    }
+
     /// The operator chose a mode (plan B 2.6). A change ends the QSO on the card (its record goes to the list).
     pub fn set_mode(&mut self, mode: Mode) {
         let t = self.now;
@@ -754,6 +769,11 @@ impl QsoFsm {
     pub fn push_word(&mut self, w: &Word) {
         let t = w.t_start;
         self.now = self.now.max(w.t_end);
+        // read while the band went by (`crate::turns`): it names nobody and is no field of an exchange
+        if self.turns.hides(w.t_start, w.t_end) {
+            self.awaiting_field = false;
+            return;
+        }
         let rtty = self.source == TextSource::Rtty;
         // T52.3: the `RYRY...` line of an RTTY transmitter is filling, not a word of the QSO
         if rtty && is_ryry_filler(&w.text) {
@@ -897,7 +917,17 @@ impl QsoFsm {
             "R" | "QSL" => self.apply(t, Event::Ack),
             _ => {}
         }
+        let runs = |rule: &SenderRule| rule.cq_station(w.t_start).map(str::to_string);
+        let ran = runs(&self.rule).filter(|_| report_like);
         let att = self.rule.feed(text, w.t_start, w.t_end, report_like);
+        // the report says that the station after the first `TEST` heard was only called ([`crate::roles::RunStation::report`])
+        if ran.is_some() && runs(&self.rule).is_none() {
+            let named = self.run.as_ref().and_then(Exch::known_call);
+            if named.map(str::to_string) == ran {
+                self.run = None;
+                self.phase = Phase::Empty;
+            }
+        }
         let call_word = !report_like && valid_call(text) && !is_call_lookalike(text);
         if call_word {
             // round 10, item 2 (CRB9-2): a callsign counts once per transmission (`DL1ABC DL1ABC` in one over is one hearing)
@@ -2286,6 +2316,7 @@ fn exchange_view(x: &Exch) -> Option<ExchangeView> {
         field2_alts: alt_readings(&x.votes2),
         t_last: x.t_last,
         t_start: x.t_start,
+        t_first: x.t_start,
         call_is_sender: x.known_call().is_some(),
         role: role_of(x.who),
         evidence: evidence_of_call(&x.call),

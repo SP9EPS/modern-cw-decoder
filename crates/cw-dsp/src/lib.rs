@@ -9,3 +9,4 @@ pub mod error;
 pub mod features;
 pub mod resample;
 pub mod spectrum;
+pub mod wav;

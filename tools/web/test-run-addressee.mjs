@@ -20,13 +20,7 @@ const area = (page, which) =>
   }, which);
 
 async function scene(clip, label) {
-  const page = await t.open({ width: 1200, height: 700, lang: 'pl' });
-  await page.evaluate(() => {
-    localStorage.setItem('cw.ws', 'contest');
-    localStorage.setItem('cw.mycall', 'SP9XYZ');
-  });
-  await page.reload();
-  await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const page = await t.open({ width: 1200, height: 700, lang: 'pl', storage: { ws: 'contest', mycall: 'SP9XYZ' } });
   await page.feed(clip, { config: { mode: 'fixed', freq_hz: 600 } });
   const run = await area(page, 'run');
   check(`T38.11 ${label}: the run row is \`?\` with the report and the field 14 of the exchange`, run !== null && run.big.join() === '?,5NN,14', JSON.stringify(run));

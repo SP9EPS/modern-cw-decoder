@@ -239,7 +239,12 @@ try {
   await page.evaluate(() => window.__cwTest.stop());
   await page.waitForTimeout(300);
   check('the stop closes the panel and forgets the rectangle', !(await ui()).open && (await ui()).sel === null && (await page.isHidden('#mg-panel')));
+} catch (e) {
+  check('test ran to the end', false, String(e.stack || e));
 } finally {
-  await t.finish();
+  await t.browser.close();
+  await t.server.close();
 }
-process.exit(failures || t.failures?.() ? 1 : 0);
+// (not `t.finish()`: it knows only the checks of the harness, and these are counted here, with those made before the page)
+console.log(failures === 0 ? 'ALL PASS (magnify)' : `${failures} FAILED (magnify)`);
+process.exit(failures === 0 ? 0 : 1);

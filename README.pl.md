@@ -4,7 +4,7 @@
 
 # Modern CW Decoder
 
-**Dekoder alfabetu Morse'a (CW) oparty na uczeniu maszynowym (Machine Learning), dla krótkofalowców: w przeglądarce, bez instalowania czegokolwiek, oraz jako wersja na Windows, lepiej współpracująca z cudzymi programami i sterowaniem CAT (wkrótce).**
+**Dekoder alfabetu Morse'a (CW) oparty na uczeniu maszynowym (Machine Learning), dla krótkofalowców: w przeglądarce, bez instalowania czegokolwiek, oraz jako program na Windows, który współpracuje też z Twoim radiem, odbiornikiem SDR i N1MM Logger+.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Download for Windows](https://img.shields.io/badge/download-Windows%20x64-0078D6.svg)](https://github.com/SP9EPS/modern-cw-decoder/releases/latest)
@@ -14,10 +14,12 @@
 
 **[Otwórz w przeglądarce](https://sp9eps.github.io/modern-cw-decoder/)** &nbsp;·&nbsp; **[Pobierz dla Windows](https://github.com/SP9EPS/modern-cw-decoder/releases/latest)**
 
-<img src="assets/screenshots/app-contest-light.png" alt="Modern CW Decoder w obszarze Contest, jasny motyw: zdekodowane wymiany, znaczniki znaków wywoławczych i karta wymiany" width="860">
+<img src="assets/screenshots/app-contest-light.png" alt="Modern CW Decoder w obszarze Contest, jasny motyw: odczytane litery na waterfallu, tekst stacji z pasma, następne stacje do zawołania i karta wymiany" width="860">
 
 </div>
 
+**[Co potrafi](#co-potrafi)** · **[Szybki start](#szybki-start)** · **[Co nowego](#co-nowego)** ·
+**[Jak dobrze działa](#jak-dobrze-działa)** ·
 **[Podręcznik funkcji ze zrzutami ekranu](guide/features.pl.md)**: każda funkcja krok po kroku.
 
 ---
@@ -26,133 +28,290 @@
 
 Doświadczeni operatorzy nie czytają CW, odmierzając kropki; rozpoznają rytm i kontekst.
 Klasyczne dekodery tego nie potrafią. Potrafi to model **Machine Learning** (uczenia
-maszynowego): zamiast sztywnych reguł czasowych uczy się z milionów przykładów, jak brzmi
-CW, podobnie jak Ty uczyłeś się go ze słuchu. Małe modele działają dziś swobodnie na
-zwykłym komputerze, a ten sam program działa natywnie w Windows i w karcie przeglądarki.
-Modern CW Decoder powstał z tego pomysłu, z myślą o ragchew, zawodach i pile-upach DX.
+maszynowego): uczy się z milionów przykładów, jak brzmi CW, podobnie jak Ty uczyłeś się go
+ze słuchu. I tak samo jak Ty nie poprzestaje na pierwszej próbie. Gdy program nie jest
+pewien nadania, przechodzi je jeszcze raz, od początku do końca.
 
-**Nowość: tryb Nauka uczy na żywym paśmie, nie na symulacji.** Typowe aplikacje do nauki
-odtwarzają wygenerowany tekst. Tryb Nauka (czwarty obszar pracy) pozwala ćwiczyć na
-prawdziwych stacjach, które nadają właśnie teraz, z prawdziwym szumem, fadingiem i
-prawdziwymi „rękami”, a dekoder pełni rolę klucza odpowiedzi: najpierw czytasz ze słuchu,
-a tekst pojawia się dopiero po ustawionym przez Ciebie opóźnieniu.
+Działa na zwykłym komputerze, natywnie w Windows i w karcie przeglądarki. Powstał z myślą
+o rozmowach, zawodach i pile-upach DX.
+
+**Tryb Nauka uczy na żywym paśmie, nie na symulacji.** Typowe aplikacje do nauki odtwarzają
+wygenerowany tekst. Tutaj ćwiczysz na prawdziwych stacjach, które nadają właśnie teraz, z
+prawdziwym szumem, zanikami i prawdziwymi „rękami”, a dekoder jest Twoim kluczem odpowiedzi:
+najpierw czytasz ze słuchu, a tekst pojawia się dopiero po ustawionym przez Ciebie opóźnieniu.
 Zobacz [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
-**Cel projektu to human level performance**: dekodowanie na poziomie wprawnego operatora.
-To cel, a nie wynik, którym możemy się dziś chwalić. Oto, co dotąd zmierzono. Na prawdziwych
-nagraniach z zawodów dekoder znalazł znak wywoławczy 55,1% stacji wywołujących i 77,3%
-stacji CQ z logów (zobacz [Jak dobrze działa](#jak-dobrze-działa)). Na symulowanym dźwięku
-robi od 0,0% do 2,1% błędów znaków w wymienionych tam testach. Czego **nie** zmierzono:
-bezpośredniego porównania z operatorami, którzy czytają te same nagrania, ani wyników dla
-sygnałów na granicy czytelności na prawdziwym paśmie. Do tego czasu traktuj tekst jako
-pomoc i sprawdzaj to, co dla Ciebie ważne.
+## Co nowego
 
-## Tryb Nauka: czytaj CW z prawdziwych stacji, z kluczem odpowiedzi
+Dodane w grudniu 2026. Większość tytułów prowadzi do opisu w podręczniku.
 
-Nauka to czwarty obszar pracy (Ctrl+4; Alt+4 w przeglądarce). Ćwiczy ucho na **prawdziwych stacjach nadających właśnie teraz**,
-a nie na wygenerowanym tekście, a dekoder jest Twoim kluczem odpowiedzi. Ma **trzy sposoby ćwiczenia**, ustawiane opóźnieniem
-odsłaniania (`[` i `]`):
+**Czyta więcej, a zmyśla mniej**
 
-1. **Słowa.** Tekst stacji pojawia się o słowo za Twoim uchem: najpierw czytasz, potem sprawdzasz.
-2. **Znaki.** Tak samo, ale tylko kilka znaków za uchem: szybsze, ciaśniejsze sprawdzanie.
-3. **Na ślepo.** Nic się nie pokazuje, dopóki nie naciśniesz `R`: zapisz na kartce albo w głowie, potem odkryj całość.
+- **[Druga opinia](guide/features.pl.md#druga-opinia).** Gdy program nie jest pewien nadania,
+  drugi dekoder, zbudowany zupełnie inaczej, czyta je jeszcze raz z dźwięku, od pierwszej
+  kropki do ostatniej. Na prawdziwych nagraniach z zawodów znak stacji wołającej był dzięki niej
+  w tekście w **64,9%** łączności z logów, a bez niej w 58,7%. W nadaniach, które przeczytała
+  drugi raz, było o jedną trzecią mniej znaków, których nie ma żadna znana stacja. Poprawione
+  litery i cyfry są podkreślone, a pierwszy odczyt zobaczysz po najechaniu myszą. Druga opinia
+  jest domyślnie włączona.
+- **[Rozmowy, klucz sztorcowy i bug](guide/features.pl.md#druga-opinia).** Rozmowa poprawia się
+  już w trakcie nadawania. Teraz pomaga w tym także druga opinia: wie, jak rozmawiają
+  krótkofalowcy, i czyta też to, co nadano ręcznie, gdzie litery są często dobre, a odstępy
+  błędne. W symulowanych rozmowach udział błędnych liter spadł z 8,44% do **2,43%** przy nadawaniu
+  ręcznym i z 2,24% do **0,29%** przy kluczu elektronicznym.
+- **[RTTY w zanikach](guide/features.pl.md#zawody-rtty).** Odczyt śledzi poziom każdego z dwóch
+  tonów, więc zaniki selektywne mniej mu szkodzą. Poprawianie tekstu po końcu nadania jest do
+  wypróbowania; domyślnie jest wyłączone.
 
-Co jeszcze:
+**Pracuje z Tobą na paśmie**
 
-- **Powtórka i pętla** ostatnich 5 minut (5, 10 albo 20 sekund, od ostatniego słowa, pętla fragmentu); tekst podąża za dźwiękiem.
-- **Zwolnienie** do 75, 50 lub 35 % **bez zmiany wysokości tonu** i odstępy **Farnswortha**.
-- **Własny ton:** każda stacja tym samym, wygodnym tonem przez wąski filtr.
-- **Karta stacji** z sygnalizacją (zielony, żółty, czerwony) względem Twojego poziomu (początkujący 10, średni 18, zaawansowany 28 WPM); nie pokazuje tekstu.
-- **Pomocniki** na osobnych przełącznikach: kropki i kreski, objaśnienia skrótów i kodów Q po najechaniu oraz **quiz ze znaku**.
+- **[Następne stacje](guide/features.pl.md#następne-stacje).** Karta w obszarze Contest podaje do
+  trzech stacji, które możesz zawołać, i mówi, co każda z nich robi: woła CQ, powtarza CQ, jest w
+  trakcie łączności. W programie na Windows `Ctrl+Enter` przestraja radio na tę stację, jedna linia
+  mówi, czyj znak tam słychać, a `Ctrl+R` wraca na poprzednie miejsce. Radio rusza się tylko na Twoje
+  polecenie.
+- **[SDR w tle](guide/features.pl.md#sdr-w-tle)** (Windows). Pracujesz na swoim radiu jak zawsze, a
+  odbiornik SDR obok słucha za Ciebie całego pasma. Jego stacje trafiają na tę samą kartę.
+- **[Gdzie DX naprawdę słucha](guide/features.pl.md#gdzie-dx-naprawdę-słucha).** W pile-upie program
+  potrafi czytać także wołających, do 32 naraz. Znajduje tego, któremu DX właśnie odpowiedział, i
+  pokazuje, gdzie on wołał, na przykład `+0,9 kHz`, oraz w którą stronę DX się przesuwa. Domyślnie
+  wyłączone.
+- **[Miejsce na CQ](guide/features.pl.md#miejsce-na-cq)** (`Q`). Do trzech cichych miejsc na paśmie,
+  każde z odległością do najbliższego sygnału. Potrzebne są do tego SDR i program na Windows; bez
+  nich zobaczysz tylko, czy jest cicho tam, gdzie stoi radio. „Cicho” nie znaczy „wolne”: posłuchaj
+  i zapytaj `QRL?`.
+- **[Powtórka z DX-a](guide/features.pl.md#powtórka-z-dx-a)** (`V`). DX Ci odpowiedział? Krótki film z
+  tej łączności jest gotowy, z dźwiękiem, waterfallem i literami: do obejrzenia, zapisania i pokazania
+  znajomym. Sam program nigdzie go nie wysyła.
 
-Pełna lista: [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
+**Na ekranie i obok loggera**
 
-## Najważniejsze cechy
+- **[Litery na waterfallu](guide/features.pl.md#litery-na-waterfallu).** Odczytane litery leżą na
+  sygnale, z którego pochodzą. W widoku pionowym obok sygnału stoją całe słowa.
+- **[N1MM Logger+ mówi dekoderowi, co wie](guide/features.pl.md#dane-z-n1mm-logger)** (Windows,
+  domyślnie wyłączone). Program bierze z loggera częstotliwość, Twój znak, zawody i stacje już zrobione
+  (`B4`), a kartę wymiany zamyka, gdy łączność jest zapisana.
+- **[Sprawdzenie logu po zawodach](guide/features.pl.md#sprawdzenie-logu-po-zawodach).** Jedno polecenie
+  porównuje znaki w Twoim logu N1MM z tymi, które program odczytał, i wypisuje wpisy, którym warto
+  przyjrzeć się drugi raz.
+- **[Strona działa dalej, gdy zasłania ją logger](guide/sdr.md#the-web-page).** Z odbiornikiem SDR na stronie
+  dźwięk już nie ginie, gdy jej karta jest zasłonięta. Przedtem ginęło go 74%, a 9 z 44 spotów nie docierało do
+  loggera (zmierzone w Chromium na Linuksie z odbiornikiem z symulatora, na Windows jeszcze nie).
+- **[83 zawody](guide/features.pl.md#regulamin-zawodów)** w katalogu zamiast 9: 69 na CW i 14 na RTTY.
+  Cztery z nich zabraniają używania dekoderów i program o tym mówi.
+- **Więcej sygnałów naraz.** Tryb **Wiele** czyta domyślnie do 16 sygnałów, a jeśli pozwolisz, do 32
+  (było 8 i 16).
+- **Mniej niespodzianek o trzeciej w nocy.** Lista znaków stoi w miejscu, gdy masz na niej kursor. Alarm
+  działa także w zminimalizowanym oknie. Program mówi wprost, gdy nie ma wyjścia dźwięku albo gdy dekoder
+  przestał działać.
 
-- **Model Machine Learning zamiast zestawu reguł czasowych.** Mała sieć neuronowa
-  (około 0,57 miliona parametrów; to bardzo zwarte „ucho” wytrenowane na wielu przykładach) zamienia widmo dźwięku w znaki. Nie
-  wymaga ręcznego ustawiania prędkości i jest przygotowana na 8 do 50 WPM, nadawanie
-  ręczne, fading, trzaski atmosferyczne i sąsiednie stacje. Na naszym najtrudniejszym
-  symulowanym zestawie testowym robi około 10% błędów znaków, a klasyczny dekoder czasowy
-  około 73%. Zobacz [Jak dobrze działa](#jak-dobrze-działa).
-- **Sprawdzany na prawdziwym paśmie.** Model wybrano na podstawie godzin prawdziwych
-  nagrań z zawodów CW, oceniając go względem spotów Reverse Beacon Network.
-- **Obszary pracy Ragchew, Contest, DX i Nauka.** Każdy obszar ma kartę boczną dla danego
-  rodzaju pracy: notatki z QSO, wymiana zawodowa, rytm stacji DX albo lista stacji, na
-  których możesz ćwiczyć.
-- **Nauka: ćwicz czytanie CW na żywym paśmie.** Dekoder jest kluczem odpowiedzi: słuchasz
-  i próbujesz czytać sam, a tekst pokazuje się dopiero po ustawionym opóźnieniu. Są
-  powtórka, pętla, zwolnienie bez zmiany wysokości tonu, własny ton, odstępy Farnswortha
-  i quiz ze znakami. Zobacz [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
-- **Radar zawodów.** W zawodach (CW i RTTY) karta wylicza stacje w odbieranym wycinku wraz
-  z fazą ich nadania (CQ, wymiana, prośba o powtórzenie, prawdopodobny koniec), a krótka
-  kolejka „Następne stacje” podpowiada, kogo posłuchać dalej. To podpowiedzi do czytania:
-  nic nie idzie do radia ani do loggera. Zobacz [Radar zawodów](#radar-zawodów-i-następne-stacje).
-- **Jeden sygnał, wszystkie sygnały albo RTTY.** Dekoduj sygnał, na który się nastroiłeś,
-  wszystkie sygnały w paśmie audio naraz albo przełącz się na RTTY.
-- **Alarm własnego znaku.** Pasek (i opcjonalny dźwięk), gdy usłyszysz swój znak, coś
-  różniącego się od niego o jeden znak albo fragment typu `SP9?`. Możesz też śledzić
-  inne znaki, na przykład wyprawy DX.
-- **Kontekst, który nigdy nie ukrywa surowego odczytu.** Po każdej transmisji model
-  językowy i baza znaków Super Check Partial mogą poprawić tekst. Poprawione znaki są
-  podkreślone, a oryginalny odczyt zawsze widać po najechaniu myszą.
-- **Pokazuje, na ile jest pewny.** Niepewne znaki są szare, nieczytelne zamieniają się
-  w `?`, a drugi wybór dekodera można pokazać obok znaku.
-- **Tekst dla N1MM Logger+.** Zdekodowany tekst trafia do okna CW Reader w N1MM przez
-  wirtualny port szeregowy (silnik TNC).
-- **Lekki dla komputera.** Nie potrzeba GPU: dekoder neuronowy zużywa poniżej 1% jednego
-  rdzenia procesora na sygnał.
-- **Prywatny z założenia.** Program na komputer nie łączy się z siecią; wersja w
-  przeglądarce przetwarza dźwięk u Ciebie i nigdzie go nie wysyła.
-- **Zawsze wiesz, co robi program.** Pierwszy element paska stanu mówi jednym słowem i
-  jednym symbolem, czy program jest zatrzymany, odbiera, czeka na sygnał, jest
-  przesterowany albo odtwarza plik.
-- **16 języków interfejsu**, motywy ciemny, jasny, nocny i wysokiego kontrastu (domyślnie
-  wygląd „spokojny”), paleta przyjazna osobom z zaburzeniami widzenia barw, dziesięć
-  wyglądów wodospadu i pełna obsługa z klawiatury.
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/app-second-opinion-light.png" alt="Druga opinia w obszarze Contest: zmienione litery podkreślone w tekście i poprawiony numer na karcie wymiany z przekreślonym pierwszym odczytem"></td>
+    <td width="50%"><img src="assets/screenshots/app-next-stations-light.png" alt="Karta Następne stacje: trzy stacje z tym, co każda z nich robi, i przyciski Dalej, Przypnij, Pomiń, Słuchaj i Cofnij"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Druga opinia</b>: to, co zmieniła, jest podkreślone</td>
+    <td align="center"><b>Następne stacje</b>: kogo zawołać i co właśnie robi</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/app-callers-light.png" alt="Obszar DX z włączonym Czytaj wołających: zmierzone miejsce nasłuchu na karcie DX i trójkąty na waterfallu tam, gdzie DX odpowiadał"></td>
+    <td width="50%"><img src="assets/screenshots/app-cq-place-light.png" alt="Miejsce na CQ: trzy ciche miejsca zaznaczone na obrazie pasma i wypisane z najbliższym sygnałem"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Czytaj wołających</b>: gdzie DX naprawdę słucha</td>
+    <td align="center"><b>Miejsce na CQ</b>: trzy ciche miejsca na paśmie</td>
+  </tr>
+</table>
 
-<p align="center"><img src="assets/screenshots/web-status-light.png" alt="Pasek stanu mówi jednym słowem i symbolem, czy program odbiera, czeka na sygnał, czy jest przesterowany" width="860"><br><sub>Odbiór, czekanie na sygnał, przesterowanie: pierwszy element paska stanu.</sub></p>
+Wszystkie zrzuty ekranu pokazują sygnały symulowane, a znaki wywoławcze to tylko przykłady.
 
 ## Jak dobrze działa
 
 ### Na prawdziwych nagraniach z zawodów
 
-Odtworzyliśmy Modern CW Decoder cztery prawdziwe nagrania z zawodów CW (20 m, 10 m i
-40 m) i porównaliśmy wynik z dziennikami zawodów: 20 268 zapisanych łączności. Dla każdej
-łączności sprawdzaliśmy, czy znak pojawił się w oknie czasowym łączności, w pobliżu
-częstotliwości stacji prowadzącej wywołanie (run). Modern CW Decoder pokazuje każde
-zdekodowane słowo, więc znak uznajemy za znaleziony, gdy występuje wśród tych słów.
+Osiem półgodzinnych nagrań z pasm 160, 40, 20 i 10 m, z jednego
+odbiornika szerokopasmowego. Program (sieć neuronowa v7) odczytał na nich każdy sygnał, raz bez
+drugiej opinii i raz z nią. Prawidłowe odpowiedzi pochodzą z publicznych logów zawodów, a nie z
+żadnego dekodera: stacja liczy się jako odczytana, gdy jej znak stoi w tekście o czasie i na
+częstotliwości zapisanej łączności.
 
-| Prawdziwe nagrania z zawodów, 20 268 zapisanych łączności | Modern CW Decoder (model v6) |
+| Prawdziwe nagrania, 33 702 zapisane łączności | Bez drugiej opinii | Z drugą opinią |
+|---|---:|---:|
+| Odczytane **stacje wołające** | 58,7% | **64,9%** |
+| Odczytane **stacje na CQ** (ok. 32 500 łączności, wcześniejsza wersja drugiej opinii) | 82,8% | **85,4%** |
+| Znaki w tekście, których nie ma żadna znana stacja (na godzinę jednego sygnału, w nadaniach czytanych drugi raz) | 72,75 | **49,00** |
+
+Pierwszy wiersz wymaga wyjaśnienia. W około trzech na cztery takie łączności program odczytał znak tylko
+w odpowiedzi stacji na CQ, razem z raportem, a nie w wywołaniu samego wołającego (policzone z poprzednią
+siecią). Liczą się tylko łączności, które są w obu logach i w których odbiornik słyszał stację na CQ.
+
+Najwięcej zyskują najsłabsze sygnały: 8,3 punktu wobec 2,8 punktu dla średnich (chodzi o siłę stacji
+na CQ). Ostatni wiersz tabeli przypomina o jednym: na zatłoczonym paśmie program pokazuje wszystko, co
+jego zdaniem usłyszał, i część z tego jest błędna.
+
+### Na sygnałach symulowanych
+
+Jeden trudny test, taki sam dla wszystkich trzech: losowe teksty z zawodów z szumem, zanikami, trzaskami,
+ręcznym nadawaniem i sąsiednimi stacjami, od sygnałów bardzo słabych do mocnych, razem 53 947 liter, cyfr i odstępów.
+
+| Sygnały symulowane | Błędne litery |
 |---|---:|
-| Znak **stacji wywołującej** znaleziony | **55,1%** |
-| Znak **stacji prowadzącej run** znaleziony | **77,3%** |
+| Klasyczny dekoder, który odmierza kropki i kreski | 73,2% |
+| Nasza sieć neuronowa z kontekstem | 8,95% |
+| To samo z drugą opinią | **4,06%** |
 
-### Na audio symulowanym i nagranym
+Znaki stacji z tego testu są na liście znanych znaków w programie i to pomaga dwóm ostatnim wierszom.
+Osobny test używa znaków spoza tej listy: tam druga opinia zmniejsza liczbę błędów z 5,99% do 1,82%.
 
-Dekoderowi podano częstotliwość sygnału i użyto ustawień domyślnych.
+Na samym symulowanym szumie, bez żadnego sygnału (40 fragmentów), obecna wersja nie napisała ani jednego
+znaku.
 
-| Test | Modern CW Decoder (model v6) |
-|---|---:|
-| Krótkie transmisje w stylu zawodów, symulowane (150 klipów, od −6 do +20 dB, 12 do 45 WPM): błędy znaków | **2,1%** |
-| Długie transmisje nadawane ręcznie, symulowane (6 × około 5 min, 0 do +20 dB): błędy znaków | **1,7%** |
-| Długie transmisje nadawane maszynowo, symulowane (6 × około 5 min, 0 do +20 dB): błędy znaków | **0,0%** |
-| Szum pasma bez sygnału: fałszywe znaki na minutę | **0,5** |
-| Prawdziwe nagranie pile-upu (4 stacje, 3,5 min): znaki skopiowane dokładnie | **12** |
+Kilka rzeczy zmierzono ostatnio jeszcze z poprzednią siecią (v6): na prawdziwym nagraniu pile-upu (4 stacje,
+3,5 minuty) program odczytał dokładnie 12 znaków wywoławczych; w krótkich symulowanych nadaniach z zawodów
+mylił się w 2,1% liter, a w długich w 0,0% przy kluczu elektronicznym i w 1,7% przy nadawaniu ręcznym.
+
+### Co dał każdy nowy pomysł
+
+Nazwa pomysłu jest wytłuszczona, a obok stoi, co robi, co zmierzono i na czym; wiersz bez nazwy należy do pomysłu
+nad nim. **Nie dodawaj wierszy do siebie.** Pochodzą z różnych pomiarów, a niektóre pomysły są częścią innych.
+*Odczytane stacje wołające* to łączności z logów, w których znak stacji wołającej był w tekście programu,
+najczęściej dlatego, że powtórzyła go stacja na CQ. W kolumnie *O ile* „punkty” to różnica między dwoma wynikami
+w procentach (58,7% → 64,9% to +6,2 punktu), a „%” liczy się od wartości sprzed zmiany. Przy błędach i przy czasie
+minus oznacza poprawę.
+
+| Pomysł i co robi | Przed → po | O ile | Na czym zmierzono |
+|---|---|---|---|
+| **Druga opinia.** Drugi dekoder czyta niepewne nadanie jeszcze raz, z dźwięku. | odczytane stacje wołające: 58,7%&nbsp;→&nbsp;**64,9%** | +6,2&nbsp;punktu | prawdziwe nagrania |
+| | znaki w tekście, których nie ma żadna znana stacja (na godzinę jednego sygnału, w nadaniach czytanych drugi raz): 72,75&nbsp;→&nbsp;**49,00** | −33% | prawdziwe nagrania |
+| **Zgubiona pierwsza litera.** `L1ABC` znów staje się `DL1ABC`, gdy zgadzają się lista znaków, język i ślad w dźwięku. | odczytane stacje wołające, z&nbsp;2902: 2062&nbsp;→&nbsp;**2070** | +0,4% | prawdziwe nagrania |
+| **Znaki słyszane niedawno.** Stacja, która była tu przed minutą, jest bardziej prawdopodobna niż podobna, której nie było. | odczytane stacje wołające, z&nbsp;2902: 2070&nbsp;→&nbsp;**2091** | +1,0% | prawdziwe nagrania |
+| | znaki z listy, których nie potwierdzają ani logi, ani Reverse Beacon Network: 330&nbsp;→&nbsp;**196** | −41% | prawdziwe nagrania |
+| **Sklejone słowa.** `OK1XYZ5NN14` rozdziela się na `OK1XYZ 5NN14`. | odczytane stacje wołające, z&nbsp;2890: 2094&nbsp;→&nbsp;**2100** | +0,3% | prawdziwe nagrania |
+| **Druga opinia w rozmowach.** Wie, jak rozmawiają krótkofalowcy, i czyta też to, co nadano kluczem sztorcowym albo bugiem, gdzie odstępy są często błędne. | błędne litery przy nadawaniu ręcznym: 8,44%&nbsp;→&nbsp;**2,43%** | −71% | symulacja |
+| | błędne litery przy kluczu elektronicznym: 2,24%&nbsp;→&nbsp;**0,29%** | −87% | symulacja |
+| **Poprawiaj na bieżąco.** Rozmowa poprawia się już w trakcie nadawania. | słowa odczytane bezbłędnie, nadawanie ręczne: 53,60%&nbsp;→&nbsp;**62,76%** | +9,2&nbsp;punktu | symulacja, sieć v6 |
+| **Lepszy model rozmowy.** Program więcej wie o tym, jak rozmawiają krótkofalowcy. | słowa odczytane bezbłędnie, nadawanie ręczne: 74,85%&nbsp;→&nbsp;**76,01%** | +1,2&nbsp;punktu | symulacja |
+| **Nowsza sieć neuronowa** (v7). Uczyła się na tekstach z wieloma krótkimi słowami (`I`, `AM`, `IT IS`), po których stara często gubiła odstęp. | słowa odczytane bezbłędnie, nadawanie ręczne: 63,5%&nbsp;→&nbsp;**79,8%** | +16,3&nbsp;punktu | symulacja |
+| | odczytane znaki ze spotów, 40&nbsp;430 przypadków (zapisano tylko różnicę) | +0,18&nbsp;punktu | prawdziwe nagrania |
+| **Szybsza druga opinia.** Ten sam odczyt przy mniejszej pracy procesora. | jeden rdzeń procesora, na 10 s nadawania: 1,81&nbsp;s&nbsp;→&nbsp;**0,11&nbsp;s** | −94% | symulacja |
+| **RTTY w zanikach.** Odczyt śledzi poziom każdego z dwóch tonów. | znaki odczytane w wolnych zanikach selektywnych: 44,6%&nbsp;→&nbsp;**55,3%** | +10,7&nbsp;punktu | symulacja |
+| **RTTY poprawiane po końcu nadania** (na próbę, domyślnie wyłączone). | odczytane wymiany z zawodów: 38,91%&nbsp;→&nbsp;**53,97%** | +15,1&nbsp;punktu | symulacja |
+| **RTTY w trybie Pasmo odbiornika SDR**: właściwa polaryzacja i krótkie nadania. | stacje odczytane choć raz, z&nbsp;94: 0&nbsp;→&nbsp;**41** | +41&nbsp;stacji | symulacja |
+| **Czytanie wołających DX-a**, 32 naraz zamiast 8. | odczytana stacja, której DX odpowiedział: 57,6%&nbsp;→&nbsp;**86,7%** | +29,1&nbsp;punktu | symulacja |
+| **Lista znaków** czeka na drugą opinię. | potwierdzone pozycje na liście: 3279&nbsp;→&nbsp;**4399** | +34% | prawdziwe nagrania |
+| | niepewne pozycje na liście: 4022&nbsp;→&nbsp;**2217** | −45% | prawdziwe nagrania |
+| **Karta wymiany** bierze drugą opinię. | łączności, przy których stał na niej właściwy znak, z&nbsp;3780 z logów: 1686&nbsp;→&nbsp;**2197** | +30% | prawdziwe nagrania |
+| | niepotwierdzone znaki na karcie: 1248&nbsp;→&nbsp;**565** | −55% | prawdziwe nagrania |
+| **Spoty dla loggera** czekają na drugą opinię. | różne potwierdzone znaki: 624&nbsp;→&nbsp;**792** | +27% | prawdziwe nagrania |
+| | różne niepotwierdzone znaki: 109&nbsp;→&nbsp;**83** | −24% | prawdziwe nagrania |
+| **Alarm własnego znaku** dzwoni jeszcze raz, gdy znak ma dopiero druga opinia. | łączności, w których zadzwonił dokładnie na ten znak, z&nbsp;3779: 2194&nbsp;→&nbsp;**2560** | +17% | prawdziwe nagrania |
+
+Wiersze o liście, karcie, spotach i alarmie policzono na jednej czwartej sygnałów z dwóch półgodzinnych nagrań z
+zawodów (28 listopada 2026): 100 kHz pasma 40 m i 100 kHz pasma 20 m. *Potwierdzony* znaczy tam: znak jest na liście
+znanych znaków albo stacja była tego dnia na paśmie, co widać w publicznych logach zawodów. *Niepewna pozycja* to taka,
+którą lista pokazuje, a której nic nie potwierdza: cały znak albo znak z `?`. W pomiarze alarmu rolę operatora grały po
+kolei stacje z logów.
+
+Pełne tabele według pasm i siły sygnału, sposób pomiaru i to, czego jeszcze nie zmierzono (po angielsku):
+[How it reads CW, and what each idea gave](guide/how-it-reads.md).
+
+## Co potrafi
+
+Dwa niezależne wybory na górnym pasku: **co dekodować** (Jeden / Wiele / RTTY) oraz **jak pracujesz**
+(Ragchew / Contest / DX / Nauka).
+
+| | Co robi | Do czego |
+|---|---|---|
+| **Jeden** | Dekoduje sygnał na ustawionej częstotliwości. Stroisz się kliknięciem na waterfallu albo strzałkami; automatyczne dostrajanie (AFC) podąża za niewielkim dryfem. | Codzienna praca, jedno QSO naraz |
+| **Wiele** | Znajduje każdy sygnał CW w odbieranym paśmie i daje mu osobny kanał (domyślnie do 16, najwyżej 32), z częstotliwością, prędkością i tekstem. | Obserwowanie fragmentu pasma; tryb pomocniczy |
+| **RTTY** | Odbiera RTTY (ITA2): 45,45, 50 lub 75 bodów, odstęp tonów od 85 do 850 Hz, normalnie lub odwrotnie. | Zawody RTTY i nasłuch |
+| **Ragchew** | Zapis rozmowy podzielony na nadania; notatnik QSO (imię, QTH, RST, radio, moc, antena, pogoda, wiek) wypełniony z tekstu. | Rozmowy |
+| **Contest** | Karta wymiany ze znakiem, RST i strefą, numerem kolejnym albo innym polem; Radar zawodów; następne stacje; katalog 83 zawodów. | Zawody, obok loggera |
+| **DX** | Karta DX: kiedy wołać, z kim DX już pracował, ile robi QSO na godzinę i gdzie słucha. | Wyprawy i pile-upy |
+| **Nauka** | Dekoder jako klucz odpowiedzi: tekst jest ukryty przez czas, który ustawisz. Wymaga wejścia na żywo. | Nauka czytania CW z pasma |
+
+- **Nie ustawiasz prędkości.** Program jest przygotowany na 8 do 50 WPM, nadawanie ręczne, zaniki, trzaski i
+  sąsiednie stacje.
+- **Alarm własnego znaku.** Pasek (i dźwięk, jeśli chcesz), gdy słychać Twój znak, coś różniącego się od niego
+  o jeden znak albo fragment typu `SP9?`. Możesz też obserwować inne znaki, na przykład wyprawę DX.
+- **Kontekst, który zaznacza poprawki.** Po każdym nadaniu model językowy i baza znaków Super Check Partial mogą
+  poprawić tekst. Poprawione litery i cyfry są podkreślone, a oryginalny odczyt takiego słowa widać po najechaniu myszą.
+- **Pokazuje, na ile jest pewny.** Niepewne litery są szare, nieczytelne zamieniają się w `?`, a drugi wybór dekodera
+  może stać obok litery.
+- **Lekki dla komputera.** Nie potrzebuje karty graficznej: pierwszy odczyt zajmuje poniżej 1% jednego rdzenia
+  procesora na sygnał. Druga opinia pracuje tylko wtedy, gdy program nie jest pewien.
+- **Prywatny z założenia.** Dźwięk i tekst nie opuszczają Twojego komputera. Program na Windows rozmawia tylko z
+  tym, co sam do niego podłączysz: z loggerem, radiem i odbiornikiem SDR.
+- **Zawsze wiesz, co robi.** Pierwszy element paska stanu mówi to jednym słowem i jednym symbolem.
+- **16 języków interfejsu**, motywy ciemny, jasny, nocny i wysokiego kontrastu, paleta przyjazna osobom z
+  zaburzeniami widzenia barw, dziesięć wyglądów waterfalla i pełna obsługa z klawiatury.
+
+<p align="center"><img src="assets/screenshots/web-status-light.png" alt="Pasek stanu mówi jednym słowem i symbolem, czy program odbiera, czeka na sygnał, czy jest przesterowany" width="860"><br><sub>Odbiór, czekanie na sygnał, przesterowanie: pierwszy element paska stanu.</sub></p>
+
+Więcej o trybach i o tym, do czego służy każda opcja (po angielsku): [Modes and work areas](guide/modes.md).
+
+## Wypróbuj w przeglądarce
+
+Wersja w przeglądarce to ten sam dekoder (Rust skompilowany do WebAssembly) z takim
+samym interfejsem jak program na Windows. Nic się nie instaluje i nic nie jest wysyłane:
+dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez internetu.
+
+<p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="Wersja w przeglądarce w obszarze Ragchew, jasny motyw" width="760"></p>
+
+**[Otwórz Modern CW Decoder w przeglądarce](https://sp9eps.github.io/modern-cw-decoder/)**
+
+Użyj Chrome lub Edge na komputerze. Podaj dźwięk z radia na wejście mikrofonowe albo otwórz plik WAV. To, co
+wymaga bezpośredniego połączenia z innymi programami, jest tylko w programie na Windows: przestrajanie radia na
+następną stację, dane z N1MM, SDR w tle i obraz całego pasma. Strona potrafi wysyłać tekst do N1MM, a z małym
+programem pomocniczym zna też częstotliwość Twojego radia.
+
+Strona ma też układ na telefon (okno do 600 px szerokości): większe pola dotykowe, ustawienia
+pod przyciskiem z zębatką i pasek stanu zawijany do drugiego wiersza.
+
+<p align="center"><img src="assets/screenshots/web-phone-light.png" alt="Wersja w przeglądarce na telefonie (390 na 844 px): duże przyciski, obszary, waterfall i zdekodowany tekst" width="300"></p>
+
+## Program na Windows
+
+Program (`cw-app.exe`) to natywna aplikacja dla 64-bitowego Windows. Słucha dowolnego
+wejścia karty dźwiękowej (dźwięk z radia, kodek USB albo wirtualny kabel audio) i potrafi
+też dekodować pliki WAV: przeciągnij plik na okno.
+
+**[Pobierz dla Windows](https://github.com/SP9EPS/modern-cw-decoder/releases/latest)**: rozpakuj archiwum i uruchom `cw-app.exe`. W
+archiwum jest program, narzędzie wiersza poleceń `cw-cli.exe`, model i pliki z danymi.
+Możesz też [zbudować go samodzielnie](guide/building.md).
+
+Przy aktualizacji rozpakuj nowe archiwum i używaj całego nowego katalogu, nie samego `cw-app.exe`: nowa
+wersja może mieć nowe pliki modelu i danych. Ustawienia są osobno, w `%APPDATA%\ModernCwDecoder`.
+
+### Szybki start
+
+1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest), rozpakuj i uruchom `cw-app.exe`.
+   Windows może ostrzec, że nie zna wydawcy, bo program nie ma podpisu cyfrowego:
+   [dlaczego i jak sprawdzić plik (po angielsku)](guide/faq.md#why-does-windows-warn-me-when-i-start-it).
+2. Samouczek przy pierwszym uruchomieniu pyta o Twój znak (do alarmu; możesz pominąć)
+   i o wejście dźwięku. Naciśnij **Sprawdź poziom** i trzymaj szczyty poniżej −6 dBFS.
+3. Wybierz obszar pracy na górnym pasku: **Ragchew**, **Contest**, **DX** lub **Nauka** (Ctrl+1/2/3/4).
+4. Naciśnij **Start** (Ctrl+Shift+Enter). W trybie **Jeden** kliknij sygnał na waterfallu,
+   aby się na niego nastroić.
+5. Czytaj zapis. Kliknij znak, aby go skopiować.
+
+Wskazówki dla radia: filtr CW od około 500 Hz do 2,4 kHz, szybkie AGC albo AGC wyłączone i
+brak przesterowania. Pasek stanu powie, gdy poziom jest za niski albo za wysoki.
 
 ## Zrzuty ekranu
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/app-dx-light.png" alt="Obszar DX w jasnym motywie: karta DX z częstotliwością nasłuchu, tempem i przerobionymi stacjami oraz alarm własnego znaku"></td>
-    <td width="50%"><img src="assets/screenshots/app-ragchew-light.png" alt="Obszar Ragchew w jasnym motywie: zapis rozmowy i automatyczne notatki z QSO"></td>
+    <td width="50%"><img src="assets/screenshots/app-dx-light.png" alt="Obszar DX w jasnym motywie: karta DX z miejscem nasłuchu, tempem i zrobionymi stacjami oraz podświetlony własny znak operatora"></td>
+    <td width="50%"><img src="assets/screenshots/app-ragchew-light.png" alt="Obszar Ragchew w jasnym motywie: zapis rozmowy i automatyczny notatnik QSO"></td>
   </tr>
   <tr>
-    <td align="center"><b>DX</b>: z kim pracuje stacja DX, gdzie słucha, i alarm własnego znaku</td>
-    <td align="center"><b>Ragchew</b>: czytelny zapis rozmowy i notatki z QSO wypełnione za Ciebie</td>
+    <td align="center"><b>DX</b>: z kim pracuje stacja DX, gdzie słucha, i podświetlony Twój znak</td>
+    <td align="center"><b>Ragchew</b>: czytelny zapis rozmowy i notatnik QSO wypełniony za Ciebie</td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/screenshots/app-rtty-light.png" alt="Tryb RTTY w jasnym motywie: tony mark i space na wodospadzie oraz zdekodowany tekst"></td>
+    <td width="50%"><img src="assets/screenshots/app-rtty-light.png" alt="Tryb RTTY w jasnym motywie: tony mark i space na waterfallu oraz zdekodowany tekst"></td>
     <td width="50%"><img src="assets/screenshots/web-contest-light.png" alt="Wersja w przeglądarce w obszarze Contest, jasny motyw"></td>
   </tr>
   <tr>
@@ -161,312 +320,172 @@ Dekoderowi podano częstotliwość sygnału i użyto ustawień domyślnych.
   </tr>
 </table>
 
-Wszystkie zrzuty ekranu pokazują sygnały symulowane i zmyślone znaki wywoławcze.
-
-**Wolisz ciemny ekran?** Każdy obszar jest też w ciemnym motywie (Ustawienia, Wygląd):
+**Jasny czy ciemny ekran?** Obie wersje startują w ciemnym motywie, takim jak niżej. Większość zrzutów w tym
+dokumencie pokazuje jasny. Motyw wybierasz w Ustawieniach, karta **Wygląd**.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/app-contest-dark.png" alt="Obszar Contest w ciemnym motywie"></td>
-    <td width="50%"><img src="assets/screenshots/app-dx-dark.png" alt="Obszar DX w ciemnym motywie"></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="assets/screenshots/app-rtty-dark.png" alt="Tryb RTTY w ciemnym motywie"></td>
+    <td width="50%"><img src="assets/screenshots/app-contest-dark.png" alt="Obszar Contest programu na Windows w ciemnym motywie"></td>
     <td width="50%"><img src="assets/screenshots/web-contest-dark.png" alt="Wersja w przeglądarce w ciemnym motywie"></td>
   </tr>
 </table>
 
-## Wypróbuj w przeglądarce
-
-Wersja w przeglądarce to ten sam dekoder (Rust skompilowany do WebAssembly) z takim
-samym interfejsem jak program na komputer. Nic się nie instaluje i nic nie jest wysyłane:
-dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez internetu.
-
-<p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="Wersja w przeglądarce w obszarze Ragchew, jasny motyw" width="760"></p>
-
-**[Otwórz Modern CW Decoder w przeglądarce](https://sp9eps.github.io/modern-cw-decoder/)**
-
-Użyj Chrome lub Edge na komputerze. Podaj dźwięk z wejścia mikrofonowego (audio z
-radia) albo otwórz plik WAV. Wysyłanie tekstu do N1MM z przeglądarki korzysta z Web
-Serial, który mają tylko Chrome i Edge.
-
-Strona ma też układ na telefon (okno do 600 px szerokości): większe cele dotykowe (co
-najmniej 44 na 44 px), ustawienia pod przyciskiem ⚙ i pasek stanu zawijany do drugiego
-wiersza. Program na komputer nie ma układu telefonu, bo jego okno nigdy nie jest tak wąskie.
-
-<p align="center"><img src="assets/screenshots/web-phone-light.png" alt="Wersja w przeglądarce na telefonie (390 na 844 px): duże przyciski, obszary, waterfall i zdekodowany tekst" width="300"></p>
-
-## Program na Windows
-
-Program na komputer (`cw-app.exe`) to natywna aplikacja dla 64-bitowego Windows.
-Słucha dowolnego wejścia karty dźwiękowej (audio z radia, kodek USB albo wirtualny kabel
-audio) i potrafi też dekodować pliki WAV: przeciągnij plik na okno.
-
-**[Pobierz dla Windows](https://github.com/SP9EPS/modern-cw-decoder/releases/latest)**: rozpakuj archiwum i uruchom `cw-app.exe`. W
-archiwum jest program, narzędzie wiersza poleceń `cw-cli.exe`, model i pliki z danymi.
-Możesz też [zbudować go samodzielnie](guide/building.md).
-
-### Szybki start
-
-1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest), rozpakuj i uruchom `cw-app.exe`.
-2. Samouczek przy pierwszym uruchomieniu pyta o Twój znak (dla alarmu; możesz pominąć)
-   i o wejście audio. Naciśnij **Check level** i trzymaj szczyty poniżej −6 dBFS.
-3. Wybierz obszar pracy na górnym pasku: **Ragchew**, **Contest**, **DX** lub **Nauka** (Ctrl+1/2/3/4).
-4. Naciśnij **Start** (Ctrl+Shift+Enter). W trybie **One** kliknij sygnał na wodospadzie,
-   aby się na niego nastroić.
-5. Czytaj zapis. Kliknij znak, aby go skopiować.
-
-Wskazówki dla radia: filtr CW około 500 Hz do 2,4 kHz, szybki AGC albo AGC wyłączony i
-brak przesterowania. Pasek stanu powie, gdy poziom jest za cichy lub za głośny.
-
-## Tryby i obszary pracy
-
-Dwa niezależne wybory na górnym pasku: **co dekodować** (One / All / RTTY) oraz
-**jaki rodzaj pracy prowadzisz** (Ragchew / Contest / DX / Nauka). W skrócie:
-
-| | Co robi | Do czego |
-|---|---|---|
-| **One** | Dekoduje sygnał na ustawionej częstotliwości. Klikaj wodospad lub używaj strzałek, by się nastroić; automatyczne strojenie (AFC) podąża za niewielkim dryfem. | Codzienna praca, jedno QSO naraz |
-| **All** | Znajduje każdy sygnał CW w paśmie i daje mu osobny kanał (domyślnie do 8, maksymalnie 16), z częstotliwością, prędkością i tekstem. | Obserwowanie fragmentu pasma; tryb pomocniczy |
-| **RTTY** | Odbiera RTTY (ITA2): 45,45, 50 lub 75 bodów, przesunięcia od 85 do 850 Hz, normalne lub odwrócone. | Zawody RTTY i nasłuch |
-| **Ragchew** | Zapis podzielony na nadawania (overs); notatki z QSO (imię, QTH, RST, radio, moc, antena, pogoda, wiek) wyciągnięte z tekstu. | Rozmowy |
-| **Contest** | Karta wymiany z CALL, RST i strefą, numerem kolejnym lub innym polem; powtórzenia są głosowane; strefa sprawdzana względem kraju znaku. Radar zawodów i kolejka następnych stacji. Katalog 9 zawodów (CW i RTTY) z uwagami o regulaminie. | Zawody, obok loggera |
-| **DX** | Karta DX: stacje, z którymi DX pracował, jego tempo w QSO na godzinę i gdzie słucha (`UP 2`); znak DX jest śledzony tak jak Twój własny. | Wyprawy DX i pile-upy |
-| **Nauka** | Dekoder jako klucz odpowiedzi: tekst jest ukryty do ustawionego opóźnienia, z powtórką, pętlą, zwolnieniem i quizem. Wymaga wejścia na żywo. | Nauka czytania CW z pasma |
-
-<p align="center"><img src="assets/screenshots/web-rtty-light.png" alt="RTTY w obszarze Contest wersji w przeglądarce: karta wymiany, znaczniki znaków i wiersz Radaru z fazą QSO" width="860"></p>
-
-Szczegóły, ustawienia i do czego służy każda opcja: [Tryby i obszary pracy](guide/modes.md). Każda funkcja krok po kroku, ze zrzutami: [Podręcznik funkcji](guide/features.pl.md).
-
-**Regulaminy zawodów.** Używanie dekodera CW może zmienić kategorię zgłoszenia, a
-dekodowanie wielu sygnałów naraz w niektórych zawodach liczy się jako dekoder
-wielokanałowy. Program pokazuje uwagę przy każdych zawodach z katalogu, ale zawsze
-sprawdź aktualny regulamin samodzielnie.
-
 ## Nauka: ćwicz czytanie CW na żywym paśmie
 
-Czwarty obszar pracy (Ctrl+4; w przeglądarce Alt+4) służy do nauki odbioru CW na prawdziwych
-nadaniach. Słuchasz i próbujesz czytać sam; tekst dekodera pokazuje się dopiero po krótkim
-opóźnieniu (domyślnie jedno słowo), więc działa jak klucz odpowiedzi. Nic nie wpisujesz i
-nie są zbierane żadne statystyki. Potrzebne jest źródło na żywo (wejście karty dźwiękowej);
-pliki WAV nie mają odsłuchu. Używaj słuchawek: przy głośnikach mikrofon słyszy dźwięk i sprzęga.
+Czwarty obszar pracy (Ctrl+4; w przeglądarce Alt+4) ćwiczy ucho na **prawdziwych stacjach, które
+nadają właśnie teraz**, a nie na wygenerowanym tekście. Słuchasz i próbujesz czytać sam, a tekst
+dekodera pokazuje się dopiero po krótkim opóźnieniu, więc działa jak klucz odpowiedzi. Nic nie
+wpisujesz i nikt nie zbiera statystyk. Potrzebne jest wejście na żywo (karta dźwiękowa). Używaj
+słuchawek: przy głośnikach mikrofon słyszy dźwięk i sprzęga.
+
+Są **trzy sposoby ćwiczenia**, wybierane opóźnieniem odsłaniania (`[` i `]`):
+
+1. **Słowa.** Tekst stacji pojawia się o słowo za Twoim uchem: najpierw czytasz, potem sprawdzasz.
+2. **Znaki.** Tak samo, ale tylko o kilka liter: sprawdzasz szybciej i dokładniej.
+3. **Ślepy.** Nic się nie pokazuje, dopóki nie naciśniesz `R`: zapisuj na kartce albo w głowie, a potem odkryj całość.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/app-learn-light.png" alt="Obszar Nauka w programie: opóźnienie odsłaniania, pomoce, rząd powtórek z Farnsworthem i pasek kluczowania"></td>
-    <td width="50%"><img src="assets/screenshots/web-learn-light.png" alt="Obszar Nauka wersji w przeglądarce z rzędem powtórek, tempa i Farnsworth"></td>
+    <td width="50%"><img src="assets/screenshots/app-learn-light.png" alt="Obszar Nauka w programie na Windows: opóźnienie odsłaniania, pomoce, rząd powtórek z Farnsworthem i pasek kropek i kresek"></td>
+    <td width="50%"><img src="assets/screenshots/web-learn-light.png" alt="Obszar Nauka w wersji w przeglądarce: pod tekstem rząd powtórek i prędkości, obok karta Dźwięk z ustawieniem Farnswortha"></td>
   </tr>
   <tr>
-    <td align="center"><b>Program na komputer</b>: rząd powtórek, tempa i Farnsworth</td>
-    <td align="center"><b>Wersja w przeglądarce</b>: ten sam rząd w przeglądarce</td>
+    <td align="center"><b>Program na Windows</b>: rząd powtórek, tempa i Farnswortha</td>
+    <td align="center"><b>Wersja w przeglądarce</b>: to samo, a Farnsworth jest na karcie po prawej</td>
   </tr>
 </table>
 
-- **Opóźnienie odsłaniania.** Nieodsłonięte litery są kropkami. Opóźnienie ustawiasz w
-  słowach albo znakach, możesz też pracować **na ślepo** (nic się nie pokazuje, dopóki nie
-  naciśniesz `R`).
-- **Powtórka i pętla.** Program trzyma ostatnie 5 minut dźwięku: powtórz ostatnie 5, 10
-  lub 20 sekund albo od ostatniego słowa, zatrzymaj, zapętl fragment i wróć na żywo.
+- **Powtórka i pętla** ostatnich 5 minut: 5, 10 albo 20 sekund, od ostatniego słowa albo fragment w kółko.
   Tekst idzie za dźwiękiem.
-- **Zwolnienie** powtórki do 75, 50 lub 35 % **bez zmiany wysokości tonu**; **auto tempo**
-  (domyślnie wyłączone) pilnuje, by stacja nie była szybsza, niż czytasz.
-- **Własny ton.** Każda stacja gra tym samym, wygodnym tonem (domyślnie 600 Hz) przez wąski
-  filtr. Dekoder nadal dostaje oryginalny dźwięk.
-- **Farnsworth.** W powtórkach, pętlach i po pauzie wydłużane są tylko przerwy między
-  znakami i słowami; same znaki grają w pierwotnym tempie i tonie.
-- **Karta „Stacje”.** Pokazuje otwarte kanały z częstotliwością, tempem i siłą oraz światło:
-  zielone (w Twoim limicie tempa i dość silny), żółte (graniczna), czerwone (za trudna:
-  za szybko albo za słabo, więc klucz odpowiedzi jest niepewny) albo szare (za mało znaków).
-  Nie pokazuje tekstu stacji, więc nie podpowiada. Wybierz poziom (początkujący 10, średni
-  18, zaawansowany 28 WPM) albo ustaw własne limity.
-- **Pomoce pod tekstem**, każda na osobnym przełączniku: pasek z prawdziwymi kropkami i
-  kreskami, objaśnienia skrótów, kodów Q i prosignów po najechaniu, skąd nadaje stacja,
-  uwaga „to już N. raz” oraz ślad tempa i siły.
-- **Quiz** (domyślnie wyłączony): po zakończonej wymianie pyta o znak wywoławczy, cztery
-  odpowiedzi (`1` do `4`).
+- **Zwolnienie** powtórki do 75, 50 lub 35% **bez zmiany wysokości tonu** albo wydłużenie samych przerw
+  (**Farnsworth**).
+- **Własny ton:** każda stacja na tym samym, wygodnym tonie, przez wąski filtr.
+- **Karta Stacje** ze światłem (zielone, żółte, czerwone) względem Twojego poziomu: początkujący 10, średni 18,
+  zaawansowany 28 WPM. Tekstu nigdy nie pokazuje.
+- **Pomoce** na osobnych przełącznikach: kropki i kreski, objaśnienia skrótów i kodów Q po najechaniu myszą, skąd
+  nadaje stacja, i **quiz ze znaków**.
 
-Strona nie odsłuchuje odbiornika SDR przez most (program tak).
+Wszystkie kroki są w [podręczniku](guide/features.pl.md#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
 ## Radar zawodów i następne stacje
 
-W obszarze **Contest** pod kartą wymiany stoi karta **Radar**. Wylicza stacje w odbieranym
-wycinku (do 40, od najniższej częstotliwości): częstotliwość, znak (`?` przy niepewnym),
-tempo (CW) albo bod i przesunięcie (RTTY), poziom, wiek ostatniego odczytu i **fazę**
-ostatniego nadania: CQ, wymiana, prośba o powtórzenie (`AGN`, `?`, `QRZ?`) albo
-prawdopodobny koniec (`TU`, `73`, `SK`). Przy każdej fazie jest napisane, czy to fakt (ze
-słów), czy przypuszczenie. Gdy dowód jest słaby, Radar mówi „brak rozpoznanej fazy”.
-Pokazuje tylko, co usłyszano: nie rozstrzyga, kto komu odpowiedział.
+W obszarze **Contest** karta **Następne stacje** podaje do trzech stacji, które możesz zawołać, z siłą sygnału i tym, co
+każda z nich robi. Klawisze `N`, `F`, `K`, `H` i `B`: następna, przypnij, pomiń, słuchaj i cofnij. W programie na Windows,
+gdy włączysz **Kliknięcie może stroić radio** (Ustawienia, **Radio**), `Ctrl+Enter` przestraja radio na tę stację przez
+Hamlib, flrig albo N1MM. Potem jedna linia mówi, kto tam jest: stacja, o którą chodziło, inna albo „nic nie odczytano”.
+`Ctrl+R` wraca na poprzednie miejsce.
+
+Niżej **Radar** pokazuje stacje w odbieranym wycinku (do 40) jako pinezki na osi częstotliwości i jako listę, z **fazą**
+ostatniego nadania: CQ, wymiana, prośba o powtórzenie (`AGN`, `?`, `QRZ?`) albo prawdopodobny koniec (`TU`, `73`). Przy każdej
+fazie jest napisane, czy to fakt (ze słów), czy przypuszczenie.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/web-radar-light.png" alt="Radar zawodów: stacje z częstotliwością, znakiem, tempem, poziomem i fazą, kolejka następnych stacji i prognoza końca QSO"></td>
-    <td width="50%"><img src="assets/screenshots/app-radar-light.png" alt="Karta Radar w programie w trybie All"></td>
+    <td width="50%"><img src="assets/screenshots/web-radar-light.png" alt="Radar zawodów: stacje na swoich częstotliwościach, oznaczenia następnych stacji i karta pierwszej z nich: co stacja teraz robi, jej tempo i siła"></td>
+    <td width="50%"><img src="assets/screenshots/app-radar-light.png" alt="Karta Radar w programie na Windows w trybie Wiele"></td>
   </tr>
   <tr>
-    <td align="center"><b>Wersja w przeglądarce</b>: Radar z kolejką i prognozą</td>
-    <td align="center"><b>Program na komputer</b>: karta Radar w trybie All</td>
+    <td align="center"><b>Wersja w przeglądarce</b>: następne stacje i Radar</td>
+    <td align="center"><b>Program na Windows</b>: karta Radar w trybie Wiele</td>
   </tr>
 </table>
 
-- **Następne stacje.** Na górze karty: do trzech propozycji i jedna przypięta. Klawisze
-  (tylko obszar Contest): `N` dalej, `F` przypnij lub odepnij, `K` pomiń do następnego CQ,
-  `H` słuchaj (ustawia ton programu na tę stację, **nic nie idzie do radia**), `B` wróć. W
-  obszarze DX kolejka jest pod kartą DX, tylko z przyciskami.
-- **Smart S&P (punktacja).** W zwiniętym domyślnie wierszu „Ustawienia punktacji” ustawiasz
-  własne tempo i strategię: *łatwa łączność*, *szybka łączność* albo *mała konkurencja*.
-  Każda stacja dostaje grupę (możliwe okno tuż po CQ, przygotuj się, obserwuj), punkty 0–100 i
-  powody. Punkty to Twoja preferencja przy wybranej strategii, **nie szansa na łączność**.
-- **Prognoza końca QSO** (eksperyment, domyślnie wyłączona, tylko CW). Dla stacji, która w tej
-  sesji powtórzyła ten sam cykl co najmniej trzy razy, pokazuje z grubsza, ile sekund potrwa
-  zamknięcie. To przypuszczenie z jej wcześniejszych cykli; przy słabych dowodach brak prognozy.
-- **Magiczne zaznaczenie i Lupa** (klawisz `Z`, prawy przycisk albo przeciągnięcie myszą po
-  waterfallu). Zaznacz prostokąt czasu i częstotliwości (domyślnie ostatnie 6 s, około
-  150 Hz po obu stronach strojenia), odsłuchaj go przefiltrowany, opcjonalnie własnym tonem
-  i wolniej, i przeczytaj ponownie. Drugi odczyt stoi obok oryginału z zaznaczonymi różnicami
-  i nigdy nie trafia do głównego tekstu. Wymaga wejścia na żywo.
-- **RTTY też.** Radar, faza nadania i znaczki znaków (√ i ≈ z listy Super Check Partial)
-  działają w RTTY, a dla **CQ WW RTTY** karta wymiany czyta po strefie drugie pole (stan lub
-  prowincję).
+- **Twoja strategia.** Ustaw własne tempo i wybierz *łatwą łączność*, *szybką łączność* albo *małą konkurencję*: według
+  tego układa się kolejność stacji. To Twoje preferencje, **nie szansa na łączność**.
+- **[Magiczne zaznaczenie](guide/features.pl.md#magiczne-zaznaczenie-i-lupa)** (`Z` albo przeciągnięcie myszą po
+  waterfallu). Zaznacz fragment, odsłuchaj go przefiltrowany i wolniej i każ przeczytać go jeszcze raz.
+- **[RTTY też](guide/features.pl.md#zawody-rtty).** Radar, fazy i znaczki przy znakach działają w RTTY. W **CQ WW RTTY**
+  karta wymiany czyta po strefie także stan lub prowincję.
 
-<table>
-  <tr>
-    <td width="50%"><img src="assets/screenshots/web-magnify-light.png" alt="Magiczne zaznaczenie w wersji w przeglądarce: prostokąt na waterfallu i odczyt oryginalny obok drugiego"></td>
-    <td width="50%"><img src="assets/screenshots/app-magnify-light.png" alt="Magiczne zaznaczenie w programie: panel Lupy z oboma odczytami"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Wersja w przeglądarce</b>: panel Lupy</td>
-    <td align="center"><b>Program na komputer</b>: panel Lupy</td>
-  </tr>
-</table>
+**Regulaminy zawodów.** Używanie dekodera CW może zmienić Twoją kategorię, a dekodowanie wielu sygnałów naraz w niektórych
+zawodach liczy się jako dekoder wielokanałowy. Program pokazuje, co wie o regulaminie wybranych zawodów, ale zawsze sprawdź
+aktualny regulamin samodzielnie.
 
 ## Widoki waterfalla
 
-Waterfall może iść w obu kierunkach, a jego wygląd to sprawa gustu, nie dekodowania:
-obraz służy tylko do oglądania i nigdy nie zmienia tego, co jest dekodowane.
+Waterfall służy tylko do oglądania: cokolwiek tu zmienisz, dekodowanie zostaje takie samo.
 
-- **Pionowy albo poziomy.** Pionowy to klasyczny waterfall: częstotliwość w poprzek,
-  czas płynie w dół. Poziomy obraca go o 90 stopni: czas płynie od prawej do lewej jak
-  na taśmie wykresu, częstotliwość jest na osi pionowej, a przy tonie każdego sygnału
-  stoi etykieta ze znakiem (w trybie **All** razem z kartą na każdy kanał). Wybierasz go
-  w ustawieniu **Waterfall direction** (Kierunek waterfalla).
-- **Dziesięć wyglądów** pod przyciskiem **Waterfall** (pod obrazem, z prawej): **Klasyk**
-  (domyślny), **Lód**, **Żar**, **Neon**, **Bursztyn CRT**, **Zielony fosfor**,
-  **Viridis**, **Zorza**, **Papier** (jasne tło, ciemny tusz) i **Grzbiety** (linia
-  profilu na każdy wiersz zamiast pikseli).
-- **Gotowe zestawy** (**Spokojna**, **Żywa**, **Retro CRT**) ustawiają animację jednym
-  kliknięciem: płynne albo skokowe przewijanie, wygasanie starych wierszy, poświatę i
-  błysk na krawędzi, gdy stacja kluczuje. Szybkość obrazu ustawia się osobno dla każdego
-  kierunku.
-- **Auto scale (Auto).** Przy włączonym **Auto** (domyślnie) obraz sam dobiera zakres:
-  szum zostaje ciemny, sygnały się wyróżniają i nie zlewają się w biel, niezależnie od
-  wzmocnienia odbiornika. **Kontrast** i **jasność** nadal możesz ustawić po swojemu.
+- **Pionowy albo poziomy.** Pionowy to klasyczny waterfall: częstotliwość w poprzek, czas płynie w dół. Poziomy obraca go o
+  90 stopni: czas płynie od prawej do lewej, jak na taśmie rejestratora.
+- **Litery na sygnałach.** To, co program odczytał, stoi na obrazie, przy sygnale, z którego pochodzi. Kliknięcie znaku na
+  obrazie działa na jego stację.
+- **[Dziesięć wyglądów](guide/features.pl.md#waterfall-widoki-i-wyglądy):** Klasyk (domyślny), Lód, Żar, Neon, Bursztyn CRT,
+  Zielony fosfor, Viridis, Zorza, Papier (jasne tło, ciemny tusz) i Grzbiety (linia profilu na każdy wiersz).
+- **Automatyczny zakres** trzyma szum w ciemności, a sygnały na wierzchu, niezależnie od wzmocnienia odbiornika. Gotowe
+  zestawy (**Spokojna**, **Żywa**, **Retro CRT**) ustawiają ruch obrazu jednym kliknięciem.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/web-wf-vertical.png" alt="Pionowy waterfall: częstotliwość w poprzek, czas w dół"></td>
-    <td width="50%"><img src="assets/screenshots/web-wf-horizontal.png" alt="Poziomy waterfall: czas od prawej do lewej, częstotliwość na osi pionowej, etykieta przy tonie"></td>
+    <td width="50%"><img src="assets/screenshots/web-wf-vertical.png" alt="Pionowy waterfall: częstotliwość w poprzek, czas w dół, odczytane słowa obok sygnałów"></td>
+    <td width="50%"><img src="assets/screenshots/web-wf-horizontal.png" alt="Poziomy waterfall: czas od prawej do lewej, odczytane litery na sygnałach"></td>
   </tr>
   <tr>
-    <td align="center"><b>Pionowy</b>: częstotliwość w poprzek, czas w dół</td>
-    <td align="center"><b>Poziomy</b>: czas od prawej do lewej, etykiety przy tonach</td>
+    <td align="center"><b>Pionowy</b>: słowa obok sygnału</td>
+    <td align="center"><b>Poziomy</b>: litery na sygnale</td>
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="33%"><img src="assets/screenshots/web-look-ice.png" alt="Wygląd waterfalla Lód"></td>
-    <td width="33%"><img src="assets/screenshots/web-look-magma.png" alt="Wygląd waterfalla Żar"></td>
-    <td width="33%"><img src="assets/screenshots/web-look-amber.png" alt="Wygląd waterfalla Bursztyn CRT"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Lód</b></td>
-    <td align="center"><b>Żar</b></td>
-    <td align="center"><b>Bursztyn CRT</b></td>
-  </tr>
-  <tr>
-    <td width="33%"><img src="assets/screenshots/web-look-viridis.png" alt="Wygląd waterfalla Viridis"></td>
-    <td width="33%"><img src="assets/screenshots/web-look-paper.png" alt="Wygląd waterfalla Papier"></td>
-    <td width="33%"><img src="assets/screenshots/web-look-ridges.png" alt="Wygląd waterfalla Grzbiety"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Viridis</b></td>
-    <td align="center"><b>Papier</b></td>
-    <td align="center"><b>Grzbiety</b></td>
-  </tr>
-</table>
+Program na Windows ma te same widoki i ustawienia; tu poziomy waterfall w obszarze Contest:
 
-Program na komputer ma te same widoki i ustawienia; tu poziomy waterfall w obszarze
-Contest:
-
-<p align="center"><img src="assets/screenshots/app-wf-horizontal.png" alt="Program na komputer z poziomym waterfallem w obszarze Contest, tryb All z kartą na każdy kanał" width="860"></p>
+<p align="center"><img src="assets/screenshots/app-wf-horizontal.png" alt="Program na Windows z poziomym waterfallem w obszarze Contest, tryb Wiele z kartą na każdy kanał" width="860"></p>
 
 ## Tryb paska
 
-Naciśnij **Bar** (Ctrl+.), by zwęzić program do wąskiego paska z najnowszymi
-zdekodowanymi słowami, prędkością i poziomem sygnału. Ustaw go tuż nad albo pod oknem
-wpisów loggera i pracuj dalej; ten sam skrót (Ctrl+.) albo przycisk na pasku (**Window** w programie na komputer) przywraca pełne okno.
-
-- **Program na komputer:** pasek jest zawsze na wierzchu innych okien. Pełne okno też
-  można trzymać na wierzchu przyciskiem **On top** (Ctrl+T).
-- **Wersja w przeglądarce:** w Chrome i Edge pasek otwiera się jako osobne małe okno,
-  które zostaje na wierzchu innych okien; w przeglądarkach bez tej funkcji strona składa
-  się w pasek w miejscu.
+Naciśnij **Pasek** (Ctrl+.), by zwinąć program do wąskiego paska z najnowszymi słowami, prędkością i poziomem sygnału. Ustaw go
+tuż nad albo pod oknem wpisu loggera i pracuj dalej; ten sam skrót przywraca pełne okno. W programie na Windows pasek jest zawsze
+na wierzchu innych okien. W Chrome i Edge otwiera się jako osobne małe okno, które też zostaje na wierzchu; w innych
+przeglądarkach strona zwija się w pasek na miejscu.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/app-bar.png" alt="Program na komputer jako wąski pasek zawsze na wierzchu"></td>
+    <td width="50%"><img src="assets/screenshots/app-bar.png" alt="Program na Windows jako wąski pasek zawsze na wierzchu"></td>
     <td width="50%"><img src="assets/screenshots/web-bar.png" alt="Wersja w przeglądarce jako pasek"></td>
   </tr>
   <tr>
-    <td align="center"><b>Program na komputer</b>: zawsze na wierzchu</td>
+    <td align="center"><b>Program na Windows</b>: zawsze na wierzchu</td>
     <td align="center"><b>Wersja w przeglądarce</b>: ten sam pasek</td>
   </tr>
 </table>
 
 ## Przyjazny dla loggera
 
-Dekodowanie to tylko połowa pracy: znak i tak musi trafić do dziennika. Dlatego znaki
-łatwo jest złapać.
+Dekodowanie to tylko połowa pracy: znak musi jeszcze trafić do logu.
 
-- **Kliknij znak, aby go skopiować.** Kliknięcie znaku w tekście, na liście **Znaki
-  wywoławcze** albo na karcie wkłada go do schowka, a pasek stanu mówi `copied DL1ABC`
-  (po polsku `skopiowano DL1ABC`). Potem wklejasz go w polu znaku w loggerze.
-- **Ctrl+Shift+C** kopiuje najnowszy znak bez myszy. W obszarze Contest bierze najpierw
-  stację z karty wymiany. Własny znak operatora nigdy nie jest kopiowany.
-- **Karta wymiany** trzyma osobno stację prowadzącą run i wywołującą, z CALL, RST i strefą
-  albo numerem kolejnym dużą czcionką; kliknięcie pola kopiuje je. Strefa niepasująca do
-  kraju znaku jest oznaczana.
+- **Kliknij znak, aby go skopiować**, w tekście, na liście **Znaki wywoławcze** albo na karcie. Pasek stanu mówi
+  `skopiowano DL1ABC`; potem wklej go w loggerze. **Ctrl+Shift+C** kopiuje najnowszy znak bez myszy.
+- **Karta wymiany** trzyma osobno stację na CQ i wołającą, ze znakiem, RST i strefą albo numerem kolejnym dużym pismem;
+  kliknięcie pola je kopiuje. Strefa niepasująca do kraju znaku jest oznaczona.
 
 <table>
   <tr>
-    <td width="65%"><img src="assets/screenshots/web-click-copies.png" alt="Kliknięcie znaku DL1ABC na liście Znaki wywoławcze: pasek stanu pokazuje copied DL1ABC"></td>
-    <td width="35%"><img src="assets/screenshots/web-card-exchange.png" alt="Karta wymiany: stacja prowadząca run i wywołująca, z CALL, RST i strefą"></td>
+    <td width="65%"><img src="assets/screenshots/web-click-copies.png" alt="Kliknięcie znaku DL1ABC na liście znaków: pasek stanu pokazuje, że znak jest skopiowany"></td>
+    <td width="35%"><img src="assets/screenshots/web-card-exchange.png" alt="Karta wymiany: stacja na CQ i stacja wołająca, każda ze znakiem, raportem i strefą"></td>
   </tr>
   <tr>
     <td align="center"><b>Jedno kliknięcie</b> i znak jest w schowku</td>
-    <td align="center"><b>Karta wymiany</b>: gotowa do wpisania</td>
+    <td align="center"><b>Karta wymiany</b>: znak, raport i strefa każdej stacji</td>
   </tr>
 </table>
+
+### N1MM Logger+
+
+Oba programy mogą rozmawiać w dwie strony:
+
+- **Tekst do N1MM.** Odczytany tekst pojawia się w oknie **CW Reader** w N1MM, przez parę wirtualnych portów szeregowych (na
+  przykład com0com). Działa w programie na Windows i w wersji w przeglądarce (Chrome lub Edge), w trybie **Jeden**.
+- **Dane z N1MM** (program na Windows, domyślnie wyłączone). Logger mówi dekoderowi, na jakiej częstotliwości stoi radio, kiedy
+  nadaje, jaki masz znak, jakie to zawody i jakie łączności zapisałeś. Stacje już zrobione dostają oznaczenie `B4`, a karta
+  wymiany zamyka się, gdy łączność jest w logu.
+
+Dekoder nie kluczuje radia i niczego nie zmienia w Twoim logu. Krok po kroku: [podręcznik](guide/features.pl.md#n1mm-logger-i-port-tnc).
 
 ## 16 języków
 
 Cały interfejs, razem z samouczkiem i podpowiedziami, jest w 16 językach: angielskim,
 polskim, niemieckim, francuskim, hiszpańskim, włoskim, portugalskim (Portugalia i
 Brazylia), niderlandzkim, szwedzkim, czeskim, ukraińskim, rosyjskim, chińskim, japońskim
-i koreańskim. Wybierasz go w Ustawieniach, na karcie **Appearance** (Wygląd); program na
-komputer przy pierwszym starcie sam wybiera język systemu. Obie wersje mają te same
-teksty.
-
-<table>
-  <tr>
-    <td width="50%"><img src="assets/screenshots/web-settings-light.png" alt="Okno Ustawienia wersji w przeglądarce, karta Context: katalog zawodów z uwagą o regulaminie"></td>
-    <td width="50%"><img src="assets/screenshots/app-settings-light.png" alt="Okno Ustawienia programu, karta Context"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Wersja w przeglądarce</b></td>
-    <td align="center"><b>Program na komputer</b></td>
-  </tr>
-</table>
+i koreańskim. Wybierasz go w Ustawieniach, na karcie **Wygląd**; program na Windows przy
+pierwszym starcie sam wybiera język systemu.
 
 <table>
   <tr>
@@ -487,43 +506,25 @@ teksty.
   </tr>
 </table>
 
-## Integracja z N1MM Logger+
-
-Modern CW Decoder może zapisywać zdekodowany tekst na port szeregowy, który N1MM Logger+
-czyta jak TNC, dzięki czemu tekst pojawia się w oknie **CW Reader** w N1MM. Potrzebna
-jest para wirtualnych portów szeregowych (na przykład com0com): jeden koniec dla
-dekodera, drugi dla N1MM.
-
-- Program na komputer: Ustawienia, karta **N1MM**, port TNC (np. `COM16`), **Connect**.
-- Wersja w przeglądarce: Ustawienia, karta **N1MM**, **Connect TNC port** (Chrome lub
-  Edge, Web Serial).
-- Działa w trybie **One** (jeden strumień tekstu na port).
-- Dekoder tylko zapisuje tekst. Nie kluczuje radia, niczego nie czyta z N1MM i nie
-  wysyła spotów.
-
-Krok po kroku: [N1MM Logger+](guide/n1mm.md).
-
 ## Jak to zbudowano
 
-Dekoder jest napisany w Ruście: cyfrowe przetwarzanie sygnałów, środowisko uruchomieniowe
-sieci neuronowej (ONNX przez `tract`, więc bez Pythona i bez GPU), model językowy i
-logika znaków dla kontekstu oraz interfejs na komputer. Ten sam rdzeń działa w programie
-dla Windows i, skompilowany do WebAssembly, w przeglądarce, gdzie sama strona to zwykły
-JavaScript.
+Dekoder jest napisany w Ruście: przetwarzanie sygnału, sieć neuronowa, model językowy i logika
+znaków dla kontekstu, druga opinia i okno programu. Ten sam rdzeń działa w programie na Windows
+i, skompilowany do WebAssembly, w przeglądarce. Nie potrzeba Pythona ani karty graficznej.
 
-Model Machine Learning uczy się na **symulatorze CW**, który produkuje miliony zróżnicowanych
-klipów: nadawanie maszynowe i ręczne (klucz prosty, bug, paddle), 8 do 50 WPM, szum,
-fading, trzaski atmosferyczne, sąsiednie stacje oraz filtr i AGC odbiornika. Każdy klip
-ma doskonały zapis tekstu, więc model uczy się z prawdy, nigdy z własnych domysłów.
+Model Machine Learning uczy się na **symulatorze CW**, który produkuje miliony różnych
+nagrań: nadawanie maszynowe i ręczne (klucz sztorcowy, bug, manipulator), 8 do 50 WPM, szum,
+zaniki, trzaski, sąsiednie stacje oraz filtr i AGC odbiornika. Do każdego nagrania jest
+dokładny zapis tekstu, więc model uczy się z prawdy, nigdy z własnych domysłów. Jest mały, ma
+około 0,57 miliona parametrów: to bardzo zwarte „ucho” wytrenowane na wielu przykładach.
 
-Dowodem jest prawdziwe pasmo. Autor nagrał weekend zawodów CW na kilku pasmach
-szerokopasmowym odbiornikiem SDR, a kandydaci na model są oceniani na tych nagraniach
-automatycznie, względem spotów Reverse Beacon Network: dziesiątki tysięcy spotowanych
-transmisji samej niedzieli zawodów. Obecny model, `cw-v1-s-v6`, stał się domyślny, bo
-skopiował więcej spotowanych znaków niż model przed nim.
+Druga opinia działa odwrotnie. Jej dekodera nikt nie uczył na dźwiękach: wie, jak powstaje CW, i
+szuka tekstu, który brzmiałby najbardziej podobnie do tego, co odebrano.
 
-Każda zmiana kodu musi też przejść zamrożone zestawy testowe i bramki jakości, zanim
-zostanie przyjęta.
+Dowodem jest prawdziwe pasmo. Autor nagrał weekend zawodów CW na kilku pasmach szerokopasmowym
+odbiornikiem SDR. Na tych nagraniach sprawdza się sieć neuronową i drugą opinię, względem
+publicznych logów zawodów i spotów Reverse Beacon Network, a progi, które muszą spełnić, zapisuje
+się przed każdym pomiarem.
 
 Jak każdy dekoder, najlepiej czyta wyraźne sygnały: sprawdzaj znaki i wymiany, na których
 Ci zależy.
@@ -533,67 +534,48 @@ Ci zależy.
 <details>
 <summary><b>Czy nadaje albo kluczuje moje radio?</b></summary>
 
-Nie. Tylko odbiera. Port szeregowy służy wyłącznie do zapisu zdekodowanego tekstu dla N1MM.
+Nie. Program tylko odbiera i nigdy nie kluczuje radia. Może je przestroić, ale tylko gdy na to pozwolisz w ustawieniach i
+tylko po naciśnięciu klawisza albo wyborze z menu.
 </details>
 
 <details>
 <summary><b>Jakie radia działają?</b></summary>
 
-Każde, którego audio dociera do komputera: wejście karty dźwiękowej, wbudowany kodek
-audio USB albo wirtualny kabel audio. Odbiór SDR wprost (przez SoapySDR) jest też możliwy, w trybach Odbiornik i Pasmo; opis (po angielsku): [SDR](guide/sdr.md).
+Każde, z którego dźwięk dociera do komputera: przez wejście karty dźwiękowej, wbudowany kodek
+USB albo wirtualny kabel audio. Program odbiera też SDR wprost (przez SoapySDR), w trybach
+Odbiornik i Pasmo; opis po angielsku: [SDR](guide/sdr.md). Częstotliwość radia zna i przestraja je przez Hamlib
+(`rigctld`), flrig albo N1MM Logger+.
 </details>
 
 <details>
-<summary><b>Czy wysyła spoty do klastra?</b></summary>
+<summary><b>Dlaczego słowo zmieniło się po kilku sekundach?</b></summary>
 
-Nie. To asystent dla jednego operatora przy radiu. Tryb **All** dekoduje każdy sygnał w
-Twoim paśmie audio, ale nie łączy się z siecią klastrów. Jest opcjonalny lokalny serwer
-telnet na Twoim komputerze dla loggera (domyślnie wyłączony); spoty z własnego dekodera
-mogą wpłynąć na Twoją kategorię w zawodach (Assisted).
-</details>
-
-<details>
-<summary><b>Czy potrzebuję GPU albo szybkiego komputera?</b></summary>
-
-Nie. Zwykły 4-rdzeniowy komputer uruchamia go z dużym zapasem.
-</details>
-
-<details>
-<summary><b>Czy uczy się z moich nagrań?</b></summary>
-
-Nie, nic nie uczy się automatycznie i nic nie opuszcza Twojego komputera. Możesz
-dobrowolnie dołączyć nagranie do zgłoszenia problemu (patrz niżej).
+Program nie był go pewien i przeczytał nadanie jeszcze raz. Zmienione litery i cyfry są podkreślone; najedź na nie myszą,
+a zobaczysz pierwszy odczyt. Wyłącznik: Ustawienia, **Kontekst**, **Druga opinia**. Więcej: [podręcznik](guide/features.pl.md#druga-opinia).
 </details>
 
 <details>
 <summary><b>Czy mogę go użyć w zawodach?</b></summary>
 
-To zależy od regulaminu zawodów. W wielu zawodach dekoder CW oznacza kategorię Assisted,
-a dekodowanie wielu sygnałów naraz może być zabronione poza kategorią Unlimited. Program
-pokazuje uwagę przy każdych zawodach z katalogu, ale liczy się aktualny regulamin.
+To zależy od regulaminu. W niektórych zawodach dekoder CW oznacza kategorię Assisted, dekodowanie wielu
+sygnałów naraz bywa zabronione poza kategorią Unlimited, a kilka zawodów w ogóle nie pozwala na dekoder. Program
+pokazuje, co wie, ale liczy się aktualny regulamin.
 </details>
 
-<details>
-<summary><b>Gdzie są moje pliki?</b></summary>
-
-Opcjonalne dzienniki sesji i dźwięk trafiają do `Documents\ModernCwDecoder\sessions`.
-Zawierają znaki innych stacji, więc nie publikuj ich bez zgody.
-</details>
-
-Więcej: [FAQ](guide/faq.md).
+Więcej pytań (po angielsku): [FAQ](guide/faq.md).
 
 ## Zgłoś problem
 
-Złe dekodowanie to najbardziej przydatne zgłoszenie, jakie możesz wysłać. Proszę
+Złe dekodowanie to najbardziej przydatne zgłoszenie, jakie możesz wysłać. Proszę,
 [otwórz zgłoszenie (issue)](https://github.com/SP9EPS/modern-cw-decoder/issues) i dołącz:
 
-- **krótkie nagranie** (WAV, 10 do 60 sekund) sygnału, który został zdekodowany źle, oraz
-  to, co naprawdę nadano, jeśli wiesz. Wskazówka: **Ctrl+B** oznacza ostatnie 15 sekund
-  jako zdekodowane źle w dzienniku sesji, a przycisk **Record** zapisuje dźwięk z wejścia;
-- **wersję** (Ustawienia, About; albo `cw-cli --version`) i czy to był program na
-  komputer, czy wersja w przeglądarce (i jaka przeglądarka);
-- swoje **ustawienia**: obszar pracy, One / All / RTTY, dekoder, kontekst włączony lub nie;
-- radio, ustawienia filtra i AGC oraz pasmo i rodzaj emisji, na którym pracowałeś.
+- **krótkie nagranie** (WAV, 10 do 60 sekund) sygnału, który został odczytany źle, oraz
+  to, co naprawdę nadano, jeśli wiesz. Wskazówka: **Ctrl+B** oznacza w dzienniku sesji ostatnie 15 sekund
+  jako zły odczyt, a przycisk **Nagraj** zapisuje dźwięk z wejścia;
+- **wersję** (Ustawienia, O programie; albo `cw-cli --version`) i to, czy był to program na
+  Windows, czy wersja w przeglądarce (i jaka przeglądarka);
+- swoje **ustawienia**: obszar pracy, Jeden / Wiele / RTTY, dekoder, kontekst i druga opinia włączone lub nie;
+- radio, ustawienia filtra i AGC oraz pasmo i rodzaj emisji.
 
 Nagrania innych stacji to ich transmisje: udostępniaj tylko krótkie fragmenty i tylko to,
 co chcesz udostępnić.
@@ -603,7 +585,7 @@ co chcesz udostępnić.
 Pomysły, zgłoszenia błędów i pull requesty są mile widziane. Przed większą zmianą otwórz
 zgłoszenie (issue), żebyśmy mogli porozmawiać. Kontrole do uruchomienia przed pull
 requestem są wymienione w [Building](guide/building.md#checks).
-Zob. też [CONTRIBUTING.pl.md](CONTRIBUTING.pl.md), w tym jak poprawić tłumaczenie.
+Zobacz też [CONTRIBUTING.pl.md](CONTRIBUTING.pl.md), w tym jak poprawić tłumaczenie.
 
 ## Podziękowania
 
@@ -616,7 +598,7 @@ Zob. też [CONTRIBUTING.pl.md](CONTRIBUTING.pl.md), w tym jak poprawić tłumacz
 - Pliki krajów **cty.dat** autorstwa AD1C (licencja w `databases/cty-LICENSE.txt`).
 - Lista angielskich słów **SCOWL** (poziomy do 60; Kevin Atkinson i źródła wymienione w licencji; zmieniona, zob. nagłówek) do premii za słowa w „Poprawiaj na bieżąco” (licencja w `databases/scowl-LICENSE.txt`, dołączana obok listy).
 - Zbudowany z użyciem [Rust](https://www.rust-lang.org), [tract](https://github.com/sonos/tract),
-  [egui/eframe](https://github.com/emilk/egui) i [cpal](https://github.com/RustAudio/cpal),
+  [egui/eframe](https://github.com/emilk/egui) i [cpal](https://github.com/RustAudio/cpal)
   oraz wielu innych bibliotek open source.
 
 Autor: **SP9EPS** ([QRZ.com](https://www.qrz.com/db/SP9EPS)).

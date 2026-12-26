@@ -4,7 +4,7 @@
 
 use cw_lang::qsonotes::{has_two_senders, paragraph_sender};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// The sender of a paragraph as far as its text says.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -35,11 +35,23 @@ struct Para {
     own: bool,
 }
 
+/// What is kept of a paragraph that is not the newest of its channel: a revision may still come for it.
+#[derive(Clone, Debug)]
+struct Older {
+    t_start: f64,
+    label: Option<String>,
+    own: bool,
+}
+
+/// Older paragraphs kept per channel for the revisions that come after the next paragraph began.
+const OLDER_KEPT: usize = 8;
+
 /// Follows the words of the newest paragraph of each channel.
 #[derive(Clone, Debug, Default)]
 pub struct SenderTracker {
     my_call: String,
     paras: BTreeMap<u32, Para>,
+    older: BTreeMap<u32, VecDeque<Older>>,
 }
 
 impl SenderTracker {
@@ -48,6 +60,7 @@ impl SenderTracker {
         SenderTracker {
             my_call: my_call.trim().to_uppercase(),
             paras: BTreeMap::new(),
+            older: BTreeMap::new(),
         }
     }
 
@@ -58,6 +71,17 @@ impl SenderTracker {
 
     /// A paragraph starts on `channel`.
     pub fn on_paragraph(&mut self, channel: u32, t_start: f64) {
+        if let Some(p) = self.paras.get(&channel) {
+            let o = self.older.entry(channel).or_default();
+            o.push_back(Older {
+                t_start: p.t_start,
+                label: p.label.clone(),
+                own: p.own,
+            });
+            if o.len() > OLDER_KEPT {
+                o.pop_front();
+            }
+        }
         self.paras.insert(
             channel,
             Para {
@@ -70,6 +94,7 @@ impl SenderTracker {
     /// Drops the paragraph of a closed channel (no event can name it again).
     pub fn forget(&mut self, channel: u32) {
         self.paras.remove(&channel);
+        self.older.remove(&channel);
     }
 
     /// The number of paragraphs and of words kept (for tests).
@@ -94,6 +119,63 @@ impl SenderTracker {
             t_start: p.t_start,
             label: self.my_call.clone(),
             mine: true,
+        })
+    }
+
+    /// A revision changed the text of the paragraph that began at `para_t_start`: `words` are its finished words as the page shows them now.
+    /// The label is made from them again (the own transmission stays the operator's). Returns the sender when the label changed; an
+    /// empty label when the corrected text takes it away. Only the newest paragraph keeps its words; an older one is judged by the
+    /// words given.
+    pub fn on_revision(
+        &mut self,
+        channel: u32,
+        para_t_start: f64,
+        words: &[String],
+    ) -> Option<Sender> {
+        let mut kept: Vec<String> = words.to_vec();
+        if kept.len() > MAX_PARA_WORDS {
+            kept.drain(..kept.len() - MAX_PARA_WORDS);
+        }
+        let refs: Vec<&str> = kept.iter().map(String::as_str).collect();
+        let fresh = paragraph_sender(&refs);
+        let my_call = self.my_call.clone();
+        let eps = 1e-6;
+        let (label, own, newest) = if let Some(p) = self
+            .paras
+            .get_mut(&channel)
+            .filter(|p| (p.t_start - para_t_start).abs() < eps)
+        {
+            let old = p.label.clone();
+            p.words = kept;
+            (old, p.own, true)
+        } else {
+            let o = self
+                .older
+                .get_mut(&channel)?
+                .iter_mut()
+                .find(|o| (o.t_start - para_t_start).abs() < eps)?;
+            (o.label.clone(), o.own, false)
+        };
+        if own || label == fresh {
+            return None;
+        }
+        if newest {
+            if let Some(p) = self.paras.get_mut(&channel) {
+                p.label = fresh.clone();
+            }
+        } else if let Some(o) = self.older.get_mut(&channel).and_then(|v| {
+            v.iter_mut()
+                .find(|o| (o.t_start - para_t_start).abs() < eps)
+        }) {
+            o.label = fresh.clone();
+        }
+        Some(Sender {
+            channel,
+            t_start: para_t_start,
+            mine: fresh
+                .as_deref()
+                .is_some_and(|l| !my_call.is_empty() && l.eq_ignore_ascii_case(&my_call)),
+            label: fresh.unwrap_or_default(),
         })
     }
 
@@ -245,5 +327,61 @@ mod tests {
         t.set_my_call("");
         let got = feed(&mut t, "DE SP9XYZ");
         assert!(!got[0].mine && got[0].t_start == 20.0);
+    }
+
+    #[test]
+    fn a_revision_corrects_the_label_and_takes_it_away() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let mut t = SenderTracker::new("sp9xyz");
+        t.on_paragraph(0, 4.0);
+        // the network read a wrong callsign after DE
+        let got = feed(&mut t, "CQ DE DL1A8C K");
+        assert_eq!(got[0].label, "DL1A8C");
+        // the revised text shows the right one
+        let s = t.on_revision(0, 4.0, &words("CQ DE DL1ABC K")).unwrap();
+        assert_eq!(
+            (s.label.as_str(), s.t_start, s.mine),
+            ("DL1ABC", 4.0, false)
+        );
+        assert!(t.on_revision(0, 4.0, &words("CQ DE DL1ABC K")).is_none());
+        // it is the operator's callsign
+        let s = t.on_revision(0, 4.0, &words("CQ DE SP9XYZ K")).unwrap();
+        assert!(s.mine && s.label == "SP9XYZ");
+        // the text that names nobody takes the label away: the empty label
+        let s = t.on_revision(0, 4.0, &words("CQ TEST")).unwrap();
+        assert_eq!((s.label.as_str(), s.mine), ("", false));
+        assert!(t.on_revision(0, 4.0, &[]).is_none(), "nothing to take away");
+        // the words after it go on from the corrected text
+        assert!(feed(&mut t, "DE G3XYZ").iter().any(|s| s.label == "G3XYZ"));
+        // no such paragraph, no such channel
+        assert!(t.on_revision(0, 99.0, &words("DE G3XYZ")).is_none());
+        assert!(t.on_revision(3, 4.0, &words("DE G3XYZ")).is_none());
+    }
+
+    #[test]
+    fn a_revision_of_an_older_paragraph_and_of_an_own_one() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let mut t = SenderTracker::new("");
+        t.on_paragraph(0, 1.0);
+        feed(&mut t, "DE G3XYZ K");
+        t.on_paragraph(0, 20.0);
+        assert_eq!(feed(&mut t, "DE DL1ABC")[0].label, "DL1ABC");
+        // the revision of the first one comes after the second began
+        let s = t.on_revision(0, 1.0, &words("DE G3XYY K")).unwrap();
+        assert_eq!((s.label.as_str(), s.t_start), ("G3XYY", 1.0));
+        let s = t.on_revision(0, 1.0, &words("CQ")).unwrap();
+        assert_eq!(s.label, "");
+        // the newest one is untouched
+        assert!(t.on_revision(0, 20.0, &words("DE DL1ABC")).is_none());
+        // an own transmission stays the operator's
+        let mut t = SenderTracker::new("sp9xyz");
+        t.on_paragraph(0, 1.0);
+        t.mark_own(0);
+        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ K")).is_none());
+        t.on_paragraph(0, 9.0);
+        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ K")).is_none());
+        assert_eq!(t.retained().0, 1);
+        t.forget(0);
+        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ")).is_none());
     }
 }

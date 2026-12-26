@@ -1,0 +1,23 @@
+{
+  "about": "What is underlined in the text of a second opinion (T67.7), and the raw words that its tooltip tells: one entry for each sign of ctx, null for a sign without a mark, \"\" where nothing stood. A prosign is one sign. Read by `second_marks` (crates/cw-app/src/revision.rs) and `secondMarks` (web/transcript.js, tools/web/test-diff.mjs).",
+  "cases": [
+    {"name": "one letter changed: the whole raw word", "raw": "QRL", "ctx": "QRM", "marks": [null, null, "QRL"]},
+    {"name": "two words divided anew", "raw": "OMTKU FRCALL", "ctx": "OM TKS FER CALL", "marks": [null, null, null, null, null, "OMTKU", null, null, "FRCALL", null, null, null, null, null, null]},
+    {"name": "words gone at the end: the last letter that stayed", "raw": "TKS E E", "ctx": "TKS", "marks": [null, null, "TKS E E"]},
+    {"name": "a word gone in the middle: a letter on each side", "raw": "OM EE TKS", "ctx": "OM TKS", "marks": [null, "OM EE", null, "EE TKS", null, null]},
+    {"name": "a word gone at the beginning: the first letter that stayed", "raw": "E HANS", "ctx": "HANS", "marks": ["E HANS", null, null, null]},
+    {"name": "a word added: nothing stood there", "raw": "CQ DE", "ctx": "CQ CQ DE", "marks": [null, null, null, "", "", null, null, null]},
+    {"name": "a letter changed and one gone", "raw": "H79", "ctx": "579", "marks": ["H79", null, null]},
+    {"name": "a word added inside a raw word", "raw": "OMTKS", "ctx": "OM X TKS", "marks": [null, null, null, "OMTKS", null, null, null, null]},
+    {"name": "a word joined and a letter changed", "raw": "HA NT", "ctx": "HANS", "marks": [null, null, null, "HA NT"]},
+    {"name": "a word only joined has no mark", "raw": "HA NS", "ctx": "HANS", "marks": [null, null, null, null]},
+    {"name": "a word only divided has no mark", "raw": "OMTKS", "ctx": "OM TKS", "marks": [null, null, null, null, null, null]},
+    {"name": "a letter gone where a word is divided", "raw": "HANSEQTH", "ctx": "HANS QTH", "marks": [null, null, null, "HANSEQTH", null, "HANSEQTH", null, null]},
+    {"name": "a prosign is one sign", "raw": "TU <KN>", "ctx": "TU <SK>", "marks": [null, null, null, "<KN>"]},
+    {"name": "a callsign with a wrong letter", "raw": "DE SP9ABC K", "ctx": "DE SP9A8C K", "marks": [null, null, null, null, null, null, null, "SP9ABC", null, null, null]},
+    {"name": "the same text", "raw": "CQ TEST", "ctx": "CQ TEST", "marks": [null, null, null, null, null, null, null]},
+    {"name": "nothing is left", "raw": "E E", "ctx": "", "marks": []},
+    {"name": "nothing was there", "raw": "", "ctx": "CQ", "marks": ["", ""]},
+    {"name": "a whole transmission", "raw": "MM OMTKU FRCALL UR AST H79 579 NAME HANS HASI QTS ESERLIN", "ctx": "GM OM TKS FER CALL UR RST 579 579 NAME HANS HANS QTH BERLIN", "marks": ["MM", null, null, null, null, null, null, null, "OMTKU", null, null, "FRCALL", null, null, null, null, null, null, null, null, null, null, "AST", null, null, null, "H79", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, "HASI", "HASI", null, "HASI QTS", null, "QTS", null, "ESERLIN", null, null, null, null, null]}
+  ]
+}

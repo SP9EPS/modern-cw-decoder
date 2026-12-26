@@ -23,6 +23,15 @@ static NOTO_JA: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-ja-subset.ot
 static NOTO_ZH: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-zh-subset.otf");
 static NOTO_KO: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-ko-subset.otf");
 
+/// The bytes of the subset of a CJK language (Japanese for any other), for the file of a film (FUNC5.5).
+pub fn cjk_font(lang: crate::strings::Lang) -> &'static [u8] {
+    match lang {
+        crate::strings::Lang::Zh => NOTO_ZH,
+        crate::strings::Lang::Ko => NOTO_KO,
+        _ => NOTO_JA,
+    }
+}
+
 /// The fonts of the window for the language `lang`: the built-in ones, then DejaVu Sans, then the three CJK subsets (the
 /// language's own first) as the last fallbacks of the proportional and the monospace family.
 pub fn font_definitions_for(lang: crate::strings::Lang) -> egui::FontDefinitions {

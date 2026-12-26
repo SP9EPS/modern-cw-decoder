@@ -519,31 +519,40 @@ pub fn khz_text(hz: f64) -> String {
     format!("{} kHz", trimmed(hz / 1000.0, 3))
 }
 
+/// The amateur bands from 2200 m to 23 cm: the name and the edges, Hz.
+const BANDS: [(&str, f64, f64); 17] = [
+    ("2200 m", 135.7e3, 137.8e3),
+    ("630 m", 472.0e3, 479.0e3),
+    ("160 m", 1.8e6, 2.0e6),
+    ("80 m", 3.5e6, 4.0e6),
+    ("60 m", 5.25e6, 5.45e6),
+    ("40 m", 7.0e6, 7.3e6),
+    ("30 m", 10.1e6, 10.15e6),
+    ("20 m", 14.0e6, 14.35e6),
+    ("17 m", 18.068e6, 18.168e6),
+    ("15 m", 21.0e6, 21.45e6),
+    ("12 m", 24.89e6, 24.99e6),
+    ("10 m", 28.0e6, 29.7e6),
+    ("6 m", 50.0e6, 54.0e6),
+    ("4 m", 70.0e6, 70.5e6),
+    ("2 m", 144.0e6, 148.0e6),
+    ("70 cm", 430.0e6, 440.0e6),
+    ("23 cm", 1240.0e6, 1300.0e6),
+];
+
+/// The amateur band a frequency is in, with its edges in Hz.
+fn band_of(hz: f64) -> Option<&'static (&'static str, f64, f64)> {
+    BANDS.iter().find(|(_, lo, hi)| (*lo..=*hi).contains(&hz))
+}
+
 /// The amateur band a frequency is in (`20 m`), or `None` outside the bands from 2200 m to 23 cm.
 pub fn band_name(hz: f64) -> Option<&'static str> {
-    const BANDS: [(&str, f64, f64); 17] = [
-        ("2200 m", 135.7e3, 137.8e3),
-        ("630 m", 472.0e3, 479.0e3),
-        ("160 m", 1.8e6, 2.0e6),
-        ("80 m", 3.5e6, 4.0e6),
-        ("60 m", 5.25e6, 5.45e6),
-        ("40 m", 7.0e6, 7.3e6),
-        ("30 m", 10.1e6, 10.15e6),
-        ("20 m", 14.0e6, 14.35e6),
-        ("17 m", 18.068e6, 18.168e6),
-        ("15 m", 21.0e6, 21.45e6),
-        ("12 m", 24.89e6, 24.99e6),
-        ("10 m", 28.0e6, 29.7e6),
-        ("6 m", 50.0e6, 54.0e6),
-        ("4 m", 70.0e6, 70.5e6),
-        ("2 m", 144.0e6, 148.0e6),
-        ("70 cm", 430.0e6, 440.0e6),
-        ("23 cm", 1240.0e6, 1300.0e6),
-    ];
-    BANDS
-        .iter()
-        .find(|(_, lo, hi)| (*lo..=*hi).contains(&hz))
-        .map(|b| b.0)
+    band_of(hz).map(|b| b.0)
+}
+
+/// The edges (Hz) of the amateur band a frequency is in, or `None` outside the bands from 2200 m to 23 cm.
+pub fn band_edges(hz: f64) -> Option<(f64, f64)> {
+    band_of(hz).map(|b| (b.1, b.2))
 }
 
 /// `7048 kHz (40 m)`: a centre frequency with the band it is in, when it is in one.
@@ -1103,6 +1112,13 @@ mod tests {
             None,
             limit,
         )
+    }
+
+    #[test]
+    fn the_edges_are_of_the_band_the_frequency_is_in() {
+        let (lo, hi) = band_edges(14_025_000.0).unwrap();
+        assert!((lo - 14.0e6).abs() < 1e-3 && (hi - 14.35e6).abs() < 1e-3);
+        assert!(band_edges(13_999_000.0).is_none());
     }
 
     #[test]

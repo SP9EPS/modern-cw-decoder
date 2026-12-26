@@ -1,15 +1,16 @@
 //! The neural channel decoder (T5.3).
 
-use crate::context::{ContextBuf, DEFAULT_BEAM, DEFAULT_N_BEST};
+use crate::context::{ContextBuf, DEFAULT_BEAM, DEFAULT_N_BEST, END_BLANK_FRAMES};
 use crate::error::DecodeError;
 use crate::greedy::GreedyCtc;
 use crate::model::Model;
+use crate::second::{HeardCalls, SecondReader};
 use crate::stream::ModelStream;
 use cw_core::decoder::{
-    ChannelDecoder, ChannelMemory, DecodedChar, FeatFrame, KeyRun, ProsignRule, Revision,
+    ChannelDecoder, ChannelMemory, DecodedChar, FeatFrame, JudgedTo, KeyRun, ProsignRule, Revision,
     Transmission,
 };
-use cw_core::timing::frame_time;
+use cw_core::timing::{frame_time, out_time};
 use cw_core::token::SPACE;
 use cw_lang::{CallBook, Scorer};
 use std::sync::Arc;
@@ -87,6 +88,61 @@ impl WordGap {
             self.last_token = Some(token);
             i += 1;
         }
+    }
+}
+
+/// Output frames without key-down (1 s) after which a word is over (T67.16); the words of the screen end after the same silence
+/// (`cw_lang::wordfeed::KEY_SILENCE_S`).
+pub const WORD_OVER_QUIET_FRAMES: u64 = 63;
+
+/// Output frames without a character (6 s) after which a word is over although the key head still hears something, a noise or another station. The
+/// longest sign and the pause after it take 5.3 s at 5 WPM.
+pub const WORD_OVER_FRAMES: u64 = 375;
+
+/// Finds the ends of transmissions that end a word too (T67.16). A transmission ends when no character came for [`END_BLANK_FRAMES`], and a long sign
+/// of a slow station takes more than that: `0` with the pause before it 1.55 s at 17 WPM. Whether the word is over is said by the key, or by the
+/// character that comes next.
+#[derive(Clone, Debug, Default)]
+struct WordOvers {
+    /// There was a pause after the last character.
+    paused: bool,
+    /// The time of an end of which it is not known yet whether the word ended too.
+    open: Option<f64>,
+    /// The times of the ends that end a word, not taken yet, the oldest first.
+    over: Vec<f64>,
+}
+
+impl WordOvers {
+    /// Call once per output frame, whose time is `t`. `blank_run`: the blank frames of the greedy decoder up to this one, 0 = a character; `space`: this
+    /// character is a space; `quiet`: the frames since the key was down.
+    fn frame(&mut self, t: f64, blank_run: u64, space: bool, quiet: u64) {
+        if blank_run == 0 {
+            let over = space || self.paused;
+            self.over.extend(self.open.take().filter(|_| over));
+            self.paused = false;
+            return;
+        }
+        self.paused |= quiet >= WORD_OVER_QUIET_FRAMES || blank_run >= WORD_OVER_FRAMES;
+        if blank_run == END_BLANK_FRAMES {
+            self.open = Some(t);
+        }
+        if self.paused {
+            self.over.extend(self.open.take());
+        }
+    }
+
+    /// Nothing comes any more.
+    fn flush(&mut self) {
+        self.over.extend(self.open.take());
+    }
+
+    /// The ends of words up to `upto_s`; `None` when one of them is not known yet.
+    fn take(&mut self, upto_s: f64) -> Option<Vec<f64>> {
+        if self.open.is_some_and(|t| t <= upto_s) {
+            return None;
+        }
+        let n = self.over.partition_point(|&t| t <= upto_s);
+        Some(self.over.drain(..n).collect())
     }
 }
 
@@ -171,6 +227,8 @@ pub struct NeuralDecoder {
     stream: ModelStream,
     greedy: GreedyCtc,
     last_error: Option<DecodeError>,
+    /// `last_error` was handed out by `take_error`.
+    error_told: bool,
     state_reset: bool,
     context: Option<ContextBuf>,
     /// Output frames since the key head last said "key down" (any of the 4 logits > 0).
@@ -180,6 +238,10 @@ pub struct NeuralDecoder {
     /// Channel frame time of the latest feature frame given to `push_frame`.
     frame_s: f64,
     word_gap: WordGap,
+    /// The ends of transmissions that end a word; only with a second reader.
+    overs: Option<WordOvers>,
+    /// The time up to which the text is judged, when it was not given out yet.
+    judged_s: Option<f64>,
     /// Copy of every output frame of the model, only after [`NeuralDecoder::with_trace`].
     trace: Option<Vec<OutTrace>>,
     /// The key-down stretches for the learning view (T49.6), off by default.
@@ -194,12 +256,15 @@ impl NeuralDecoder {
             stream: ModelStream::new(model),
             greedy: GreedyCtc::with_temperature(temperature),
             last_error: None,
+            error_told: false,
             state_reset: true,
             context: None,
             key_quiet_run: 0,
             last_key_down_s: None,
             frame_s: 0.0,
             word_gap: WordGap::new(),
+            overs: None,
+            judged_s: None,
             trace: None,
             key_runs: KeyRunTracker::default(),
         }
@@ -258,6 +323,17 @@ impl NeuralDecoder {
         self
     }
 
+    /// Reads the transmissions of which the network is not sure a second time, from the sound that
+    /// [`ChannelDecoder::push_sound`] brings (T67.7; see [`ContextBuf::second`]). Without a context there is no text to put it
+    /// in place of: no effect, so call it after [`NeuralDecoder::with_context`]. `heard` = the callsigns that this channel and
+    /// those beside it hear.
+    pub fn with_second(mut self, reader: Arc<SecondReader>, heard: HeardCalls) -> Self {
+        let temperature = self.greedy.temperature();
+        self.context = self.context.map(|c| c.second(reader, heard, temperature));
+        self.overs = self.context.as_ref().map(|_| WordOvers::default());
+        self
+    }
+
     /// Tells the context the speed of the channel in WPM (`None` when unknown), for the longest
     /// silence inside a word of the rolling segments (see [`ContextBuf::set_wpm`]). The owner of
     /// the decoder calls it as its estimate changes; the decoder has no estimate of its own
@@ -307,6 +383,7 @@ impl ChannelDecoder for NeuralDecoder {
         let context = &mut self.context;
         let key_quiet = &mut self.key_quiet_run;
         let word_gap = &mut self.word_gap;
+        let overs = &mut self.overs;
         let trace = &mut self.trace;
         let key_runs = &mut self.key_runs;
         let r = self.stream.push(frame, &mut |o| {
@@ -335,6 +412,10 @@ impl ChannelDecoder for NeuralDecoder {
                 *key_quiet += 1;
             }
             word_gap.frame(blank_before, greedy.blank_run(), key_down, out, first_new);
+            if let Some(w) = overs {
+                let t = out_time(o.index);
+                w.frame(t, greedy.blank_run(), greedy.in_space(), *key_quiet);
+            }
             // once per silent stretch: both counters only grow by one per output frame
             if reset_on && greedy.blank_run().min(*key_quiet) == SILENCE_RESET_FRAMES {
                 reset = true;
@@ -367,10 +448,23 @@ impl ChannelDecoder for NeuralDecoder {
             let first_new = out.len();
             self.greedy.flush(out);
             self.word_gap.emitted(out, first_new);
-            if let Some(c) = &mut self.context {
-                c.finish();
-            }
         }
+        // also after an error: what was read until then gets its revision
+        if let Some(c) = &mut self.context {
+            c.finish();
+        }
+        if let Some(w) = &mut self.overs {
+            w.flush();
+        }
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        if self.error_told {
+            return None;
+        }
+        let e = self.last_error.as_ref()?.to_string();
+        self.error_told = true;
+        Some(e)
     }
 
     fn take_revisions(&mut self, out: &mut Vec<Revision>) {
@@ -387,6 +481,19 @@ impl ChannelDecoder for NeuralDecoder {
 
     fn take_settled(&mut self) -> Option<f64> {
         self.context.as_mut().and_then(ContextBuf::take_settled)
+    }
+
+    fn take_judged(&mut self) -> Option<JudgedTo> {
+        if let Some(t) = self.context.as_mut().and_then(ContextBuf::take_judged) {
+            self.judged_s = Some(t);
+        }
+        let upto_s = self.judged_s?;
+        let over_s = match &mut self.overs {
+            Some(w) => w.take(upto_s)?,
+            None => Vec::new(),
+        };
+        self.judged_s = None;
+        Some(JudgedTo { upto_s, over_s })
     }
 
     fn take_transmissions(&mut self, out: &mut Vec<Transmission>) {
@@ -418,6 +525,19 @@ impl ChannelDecoder for NeuralDecoder {
 
     fn set_prosign_rule(&mut self, rule: Option<ProsignRule>) {
         NeuralDecoder::set_prosign_rule(self, rule);
+    }
+
+    fn push_sound(&mut self, audio: &[f32], tone_hz: f64) {
+        // after an error no row of the network comes any more, and nothing would ever let go of the sound
+        if let Some(c) = self.context.as_mut().filter(|_| self.last_error.is_none()) {
+            c.push_sound(audio, tone_hz);
+        }
+    }
+
+    fn sound_cut(&mut self) {
+        if let Some(c) = &mut self.context {
+            c.sound_cut();
+        }
     }
 
     fn set_keep_rows(&mut self, keep: bool) {
@@ -474,6 +594,83 @@ mod tests {
         }
         wg.emitted(&mut out, first_new);
         cw_core::decoder::chars_to_string(&out)
+    }
+
+    /// Feeds [`WordOvers`] a script like the one of [`word_gap_run`]; the time of a frame is its number.
+    fn overs_run(script: &[(char, u64)]) -> WordOvers {
+        let mut w = WordOvers::default();
+        let (mut t, mut blank, mut quiet) = (0.0, 0, 0);
+        for &(c, n) in script {
+            for _ in 0..n {
+                blank = if c == '.' || c == 'k' { blank + 1 } else { 0 };
+                quiet = if c == '.' || c == '_' { quiet + 1 } else { 0 };
+                w.frame(t, blank, c == '_', quiet);
+                t += 1.0;
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn a_long_sign_ends_a_transmission_and_not_the_word() {
+        let end = END_BLANK_FRAMES;
+        let taken = |script: &[(char, u64)]| {
+            overs_run(script)
+                .take(1e9)
+                .map(|ends| ends.iter().map(|t| *t as u64).collect::<Vec<_>>())
+        };
+        // the letter has the frames 0 to 2, the transmission ends with the frame `end + 2`
+        assert_eq!(taken(&[('A', 3), ('.', end)]), Some(vec![end + 2]));
+        // a slow station: the key is down for most of the time; before the next letter nobody knows, then the word goes on
+        let slow = [('L', 3), ('.', 20), ('k', end - 20), ('.', 5), ('0', 3)];
+        assert_eq!(taken(&slow[..3]), None);
+        assert_eq!(taken(&slow), Some(vec![]));
+        // the network has written a space there, or the key was up long enough before the sign
+        assert_eq!(
+            taken(&[('L', 3), ('.', 20), ('k', end - 20), ('_', 2)]),
+            Some(vec![end + 2])
+        );
+        let up = WORD_OVER_QUIET_FRAMES;
+        assert_eq!(
+            taken(&[('L', 3), ('.', up), ('k', end - up), ('0', 3)]),
+            Some(vec![end + 2])
+        );
+        assert_eq!(
+            taken(&[('L', 3), ('.', up - 1), ('k', end - up + 1), ('0', 3)]),
+            Some(vec![])
+        );
+        // the pause may come after the end of the transmission: a noise at first
+        let late = [('L', 3), ('.', 40), ('k', 60), ('.', up)];
+        assert_eq!(taken(&late), Some(vec![end + 2]));
+        // the key head never comes to rest
+        let noise: Vec<(char, u64)> = (0..WORD_OVER_FRAMES)
+            .map(|i| (if i % 30 == 0 { 'k' } else { '.' }, 1))
+            .collect();
+        let mut script = vec![('L', 3)];
+        script.extend(&noise[..noise.len() - 1]);
+        assert_eq!(taken(&script), None);
+        script.push(('.', 1));
+        assert_eq!(taken(&script), Some(vec![end + 2]));
+        // the end of the stream ends every word
+        let mut w = overs_run(&slow[..3]);
+        w.flush();
+        assert_eq!(w.take(1e9).map(|v| v.len()), Some(1));
+    }
+
+    #[test]
+    fn the_ends_of_words_are_told_once_and_as_far_as_the_text_is_judged() {
+        let over = [('A', 3), ('.', 150)];
+        let mut script = over.to_vec();
+        script.extend(over);
+        script.extend([('L', 3), ('k', END_BLANK_FRAMES)]);
+        let mut w = overs_run(&script);
+        let ends = |w: &mut WordOvers, upto: f64| w.take(upto).map(|v| v.len());
+        assert_eq!(ends(&mut w, 90.0), Some(0));
+        assert_eq!(ends(&mut w, 200.0), Some(1));
+        // the end that nobody knows of holds back only what lies behind it
+        assert_eq!(ends(&mut w, 306.0 + 2.0 + END_BLANK_FRAMES as f64), None);
+        assert_eq!(ends(&mut w, 300.0), Some(1));
+        assert_eq!(ends(&mut w, 300.0), Some(0));
     }
 
     #[test]
@@ -745,6 +942,52 @@ mod tests {
         let mut bare = NeuralDecoder::new(Arc::clone(&model)).with_rolling(true);
         bare.set_speed_wpm(Some(20.0));
         assert_eq!(bare.debug_buffer_bytes(), 0);
+    }
+
+    #[test]
+    fn a_decoder_that_has_stopped_keeps_no_more_sound() {
+        let reader = crate::second::tests::reader(Default::default(), &["K1ABC"]);
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/model-tiny");
+        let model = Arc::new(Model::load(&PathBuf::from(dir)).unwrap());
+        let mut d = NeuralDecoder::new(model)
+            .with_context(Arc::new(cw_lang::NullScorer))
+            .with_second(Arc::new(reader), Default::default());
+        d.push_sound(&[0.0; 8000], 600.0);
+        let kept = d.debug_buffer_bytes();
+        assert!(kept >= 8000 * 4, "{kept}");
+        // no row of the network will ever say which of it is over
+        d.last_error = Some(DecodeError::Json("stopped".into()));
+        for _ in 0..60 {
+            d.push_sound(&[0.0; 8000], 600.0);
+        }
+        assert_eq!(d.debug_buffer_bytes(), kept);
+    }
+
+    #[test]
+    fn the_error_that_stopped_the_decoder_is_handed_out_once() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/model-tiny");
+        let model = Arc::new(Model::load(&PathBuf::from(dir)).unwrap());
+        let mut d = NeuralDecoder::new(model).with_context(Arc::new(cw_lang::NullScorer));
+        assert!(d.take_error().is_none());
+        // something is read before the failure: at the end it is still a whole transmission, with its revision
+        let mut rng = Rng::from_seed(9);
+        let (mut out, mut tx) = (Vec::new(), Vec::new());
+        for i in 0..300u64 {
+            let mut f = [0.0f32; 23];
+            for v in &mut f {
+                *v = rng.range(-0.75, 3.0) as f32;
+            }
+            d.push_frame(i, &f, &mut out);
+        }
+        d.take_transmissions(&mut tx);
+        assert!(!out.is_empty() && tx.is_empty());
+        d.last_error = Some(DecodeError::Json("stopped".into()));
+        assert!(d.take_error().unwrap().contains("stopped"));
+        assert!(d.take_error().is_none());
+        d.flush(&mut out);
+        d.settle_context();
+        d.take_transmissions(&mut tx);
+        assert_eq!(tx.len(), 1);
     }
 
     #[test]

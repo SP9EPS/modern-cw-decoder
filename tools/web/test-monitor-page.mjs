@@ -85,6 +85,21 @@ try {
   await page.evaluate(() => window.__cwTest.stop());
   await page.waitForFunction(() => window.__cw.state === 'idle' && !window.__cw.monitor, null, { timeout: 15000 });
   check('stopping ends the monitor and disables the row', await page.isDisabled('#learn-pause-btn'));
+  // in a low window the trace gives its room to the warning at once, not with its next message: the row of the replays is never under the status line
+  const low = await t.open({ width: 1200, height: 600, panelsDefault: true });
+  await low.click('#ws-learn-btn');
+  await low.evaluate(() => window.__cwTest.start());
+  await low.waitForFunction(() => window.__cw.state === 'running' && window.__cw.monitor && window.__cw.monitor.view, null, { timeout: 15000 });
+  const [off, trace, on, warning] = await low.evaluate((d) => {
+    const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+    const past = () => Math.round(document.querySelector('#learn-monitor > .learn-bar').getBoundingClientRect().bottom - document.getElementById('status').getBoundingClientRect().top);
+    window.__cwTest.workerMessage({ type: 'trace', json: JSON.stringify(d) });
+    const free = [past(), height('learn-trace')];
+    document.getElementById('learn-monitor-on').click();
+    return [...free, past(), height('learn-monitor-note')];
+  }, { channel: 0, t0: 0, t1: 10, points: [[0, 18, 12], [5, 19, 13], [10, 18, 12]] });
+  check('1200 x 600: the warning of the listening does not push the replays under the status line', trace > 40 && off <= 0 && warning > 10 && on <= 0, `${off} px without the warning, ${on} px with it (${trace} px of the trace, ${warning} px of the warning)`);
+  await low.context().close();
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

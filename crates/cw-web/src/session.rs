@@ -7,19 +7,27 @@ use crate::config::{parse_config, WebConfig, WebDecoder};
 use crate::error::WebError;
 use crate::journal::{Journal, LIMIT_BYTES};
 use crate::json::{channels_to_json, event_to_json, join_objects, mycall_json, paragraph_json};
+use crate::letters::Letters;
 use crate::paragraphs::ParagraphTracker;
+use crate::replay::{Film, Replay};
 use crate::senders::{sender_json, SenderTracker};
 use crate::spectrum::SpectrumRows;
-use crate::words::{words_json, Word, WordTracker};
+use crate::words::{revised_words_json, words_json, Word, WordTracker};
 use cw_core::token::{token_str, SPACE};
 use cw_engine::engine::peak_dbfs as engine_peak_dbfs;
 use cw_engine::text_sink::{finish_line, write_event, write_tick};
+use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_engine::{
-    scorer_from_parts_with_words, AsciiLineSink, ChannelInfo, ContextConfig, DecoderKind, Engine,
-    EngineConfig, EngineEvent, EngineParts, Mode, StreamOffsets,
+    scorer_from_parts_with_words, second_reader, AsciiLineSink, ChannelInfo, ContextConfig,
+    DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, Mode, PileupReader, PileupWord,
+    SecondOpinion, StreamOffsets,
 };
 use cw_lang::alert::AlertCenter;
+use cw_lang::calltracker::display_worthy;
 use cw_lang::cty::CtyTable;
+use cw_lang::reread::Judged;
+use cw_lang::wf_letters::Stamp;
+use cw_lang::workspace::Workspace;
 use cw_lang::CallBook;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -54,10 +62,14 @@ pub struct Session {
     tnc: Vec<u8>,
     events: Vec<EngineEvent>,
     spectrum: SpectrumRows,
+    /// How long nothing is heard on the frequency of the radio (FUNC4.3), from the same rows.
+    quiet: cw_lang::cqplace::QuietHere,
     paragraphs: ParagraphTracker,
     words: WordTracker,
     alert: AlertCenter,
     cards: Cards,
+    /// How far the second opinion has judged the text of each channel (T67.16): what of the first reading waits for it, and what of it the cards were given.
+    judged: Judged,
     my_call: String,
     /// The watched callsigns as given (K4); kept to configure them again when the own one changes.
     watch_calls: Vec<String>,
@@ -65,6 +77,8 @@ pub struct Session {
     senders: SenderTracker,
     /// When the operator transmitted (the page's PTT of the radio, T40.9): what is decoded then raises no alarm and makes no card or chip.
     tx: cw_lang::txgate::TxGate,
+    /// Where the dial of the radio was (T39.36, [`Session::read_dial`]).
+    dial: cw_rig::DialWatch,
     /// The feed of spots for the logger (M41, T41.7c); `None` while the page has not asked for it.
     spots: Option<crate::spots::WebSpots>,
     book: Option<CallBook>,
@@ -91,6 +105,16 @@ pub struct Session {
     radar_on: bool,
     /// The JSON of the last list taken (a list is sent only when it changed).
     radar_json: String,
+    /// The letters of the waterfall (FUNC6.2).
+    letters: Letters,
+    /// "Replay of the DX" (FUNC5.4), and the films that the page has not taken yet.
+    replay: Replay,
+    films: VecDeque<Film>,
+    /// Reads the callers of the DX station (FUNC3.3), while `dx_listen` is on in the DX area.
+    pileup: Option<PileupReader>,
+    pile_words: Vec<PileupWord>,
+    dx_listen: bool,
+    dx_area: bool,
 }
 
 /// The snapshot of the learning view as the page gets it: the rows of `cw_lang::reveal` and, for each, the words that have an explanation
@@ -227,11 +251,21 @@ fn engine_setup(
     let cty = assets.cty_table()?.map(Arc::new);
     let rtty = (config.decoder == WebDecoder::Rtty).then(|| config.rtty_config());
     if rtty.is_some() {
-        // RTTY has no context, but the callsign book gives the callsign candidates their marks (T52.4); without a book none
+        // with or without context, the callsign book gives the callsign candidates their marks (T52.4); without a book none
         parts.book = assets.book().map(Arc::new);
     }
     let context = match (&config.context, &rtty) {
-        // no context revisions for RTTY yet
+        // the text of RTTY is corrected after a transmission with the weights measured for it (T69.2)
+        (Some(c), Some(_)) => {
+            let cc = cw_engine::rtty_context("<memory>".into(), None, c.profile.clone());
+            parts.scorer = Some(scorer_from_parts_with_words(
+                &cc,
+                assets.lm()?,
+                parts.book.as_deref(),
+                None,
+            )?);
+            Some(cc)
+        }
         (Some(c), None) => {
             let mut cc = ContextConfig {
                 lm_path: "<memory>".into(),
@@ -250,8 +284,14 @@ fn engine_setup(
                 abbrev_path: None,
                 word_bonus: 0.0,
                 word_letter_bonus: 0.0,
+                // no limit on the readings at the same time: there is one thread
+                second: c.second.then(|| SecondOpinion {
+                    lm_path: "<memory>".into(),
+                    at_once: 0,
+                    talk: false,
+                }),
             };
-            // the configuration of T48.8 (T48.10): the general profile with the segments, the page's choice
+            // the configuration of `rolling_context` (T48.10, T48.13): the general profile with the segments, the page's choice
             let mut words = None;
             if c.rolling
                 && c.rolling_preset
@@ -267,12 +307,13 @@ fn engine_setup(
                 );
             }
             let book = assets.book();
-            parts.scorer = Some(scorer_from_parts_with_words(
-                &cc,
-                assets.lm()?,
-                book.as_ref(),
-                words,
-            )?);
+            let lm = assets.lm()?;
+            if let Some(s) = &cc.second {
+                let own = assets.second_lm()?;
+                let talk = Some((&lm, words.as_deref()));
+                parts.second = Some(second_reader(&own, book.as_ref(), talk, s)?);
+            }
+            parts.scorer = Some(scorer_from_parts_with_words(&cc, lm, book.as_ref(), words)?);
             parts.book = book.map(Arc::new);
             parts.cty = cty.clone();
             Some(cc)
@@ -310,12 +351,10 @@ pub(crate) fn zone_list_for(
     }
 }
 
-/// The areas that have the Radar card and the queue: the Contest and the DX area (T50.10, P6; the program's `run::radar_area`).
+/// The area that has the Radar card and the queue: the Contest area only (the DX area has none since 2026-12-21; the program's
+/// `run::radar_area`).
 fn radar_area(w: cw_lang::workspace::Workspace) -> bool {
-    matches!(
-        w,
-        cw_lang::workspace::Workspace::Contest | cw_lang::workspace::Workspace::Dx
-    )
+    w == cw_lang::workspace::Workspace::Contest
 }
 
 impl Session {
@@ -336,19 +375,18 @@ impl Session {
         alert.configure_watch(&config.watch_calls, book.as_ref());
         alert.set_quiet(&config.watch_quiet);
         let engine = Engine::with_parts(engine_config, parts)?;
-        // one text stream per port: not in `multi` (SPEC §14)
-        let tnc_enabled = config.tnc && !matches!(config.engine_mode(), Mode::Multi { .. });
         // the card checks the zone as the field is read where the engine's zone check runs too (L7-U4)
         let zone_list = zone_list_for(config, &cty);
         let mut session = Session {
             engine,
             decoder: config.decoder,
             sink: AsciiLineSink::new(),
-            tnc_requested: config.tnc,
-            tnc_enabled,
+            tnc_requested: false,
+            tnc_enabled: false,
             tnc: Vec::new(),
             events: Vec::new(),
             spectrum: SpectrumRows::default(),
+            quiet: cw_lang::cqplace::QuietHere::default(),
             paragraphs: ParagraphTracker::new(config.anchor_unix_s),
             words: WordTracker::default(),
             alert,
@@ -364,6 +402,7 @@ impl Session {
                 config.anchor_unix_s,
                 cty,
             ),
+            judged: Judged::default(),
             journal: Journal::new(
                 config.sample_rate,
                 match config.mode {
@@ -388,6 +427,7 @@ impl Session {
                 .to_uppercase(),
             senders: SenderTracker::new(config.my_call.as_deref().unwrap_or("")),
             tx: cw_lang::txgate::TxGate::new(),
+            dial: cw_rig::DialWatch::default(),
             spots: None,
             book,
             anchor_unix_s: config.anchor_unix_s,
@@ -434,7 +474,29 @@ impl Session {
             sap: cw_lang::sap::SapBoard::new(),
             radar_on: radar_area(config.workspace),
             radar_json: String::new(),
+            letters: Letters::new(match config.decoder {
+                WebDecoder::Neural => Some(Stamp::AfterEnd),
+                WebDecoder::Classic => Some(Stamp::Start),
+                WebDecoder::Rtty => None,
+            }),
+            replay: Replay::new(
+                config.sample_rate,
+                match config.decoder {
+                    WebDecoder::Neural => Some(Stamp::AfterEnd),
+                    WebDecoder::Classic => Some(Stamp::Start),
+                    WebDecoder::Rtty => None,
+                },
+            ),
+            films: VecDeque::new(),
+            pileup: None,
+            pile_words: Vec::new(),
+            dx_listen: config.dx_listen,
+            dx_area: config.workspace == Workspace::Dx,
         };
+        session
+            .replay
+            .set_call(&session.my_call, session.book.as_ref(), 0.0, &session.tx);
+        session.sync_pileup(false);
         session.radar_rtty(config);
         session.radar.configure(
             config.exchange.clone(),
@@ -443,6 +505,7 @@ impl Session {
         session.cards.set_zone_list(zone_list);
         session.cards.set_collect_channels(config.collect_channels);
         session.cards.set_per_channel(config.per_channel);
+        session.follow_mode(config);
         session
             .cards
             .set_card_engine(cw_lang::qso::CardEngine::from_flag(&config.card));
@@ -462,9 +525,19 @@ impl Session {
                 .filter(|x| x.is_finite())
                 .fold(0.0f32, |m, x| m.max(x.abs())),
         );
+        self.replay.audio(audio);
         self.events.clear();
         self.engine.push_audio(audio, &mut self.events);
         self.offsets.shift(&mut self.events);
+        // after the DX station, which never waits for its callers, and before the ticks that read them (as the program's worker)
+        if let Some(p) = &mut self.pileup {
+            p.push_audio(audio, &self.engine, &mut self.pile_words);
+            for w in self.pile_words.drain(..) {
+                if !self.tx.covers(w.word.t_end) {
+                    self.cards.on_pileup_word(&w);
+                }
+            }
+        }
         self.feed_sink(false);
         self.events_json()
     }
@@ -481,6 +554,8 @@ impl Session {
         self.offsets.shift(&mut self.events);
         self.feed_sink(true);
         let json = self.events_json();
+        self.films
+            .extend(self.replay.finish(self.stream_time_s(), &self.tx));
         // after the last characters were fed: the learning view shows the tail it was still hiding (M49)
         self.learn.model.stop();
         // the stream time stops: an open question would never expire and its callsign would stay masked in the last rows (T56.2)
@@ -490,13 +565,52 @@ impl Session {
         json
     }
 
-    /// The receive frequency `hz`: when it differs from the one the session has, the cards are retuned (CRB2-1) and it is kept.
-    fn retune_if_moved(&mut self, hz: f64) {
-        if (hz - self.rx_hz).abs() > f64::EPSILON {
-            self.cards.retune();
+    /// Starts or stops the reader of the callers after a change of what is wanted or of the engine (the program: `run::pileup_wanted`
+    /// and the worker).
+    /// `rebuilt`: the engine was replaced on the same tone.
+    fn sync_pileup(&mut self, rebuilt: bool) {
+        let on = self.dx_listen && self.dx_area;
+        let now = self.engine.stream_time_s() + self.offsets.time_offset_s;
+        let make = if rebuilt {
+            PileupReader::restart
+        } else {
+            PileupReader::sync
+        };
+        // a reader that cannot be made is not tried again; the DX station goes on
+        if make(&mut self.pileup, on, &self.engine, now).is_err() {
+            self.pileup = None;
+            self.dx_listen = false;
+        }
+        self.cards.set_dx_listen(self.pileup.is_some());
+    }
+
+    /// The engine listens to its tone anew: what the reader of the callers knew there is forgotten.
+    fn reset_pileup(&mut self) {
+        if let Some(p) = &mut self.pileup {
+            p.retuned();
+            self.cards.on_pileup_reset();
+        }
+        self.sync_pileup(false);
+    }
+
+    /// The receive frequency `hz`: when it differs from the one the session has, the cards are retuned (CRB2-1) and it is kept. `stepped_hz` of the
+    /// change came from steps of the keys or of the wheel.
+    fn retune_if_moved(&mut self, hz: f64, stepped_hz: f64) {
+        let moved_hz = hz - self.rx_hz;
+        if moved_hz.abs() > f64::EPSILON {
+            self.cards.retune(moved_hz, stepped_hz);
             self.radar.reset();
             self.rx_hz = hz;
         }
+    }
+
+    /// What follows the mode beside the engine: the text for the logging program (one stream per port: not in `multi`, SPEC §14) and the label of
+    /// the one signal.
+    fn follow_mode(&mut self, config: &WebConfig) {
+        let one = !matches!(config.engine_mode(), Mode::Multi { .. });
+        self.tnc_requested = config.tnc;
+        self.tnc_enabled = config.tnc && one;
+        self.cards.set_one_signal(one);
     }
 
     /// Switches the channel mode or the frequency while running: all channels are closed (the
@@ -519,12 +633,12 @@ impl Session {
         } else {
             self.engine.set_mode(config.engine_mode(), &mut self.events);
         }
+        self.reset_pileup();
         // after the change of mode, so that a refused RTTY setting leaves the card as it was (round 2 CRB3-10)
-        self.retune_if_moved(config.freq_hz);
+        self.retune_if_moved(config.freq_hz, config.stepped_hz);
         self.radar_rtty(&config);
         self.offsets.shift(&mut self.events);
-        self.tnc_requested = config.tnc;
-        self.tnc_enabled = config.tnc && !matches!(config.engine_mode(), Mode::Multi { .. });
+        self.follow_mode(&config);
         self.feed_sink(false);
         Ok(self.events_json())
     }
@@ -547,18 +661,18 @@ impl Session {
         }
         let (engine_config, parts) = engine_setup(&config, assets)?;
         let new = Engine::with_parts(engine_config, parts)?;
-        self.retune_if_moved(config.freq_hz);
+        self.retune_if_moved(config.freq_hz, config.stepped_hz);
         self.events.clear();
         self.engine.finish(&mut self.events);
         self.offsets.shift(&mut self.events);
         self.offsets.advance(self.engine.stream_time_s());
         self.engine = new;
         self.sync_key_runs();
+        self.sync_pileup(true);
         let from = self.events.len();
         self.engine.push_audio(&[], &mut self.events);
         self.offsets.shift(&mut self.events[from..]);
-        self.tnc_requested = config.tnc;
-        self.tnc_enabled = config.tnc && !matches!(config.engine_mode(), Mode::Multi { .. });
+        self.follow_mode(&config);
         // the context changed: the card's early zone check follows the engine's (L8-a5)
         let cty = assets.cty_table()?.map(Arc::new);
         self.cards.set_zone_list(zone_list_for(&config, &cty));
@@ -580,23 +694,73 @@ impl Session {
     fn events_json(&mut self) -> String {
         let events = std::mem::take(&mut self.events);
         let mut out: Vec<String> = Vec::new();
+        self.letters
+            .heard(self.stream_time_s(), &self.spectrum.heard_freqs());
         for e in &events {
             self.journal.event(e);
             self.feed_learn(e);
+            let tone = match e {
+                EngineEvent::Char { channel, .. } => self.freqs.get(channel).copied(),
+                _ => None,
+            };
+            self.letters.event(e, tone.unwrap_or(0.0));
+            self.replay.event(e, &self.freqs);
             // spots are for CW: the characters of an RTTY channel are no callsigns of a CW signal on this frequency
             if let (Some(sp), true) = (self.spots.as_mut(), self.decoder != WebDecoder::Rtty) {
                 let tx = &self.tx;
                 sp.event(e, |t| tx.covers(t));
             }
             // events that have no JSON of their own feed the cards
-            // (not one read while the operator transmitted: the own CQ makes no card, T40.9)
+            // (not one read while the operator transmitted: the own CQ makes no card, T40.9; nor one of a text whose final text is out: that has
+            // said which callsigns there were, T67.16)
             if let EngineEvent::CallCandidate(c) = e {
-                if !self.tx.overlaps(c.t_first, c.t_last) {
-                    self.cards.on_call(c);
+                if !self.tx.overlaps(c.t_first, c.t_last)
+                    && !self.judged.covers(c.channel, c.t_last)
+                {
+                    let waits = self.judged.awaits(c.channel);
+                    if waits && display_worthy(&c.text) {
+                        self.judged.hear_call(c.channel, c.t_last);
+                    }
+                    self.cards.candidate(c, waits);
                     if self.radar_on {
-                        self.radar.on_call(c);
+                        self.radar.on_candidate(c, waits);
                     }
                 }
+            }
+            // what waits for the second opinion reads its text now: the list of callsigns and the notes for the first time, the cards, the DX card and the
+            // Radar in the place of the first reading, the alarm for a callsign that the first reading did not have (as the program's `AppState::apply`)
+            if let EngineEvent::FinalText {
+                channel,
+                t,
+                chars,
+                calls,
+            } = e
+            {
+                // what the cards were not given of the raw text stays out (the operator transmitted), and what they were given has its final text
+                let (mut chars, mut calls) = (chars.clone(), calls.clone());
+                self.judged.final_text(*channel, *t, &mut chars, &mut calls);
+                let freq = self.freqs.get(channel).copied().unwrap_or(0.0);
+                self.alert.final_text(*channel, *t, &chars, freq);
+                // also while another area is shown: what its rows heard before waits for it
+                self.radar.final_text(*channel, *t, &chars, &calls);
+                self.cards.final_text(*channel, *t, chars, calls);
+                // the Radar may have another callsign for the tone now, and the channel may close in this very block
+                self.name_tones();
+                let now = self.stream_time_s();
+                self.drain_alerts(&mut out, now);
+            }
+            if let EngineEvent::DialTurned {
+                delta_hz,
+                tone_hz,
+                time_s,
+            } = e
+            {
+                self.cards.turn_dial(*delta_hz, *tone_hz, *time_s);
+                self.radar.turn_dial(*delta_hz, *time_s, TUNE_BAND_HZ);
+                self.spectrum.shift(*delta_hz);
+                self.letters.shift_tones(*delta_hz);
+                self.letters.note_turn(*delta_hz, *time_s);
+                out.extend(words_json(&self.words.note_turn(*delta_hz, *time_s)));
             }
             let Some(json) = event_to_json(e) else {
                 continue;
@@ -606,7 +770,10 @@ impl Session {
                     channel, freq_hz, ..
                 } => {
                     self.freqs.insert(*channel, *freq_hz);
-                    self.cards.set_channel_freq(*channel, *freq_hz);
+                    self.judged.open(*channel);
+                    if self.cards.open_channel(*channel, *freq_hz) {
+                        self.radar.next_station();
+                    }
                     if self.radar_on {
                         if let EngineEvent::ChannelOpened { time_s, .. } = e {
                             self.radar.on_opened(*channel, *freq_hz, *time_s);
@@ -622,7 +789,7 @@ impl Session {
                         ch.line_break,
                     ) {
                         // the word before a new paragraph is finished
-                        let done = self.words.finish_channel(*channel).into_iter().collect();
+                        let done = self.words.begin_paragraph(*channel).into_iter().collect();
                         self.announce(&mut out, done);
                         self.senders.on_paragraph(*channel, p.t_start);
                         out.push(paragraph_json(&p));
@@ -643,10 +810,11 @@ impl Session {
                             out.push(sender_json(&s));
                         }
                     } else {
+                        let waits = self.judged.hear(*channel, ch.time_s);
                         self.alert.on_char(*channel, ch, freq);
-                        self.cards.on_char(*channel, ch);
+                        self.cards.hear(*channel, ch, waits);
                         if self.radar_on {
-                            self.radar.on_char(*channel, ch);
+                            self.radar.hear(*channel, ch, waits);
                         }
                     }
                     self.drain_alerts(&mut out, ch.time_s);
@@ -661,6 +829,8 @@ impl Session {
                     if self.radar_on {
                         self.radar.on_closed(*channel, *time_s);
                     }
+                    // (the callsign that the first reading has in its last word comes after this event)
+                    self.judged.close(*channel, *time_s);
                     self.drain_alerts(&mut out, *time_s);
                     out.push(json);
                     self.forget_old_channels(*channel);
@@ -683,13 +853,24 @@ impl Session {
                     channel,
                     t_start,
                     t_end,
+                    raw,
                     ctx,
+                    second,
                     ..
                 } => {
                     out.push(json);
-                    out.extend(words_json(
-                        &self.words.on_revision(*channel, *t_start, *t_end, ctx),
-                    ));
+                    if *second {
+                        self.cards.second_reading(*channel, *t_start, *t_end);
+                    }
+                    // the words and the sender of the text as the page shows it after the revision (the page uses them when it applied it)
+                    let words = &mut self.words;
+                    let rev = words.on_revision(*channel, *t_start, *t_end, raw, ctx, *second);
+                    out.extend(revised_words_json(&rev.words));
+                    if let Some(p) = &rev.paragraph {
+                        if let Some(s) = self.senders.on_revision(*channel, p.t_start, &p.words) {
+                            out.push(sender_json(&s));
+                        }
+                    }
                 }
                 _ => out.push(json),
             }
@@ -704,6 +885,7 @@ impl Session {
             self.freqs.insert(c.channel, c.freq_hz);
             self.cards.set_channel_freq(c.channel, c.freq_hz);
             self.cards.set_key_silence(c.channel, c.key_silence_s);
+            self.words.set_key_silence(c.channel, c.key_silence_s);
         }
         let now = self.stream_time_s();
         for c in self.channels() {
@@ -714,6 +896,7 @@ impl Session {
         // a long block must not count as three statuses of the same reading); a played IQ result brings status events instead (`feed_learn`)
         if self.play_time_s.is_none() && self.next_tick_s <= now {
             let live = self.channels();
+            self.letters.status(now, &live);
             self.learn
                 .stations
                 .on_status(live.iter().map(|c| (c.channel, c.freq_hz, c.wpm, c.snr_db)));
@@ -734,8 +917,13 @@ impl Session {
             self.alert
                 .on_tick(t, |id| freqs.get(&id).copied().unwrap_or(0.0));
             self.cards.on_tick(t);
+            // the word being sent ends after its pause (T34.31, the rule of the desktop window)
+            let done = self.words.tick(t);
+            self.announce(&mut out, done);
             self.journal.tick(t);
             self.drain_alerts(&mut out, t);
+            self.films
+                .extend(self.replay.tick(t, &self.tx, &self.freqs));
             self.next_tick_s += 0.5;
         }
         join_objects(&out)
@@ -1220,7 +1408,7 @@ impl Session {
     fn drain_alerts(&mut self, out: &mut Vec<String>, now_s: f64) {
         for p in self.alert.take_pending() {
             if self.alert.register(p, self.anchor_unix_s, now_s) {
-                if let Some(a) = self.alert.history().next() {
+                if let Some(a) = self.alert.latest() {
                     out.push(mycall_json(a));
                     self.journal
                         .mycall(a.kind.as_str(), &a.heard, a.channel, a.t_start, a.t_end);
@@ -1240,8 +1428,23 @@ impl Session {
             .configure_watch(&self.watch_calls, self.book.as_ref());
         self.cards.set_my_call(&call);
         self.senders.set_my_call(&call);
+        let now = self.stream_time_s();
+        let made = self
+            .replay
+            .set_call(&call, self.book.as_ref(), now, &self.tx);
+        self.films.extend(made);
         self.my_call = call;
         Ok(())
+    }
+
+    /// The oldest film (FUNC5.4) that was not taken yet: that of a contact that is over, or that the end of the session cut off.
+    pub fn take_film(&mut self) -> Option<Film> {
+        self.films.pop_front()
+    }
+
+    /// The film of the latest contact as it is now, also while the contact is going on (a click on the alarm).
+    pub fn film_now(&self) -> Option<Film> {
+        self.replay.latest(self.stream_time_s(), &self.tx)
     }
 
     /// Switches AFC on or off while running (the open channels and the later ones; no channel is
@@ -1258,10 +1461,76 @@ impl Session {
             .report(cw_lang::txgate::TxSource::Radio, t, transmitting);
     }
 
-    /// The whole spectrum was shifted by `delta_hz` (the radio was retuned, T40.6/T40.11): the open channels, the detector's tracks and
-    /// the mode's frequency move by it, nothing is closed (`Engine::shift_tracks`). 0 and values that are not finite change nothing.
+    /// The whole spectrum was shifted by `delta_hz` (the radio was retuned, T40.6/T40.11): the open channels, the detector's tracks,
+    /// the mode's frequency and the cards of the channels move by it, nothing is closed (`Engine::shift_tracks`). 0 and values that are not
+    /// finite change nothing.
     pub fn shift_tracks(&mut self, delta_hz: f64) {
+        if !delta_hz.is_finite() {
+            return;
+        }
+        // the page tuned the radio itself
+        self.dial.forget();
         self.engine.shift_tracks(delta_hz);
+        self.cards.shift_freqs(delta_hz);
+        self.radar.shift_freqs(delta_hz, TUNE_BAND_HZ);
+        self.spectrum.shift(delta_hz);
+        self.letters.shift_tones(delta_hz);
+        if let Some(p) = &mut self.pileup {
+            p.shift_tracks(delta_hz);
+        }
+        self.rx_hz += delta_hz;
+    }
+
+    /// A new reading of the radio the sound comes from, taken at `at_s` on any clock that goes on:
+    /// `{"freq_hz":7030000,"mode":"cw","ptt":false,"display":"signal","pitch_hz":600}`; `null` when it is not its sound that is heard. Turned by hand,
+    /// the dial moves the band under the tone that is listened to, and the channels and what is known of the stations move with it (T39.36,
+    /// [`cw_rig::DialWatch`], [`Engine::turn_dial`]; the program's `dial_step`). Returns the events as a JSON array.
+    pub fn read_dial(&mut self, json: &str, at_s: f64) -> Result<String, WebError> {
+        use cw_rig::Turned;
+        let tone = self.cards.one_signal().then_some(self.rx_hz);
+        let turned = match crate::spots::parse_radio(json)? {
+            Some((now, conv)) if !self.finished && self.decoder != WebDecoder::Rtty => {
+                self.dial.read(&now, at_s, tone, &conv)
+            }
+            _ => {
+                self.dial.forget();
+                None
+            }
+        };
+        let Some(turned) = turned else {
+            return Ok("[]".into());
+        };
+        self.events.clear();
+        match turned {
+            Turned::By(hz) => {
+                let left = self.engine.turn_dial(hz, &mut self.events);
+                if let Some(p) = &mut self.pileup {
+                    p.shift_tracks(hz);
+                }
+                if left {
+                    self.reset_pileup();
+                }
+            }
+            Turned::Away => {
+                self.cards.leave_place();
+                let mode = self.engine.config().mode.clone();
+                self.engine.leave_band(mode, &mut self.events);
+                self.reset_pileup();
+                self.radar.reset();
+                self.spectrum.leave();
+            }
+            Turned::Unseen => self.cards.leave_place(),
+            Turned::Mirrored(c) => self.cards.mirror_freqs(c),
+        }
+        self.offsets.shift(&mut self.events);
+        self.feed_sink(false);
+        let json = self.events_json();
+        if turned == Turned::Away {
+            // the last characters of the stations that were there came with the events
+            self.cards.retune(0.0, 0.0);
+            self.radar.reset();
+        }
+        Ok(json)
     }
 
     /// Changes the watched callsigns while running (`["3Y0J","ZL7DX"]`, or `{"calls":[...],"quiet":[...]}` with the callsigns that
@@ -1308,6 +1577,9 @@ impl Session {
             .set_view(v.workspace, v.exchange, dx, &self.my_call);
         self.cards.set_collect_channels(v.collect_channels);
         self.cards.set_per_channel(v.per_channel);
+        self.dx_listen = v.dx_listen;
+        self.dx_area = v.workspace == Workspace::Dx;
+        self.sync_pileup(false);
         self.cards
             .set_card_engine(cw_lang::qso::CardEngine::from_flag(&v.card));
         Ok(())
@@ -1344,7 +1616,17 @@ impl Session {
     /// The cards (chips and the card of the work area) when they changed since the last call.
     /// Call it once after each `push_audio`.
     pub fn take_cards(&mut self) -> Option<String> {
-        self.cards.take_changed(self.stream_time_s())
+        self.name_tones();
+        let now_s = self.stream_time_s();
+        self.cards.set_calls_wait(&self.judged, now_s);
+        self.cards.take_changed(now_s)
+    }
+
+    /// The cards take the callsigns that the Radar has at the tones ([`cw_lang::qso::QsoBank::set_tone_calls`]).
+    fn name_tones(&mut self) {
+        let cw = self.decoder != WebDecoder::Rtty;
+        let calls = (cw && self.radar_on).then(|| self.radar.tone_calls());
+        self.cards.set_tone_calls(calls.unwrap_or_default());
     }
 
     /// The operator corrected a field of the notes (`their_call`, `name`, `qth`, `rst_for_me`,
@@ -1405,7 +1687,7 @@ impl Session {
 
     /// Forgets the text-derived data of the cards (the "clear" button).
     pub fn clear_cards(&mut self) {
-        self.cards.clear();
+        self.cards.clear(&self.judged);
         self.radar.reset();
         // the zone check of the engine forgets its CQ station as well (L8-a15); the text is not changed
         self.engine.forget_zone_stations();
@@ -1436,6 +1718,9 @@ impl Session {
         }
         let now = self.stream_time_s();
         let mut rows = self.radar.rows(now, !self.finished);
+        if !rows.is_empty() {
+            self.cards.card_certainty(&mut rows);
+        }
         // the score and the queue are worked out from the exact rows (the program does the same); the whole seconds are for the JSON only
         let sap = self.sap.update(now, self.radar.epoch(), &rows);
         for r in &mut rows {
@@ -1485,7 +1770,7 @@ impl Session {
         Ok(())
     }
 
-    /// An action on the queue "Next Best Station" (M50, T50.4): `{"kind":"next|pin|skip|back|listen|select","epoch":0,"channel":3}` (`channel`
+    /// An action on the queue "Next Best Station" (M50, T50.4): `{"kind":"next|pin|skip|back|listen|select|restore","epoch":0,"channel":3}` (`channel`
     /// may be null: the current choice). The key (epoch and channel) is that of the moment the key or the button was pressed; an action
     /// whose key is old is cancelled. Returns `{"outcome":"applied|cancelled|listen","channel":3,"freq_hz":612.0}` (the last two for `listen`
     /// only: the page tunes its sound, nothing is sent to a radio).
@@ -1500,6 +1785,7 @@ impl Session {
             Some("back") => ActionKind::Back,
             Some("listen") => ActionKind::Listen,
             Some("select") => ActionKind::Select,
+            Some("restore") => ActionKind::Restore,
             other => {
                 return Err(WebError::Config(format!(
                     "sap action: unknown kind {other:?}"
@@ -1537,8 +1823,9 @@ impl Session {
 
     fn feed_sink(&mut self, finish: bool) {
         for e in &self.events {
-            if let EngineEvent::Spectrum { power, .. } = e {
-                self.spectrum.push(power);
+            if let EngineEvent::Spectrum { power, time_s } = e {
+                self.spectrum.push(power, *time_s);
+                self.quiet.push_audio(power, self.tx.transmitting());
             }
         }
         if !self.tnc_enabled {
@@ -1569,9 +1856,67 @@ impl Session {
         self.spectrum.take_db()
     }
 
+    /// The times of the rows of [`Session::take_spectrum_db`], the middle of each in seconds on the clock of the picture, which goes on from
+    /// session to session (FUNC6.2). Call both together.
+    pub fn take_spectrum_times(&mut self) -> Vec<f64> {
+        let mut times = self.spectrum.take_times();
+        for t in &mut times {
+            *t = self.letters.picture_s(*t);
+        }
+        times
+    }
+
+    /// The picture stays on the screen from an earlier session with these letters ([`Session::release_letters`]); call it before the first
+    /// audio.
+    pub fn adopt_letters(&mut self, letters: Letters) {
+        self.letters = letters.next_session(self.letters.stamp());
+    }
+
+    /// Asks for the letters of the waterfall (FUNC6.2), JSON: `{"columns_per_s":8,"picture":{"letter_cols":2.4,...}}` with the fields of
+    /// [`cw_lang::wf_letters::LetterView`]; a `picture` of `null` for none (as at the start of a session). In the vertical view (FUNC6.4) it is
+    /// `{"columns_per_s":16,"picture":null,"lines":{"letter_w":7.2,...}}` with the fields of [`cw_lang::wf_letters::LineView`]. The speed of the
+    /// picture is told also without letters (see [`Letters::set`]).
+    pub fn set_letters(&mut self, json: &str) -> Result<(), WebError> {
+        self.letters
+            .observe(self.stream_time_s(), self.alert.highlights());
+        self.letters.set(json)
+    }
+
+    /// The words of the waterfall as JSON when they changed since the last call, else `None`: `[{"channel":0,"kind":"call","hz":700.2,"y":49.4,
+    /// "at_s":12.5,"letters":[{"ahead":0.0,"text":"S","uncertain":false},...]},...]` (see [`cw_lang::wf_letters::PictureWord`]), in the vertical view the
+    /// lines of words `[{"channel":0,"x":120.0,"at_s":12.5,"ahead":0.0,"words":[{"kind":"call","hz":700.2,"letters":[...]},...]},...]` (see
+    /// [`cw_lang::wf_letters::PictureLine`]). Call it once after each `push_audio`.
+    pub fn take_letters(&mut self) -> Option<String> {
+        self.letters
+            .observe(self.stream_time_s(), self.alert.highlights());
+        self.letters.take()
+    }
+
+    /// The letters of a session that ended: the picture stays on the screen.
+    pub fn release_letters(&mut self) -> Letters {
+        self.letters
+            .observe(self.stream_time_s(), self.alert.highlights());
+        std::mem::take(&mut self.letters)
+    }
+
     /// Frequencies (Hz) of the confirmed tracks seen in the spectrum rows, ascending (T39.67).
     pub fn track_freqs(&self) -> Vec<f64> {
         self.spectrum.track_freqs()
+    }
+
+    /// How long nothing has been heard within 400 Hz of the tone, as JSON (FUNC4.3): `{"quiet_s":45.2,"busy":false,"near":{"hz":700.0,
+    /// "strong":false}}`, `near` is `null` without a signal beside. `None` before the first sound.
+    pub fn quiet_here(&self, tone_hz: f64) -> Option<String> {
+        let h = self.quiet.at(tone_hz)?;
+        let near = h
+            .neighbour
+            .map(|n| serde_json::json!({"hz": n.offset_hz, "strong": n.strong()}));
+        Some(serde_json::json!({"quiet_s": h.quiet_s, "busy": h.busy, "near": near}).to_string())
+    }
+
+    /// The radio went to another frequency: the time of [`Session::quiet_here`] starts again.
+    pub fn quiet_reset(&mut self) {
+        self.quiet.reset();
     }
 
     /// Sets the dynamic range of the waterfall colours in dB (25 to 70; the rows made from now on).
@@ -1621,6 +1966,35 @@ mod tests {
     use crate::{parse_config, Assets};
     use cw_core::decoder::DecodedChar;
     use cw_core::token::{encode, SPACE};
+
+    /// FUNC4.3: the page learns how long it is quiet at its tone, and a reset starts the time again.
+    #[test]
+    fn the_session_says_how_long_nothing_is_heard() {
+        let mut s = session();
+        assert!(s.quiet_here(600.0).is_none());
+        let mut bins = vec![1.0f32; 513];
+        bins[166] = 1e5;
+        for _ in 0..400 {
+            s.quiet.push_audio(&bins, false);
+        }
+        let read = |s: &Session| -> serde_json::Value {
+            serde_json::from_str(&s.quiet_here(600.0).unwrap()).unwrap()
+        };
+        let v = read(&s);
+        assert!(
+            v["quiet_s"].as_f64().unwrap() > 10.0 && v["busy"] == false,
+            "{v}"
+        );
+        assert!((v["near"]["hz"].as_f64().unwrap() - 696.9).abs() < 8.0);
+        assert_eq!(v["near"]["strong"], true);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&s.quiet_here(1300.0).unwrap()).unwrap()
+                ["busy"],
+            true
+        );
+        s.quiet_reset();
+        assert!(s.quiet_here(600.0).is_none());
+    }
 
     #[test]
     fn the_cards_zone_check_follows_the_context_of_the_engine() {
@@ -1814,7 +2188,7 @@ mod tests {
     }
 
     /// The run station the session's card shows at `now_s`.
-    fn run_call(s: &Session, now_s: f64) -> serde_json::Value {
+    fn run_call(s: &mut Session, now_s: f64) -> serde_json::Value {
         let card: serde_json::Value = serde_json::from_str(&s.cards.json(now_s)).unwrap();
         card["exchange"]["run"]["call"].clone()
     }
@@ -1830,13 +2204,13 @@ mod tests {
             type_on(&mut s, "CQ DL1ABC ", 1.0);
             type_on(&mut s, "DL1ABC 5NN 14 ", 3.0);
             assert_eq!(
-                run_call(&s, 10.0),
+                run_call(&mut s, 10.0),
                 serde_json::json!("DL1ABC"),
                 "card {card:?}"
             );
             s.set_mode(r#"{"mode":"multi","decoder":"classic","freq_hz":900}"#)
                 .unwrap();
-            let after = run_call(&s, 10.0);
+            let after = run_call(&mut s, 10.0);
             if emptied {
                 assert!(
                     after.is_null(),
@@ -1849,7 +2223,7 @@ mod tests {
             type_on(&mut s, "CQ DL1ABC ", 20.0);
             type_on(&mut s, "DL1ABC 5NN 14 ", 22.0);
             assert_eq!(
-                run_call(&s, 30.0),
+                run_call(&mut s, 30.0),
                 serde_json::json!("DL1ABC"),
                 "card {card:?}, again"
             );
@@ -1860,7 +2234,7 @@ mod tests {
                 &Assets::default(),
             )
             .unwrap();
-            let after_ctx = run_call(&s, 30.0);
+            let after_ctx = run_call(&mut s, 30.0);
             if emptied {
                 assert!(
                     after_ctx.is_null(),
@@ -1909,6 +2283,8 @@ mod tests {
             alternatives: Vec::new(),
             raw_tokens: encode("DE G3XYZ K").unwrap(),
             ctx_tokens: encode("DE G3XYZ K").unwrap(),
+            ctx_times: Vec::new(),
+            second: false,
         });
         ev.push(EngineEvent::ChannelClosed {
             channel: id,
@@ -2002,12 +2378,264 @@ mod tests {
         assert_ne!(v["epoch"], 0, "a new epoch");
     }
 
-    /// T50.10, P6: the DX area has the Radar and the queue too; the Ragchew area does not.
+    /// What the page asks for in the tests of the letters: 8 columns a second, a picture 757 by 111 points of 300 to 1200 Hz.
+    const LETTERS: &str = r#"{"columns_per_s":8,"picture":{"letter_cols":2.4,"height":111,"lo_hz":300,"hi_hz":1200,"letter_h":13.2,"row_h":10.5,
+        "uncertain_below":0.6,"unreadable_below":0.3,"revised":true,"front":[]}}"#;
+
+    /// `text` and the space that ends its last word, on a new channel 7 at 750 Hz, a letter every 0.4 s from 1 s on.
+    fn say(s: &mut Session, text: &str) {
+        let mut ev = vec![EngineEvent::ChannelOpened {
+            channel: 7,
+            freq_hz: 750.0,
+            time_s: 0.0,
+        }];
+        let mut t = 1.0;
+        for token in encode(text).unwrap().into_iter().chain([SPACE]) {
+            ev.push(EngineEvent::Char {
+                channel: 7,
+                ch: DecodedChar::new(token, t, 0.9),
+            });
+            t += 0.4;
+        }
+        s.play_time_s = Some(t);
+        s.events = ev;
+        let _ = s.events_json();
+    }
+
+    /// FUNC6.2: the words of the waterfall reach the page once per change, with the callsigns marked as in the text.
     #[test]
-    fn the_radar_list_is_fed_in_the_dx_area_too_and_not_in_ragchew() {
+    fn the_letters_of_the_waterfall_are_sent_when_asked_for_and_once_per_change() {
+        let words = |json: &str| -> Vec<(String, String)> {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let text = |w: &serde_json::Value| {
+                let l = w["letters"].as_array().unwrap();
+                l.iter().map(|l| l["text"].as_str().unwrap()).collect()
+            };
+            let all = v.as_array().unwrap().iter();
+            all.map(|w| (text(w), w["kind"].as_str().unwrap().to_string()))
+                .collect()
+        };
+        let of = |text: &str, kind: &str| (text.to_string(), kind.to_string());
         let mut s = session();
+        s.set_alert("SP9ABC", false, false).unwrap();
+        say(&mut s, "SP9ABC DE DL1XYZ");
+        assert_eq!(s.take_letters(), None, "nobody asked for them");
+        s.set_letters(LETTERS).unwrap();
+        let json = s.take_letters().unwrap();
+        let all = [of("SP9ABC", "own"), of("DE", "plain"), of("DL1XYZ", "call")];
+        assert_eq!(words(&json), all);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        // the tone of 750 Hz is in the middle of the picture, and the letters lie on it
+        assert!((v[0]["y"].as_f64().unwrap() - 55.5).abs() < 1e-6);
+        // the classic decoder stamps the start of a letter: the S (5 dots of 48 ms, stamped at 1.0 s) stands in its middle
+        assert!((v[0]["at_s"].as_f64().unwrap() - (1.0 + 2.5 * 0.048)).abs() < 1e-6);
+        assert_eq!(s.take_letters(), None, "sent once per change");
+        for damaged in ["{}", r#"{"columns_per_s":8,"picture":{"height":124}}"#] {
+            assert!(s.set_letters(damaged).is_err(), "changes nothing");
+        }
+        assert_eq!(s.take_letters(), None);
+        // no letters any more: the page gets an empty list, once
+        s.set_letters(r#"{"columns_per_s":8,"picture":null}"#)
+            .unwrap();
+        assert_eq!(s.take_letters().as_deref(), Some("[]"));
+        assert_eq!(s.take_letters(), None);
+        s.set_letters("null").unwrap();
+        assert_eq!(s.take_letters(), None);
+    }
+
+    /// FUNC6.3: the columns of a picture keep the length they were made with, so the letters read while the page showed none (the vertical
+    /// view, the Learn area) stand by the speed that the picture had then.
+    #[test]
+    fn the_letters_read_while_none_were_shown_stand_by_the_speed_of_their_columns() {
+        let ahead = |s: &mut Session| -> Vec<f64> {
+            s.set_letters(LETTERS).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&s.take_letters().unwrap()).unwrap();
+            let letters = v[0]["letters"].as_array().unwrap();
+            letters
+                .iter()
+                .map(|l| l["ahead"].as_f64().unwrap())
+                .collect()
+        };
+        // a letter every 0.4 s: the third stands 0.8 s after the first
+        let mut shown = session();
+        shown.set_letters(LETTERS).unwrap();
+        say(&mut shown, "TTT");
+        let usual = ahead(&mut shown)[2];
+        assert!((usual - 0.8 * 8.0).abs() < 0.5, "{usual}");
+        let mut upright = session();
+        upright
+            .set_letters(r#"{"columns_per_s":16,"picture":null}"#)
+            .unwrap();
+        say(&mut upright, "TTT");
+        assert_eq!(upright.take_letters(), None, "no letters were asked for");
+        assert!((ahead(&mut upright)[2] - 2.0 * usual).abs() < 1e-6);
+    }
+
+    /// FUNC6.2: the picture goes on from session to session, and so do its letters, as in the program.
+    #[test]
+    fn the_letters_of_the_waterfall_go_on_with_the_picture_into_the_next_session() {
+        let quiet = vec![1e-6; 513];
+        let read = |json: Option<String>| -> Vec<(String, String, f64, f64)> {
+            let v: serde_json::Value = serde_json::from_str(&json.expect("a list")).unwrap();
+            let one = |w: &serde_json::Value| {
+                let l = w["letters"].as_array().unwrap();
+                let text = l.iter().map(|l| l["text"].as_str().unwrap()).collect();
+                let kind = w["kind"].as_str().unwrap().to_string();
+                (
+                    text,
+                    kind,
+                    w["at_s"].as_f64().unwrap(),
+                    w["y"].as_f64().unwrap(),
+                )
+            };
+            v.as_array().unwrap().iter().map(one).collect()
+        };
+        let mut s = session();
+        s.set_alert("SP9ABC", false, false).unwrap();
+        s.set_letters(LETTERS).unwrap();
+        say(&mut s, "SP9ABC");
+        s.spectrum.push(&quiet, 0.016);
+        assert_eq!(s.take_spectrum_times(), [0.016]);
+        let first = read(s.take_letters());
+        let _ = s.finish();
+        let ended = s.stream_time_s();
+        // between the sessions a picture of another size gets its own list
+        let mut left = s.release_letters();
+        assert_eq!(left.take(), None);
+        let tall = LETTERS.replace("\"height\":111", "\"height\":222");
+        left.set(&tall).unwrap();
+        let resized = read(left.take());
+        assert_eq!((&resized[0].0, resized[0].2), (&first[0].0, first[0].2));
+        assert!((first[0].3 - 55.5).abs() < 1e-6 && (resized[0].3 - 111.0).abs() < 1e-6);
+        // the next session: its channel has the number of the first one's and its times start again from 0
+        let mut s = session();
+        s.adopt_letters(left);
+        assert_eq!(s.take_letters(), None, "nothing new yet");
+        say(&mut s, "TEST");
+        let both = read(s.take_letters());
+        let texts: Vec<&str> = both.iter().map(|w| w.0.as_str()).collect();
+        assert_eq!(texts, ["SP9ABC", "TEST"]);
+        assert_eq!(both[0], resized[0], "the own callsign stays marked");
+        let base = ended + 1.0;
+        // the first T (3 dots of 48 ms, stamped at its start at 1.0 s) of the new session
+        assert!((both[1].2 - (base + 1.0 + 1.5 * 0.048)).abs() < 1e-6);
+        // the rows of the picture have the same clock
+        s.spectrum.push(&quiet, 0.016);
+        assert!((s.take_spectrum_times()[0] - (base + 0.016)).abs() < 1e-9);
+    }
+
+    /// What the page asks for in its vertical view: 16 rows a second, a picture 900 points wide of 300 to 1200 Hz.
+    const LINES: &str = r#"{"columns_per_s":16,"picture":null,"lines":{"letter_w":7.2,"width":900,"lo_hz":300,"hi_hz":1200,"row_h":0.6,
+        "uncertain_below":0.6,"unreadable_below":0.3,"revised":true,"front":[]}}"#;
+
+    /// The lines of a list: the words of each, the places of the lines and the tones of their words.
+    fn lines_of(json: Option<String>) -> Vec<(Vec<String>, f64, f64)> {
+        let v: serde_json::Value = serde_json::from_str(&json.expect("a list")).unwrap();
+        let text = |w: &serde_json::Value| {
+            let l = w["letters"].as_array().unwrap();
+            l.iter().map(|l| l["text"].as_str().unwrap()).collect()
+        };
+        let line = |l: &serde_json::Value| {
+            let words = l["words"].as_array().unwrap();
+            let hz = words[0]["hz"].as_f64().unwrap();
+            (
+                words.iter().map(text).collect(),
+                l["x"].as_f64().unwrap(),
+                hz,
+            )
+        };
+        v.as_array().unwrap().iter().map(line).collect()
+    }
+
+    /// FUNC6.4: the vertical view of the page gets whole words in lines beside the trace of the station, once per change; the other direction
+    /// gets its letters of the same reading.
+    #[test]
+    fn the_vertical_picture_gets_lines_of_words_and_the_horizontal_one_its_letters() {
+        let mut s = session();
+        s.set_letters(LINES).unwrap();
+        say(&mut s, "SP9ABC DL1XYZ");
+        let now = lines_of(s.take_letters());
+        // the station is at 750 Hz, 450 points from the left edge: its words begin beside it
+        let words: Vec<&str> = now.iter().flat_map(|l| &l.0).map(String::as_str).collect();
+        assert_eq!(words, ["SP9ABC", "DL1XYZ"]);
+        assert!(now
+            .iter()
+            .all(|l| (l.1 - 467.0).abs() < 1e-6 && (l.2 - 750.0).abs() < 1e-6));
+        assert_eq!(s.take_letters(), None, "sent once per change");
+        s.set_letters(LETTERS).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&s.take_letters().unwrap()).unwrap();
+        assert!(v[0].get("words").is_none() && v[0]["letters"].as_array().unwrap().len() == 6);
+        s.set_letters(LINES).unwrap();
+        assert_eq!(lines_of(s.take_letters()), now);
+        // both at once: the letters go first; a damaged question changes nothing
+        let both = LINES.replace(
+            r#""picture":null"#,
+            r#""picture":{"letter_cols":2.4,"height":111,"lo_hz":300,"hi_hz":1200,"letter_h":13.2,"row_h":10.5,"uncertain_below":0.6,"unreadable_below":0.3,"revised":true,"front":[]}"#,
+        );
+        s.set_letters(&both).unwrap();
+        assert!(s.take_letters().unwrap().contains(r#""y":"#));
+        assert!(s
+            .set_letters(r#"{"columns_per_s":16,"picture":null,"lines":{"width":900}}"#)
+            .is_err());
+        assert_eq!(s.take_letters(), None);
+        // turned off: an empty list, once
+        s.set_letters(r#"{"columns_per_s":16,"picture":null,"lines":null}"#)
+            .unwrap();
+        assert_eq!(s.take_letters().as_deref(), Some("[]"));
+        assert_eq!(s.take_letters(), None);
+    }
+
+    /// FUNC6.4: the words of the vertical picture end before the trace of the next signal, also of one that nobody reads: it is found on the
+    /// rows of the picture (as in the program).
+    #[test]
+    fn a_signal_heard_on_the_picture_ends_the_lines_of_words_beside_it() {
+        let words = |other: Option<usize>| -> Option<Vec<String>> {
+            let mut s = session();
+            s.set_letters(LINES).unwrap();
+            let mut power = vec![1e-6; 513];
+            if let Some(bin) = other {
+                power[bin] = 1e-3;
+            }
+            for k in 0..200 {
+                s.spectrum.push(&power, (f64::from(k) + 0.5) * 0.032);
+            }
+            say(&mut s, "SP9ABC SP9ABC");
+            s.take_letters().map(|json| {
+                let lines = lines_of(Some(json));
+                lines.into_iter().flat_map(|l| l.0).collect()
+            })
+        };
+        let all = vec!["SP9ABC".to_string(); 2];
+        assert_eq!(words(None), Some(all.clone()));
+        // 47 Hz (47 points) further there is no room for a callsign, 148 Hz further there is
+        assert_eq!(words(Some(102)), None);
+        assert_eq!(words(Some(115)), Some(all));
+    }
+
+    /// The characters of the RTTY receiver are not drawn on the picture (FUNC6.6 is not done).
+    #[test]
+    fn rtty_has_no_letters_on_the_waterfall() {
+        let mut s = Session::new(
+            &parse_config(r#"{"decoder":"rtty"}"#).unwrap(),
+            &Assets::default(),
+        )
+        .unwrap();
+        s.set_letters(LETTERS).unwrap();
+        say(&mut s, "CQ DE DL1XYZ");
+        assert_eq!(s.take_letters(), None);
+        s.set_letters(LINES).unwrap();
+        assert_eq!(s.take_letters(), None);
+    }
+
+    /// The Radar and the queue are fed in the Contest area only (a decision 2026-12-21: the DX area has no Radar card, which
+    /// replaced T50.10 P6); the DX and Ragchew areas get none.
+    #[test]
+    fn the_radar_list_is_fed_in_the_contest_area_only() {
+        let mut s = session();
+        s.set_view(r#"{"workspace":"contest"}"#).unwrap();
+        assert!(s.take_radar().is_some(), "the Contest area has the list");
         s.set_view(r#"{"workspace":"dx"}"#).unwrap();
-        assert!(s.take_radar().is_some(), "the DX area has the list");
+        assert!(s.take_radar().is_none(), "the DX area has none");
         s.set_view(r#"{"workspace":"ragchew"}"#).unwrap();
         assert!(s.take_radar().is_none(), "ragchew has none");
     }
@@ -2179,5 +2807,165 @@ mod tests {
         assert!(a.iter().any(|j| j.contains("\"revision\"")));
         assert!(kept.freqs.len() < all.freqs.len());
         assert_eq!(all.words.retained().0, 300);
+    }
+
+    /// The page's event sequences of `words-sequences.json`: what the library really sends for texts that are revised in parts (`tools/web/test-words.mjs` and
+    /// `test-second.mjs` run the page over them). A step is an event of the page or `{"op": "clear" | "undo"}` (the operator's action between two
+    /// events). The file is compared with what the library makes now; `CW_WRITE_UI_FIXTURES=1 cargo test -p cw-web the_page_sequences` writes it.
+    #[test]
+    fn the_page_sequences_of_the_revised_words_are_those_the_library_makes() {
+        struct Run {
+            s: Session,
+            out: Vec<serde_json::Value>,
+        }
+        impl Run {
+            fn new() -> Run {
+                let mut r = Run {
+                    s: session(),
+                    out: Vec::new(),
+                };
+                r.go(vec![EngineEvent::ChannelOpened {
+                    channel: 0,
+                    freq_hz: 600.0,
+                    time_s: 0.0,
+                }]);
+                r
+            }
+            fn go(&mut self, ev: Vec<EngineEvent>) {
+                self.s.events = ev;
+                let json = self.s.events_json();
+                let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+                self.out.extend(v.as_array().unwrap().iter().cloned());
+            }
+            /// Characters of `text` (prosigns as `<SK>`) from `t0`, one every 0.1 s; returns the time after the last.
+            fn chars(&mut self, text: &str, t0: f64) -> f64 {
+                let mut ev = Vec::new();
+                let mut t = t0;
+                let mut rest = text;
+                while !rest.is_empty() {
+                    let n = if rest.starts_with('<') {
+                        rest.find('>').unwrap() + 1
+                    } else {
+                        1
+                    };
+                    let (sign, tail) = rest.split_at(n);
+                    let tokens = if sign == " " {
+                        vec![SPACE]
+                    } else {
+                        encode(sign).unwrap()
+                    };
+                    for tok in tokens {
+                        ev.push(EngineEvent::Char {
+                            channel: 0,
+                            ch: DecodedChar::new(tok, t, 0.9),
+                        });
+                    }
+                    t += 0.1;
+                    rest = tail;
+                }
+                self.go(ev);
+                t
+            }
+            fn revise(&mut self, t_start: f64, t_end: f64, raw: &str, ctx: &str, second: bool) {
+                self.go(vec![EngineEvent::Revision {
+                    channel: 0,
+                    t_start,
+                    t_end,
+                    raw: raw.into(),
+                    ctx: ctx.into(),
+                    alternatives: Vec::new(),
+                    raw_tokens: encode(raw).unwrap(),
+                    ctx_tokens: encode(ctx).unwrap(),
+                    ctx_times: Vec::new(),
+                    second,
+                }]);
+            }
+            fn op(&mut self, op: &str) {
+                self.out.push(serde_json::json!({ "op": op }));
+            }
+            fn close(mut self, t: f64) -> Vec<serde_json::Value> {
+                self.go(vec![EngineEvent::ChannelClosed {
+                    channel: 0,
+                    time_s: t,
+                }]);
+                self.out
+            }
+        }
+        let mut all = serde_json::Map::new();
+        // the border of two parts lies inside SP9ABC: part 1 revised, then part 2 (its letters come after the first revision)
+        let mut r = Run::new();
+        let t = r.chars("CQ DE SP9A8", 10.0);
+        r.revise(10.0, 11.0, "CQ DE SP9A8", "CQ DE SP9AB", false);
+        let t = r.chars("C K ", t);
+        r.revise(11.1, t - 0.1, "C K ", "C K ", false);
+        all.insert("cut_forward".into(), r.close(t + 1.0).into());
+        // the letters of part 2 come before the revision of part 1
+        let mut r = Run::new();
+        let t = r.chars("CQ DE SP9A8", 10.0);
+        let t = r.chars("C K ", t);
+        r.revise(10.0, 11.0, "CQ DE SP9A8", "CQ DE SP9AB", false);
+        r.revise(11.1, t - 0.1, "C K ", "C K ", false);
+        all.insert("cut_backward".into(), r.close(t + 1.0).into());
+        // a longer and a shorter revised text, a second paragraph after a pause
+        let mut r = Run::new();
+        let t = r.chars("CQ DE SP9A8C K ", 10.0);
+        r.revise(10.0, t - 0.1, "CQ DE SP9A8C K ", "CQ DE SP9ABC/P K ", false);
+        let t2 = r.chars("DL1A8C <SK> ", 20.0);
+        r.revise(20.0, t2 - 0.1, "DL1A8C <SK> ", "DL1AC <SK> ", false);
+        all.insert("longer_shorter".into(), r.close(t2 + 1.0).into());
+        // the sender: the misread callsign after DE, corrected by the revision; the revision of the first paragraph comes after the second began
+        let mut r = Run::new();
+        let t = r.chars("CQ DE DL1A8C K", 10.0);
+        r.chars("R TNX", 20.0);
+        r.revise(10.0, t - 0.1, "CQ DE DL1A8C K", "CQ DE DL1ABC K", false);
+        all.insert("sender_older_paragraph".into(), r.close(30.0).into());
+        // the second opinion: a text that is taken away, one that is confirmed and one that is changed
+        let mut r = Run::new();
+        let t = r.chars("TEST DE SP9XYZ K ", 10.0);
+        r.revise(10.0, t - 0.1, "TEST DE SP9XYZ K ", "", true);
+        let t = r.chars("CQ DE SP9A8C ", 20.0);
+        r.revise(20.0, t - 0.1, "CQ DE SP9A8C ", "CQ DE SP9ABC", true);
+        all.insert("second".into(), r.close(t + 1.0).into());
+        // a noise that the network wrote after a callsign, without a space, is taken away: what stands beside it are two words, whether the
+        // second one is there already or comes only then
+        let mut r = Run::new();
+        r.chars("CQ DE SP9ABC", 10.0);
+        r.chars("E", 12.6);
+        r.chars("K", 14.2);
+        r.revise(12.6, 14.1, "E", "", true);
+        let t = r.chars(" R ", 14.3);
+        all.insert("gone_between".into(), r.close(t + 1.0).into());
+        let mut r = Run::new();
+        r.chars("CQ DE SP9ABC", 10.0);
+        r.chars("E", 12.6);
+        r.revise(12.6, 14.1, "E", "", true);
+        let t = r.chars("DL1ABC K ", 14.2);
+        all.insert("gone_before".into(), r.close(t + 1.0).into());
+        // Clear in the middle of a transmission, then its revision: the page refuses it
+        let mut r = Run::new();
+        let t = r.chars("CQ DE SP9A8", 10.0);
+        r.op("clear");
+        let t = r.chars("C K ", t);
+        r.revise(10.0, t - 0.1, "CQ DE SP9A8C K ", "CQ DE SP9ABC K ", false);
+        all.insert("clear_mid".into(), r.close(t + 1.0).into());
+        // Clear and Undo
+        let mut r = Run::new();
+        let t = r.chars("CQ DE SP9A8", 10.0);
+        r.op("clear");
+        let t = r.chars("C K ", t);
+        r.op("undo");
+        r.revise(10.0, t - 0.1, "CQ DE SP9A8C K ", "CQ DE SP9ABC K ", false);
+        all.insert("clear_undo".into(), r.close(t + 1.0).into());
+        let text = serde_json::to_string_pretty(&serde_json::Value::Object(all)).unwrap() + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/ui/words-sequences.json");
+        if std::env::var("CW_WRITE_UI_FIXTURES").is_ok() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let kept = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(kept, text, "testdata/ui/words-sequences.json is out of date: CW_WRITE_UI_FIXTURES=1 cargo test -p cw-web the_page_sequences");
+        // the file has what the page needs: revised words with places, and a sender that the revision corrects
+        assert!(text.contains("\"revised\": true") && text.contains("\"at\":"));
+        assert!(text.contains("DL1ABC"));
     }
 }

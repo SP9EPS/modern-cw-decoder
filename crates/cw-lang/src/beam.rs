@@ -5,7 +5,6 @@
 //! `Scorer::extend` over its tokens, computed once when the prefix is created.
 
 use cw_core::consts::VOCAB;
-use std::collections::BTreeMap;
 
 const BLANK: usize = 0;
 /// Tokens less likely than this (log-probability) in a frame are not considered in it.
@@ -169,54 +168,102 @@ pub fn beam_search(
     scorer: &dyn Scorer,
 ) -> Vec<Hypothesis> {
     let beam = beam.max(1);
-    // ordered maps: the result must not depend on hash order
-    let mut cur: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
-    cur.insert(
+    // the kept prefixes, sorted by their tokens: the order in which the paths are summed (and so the last bit of the
+    // result) follows it
+    let mut cur: Vec<(Vec<u8>, Entry)> = vec![(
         Vec::new(),
         Entry {
             p_b: 0.0,
             p_nb: NEG_INF,
             ctx: 0.0,
         },
-    );
+    )];
+    let mut child: Vec<usize> = Vec::new();
+    let mut cands: Vec<Candidate> = Vec::new();
     for row in log_probs.as_chunks::<VOCAB>().0 {
-        let lp: Vec<f32> = row.iter().map(|&x| clean(x)).collect();
-        let mut next: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
-        for (prefix, e) in &cur {
-            let total = e.total();
-            // blank: the prefix stays, now ending in a blank
-            let n = next.entry(prefix.clone()).or_insert(Entry {
+        let lp = row.map(clean);
+        // child[i * VOCAB + tok]: where the beam holds the prefix `cur[i] + tok` (NO_CHILD: nowhere)
+        child.clear();
+        child.resize(cur.len() * VOCAB, NO_CHILD);
+        for (j, (tokens, _)) in cur.iter().enumerate() {
+            if let Some((&tok, parent)) = tokens.split_last() {
+                if let Ok(i) = cur.binary_search_by(|(t, _)| t.as_slice().cmp(parent)) {
+                    child[i * VOCAB + usize::from(tok)] = j;
+                }
+            }
+        }
+        // the first `cur.len()` candidates are the prefixes of the beam themselves, the others are new prefixes; a new
+        // prefix has one parent, so it comes up once
+        cands.clear();
+        cands.extend(cur.iter().enumerate().map(|(from, (_, e))| Candidate {
+            rank: NEG_INF,
+            from,
+            tok: None,
+            e: Entry {
                 p_b: NEG_INF,
                 p_nb: NEG_INF,
                 ctx: e.ctx,
-            });
-            n.p_b = lse(n.p_b, total + lp[BLANK]);
+            },
+        }));
+        for (i, (prefix, e)) in cur.iter().enumerate() {
+            let total = e.total();
+            // blank: the prefix stays, now ending in a blank
+            let same = &mut cands[i].e;
+            same.p_b = lse(same.p_b, total + lp[BLANK]);
             for (c, &l) in lp.iter().enumerate().skip(1) {
                 if l <= MIN_LOG_PROB {
                     continue;
                 }
                 let tok = c as u8;
-                if prefix.last() == Some(&tok) {
+                let p_nb = if prefix.last() == Some(&tok) {
                     // a repeat without a blank in between collapses into the same prefix
-                    if let Some(same) = next.get_mut(prefix) {
-                        same.p_nb = lse(same.p_nb, e.p_nb + l);
-                    }
+                    let same = &mut cands[i].e;
+                    same.p_nb = lse(same.p_nb, e.p_nb + l);
                     // a repeat after a blank is a new token
-                    extend(&mut next, &cur, prefix, tok, e.p_b + l, e.ctx, scorer);
+                    e.p_b + l
                 } else {
-                    extend(&mut next, &cur, prefix, tok, total + l, e.ctx, scorer);
+                    total + l
+                };
+                // a prefix the beam already holds keeps its stored context score; only a prefix new to the beam is scored
+                match child[i * VOCAB + c] {
+                    NO_CHILD => cands.push(Candidate {
+                        rank: NEG_INF,
+                        from: i,
+                        tok: Some(tok),
+                        e: Entry {
+                            p_b: NEG_INF,
+                            p_nb,
+                            ctx: e.ctx + scorer.extend(prefix, tok),
+                        },
+                    }),
+                    j => cands[j].e.p_nb = lse(cands[j].e.p_nb, p_nb),
                 }
             }
         }
+        for c in &mut cands {
+            c.rank = c.e.rank();
+        }
         // keep the best `beam` prefixes (ties broken by the prefix, so the result is stable)
-        let mut ranked: Vec<(Vec<u8>, Entry)> = next.into_iter().collect();
-        ranked.sort_by(|a, b| {
-            b.1.rank()
-                .total_cmp(&a.1.rank())
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        ranked.truncate(beam);
-        cur = ranked.into_iter().collect();
+        if cands.len() > beam {
+            cands.select_nth_unstable_by(beam - 1, |a, b| {
+                b.rank
+                    .total_cmp(&a.rank)
+                    .then_with(|| a.tokens(&cur).cmp(b.tokens(&cur)))
+            });
+            cands.truncate(beam);
+        }
+        let mut next: Vec<(Vec<u8>, Entry)> = cands
+            .iter()
+            .map(|c| {
+                let prefix = &cur[c.from].0;
+                let mut tokens = Vec::with_capacity(prefix.len() + 1);
+                tokens.extend_from_slice(prefix);
+                tokens.extend(c.tok);
+                (tokens, c.e)
+            })
+            .collect();
+        next.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        cur = next;
     }
     let mut out: Vec<Hypothesis> = cur
         .into_iter()
@@ -238,36 +285,20 @@ pub fn beam_search(
     out
 }
 
-/// Adds probability mass `p_nb` to the prefix `prefix + tok`. A prefix the beam already holds
-/// keeps its stored context score; only a prefix new to the beam is scored.
-fn extend(
-    next: &mut BTreeMap<Vec<u8>, Entry>,
-    cur: &BTreeMap<Vec<u8>, Entry>,
-    prefix: &[u8],
-    tok: u8,
-    p_nb: f32,
-    ctx: f32,
-    scorer: &dyn Scorer,
-) {
-    let mut key = Vec::with_capacity(prefix.len() + 1);
-    key.extend_from_slice(prefix);
-    key.push(tok);
-    match next.get_mut(&key) {
-        Some(n) => n.p_nb = lse(n.p_nb, p_nb),
-        None => {
-            let ctx = match cur.get(&key) {
-                Some(old) => old.ctx,
-                None => ctx + scorer.extend(prefix, tok),
-            };
-            next.insert(
-                key,
-                Entry {
-                    p_b: NEG_INF,
-                    p_nb,
-                    ctx,
-                },
-            );
-        }
+/// Marks a prefix that the beam does not hold.
+const NO_CHILD: usize = usize::MAX;
+
+/// A prefix that competes for a place in the beam: a kept one (`tok` is `None`) or a kept one with a token appended.
+struct Candidate {
+    rank: f32,
+    from: usize,
+    tok: Option<u8>,
+    e: Entry,
+}
+
+impl Candidate {
+    fn tokens<'a>(&'a self, cur: &'a [(Vec<u8>, Entry)]) -> impl Iterator<Item = &'a u8> {
+        cur[self.from].0.iter().chain(self.tok.as_ref())
     }
 }
 
@@ -275,6 +306,7 @@ fn extend(
 mod tests {
     use super::*;
     use cw_core::rng::Rng;
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     /// A row with the given probabilities for the first tokens (the rest impossible).
@@ -284,6 +316,164 @@ mod tests {
             r[i] = x.ln() as f32;
         }
         r
+    }
+
+    /// The search as it was written first, with ordered maps of whole prefixes: the reference for the one above.
+    fn beam_search_maps(
+        log_probs: &[f32],
+        beam: usize,
+        n_best: usize,
+        scorer: &dyn Scorer,
+    ) -> Vec<Hypothesis> {
+        let beam = beam.max(1);
+        // ordered maps: the result must not depend on hash order
+        let mut cur: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+        cur.insert(
+            Vec::new(),
+            Entry {
+                p_b: 0.0,
+                p_nb: NEG_INF,
+                ctx: 0.0,
+            },
+        );
+        for row in log_probs.as_chunks::<VOCAB>().0 {
+            let lp: Vec<f32> = row.iter().map(|&x| clean(x)).collect();
+            let mut next: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+            for (prefix, e) in &cur {
+                let total = e.total();
+                // blank: the prefix stays, now ending in a blank
+                let n = next.entry(prefix.clone()).or_insert(Entry {
+                    p_b: NEG_INF,
+                    p_nb: NEG_INF,
+                    ctx: e.ctx,
+                });
+                n.p_b = lse(n.p_b, total + lp[BLANK]);
+                for (c, &l) in lp.iter().enumerate().skip(1) {
+                    if l <= MIN_LOG_PROB {
+                        continue;
+                    }
+                    let tok = c as u8;
+                    if prefix.last() == Some(&tok) {
+                        // a repeat without a blank in between collapses into the same prefix
+                        if let Some(same) = next.get_mut(prefix) {
+                            same.p_nb = lse(same.p_nb, e.p_nb + l);
+                        }
+                        // a repeat after a blank is a new token
+                        extend_map(&mut next, &cur, prefix, tok, e.p_b + l, e.ctx, scorer);
+                    } else {
+                        extend_map(&mut next, &cur, prefix, tok, total + l, e.ctx, scorer);
+                    }
+                }
+            }
+            // keep the best `beam` prefixes (ties broken by the prefix, so the result is stable)
+            let mut ranked: Vec<(Vec<u8>, Entry)> = next.into_iter().collect();
+            ranked.sort_by(|a, b| {
+                b.1.rank()
+                    .total_cmp(&a.1.rank())
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            ranked.truncate(beam);
+            cur = ranked.into_iter().collect();
+        }
+        let mut out: Vec<Hypothesis> = cur
+            .into_iter()
+            .map(|(tokens, e)| {
+                let log_ctx = e.ctx + scorer.finish(&tokens);
+                Hypothesis {
+                    tokens,
+                    log_am: e.total(),
+                    log_ctx,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score()
+                .total_cmp(&a.score())
+                .then_with(|| a.tokens.cmp(&b.tokens))
+        });
+        out.truncate(n_best);
+        out
+    }
+
+    /// Adds probability mass `p_nb` to the prefix `prefix + tok`. A prefix the beam already holds
+    /// keeps its stored context score; only a prefix new to the beam is scored.
+    fn extend_map(
+        next: &mut BTreeMap<Vec<u8>, Entry>,
+        cur: &BTreeMap<Vec<u8>, Entry>,
+        prefix: &[u8],
+        tok: u8,
+        p_nb: f32,
+        ctx: f32,
+        scorer: &dyn Scorer,
+    ) {
+        let mut key = Vec::with_capacity(prefix.len() + 1);
+        key.extend_from_slice(prefix);
+        key.push(tok);
+        match next.get_mut(&key) {
+            Some(n) => n.p_nb = lse(n.p_nb, p_nb),
+            None => {
+                let ctx = match cur.get(&key) {
+                    Some(old) => old.ctx,
+                    None => ctx + scorer.extend(prefix, tok),
+                };
+                next.insert(
+                    key,
+                    Entry {
+                        p_b: NEG_INF,
+                        p_nb,
+                        ctx,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Bit for bit: the order in which the paths are summed must not change, for any beam, ties included.
+    #[test]
+    fn the_search_equals_the_one_with_ordered_maps() {
+        struct Ctx;
+        impl Scorer for Ctx {
+            fn extend(&self, prefix: &[u8], next: u8) -> f32 {
+                let last = prefix.last().copied().unwrap_or(0);
+                -0.05 * ((u32::from(last) * 7 + u32::from(next)) % 11) as f32
+                    + 0.01 * (prefix.len() % 3) as f32
+            }
+            fn finish(&self, prefix: &[u8]) -> f32 {
+                0.1 * (prefix.len() % 4) as f32
+            }
+        }
+        let bits = |h: Vec<Hypothesis>| -> Vec<(Vec<u8>, u32, u32)> {
+            h.into_iter()
+                .map(|h| (h.tokens, h.log_am.to_bits(), h.log_ctx.to_bits()))
+                .collect()
+        };
+        let mut rng = Rng::from_seed(20261222);
+        for case in 0..60 {
+            let frames = 1 + case % 14;
+            // few likely tokens (repeats and shared prefixes) or many; rounded values give ties
+            let likely = if case % 2 == 0 { 4 } else { VOCAB };
+            let mut lp = Vec::new();
+            for _ in 0..frames {
+                for c in 0..VOCAB {
+                    let x: f64 = if c < likely { -6.0 * rng.f64() } else { -12.0 };
+                    lp.push(match case % 5 {
+                        0 => x.round() as f32,
+                        1 if c == 3 => f32::NAN,
+                        2 if c == 2 => NEG_INF,
+                        _ => x as f32,
+                    });
+                }
+            }
+            for beam in [1, 2, 7, 16, 64] {
+                for sc in [&NullScorer as &dyn Scorer, &Ctx] {
+                    assert_eq!(
+                        bits(beam_search(&lp, beam, beam, sc)),
+                        bits(beam_search_maps(&lp, beam, beam, sc)),
+                        "case {case}, beam {beam}"
+                    );
+                }
+            }
+        }
     }
 
     fn greedy(lp: &[f32]) -> Vec<u8> {

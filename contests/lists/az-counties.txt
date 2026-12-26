@@ -1,0 +1,17 @@
+# Arizona QSO Party: counties sent by Arizona stations.
+# Source: https://www.azqp.org/rules, read 2026-12-23.
+APH
+CHS
+CNO
+GLA
+GHM
+GLE
+LPZ
+MCP
+MHV
+NVO
+PMA
+PNL
+SCZ
+YVP
+YMA

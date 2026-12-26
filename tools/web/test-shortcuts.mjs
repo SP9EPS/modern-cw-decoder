@@ -153,6 +153,7 @@ try {
     markText: ['B', { ctrlKey: true, shiftKey: true }],
     copyNewest: ['C', { ctrlKey: true, shiftKey: true }],
     swap: ['x', {}],
+    cqPlace: ['q', {}],
     tune: ['ArrowRight', {}],
     tuneBig: ['ArrowRight', { shiftKey: true }],
     sdrDial: ['PageUp', {}],
@@ -174,6 +175,7 @@ try {
     sapListen: ['h', {}],
     sapBack: ['b', {}],
     magnify: ['z', {}],
+    replay: ['v', {}],
     filePause: [' ', {}],
   };
   const ids = (await page.evaluate(() => window.__cwTest.shortcutTable())).filter((id) => id !== 'wideKeys'); // wideKeys is only listed: the keys of an open IQ file are handled by the wide-band view (test-wide-view.mjs)
@@ -183,6 +185,7 @@ try {
     await page.evaluate(() => {
       for (const id of ['settings-dialog', 'mark-dialog']) document.getElementById(id).hidden = true;
       window.__cw.rtty = false;
+      window.__cw?.replay?.close(); // "Replay of the DX" (V) leaves its window open
       window.__cwTest.magnify()?.close(); // "Magic selection" (Z) leaves its panel open
     });
     if (await page.evaluate(() => window.__cwTest.compact().mode !== 'off')) await press(page, '.', { ctrlKey: true });

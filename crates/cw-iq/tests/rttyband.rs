@@ -8,7 +8,7 @@ use cw_core::rng::Rng;
 use cw_core::{ita2, token};
 use cw_engine::EngineEvent;
 use cw_iq::live::{CloseReason, LiveBand, LiveConfig, LiveEvent};
-use cw_iq::rttyband::RTTY_ID_BASE;
+use cw_iq::rttyband::{CW_KEEP_OUT_HZ, RTTY_ID_BASE};
 use cw_iq::spectrum::WideSpectrum;
 use cw_iq::trackdec::{load_model, DEFAULT_MODEL_DIR};
 use cw_rtty::{Decision, RttyConfig, RttyDecoder};
@@ -58,7 +58,7 @@ fn mark_at(runs: &[(f64, bool)], t: f64, cur: &mut usize) -> bool {
     runs[*cur].1
 }
 
-/// Complex RTTY signal at `RATE`; mark is the lower tone (SPEC §17.5), noise not included.
+/// Complex RTTY signal at `RATE`; mark is the upper tone, as on the air, noise not included.
 fn rtty_signal(st: &Rtty, secs: f64, floor_bin: f64, add_to: &mut [(f32, f32)]) {
     let fs = f64::from(RATE);
     let a = (10f64.powf(st.snr_db / 10.0) * floor_bin).sqrt();
@@ -66,7 +66,7 @@ fn rtty_signal(st: &Rtty, secs: f64, floor_bin: f64, add_to: &mut [(f32, f32)]) 
     let (mut cur, mut phase) = (0usize, 0.0f64);
     for (i, o) in add_to.iter_mut().enumerate() {
         let mark = mark_at(&runs, i as f64 / fs, &mut cur);
-        let f = st.offset_hz + if mark { -85.0 } else { 85.0 };
+        let f = st.offset_hz + if mark { 85.0 } else { -85.0 };
         phase += 2.0 * std::f64::consts::PI * f / fs;
         let (sn, cs) = phase.sin_cos();
         o.0 += (a * cs) as f32;
@@ -134,16 +134,7 @@ fn squeeze(s: &str) -> String {
 
 fn levenshtein(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
-        for j in 1..=b.len() {
-            let sub = prev[j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            cur[j] = sub.min(prev[j] + 1).min(cur[j - 1] + 1);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
+    cw_core::score::edit_distance_by(&a, &b, |x, y| x == y)
 }
 
 fn accuracy(sent: &str, got: &str) -> f64 {
@@ -371,21 +362,31 @@ fn r3_r6_r7_mixed_scene() {
     // R3: CW tracks that are not under a pair have the same transmissions with and without RTTY
     let a = cw_closed(&off);
     let b = cw_closed(&on_a);
-    let (mut same, mut gone, mut changed) = (0, 0, 0);
+    let (mut same, mut under) = (0, 0);
     for (id, tx, _) in &a {
-        match b.iter().find(|x| x.0 == *id) {
-            Some(x) if x.1 == *tx => same += 1,
-            Some(_) => changed += 1,
-            None => gone += 1,
+        if b.iter().any(|x| x.0 == *id && x.1 == *tx) {
+            same += 1;
+            continue;
         }
+        // a track that changed or was never opened lies on the tones of an RTTY signal
+        let bb = off
+            .iter()
+            .find_map(|e| match e {
+                LiveEvent::Opened { track, bb_hz, .. } if track == id => Some(*bb_hz),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            rtty.iter()
+                .any(|r| (bb - r.offset_hz).abs() <= 85.0 + CW_KEEP_OUT_HZ),
+            "the CW track at {bb} Hz changed and is under no RTTY signal"
+        );
+        under += 1;
     }
     println!(
-        "CW tracks: {} without RTTY; with: {same} identical, {changed} changed, {gone} gone",
+        "CW tracks: {} without RTTY; with: {same} identical, {under} under an RTTY signal",
         a.len()
     );
-    let by_rtty = b.iter().filter(|x| x.2 == CloseReason::Rtty).count();
-    println!("{by_rtty} CW tracks ended under a pair");
-    assert_eq!(changed + gone, by_rtty, "only tracks under a pair change");
     assert!(same >= 6);
 }
 
@@ -430,4 +431,34 @@ fn r5_budget_is_shared() {
     println!("peak {peak} tracks of 5; RTTY opened {rtty_seen}, CW opened {cw_seen}");
     assert!(peak <= 5);
     assert!(rtty_seen && cw_seen);
+}
+
+/// T69.5: the mark is the upper tone on the air, and a contest is short transmissions with pauses. Not ignored: it is small.
+#[test]
+fn short_transmissions_with_the_mark_above_are_read() {
+    let rate = 48_000u32;
+    let fs = f64::from(rate);
+    let mut iq = noise((42.0 * fs) as usize, 0.01, 6);
+    for (k, from) in [1.0, 9.0, 17.0, 25.0, 33.0].into_iter().enumerate() {
+        let text = format!("CQ TEST SP{k}ABC SP{k}ABC CQ");
+        let runs = runs_of(&text, 45.45, 0.2, 0.0);
+        let len = runs.last().unwrap().0;
+        let (mut cur, mut phase) = (0usize, 0.0f64);
+        let at = (from * fs) as usize;
+        for (i, o) in iq[at..at + (len * fs) as usize].iter_mut().enumerate() {
+            let mark = mark_at(&runs, i as f64 / fs, &mut cur);
+            phase += 2.0 * std::f64::consts::PI * (7_000.0 + if mark { 85.0 } else { -85.0 }) / fs;
+            o.0 += (0.02 * phase.cos()) as f32;
+            o.1 += (0.02 * phase.sin()) as f32;
+        }
+    }
+    let mut cfg = LiveConfig::new(rate, Some(14_080_000.0));
+    cfg.rtty = true;
+    let ev = run_band(&iq, cfg, 4096);
+    let texts = rtty_texts(&ev);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    for k in 0..5 {
+        let cq = format!("CQ TEST SP{k}ABC SP{k}ABC CQ");
+        assert!(squeeze(&texts[0].1).contains(&cq), "{cq}: {texts:?}");
+    }
 }

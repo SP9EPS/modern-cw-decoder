@@ -9,18 +9,22 @@
 //! calls) except the order in which events of different tracks are returned. At most `max_tracks` tracks are decoded at once;
 //! a stronger newcomer (by [`SHED_MARGIN_DB`]) replaces the weakest. A gap or a retune ends all tracks and restarts the
 //! detector.
+//!
+//! A step has two parts (T44.30): the band decides what happens to its tracks ([`Plan`]) and the tracks are then decoded, each on
+//! its own ([`crate::trackjob`]). `push` does both; the skimmer gives the second part of all its bands to its threads.
 
 use crate::ddc::check_decoding_rate;
 use crate::ddc::Ddc;
-use crate::decode::{Ctx, TrackEvent, TxLine, Work, MIN_HITS, WINDOW_AFTER_S, WINDOW_BEFORE_S};
-use crate::detect::{LiveInfo, WideDetector};
+use crate::decode::{TrackEvent, TxLine, Work, MIN_HITS, WINDOW_AFTER_S, WINDOW_BEFORE_S};
+use crate::detect::WideDetector;
 use crate::error::IqError;
+use crate::history::{History, BLOCK};
 use crate::listen::{Agc, DEFAULT_PITCH_HZ, DEFAULT_WIDTH_HZ};
 use crate::rttyband::{Note, RttyBand};
-use crate::rttyscout::RttyScout;
 use crate::spectrum::{WideSpectrum, USABLE_FRACTION};
 use crate::stats::normalization_gain;
 use crate::trackdec::TrackContext;
+use crate::trackjob::{Active, Common, End, Plan, Tools, TrackJob};
 use cw_decode::Model;
 use cw_engine::EngineEvent;
 use std::collections::BTreeMap;
@@ -31,6 +35,10 @@ pub type Frame = (f32, f32);
 
 /// A newcomer replaces the weakest decoded track only when it is this much stronger (dB of mean peak-to-floor ratio).
 pub const SHED_MARGIN_DB: f64 = 3.0;
+/// A track within this many Hz of a wanted frequency ([`LiveBand::set_wanted`]) gets a decoder before the others.
+pub const WANTED_HZ: f64 = 300.0;
+/// What a wanted track is ahead of the others when the decoders are given out (dB, more than any level).
+const WANTED_BONUS_DB: f64 = 1000.0;
 /// The gain is set from the running level of the first this many seconds after a (re)start, like the file path's first minute.
 pub const LEVEL_SECONDS: f64 = 60.0;
 /// Decoders are opened once the level is known from at least this many seconds of the stream.
@@ -41,10 +49,12 @@ pub const MAX_SEGMENT_S: f64 = 300.0;
 /// The most columns of a row of the picture ([`LiveConfig::row_hz`]); the bins of the spectrum are pooled (maximum) by a power of two
 /// until the row fits.
 pub const ROW_MAX_COLUMNS: usize = 2048;
+/// The tracks tell each other about every so many seconds what callsigns they have heard ([`TrackContext::share_heard`]).
+const SHARE_S: f64 = 2.0;
 /// Audio of a listener that nobody takes is cut to this many samples (2 s at 8 kHz): the oldest goes.
 const LISTEN_BACKLOG: usize = 16_000;
-/// Frames fed to a decoder in one piece.
-const FEED_CHUNK: u64 = 16_384;
+/// Frames fed to a decoder in one piece (and of a block of the history).
+const FEED_CHUNK: u64 = BLOCK;
 
 /// How a track ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +112,8 @@ pub enum LiveEvent {
         /// Transmissions of the track.
         tx: Vec<TxLine>,
     },
-    /// A track has enough hits but no decoder is free and it is not stronger than the weakest by [`SHED_MARGIN_DB`].
+    /// A track has enough hits but no decoder is free and it is not stronger than the weakest by [`SHED_MARGIN_DB`] (in the skimmer
+    /// also: it would have lost its decoder to a stronger one in the step that gave it one).
     Skipped {
         /// Track number.
         track: u32,
@@ -139,6 +150,25 @@ pub struct WaterRow {
     pub db: Vec<f32>,
 }
 
+/// Mean power of the usable part of the band over [`LiveConfig::mean_s`] seconds, in columns about [`MEAN_COLUMN_HZ`] wide (FUNC4.3): unlike
+/// [`WaterRow`], which has the strongest row of a group, it tells noise from a weak signal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeanRow {
+    /// Seconds of the stream it covers.
+    pub dt_s: f64,
+    /// The baseband frequency of the middle of the first column, Hz.
+    pub first_bb_hz: f64,
+    /// The width of a column, Hz.
+    pub col_hz: f64,
+    /// The centre frequency the row is on, Hz, when it is known.
+    pub center_hz: Option<f64>,
+    /// Power per column, dB.
+    pub db: Vec<f32>,
+}
+
+/// Target width of the columns of [`MeanRow`], Hz.
+pub const MEAN_COLUMN_HZ: f64 = 40.0;
+
 /// Settings of [`LiveBand`].
 #[derive(Clone)]
 pub struct LiveConfig {
@@ -163,9 +193,14 @@ pub struct LiveConfig {
     /// Rows of the picture per second (0 = none): the strongest of the spectrum rows of each `1/row_hz` seconds, cut on the frame
     /// number, so the rows do not depend on the cut of the input.
     pub row_hz: f64,
+    /// Seconds of a [`MeanRow`] (0 = none, the default).
+    pub mean_s: f64,
     /// Look for RTTY signals too (T44.19): pairs of tones 170 Hz apart in the spectrum are decoded as RTTY and CW detections on
     /// them are left out. `false` = the band is exactly what it was without this option.
     pub rtty: bool,
+    /// Most hits kept per track for its median frequency ([`WideDetector::limit_hits_kept`]); `None` = all (the default), which
+    /// grows by about 110 KB an hour for a signal that never ends.
+    pub hits_kept: Option<usize>,
 }
 
 impl LiveConfig {
@@ -181,18 +216,11 @@ impl LiveConfig {
             segment_s: MAX_SEGMENT_S,
             own_bb_hz: None,
             row_hz: 0.0,
+            mean_s: 0.0,
             rtty: false,
+            hits_kept: None,
         }
     }
-}
-
-struct Active {
-    work: Work,
-    /// First frame not yet fed.
-    fed: u64,
-    snr: f64,
-    /// Fixed when the track was opened.
-    gain: f64,
 }
 
 enum Seen {
@@ -208,6 +236,8 @@ enum Decision {
         snr: f64,
         t_first: f64,
         gain: f64,
+        /// Reported before, as skipped or by the end of an earlier decoder.
+        was_skipped: bool,
     },
     Close {
         id: u32,
@@ -222,15 +252,36 @@ enum Decision {
     },
 }
 
+/// A signal of the band now, decoded or not ([`LiveBand::signals`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signal {
+    /// Track number.
+    pub track: u32,
+    /// Baseband frequency, Hz.
+    pub bb_hz: f64,
+    /// A decoder is running on it.
+    pub decoded: bool,
+}
+
+/// The rank of a track when the decoders are given out: its level, with the wanted ones before all the others.
+fn rank(wanted: &[f64], bb_hz: f64, snr: f64) -> f64 {
+    if wanted.iter().any(|w| (w - bb_hz).abs() <= WANTED_HZ) {
+        snr + WANTED_BONUS_DB
+    } else {
+        snr
+    }
+}
+
 /// The live decoder of a band.
 pub struct LiveBand {
     cfg: LiveConfig,
-    model: Arc<Model>,
+    /// Baseband frequencies whose tracks get a decoder first.
+    wanted: Vec<f64>,
+    common: Arc<Common>,
     fs: f64,
     spec: WideSpectrum,
     det: WideDetector,
-    hist: Vec<Frame>,
-    hist_start: u64,
+    hist: History,
     total: u64,
     /// Power sums of the aligned blocks of the first minute since the (re)start (complete blocks only).
     blocks: Vec<(f64, u64)>,
@@ -238,17 +289,19 @@ pub struct LiveBand {
     /// Index of the first aligned block that counts, and of the block `partial` belongs to.
     block_base: u64,
     block_now: u64,
-    active: BTreeMap<u32, Active>,
+    active: BTreeMap<u32, Box<Active>>,
     seen: BTreeMap<u32, Seen>,
     id_base: u32,
     max_id: u32,
     found: u64,
-    scratch: Vec<LiveInfo>,
-    audio: Vec<f32>,
+    tools: Tools,
     rows: Vec<WaterRow>,
     row_acc: Vec<f32>,
     row_pool: usize,
     row_group: u64,
+    means: Vec<MeanRow>,
+    mean_acc: Vec<f64>,
+    mean_n: u64,
     listen: Option<Listen>,
     listen_out: Vec<f32>,
     rtty: Option<RttyBand>,
@@ -261,12 +314,13 @@ struct Listen {
     agc: Agc,
 }
 
-fn new_scout(spec: &WideSpectrum, fs: f64) -> RttyScout {
-    RttyScout::new(fs, spec.n, spec.hop, USABLE_FRACTION * fs, &[170.0])
-}
-
-fn new_detector(spec: &WideSpectrum, fs: f64) -> WideDetector {
-    WideDetector::new(fs, spec.n, spec.hop, USABLE_FRACTION * fs)
+fn new_detector(spec: &WideSpectrum, cfg: &LiveConfig) -> WideDetector {
+    let fs = f64::from(cfg.sample_rate);
+    let mut det = WideDetector::new(fs, spec.n, spec.hop, USABLE_FRACTION * fs);
+    if let Some(n) = cfg.hits_kept {
+        det.limit_hits_kept(n);
+    }
+    det
 }
 
 /// The gain of the file path's rule (level of the first minute) from the aligned blocks complete at frame `at`; `None` while
@@ -285,28 +339,45 @@ fn gain_from(blocks: &[(f64, u64)], base: u64, at: u64, fs: f64) -> Option<f64> 
     ))
 }
 
-fn make_ctx<'a>(model: &'a Arc<Model>, cfg: &'a LiveConfig, gain: f64, duration_s: f64) -> Ctx<'a> {
-    Ctx {
+/// The first frame of a track first heard at `t_first` seconds, when the history holds it.
+fn lead_start(t_first: f64, fs: f64) -> u64 {
+    ((t_first - WINDOW_BEFORE_S).max(0.0) * fs).round() as u64
+}
+
+fn common_of(cfg: &LiveConfig, model: Arc<Model>) -> Arc<Common> {
+    let segment = (cfg.segment_s * f64::from(cfg.sample_rate)) as u64 / FEED_CHUNK * FEED_CHUNK;
+    Arc::new(Common {
         model,
         sample_rate: cfg.sample_rate,
-        gain,
         center_hz: cfg.center_hz,
-        start_unix: None,
-        duration_s,
-        context: cfg.context.as_deref(),
-        nbest: false,
-        keep_events: true,
-    }
+        context: cfg.context.as_ref().map(|c| Arc::new(c.side_by_side())),
+        segment: segment.max(FEED_CHUNK),
+    })
 }
 
 impl LiveBand {
     /// A decoder for a stream from frame 0. Fails when the rate cannot be converted or the model cannot be used.
     pub fn new(cfg: LiveConfig, model: Arc<Model>) -> Result<Self, IqError> {
         check_decoding_rate(cfg.sample_rate)?;
+        let spec = WideSpectrum::new(cfg.sample_rate)?;
+        Self::with_spectrum(cfg, model, spec)
+    }
+
+    /// Like [`LiveBand::new`] for a stream of the same sample rate as this one; the tables of the spectrum are shared.
+    #[cfg(feature = "skimmer")]
+    pub(crate) fn sibling(&self, cfg: LiveConfig) -> Result<Self, IqError> {
+        let spec = self.spec.sibling();
+        Self::with_spectrum(cfg, self.common.model.clone(), spec)
+    }
+
+    fn with_spectrum(
+        cfg: LiveConfig,
+        model: Arc<Model>,
+        mut spec: WideSpectrum,
+    ) -> Result<Self, IqError> {
         let fs = f64::from(cfg.sample_rate);
-        let mut spec = WideSpectrum::new(cfg.sample_rate)?;
         spec.restart(0);
-        let det = new_detector(&spec, fs);
+        let det = new_detector(&spec, &cfg);
         let mut pool = 1usize;
         while spec.n / pool > ROW_MAX_COLUMNS {
             pool *= 2;
@@ -316,17 +387,19 @@ impl LiveBand {
         } else {
             1
         };
-        let rtty = cfg
-            .rtty
-            .then(|| RttyBand::new(new_scout(&spec, fs), spec.n, spec.hop));
+        let rtty = if cfg.rtty {
+            Some(RttyBand::new(cfg.sample_rate, USABLE_FRACTION * fs)?)
+        } else {
+            None
+        };
         Ok(LiveBand {
+            common: common_of(&cfg, model),
             cfg,
-            model,
+            wanted: Vec::new(),
             fs,
             spec,
             det,
-            hist: Vec::new(),
-            hist_start: 0,
+            hist: History::new(0),
             total: 0,
             blocks: Vec::new(),
             partial: (0.0, 0),
@@ -337,12 +410,14 @@ impl LiveBand {
             id_base: 0,
             max_id: 0,
             found: 0,
-            scratch: Vec::new(),
-            audio: Vec::new(),
+            tools: Tools::default(),
             rows: Vec::new(),
             row_acc: Vec::new(),
             row_pool: pool,
             row_group: group,
+            means: Vec::new(),
+            mean_acc: Vec::new(),
+            mean_n: 0,
             listen: None,
             listen_out: Vec::new(),
             rtty,
@@ -358,32 +433,22 @@ impl LiveBand {
     /// The tracks that would be decoded here: `(track number, mean peak-to-floor ratio in dB, decoded now)` for every live
     /// track of the detector with enough hits, enough SNR and a frequency this band owns, sorted by track number.
     pub fn track_snrs(&mut self) -> Vec<(u32, f64, bool)> {
-        self.det.live_tracks_into(&mut self.scratch);
         let (min_snr, own, base) = (self.cfg.min_snr_db, self.cfg.own_bb_hz, self.id_base);
         let mut v = Vec::new();
-        for info in self.scratch.iter() {
+        for (info, bb) in self.det.live() {
             if info.hits < MIN_HITS || min_snr.is_some_and(|m| info.snr_db_mean < m) {
                 continue;
             }
-            if let Some((lo, hi)) = own {
-                let bb = self.det.live_median_hz(info.id).unwrap_or(info.freq_hz);
-                if bb < lo || bb >= hi {
-                    continue;
-                }
+            if own.is_some_and(|(lo, hi)| bb < lo || bb >= hi) {
+                continue;
             }
-            if self
-                .rtty
-                .as_ref()
-                .is_some_and(|r| r.covers(self.det.live_median_hz(info.id).unwrap_or(info.freq_hz)))
-            {
+            if self.rtty.as_ref().is_some_and(|r| r.covers(bb)) {
                 continue;
             }
             let id = base + info.id;
             v.push((id, info.snr_db_mean, self.active.contains_key(&id)));
         }
         if let Some(r) = &self.rtty {
-            let (min_snr, own) = (self.cfg.min_snr_db, self.cfg.own_bb_hz);
-            let _ = min_snr;
             for (id, snr, bb) in r.listing() {
                 if own.is_some_and(|(lo, hi)| bb < lo || bb >= hi) {
                     continue;
@@ -393,6 +458,46 @@ impl LiveBand {
         }
         v.sort_by_key(|t| t.0);
         v
+    }
+
+    /// Sets the baseband frequencies whose CW tracks get a decoder before the others (the multipliers of the spots, FUNC2.6). With an
+    /// empty list, the default, the decoders go by the level alone. The caller sets them again after a retune.
+    pub fn set_wanted(&mut self, bb_hz: Vec<f64>) {
+        self.wanted = bb_hz;
+    }
+
+    /// Every signal the detector sees now, whatever its level, and whether it is decoded, sorted by track number.
+    pub fn signals(&self) -> Vec<Signal> {
+        let mut v: Vec<Signal> = self
+            .det
+            .live()
+            .filter(|(_, bb)| !self.rtty.as_ref().is_some_and(|r| r.covers(*bb)))
+            .map(|(info, bb_hz)| {
+                let track = self.id_base + info.id;
+                Signal {
+                    track,
+                    bb_hz,
+                    decoded: self.active.contains_key(&track),
+                }
+            })
+            .collect();
+        if let Some(r) = &self.rtty {
+            v.extend(r.listing().into_iter().map(|(track, _, bb_hz)| Signal {
+                track,
+                bb_hz,
+                decoded: r.tracks.contains_key(&track),
+            }));
+        }
+        v.sort_by_key(|s| s.track);
+        v
+    }
+
+    /// The baseband interval in which signals are looked for, Hz (the part this band owns).
+    pub fn window_bb_hz(&self) -> (f64, f64) {
+        let h = USABLE_FRACTION * self.fs;
+        self.cfg
+            .own_bb_hz
+            .map_or((-h, h), |(lo, hi)| (lo.max(-h), hi.min(h)))
     }
 
     /// The SNR of the weakest track decoded now, CW or RTTY.
@@ -410,6 +515,13 @@ impl LiveBand {
 
     /// Ends the weakest decoded tracks (reason [`CloseReason::Shed`]) until at most `n` are decoded.
     pub fn shed_to(&mut self, n: usize, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        let mut plan = Plan::default();
+        self.plan_shed(n, &mut plan);
+        self.carry_out(plan, out)
+    }
+
+    /// Plans what [`LiveBand::shed_to`] does.
+    pub(crate) fn plan_shed(&mut self, n: usize, plan: &mut Plan) {
         while self.active_tracks() > n {
             let weakest = self
                 .active
@@ -424,15 +536,14 @@ impl LiveBand {
                 .map(|(id, _)| id);
             let Some(id) = weakest else { break };
             if id >= crate::rttyband::RTTY_ID_BASE {
-                self.rtty_close(id, CloseReason::Shed, self.total, out)?;
+                self.rtty_close(id, CloseReason::Shed, self.total, plan);
                 continue;
             }
             let lasts = self.last_hits();
             let lim = self.limit_of(&lasts, id);
             self.seen.insert(id, Seen::Skipped);
-            self.close_track(id, CloseReason::Shed, Some(lim), self.total, out)?;
+            self.plan_close(id, CloseReason::Shed, Some(lim), self.total, plan);
         }
-        Ok(())
     }
 
     /// Seconds of the stream received so far.
@@ -443,6 +554,12 @@ impl LiveBand {
     /// Number of tracks decoded now.
     pub fn active_tracks(&self) -> usize {
         self.active.len() + self.rtty.as_ref().map_or(0, |r| r.tracks.len())
+    }
+
+    /// Speed estimate of a CW track decoded now, WPM, as of its last character; `None` for a track without a decoder or
+    /// without an estimate. Reading it changes nothing.
+    pub fn track_wpm(&self, track: u32) -> Option<f64> {
+        self.active.get(&track)?.work.dec.as_ref()?.last_wpm()
     }
 
     /// Number of tracks that reached [`MIN_HITS`] hits so far (decoded or not).
@@ -461,6 +578,11 @@ impl LiveBand {
     /// Takes the rows of the picture made since the last call (none unless [`LiveConfig::row_hz`] is set).
     pub fn take_rows(&mut self) -> Vec<WaterRow> {
         std::mem::take(&mut self.rows)
+    }
+
+    /// Takes the mean rows made since the last call (none unless [`LiveConfig::mean_s`] is set).
+    pub fn take_means(&mut self) -> Vec<MeanRow> {
+        std::mem::take(&mut self.means)
     }
 
     /// Starts listening to the signal at baseband frequency `bb_hz` from now on (replaces a listener running); the tone is
@@ -500,24 +622,130 @@ impl LiveBand {
         out.append(&mut self.listen_out);
     }
 
-    fn history_cap(&self) -> usize {
-        (self.cfg.history_s * self.fs) as usize
+    /// Frames of history the configuration asks for; at least a window of the spectrum, which reads its frames there too.
+    fn history_cap(&self) -> u64 {
+        ((self.cfg.history_s * self.fs) as u64).max(self.spec.n as u64)
+    }
+
+    /// The oldest frame that a track decoded now or opened later may still ask for (looked up before new frames come).
+    fn needed(&self) -> u64 {
+        if self.rtty.is_some() {
+            return 0; // the scout does not tell since when it hears a pair it has not confirmed yet
+        }
+        let (n, hop, next) = (
+            self.spec.n as u64,
+            self.spec.hop as u64,
+            self.spec.next_start(),
+        );
+        let cap = self.history_cap();
+        // a track the detector does not know yet is heard in the next row at the earliest
+        let heard = (next as f64 + n as f64 / 2.0) / self.fs;
+        let open = self.active.values().map(|a| a.fed);
+        // one it knows starts [`WINDOW_BEFORE_S`] before its first hit, but never earlier than the record at the moment it is
+        // opened; the record is then at most one and a half of `cap` long ([`History::push`])
+        let known = self
+            .det
+            .first_hits(self.cfg.own_bb_hz)
+            .map(|(t_first, row)| {
+                let end = next + (row - 1) * hop + n;
+                lead_start(t_first, self.fs).max(end.saturating_sub(cap + cap / 2))
+            });
+        open.chain(known).fold(lead_start(heard, self.fs), u64::min)
     }
 
     /// Feeds frames; appends what happened to `out`.
     pub fn push(&mut self, frames: &[Frame], out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        let Some(every) = self.share_every() else {
+            return self.push_piece(frames, out);
+        };
+        let (mut rest, mut res) = (frames, Ok(()));
+        while !rest.is_empty() {
+            let left = (every - self.total % every) as usize;
+            let (piece, later) = rest.split_at(left.min(rest.len()));
+            res = res.and(self.push_piece(piece, out));
+            if self.total.is_multiple_of(every) {
+                self.share_heard();
+            }
+            rest = later;
+        }
+        res
+    }
+
+    /// Frames between two moments at which the tracks tell each other what they have heard: absolute frame numbers, up to which
+    /// every track is fed by then, so what a track knows does not depend on the cut of the input. `None` without a second
+    /// opinion, for which alone it matters.
+    fn share_every(&self) -> Option<u64> {
+        let second = &self.common.context.as_ref()?.config().second;
+        let chunks = (SHARE_S * self.fs) as u64 / FEED_CHUNK;
+        second.as_ref().map(|_| chunks.max(1) * FEED_CHUNK)
+    }
+
+    fn share_heard(&self) {
+        if let Some(c) = &self.common.context {
+            c.share_heard();
+        }
+    }
+
+    fn push_piece(&mut self, frames: &[Frame], out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        let mut plan = Plan::default();
+        let mut tools = std::mem::take(&mut self.tools);
+        self.plan_push(frames, &mut tools, &mut plan);
+        self.tools = tools;
+        self.carry_out(plan, out)
+    }
+
+    /// Does the work of a plan and reports.
+    fn carry_out(&mut self, mut plan: Plan, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        for j in &mut plan.jobs {
+            j.run(&mut self.tools.audio);
+        }
+        plan.finish(out, &mut self.active)
+    }
+
+    /// Ends a step of fixed length ([`crate::bandpool`]): takes the tracks back from its plan, whose jobs are done, and reports what
+    /// happened. The tracks tell each other what they have heard.
+    pub(crate) fn collect(&mut self, plan: Plan, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        self.share_heard();
+        plan.finish(out, &mut self.active)
+    }
+
+    /// Adds `frames` (the first has the number `at`) to the power sums of the level.
+    fn level(&mut self, mut at: u64, frames: &[Frame]) {
+        let max_blocks = (LEVEL_SECONDS * self.fs / FEED_CHUNK as f64) as usize;
+        let mut rest = frames;
+        while !rest.is_empty() {
+            let b = at / FEED_CHUNK;
+            if b != self.block_now {
+                if self.block_now >= self.block_base && self.blocks.len() < max_blocks {
+                    self.blocks.push(self.partial);
+                }
+                self.partial = (0.0, 0);
+                self.block_now = b;
+            }
+            let n = rest.len().min(((b + 1) * FEED_CHUNK - at) as usize);
+            let (now, later) = rest.split_at(n);
+            if b >= self.block_base && self.blocks.len() < max_blocks {
+                for &(i, q) in now {
+                    if i != 0.0 || q != 0.0 {
+                        self.partial.0 += f64::from(i) * f64::from(i) + f64::from(q) * f64::from(q);
+                        self.partial.1 += 1;
+                    }
+                }
+            }
+            at += n as u64;
+            rest = later;
+        }
+    }
+
+    /// Plans what [`LiveBand::push`] does: everything but the decoding of the CW tracks.
+    pub(crate) fn plan_push(&mut self, frames: &[Frame], tools: &mut Tools, plan: &mut Plan) {
         if frames.is_empty() {
-            return Ok(());
+            return;
         }
         let first = self.total;
-        self.hist.extend_from_slice(frames);
+        let (cap, needed) = (self.history_cap(), self.needed());
+        self.hist.push(frames, cap, needed);
         self.total += frames.len() as u64;
-        let cap = self.history_cap();
-        if self.hist.len() > cap + cap / 2 {
-            let drop = self.hist.len() - cap;
-            self.hist.drain(..drop);
-            self.hist_start += drop as u64;
-        }
         if let Some(l) = self.listen.as_mut() {
             let mut a = Vec::new();
             l.ddc.process(frames, &mut a);
@@ -528,36 +756,20 @@ impl LiveBand {
                 self.listen_out.drain(..cut);
             }
         }
-        let max_blocks = (LEVEL_SECONDS * self.fs / FEED_CHUNK as f64) as usize;
-        for (k, &(i, q)) in frames.iter().enumerate() {
-            let f = first + k as u64;
-            let b = f / FEED_CHUNK;
-            if b != self.block_now {
-                if self.block_now >= self.block_base && self.blocks.len() < max_blocks {
-                    self.blocks.push(self.partial);
-                }
-                self.partial = (0.0, 0);
-                self.block_now = b;
-            }
-            if b >= self.block_base && self.blocks.len() < max_blocks && (i != 0.0 || q != 0.0) {
-                self.partial.0 += f64::from(i) * f64::from(i) + f64::from(q) * f64::from(q);
-                self.partial.1 += 1;
-            }
-        }
+        self.level(first, frames);
         // rows: the decisions are taken at the rows, so they do not depend on how the frames were cut
         let mut decisions: Vec<Decision> = Vec::new();
         let n = self.spec.n as u64;
-        let (det, scratch, active, seen) = (
-            &mut self.det,
-            &mut self.scratch,
-            &self.active,
-            &mut self.seen,
-        );
+        let (det, active, seen) = (&mut self.det, &self.active, &mut self.seen);
         let (max_tracks, min_snr, fs) = (self.cfg.max_tracks, self.cfg.min_snr_db, self.fs);
         let own = self.cfg.own_bb_hz;
-        let hist_start = self.hist_start;
+        let hist_start = self.hist.start();
         let (blocks, block_base) = (&self.blocks, self.block_base);
-        let mut slots: BTreeMap<u32, f64> = active.iter().map(|(&id, a)| (id, a.snr)).collect();
+        let wanted = &self.wanted;
+        let mut slots: BTreeMap<u32, f64> = active
+            .iter()
+            .map(|(&id, a)| (id, rank(wanted, a.work.bb_hz, a.snr)))
+            .collect();
         let found = &mut self.found;
         let (rows, row_acc, pool, group, hop) = (
             &mut self.rows,
@@ -567,16 +779,23 @@ impl LiveBand {
             self.spec.hop as u64,
         );
         let with_rows = self.cfg.row_hz > 0.0;
+        let bin_hz = self.spec.bin_hz();
+        // the bins of a mean column, the first bin of the usable part and the spectrum rows of a mean row
+        let mean_pool = ((MEAN_COLUMN_HZ / bin_hz).round() as usize).max(1);
+        let mean_from = ((0.5 - USABLE_FRACTION) * n as f64).ceil() as usize;
+        let mean_rows = (self.cfg.mean_s * fs / self.spec.hop as f64).round() as u64;
+        let (means, mean_acc, mean_n) = (&mut self.means, &mut self.mean_acc, &mut self.mean_n);
         let center_hz = self.cfg.center_hz;
         let id_base = self.id_base;
         let max_id = &mut self.max_id;
         let mut rtty = self.rtty.take();
         let rtty_n = rtty.as_ref().map_or(0, |r| r.tracks.len());
-        self.spec.process(frames, &mut |start, row| {
+        while let Some(start) = self.spec.next_row(&self.hist, &mut tools.row) {
+            let row = &tools.row.row[..];
             det.push_row(start, row);
             let row_end = start + n;
             if let Some(r) = rtty.as_mut() {
-                r.push_row(start, row);
+                r.follow(&self.hist, row_end);
                 // a CW track under the tones of a pair is the RTTY signal's
                 for (&id, a) in active.iter() {
                     if slots.contains_key(&id) && r.covers(a.work.bb_hz) {
@@ -613,6 +832,30 @@ impl LiveBand {
                     row_acc.iter_mut().for_each(|v| *v = 0.0);
                 }
             }
+            if mean_rows > 0 {
+                let used = &row[mean_from..row.len() - mean_from];
+                mean_acc.resize(used.len() / mean_pool, 0.0);
+                for (a, bins) in mean_acc.iter_mut().zip(used.chunks_exact(mean_pool)) {
+                    *a += bins.iter().map(|&p| f64::from(p)).sum::<f64>();
+                }
+                *mean_n += 1;
+                if *mean_n == mean_rows {
+                    let one = 1.0 / (mean_rows as f64 * mean_pool as f64);
+                    let first = mean_from as f64 + 0.5 * (mean_pool as f64 - 1.0);
+                    means.push(MeanRow {
+                        dt_s: (mean_rows * hop) as f64 / fs,
+                        first_bb_hz: (first - n as f64 / 2.0) * bin_hz,
+                        col_hz: mean_pool as f64 * bin_hz,
+                        center_hz,
+                        db: mean_acc
+                            .iter()
+                            .map(|a| (10.0 * (a * one).max(1e-20).log10()) as f32)
+                            .collect(),
+                    });
+                    mean_acc.clear();
+                    *mean_n = 0;
+                }
+            }
             for t in det.take_closed() {
                 *max_id = (*max_id).max(t.id);
                 let id = id_base + t.id;
@@ -627,8 +870,7 @@ impl LiveBand {
                     });
                 }
             }
-            det.live_tracks_into(scratch);
-            for info in scratch.iter() {
+            for (info, bb_hz) in det.live() {
                 *max_id = (*max_id).max(info.id);
                 let id = id_base + info.id;
                 if info.hits < MIN_HITS
@@ -639,7 +881,6 @@ impl LiveBand {
                 if min_snr.is_some_and(|m| info.snr_db_mean < m) {
                     continue;
                 }
-                let bb_hz = det.live_median_hz(info.id).unwrap_or(info.freq_hz);
                 if own.is_some_and(|(lo, hi)| bb_hz < lo || bb_hz >= hi) {
                     continue;
                 }
@@ -647,6 +888,7 @@ impl LiveBand {
                     continue;
                 }
                 let was_skipped = seen.contains_key(&id);
+                let level = rank(wanted, bb_hz, info.snr_db_mean);
                 if !was_skipped {
                     *found += 1;
                 }
@@ -657,10 +899,8 @@ impl LiveBand {
                         }
                         continue;
                     };
-                    let f0 = (((info.t_first - WINDOW_BEFORE_S).max(0.0) * fs).round() as u64)
-                        .max(hist_start)
-                        .min(start);
-                    slots.insert(id, info.snr_db_mean);
+                    let f0 = lead_start(info.t_first, fs).max(hist_start).min(start);
+                    slots.insert(id, level);
                     seen.insert(id, Seen::Active);
                     decisions.push(Decision::Open {
                         id,
@@ -669,6 +909,7 @@ impl LiveBand {
                         snr: info.snr_db_mean,
                         t_first: info.t_first,
                         gain,
+                        was_skipped,
                     });
                 } else {
                     let weakest = slots
@@ -677,7 +918,7 @@ impl LiveBand {
                         .map(|(&i, &s)| (i, s));
                     match weakest {
                         Some((wid, ws))
-                            if info.snr_db_mean > ws + SHED_MARGIN_DB
+                            if level > ws + SHED_MARGIN_DB
                                 && gain_from(blocks, block_base, start, fs).is_some() =>
                         {
                             let gain = gain_from(blocks, block_base, start, fs).unwrap_or(1.0);
@@ -689,11 +930,8 @@ impl LiveBand {
                                 f1: Some(row_end),
                                 at: row_end,
                             });
-                            let f0 = (((info.t_first - WINDOW_BEFORE_S).max(0.0) * fs).round()
-                                as u64)
-                                .max(hist_start)
-                                .min(start);
-                            slots.insert(id, info.snr_db_mean);
+                            let f0 = lead_start(info.t_first, fs).max(hist_start).min(start);
+                            slots.insert(id, level);
                             seen.insert(id, Seen::Active);
                             decisions.push(Decision::Open {
                                 id,
@@ -702,6 +940,7 @@ impl LiveBand {
                                 snr: info.snr_db_mean,
                                 t_first: info.t_first,
                                 gain,
+                                was_skipped,
                             });
                         }
                         _ => {
@@ -717,22 +956,33 @@ impl LiveBand {
                     }
                 }
             }
-        });
+        }
         self.rtty = rtty;
         for d in decisions {
-            self.apply(d, out)?;
+            self.apply(d, plan);
         }
-        self.feed_active(out)?;
-        self.step_rtty(out)?;
-        Ok(())
+        let lasts = self.last_hits();
+        for &id in self.active.keys() {
+            // whole chunks only, on absolute frame numbers: the pieces a decoder gets do not depend on the cut of the input
+            plan.feed(id, self.limit_of(&lasts, id) / FEED_CHUNK * FEED_CHUNK);
+        }
+        if let Err(e) = self.step_rtty(plan) {
+            plan.failed.get_or_insert(e);
+        }
+        for (id, (to, place)) in plan.take_feeds() {
+            if self.active.get(&id).is_some_and(|a| a.fed < to) {
+                if let Some(a) = self.active.remove(&id) {
+                    plan.job(self.job(a, Some(to), None), Some(place));
+                }
+            }
+        }
     }
 
     /// The time of the last hit of every live track of the detector, by (offset) id.
-    fn last_hits(&mut self) -> BTreeMap<u32, f64> {
-        self.det.live_tracks_into(&mut self.scratch);
-        self.scratch
-            .iter()
-            .map(|t| (self.id_base + t.id, t.t_last))
+    fn last_hits(&self) -> BTreeMap<u32, f64> {
+        self.det
+            .live()
+            .map(|(t, _)| (self.id_base + t.id, t.t_last))
             .collect()
     }
 
@@ -746,15 +996,14 @@ impl LiveBand {
         }
     }
 
-    fn apply(&mut self, d: Decision, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+    fn apply(&mut self, d: Decision, plan: &mut Plan) {
+        let skipped = |track, bb_hz, snr_db| LiveEvent::Skipped {
+            track,
+            bb_hz,
+            snr_db,
+        };
         match d {
-            Decision::Skip { id, bb_hz, snr } => {
-                out.push(LiveEvent::Skipped {
-                    track: id,
-                    bb_hz,
-                    snr_db: snr,
-                });
-            }
+            Decision::Skip { id, bb_hz, snr } => plan.event(skipped(id, bb_hz, snr)),
             Decision::Open {
                 id,
                 f0,
@@ -762,138 +1011,61 @@ impl LiveBand {
                 snr,
                 t_first,
                 gain,
+                was_skipped,
             } => {
                 let work = Work::live(id, bb_hz, snr, f0);
                 self.active.insert(
                     id,
-                    Active {
+                    Box::new(Active {
                         work,
                         fed: f0,
                         snr,
                         gain,
-                    },
+                    }),
                 );
-                out.push(LiveEvent::Opened {
+                let opened = LiveEvent::Opened {
                     track: id,
                     bb_hz,
                     rf_hz: self.cfg.center_hz.map(|c| c + bb_hz),
                     t_first,
                     snr_db: snr,
-                });
+                };
+                let instead = (!was_skipped).then(|| skipped(id, bb_hz, snr));
+                plan.opened(id, opened, instead);
             }
-            Decision::Close { id, reason, f1, at } => self.close_track(id, reason, f1, at, out)?,
-        }
-        Ok(())
-    }
-
-    /// Feeds the history from `a.fed` up to `to` into the decoder of `a`.
-    fn feed(&mut self, id: u32, to: u64, at: u64) -> Result<(), IqError> {
-        let Some(mut a) = self.active.remove(&id) else {
-            return Ok(());
-        };
-        let ctx = make_ctx(&self.model, &self.cfg, a.gain, at as f64 / self.fs);
-        let mut audio = std::mem::take(&mut self.audio);
-        if a.fed < self.hist_start {
-            a.fed = self.hist_start; // starved: the history no longer holds it (cannot happen within the configured history)
-        }
-        while a.fed < to {
-            let end = ((a.fed / FEED_CHUNK + 1) * FEED_CHUNK).min(to);
-            let (s, e) = (
-                (a.fed - self.hist_start) as usize,
-                (end - self.hist_start) as usize,
-            );
-            a.work.advance(&ctx, a.fed, &self.hist[s..e], &mut audio)?;
-            a.fed = end;
-        }
-        self.audio = audio;
-        self.active.insert(id, a);
-        Ok(())
-    }
-
-    fn feed_active(&mut self, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
-        let ids: Vec<u32> = self.active.keys().copied().collect();
-        let lasts = self.last_hits();
-        for id in ids {
-            // whole chunks only, on absolute frame numbers: the pieces a decoder gets do not depend on the cut of the input
-            let lim = self.limit_of(&lasts, id) / FEED_CHUNK * FEED_CHUNK;
-            let seg = (self.cfg.segment_s * self.fs) as u64 / FEED_CHUNK * FEED_CHUNK;
-            // a segment ends on an aligned frame number, `seg` frames (rounded down to whole chunks) after its start
-            while let Some(a) = self.active.get(&id) {
-                let end = (a.work.f0 + seg) / FEED_CHUNK * FEED_CHUNK;
-                if lim < end {
-                    break;
-                }
-                let (bb_hz, snr, gain) = (a.work.bb_hz, a.snr, a.gain);
-                self.close_track(id, CloseReason::Segment, Some(end), end, out)?;
-                let work = Work::live(id, bb_hz, snr, end);
-                self.active.insert(
-                    id,
-                    Active {
-                        work,
-                        fed: end,
-                        snr,
-                        gain,
-                    },
-                );
-            }
-            self.feed(id, lim, self.total)?;
-            self.take_events(id, out);
-        }
-        Ok(())
-    }
-
-    fn take_events(&mut self, id: u32, out: &mut Vec<LiveEvent>) {
-        if let Some(a) = self.active.get_mut(&id) {
-            out.extend(
-                std::mem::take(&mut a.work.pending)
-                    .into_iter()
-                    .map(LiveEvent::Engine),
-            );
+            Decision::Close { id, reason, f1, at } => self.plan_close(id, reason, f1, at, plan),
         }
     }
 
-    /// Ends a track: feeds it up to `f1` (the end of its window; `None` = what was fed), finishes the decoder and reports.
-    fn close_track(
+    fn job(&self, a: Box<Active>, feed: Option<u64>, end: Option<End>) -> TrackJob {
+        let frames = self.hist.since(a.fed);
+        TrackJob::new(a, self.common.clone(), frames, self.total, feed, end)
+    }
+
+    /// Plans the end of a track: it is fed up to `f1` (the end of its window; `None` = what was fed) and its decoder finished. A
+    /// track that a stronger one replaces in the step it was opened in may not have been opened at all ([`Plan::take_back`]).
+    fn plan_close(
         &mut self,
         id: u32,
         reason: CloseReason,
         f1: Option<u64>,
         at: u64,
-        out: &mut Vec<LiveEvent>,
-    ) -> Result<(), IqError> {
-        let Some(a) = self.active.get(&id) else {
-            return Ok(());
+        plan: &mut Plan,
+    ) {
+        let Some(a) = self.active.remove(&id) else {
+            return;
         };
-        let end = f1.unwrap_or(a.fed).min(self.total).max(a.work.f0);
-        if let Some(a) = self.active.get_mut(&id) {
-            a.work.f1 = end;
+        if reason == CloseReason::Shed && plan.take_back(id) {
+            return;
         }
-        self.feed(id, end, at)?;
-        let Some(mut a) = self.active.remove(&id) else {
-            return Ok(());
-        };
-        let ctx = make_ctx(&self.model, &self.cfg, a.gain, at as f64 / self.fs);
-        let mut audio = std::mem::take(&mut self.audio);
-        if a.work.done.is_none() {
-            a.work.finish(&ctx, &mut audio);
-        }
-        self.audio = audio;
-        out.extend(
-            std::mem::take(&mut a.work.pending)
-                .into_iter()
-                .map(LiveEvent::Engine),
-        );
-        let tx = a.work.done.take().unwrap_or_default();
-        out.push(LiveEvent::Closed {
-            track: id,
-            reason,
-            tx,
-        });
-        Ok(())
+        let f1 = f1.unwrap_or(a.fed).min(self.total).max(a.work.f0);
+        let (feed, place) = plan.take_feed(id).unzip();
+        let job = self.job(a, feed, Some(End { reason, f1, at }));
+        plan.job(job, place);
     }
 
     /// Takes what the RTTY scout saw since the last call: opens and ends RTTY tracks and feeds them (T44.19).
-    fn step_rtty(&mut self, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+    fn step_rtty(&mut self, plan: &mut Plan) -> Result<(), IqError> {
         let Some(mut r) = self.rtty.take() else {
             return Ok(());
         };
@@ -912,7 +1084,7 @@ impl LiveBand {
                         .as_mut()
                         .is_some_and(|r| r.pending.remove(&id).is_some());
                     if !waiting {
-                        self.rtty_close(id, CloseReason::Ended, at, out)?;
+                        self.rtty_close(id, CloseReason::Ended, at, plan);
                     }
                 }
             }
@@ -950,16 +1122,16 @@ impl LiveBand {
                     continue;
                 }
                 let n = self.active_tracks() - 1;
-                self.shed_to(n, out)?;
+                self.plan_shed(n, plan);
             }
             let f0 = (((f.t_first_s - crate::rttyband::LEAD_S).max(0.0) * self.fs).round() as u64)
-                .max(self.hist_start)
+                .max(self.hist.start())
                 .min(at);
             if let Some(r) = self.rtty.as_mut() {
                 r.pending.remove(&id);
                 r.open(id, &f, f0, self.cfg.sample_rate, gain)?;
             }
-            out.push(LiveEvent::Opened {
+            plan.event(LiveEvent::Opened {
                 track: id,
                 bb_hz: f.center_bb_hz,
                 rf_hz: self.cfg.center_hz.map(|c| c + f.center_bb_hz),
@@ -974,47 +1146,44 @@ impl LiveBand {
             .map(|r| r.tracks.keys().copied().collect())
             .unwrap_or_default();
         for id in ids {
-            self.rtty_feed(id, lim, out);
+            self.rtty_feed(id, lim, plan);
         }
         Ok(())
     }
 
     /// Feeds the history from where RTTY track `id` is up to frame `to` (in chunks on absolute frame numbers) and reports.
-    fn rtty_feed(&mut self, id: u32, to: u64, out: &mut Vec<LiveEvent>) {
+    fn rtty_feed(&mut self, id: u32, to: u64, plan: &mut Plan) {
         let fs = self.fs;
         let Some(mut r) = self.rtty.take() else {
             return;
         };
         let to = to.min(self.total);
         while let Some(t) = r.tracks.get_mut(&id) {
-            if t.fed < self.hist_start {
-                t.fed = self.hist_start;
-            }
+            t.fed = t.fed.max(self.hist.start());
             if t.fed >= to {
                 break;
             }
             let from = t.fed;
             let end = ((from / FEED_CHUNK + 1) * FEED_CHUNK).min(to);
-            let (a, b) = (
-                (from - self.hist_start) as usize,
-                (end - self.hist_start) as usize,
-            );
-            let step = r.feed(id, from, &self.hist[a..b], fs);
-            Self::rtty_events(id, step, out);
+            let Some(frames) = self.hist.get(from, end) else {
+                break;
+            };
+            let step = r.feed(id, from, frames, fs);
+            Self::rtty_events(id, step, plan);
         }
         self.rtty = Some(r);
     }
 
-    fn rtty_events(id: u32, step: crate::rttyband::Step, out: &mut Vec<LiveEvent>) {
+    fn rtty_events(id: u32, step: crate::rttyband::Step, plan: &mut Plan) {
         if let Some(baud) = step.chosen {
-            out.push(LiveEvent::RttyInfo {
+            plan.event(LiveEvent::RttyInfo {
                 track: id,
                 shift_hz: 170.0,
                 baud,
             });
         }
         for ch in step.chars {
-            out.push(LiveEvent::Engine(TrackEvent {
+            plan.event(LiveEvent::Engine(TrackEvent {
                 track: id,
                 time_s: ch.time_s,
                 event: EngineEvent::Char { channel: id, ch },
@@ -1023,77 +1192,62 @@ impl LiveBand {
     }
 
     /// Ends RTTY track `id` at frame `at` (fed up to there first).
-    fn rtty_close(
-        &mut self,
-        id: u32,
-        reason: CloseReason,
-        at: u64,
-        out: &mut Vec<LiveEvent>,
-    ) -> Result<(), IqError> {
+    fn rtty_close(&mut self, id: u32, reason: CloseReason, at: u64, plan: &mut Plan) {
         if !self
             .rtty
             .as_ref()
             .is_some_and(|r| r.tracks.contains_key(&id))
         {
-            return Ok(());
+            return;
         }
-        self.rtty_feed(id, at, out);
+        self.rtty_feed(id, at, plan);
         if let Some(r) = self.rtty.as_mut() {
             let step = r.close(id, self.fs);
-            Self::rtty_events(id, step, out);
+            Self::rtty_events(id, step, plan);
         }
-        out.push(LiveEvent::Closed {
+        plan.event(LiveEvent::Closed {
             track: id,
             reason,
             tx: Vec::new(),
         });
-        Ok(())
     }
 
     fn end_all(&mut self, reason: CloseReason, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
+        let mut plan = Plan::default();
         let ids: Vec<u32> = self.active.keys().copied().collect();
         let lasts = self.last_hits();
         for id in ids {
             let lim = self.limit_of(&lasts, id);
-            self.close_track(id, reason, Some(lim), self.total, out)?;
+            self.plan_close(id, reason, Some(lim), self.total, &mut plan);
         }
-        self.end_all_rtty(reason, out)?;
-        Ok(())
+        self.end_all_rtty(reason, &mut plan);
+        self.carry_out(plan, out)
     }
 
-    fn end_all_rtty(
-        &mut self,
-        reason: CloseReason,
-        out: &mut Vec<LiveEvent>,
-    ) -> Result<(), IqError> {
+    fn end_all_rtty(&mut self, reason: CloseReason, plan: &mut Plan) {
         let ids: Vec<u32> = self
             .rtty
             .as_ref()
             .map(|r| r.tracks.keys().copied().collect())
             .unwrap_or_default();
         for id in ids {
-            self.rtty_close(id, reason, self.total, out)?;
+            self.rtty_close(id, reason, self.total, plan);
         }
-        Ok(())
     }
 
     fn restart(&mut self) {
         self.id_base += self.max_id;
         self.max_id = 0;
         self.spec.restart(self.total);
-        self.det = new_detector(&self.spec, self.fs);
-        self.hist.clear();
-        self.hist_start = self.total;
+        self.det = new_detector(&self.spec, &self.cfg);
+        self.hist = History::new(self.total);
         self.blocks.clear();
         self.partial = (0.0, 0);
         self.block_base = self.total.div_ceil(FEED_CHUNK);
         self.block_now = self.total / FEED_CHUNK;
         self.seen.clear();
-        if self.rtty.is_some() {
-            let sc = new_scout(&self.spec, self.fs);
-            if let Some(r) = self.rtty.as_mut() {
-                r.restart(sc);
-            }
+        if let Some(r) = self.rtty.as_mut() {
+            r.restart(self.total);
         }
     }
 
@@ -1102,6 +1256,8 @@ impl LiveBand {
         self.end_all(CloseReason::Gap, out)?;
         self.listen_stop();
         self.row_acc.clear();
+        self.mean_acc.clear();
+        self.mean_n = 0;
         out.push(LiveEvent::Gap {
             at_s: self.time_s(),
             lost,
@@ -1116,30 +1272,359 @@ impl LiveBand {
         self.end_all(CloseReason::Retune, out)?;
         self.listen_stop();
         self.row_acc.clear();
+        self.mean_acc.clear();
+        self.mean_n = 0;
         out.push(LiveEvent::Retune {
             at_s: self.time_s(),
             center_hz,
         });
         self.cfg.center_hz = Some(center_hz);
+        self.common = common_of(&self.cfg, self.common.model.clone());
         self.restart();
         Ok(())
     }
 
     /// The stream ended: the detector closes its tracks and every decoder is finished.
     pub fn finish(&mut self, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
-        let closed = self.det.finish();
-        for t in closed {
+        let mut plan = Plan::default();
+        self.plan_finish(&mut plan);
+        self.carry_out(plan, out)
+    }
+
+    /// Plans what [`LiveBand::finish`] does.
+    pub(crate) fn plan_finish(&mut self, plan: &mut Plan) {
+        for t in self.det.finish() {
             let id = self.id_base + t.id;
-            if self.active.contains_key(&id) {
-                let f1 = (((t.t_last + WINDOW_AFTER_S) * self.fs).round() as u64).min(self.total);
-                self.close_track(id, CloseReason::Finish, Some(f1), self.total, out)?;
-            }
+            let f1 = (((t.t_last + WINDOW_AFTER_S) * self.fs).round() as u64).min(self.total);
+            self.plan_close(id, CloseReason::Finish, Some(f1), self.total, plan);
         }
         let rest: Vec<u32> = self.active.keys().copied().collect();
         for id in rest {
-            self.close_track(id, CloseReason::Finish, None, self.total, out)?;
+            self.plan_close(id, CloseReason::Finish, None, self.total, plan);
         }
-        self.end_all_rtty(CloseReason::Finish, out)?;
-        Ok(())
+        self.end_all_rtty(CloseReason::Finish, plan);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trackdec::load_model;
+    use cw_sim::iq::{render_iq, IqScene, IqStation};
+    use std::collections::BTreeSet;
+    use std::f64::consts::PI;
+    use std::path::Path;
+
+    const RATE: u32 = 48_000;
+
+    fn noise(seed: u64, secs: f64) -> Vec<Frame> {
+        render_iq(&IqScene {
+            seed,
+            sample_rate: RATE,
+            duration_s: secs,
+            noise_dbfs: -45.0,
+            stations: Vec::new(),
+        })
+    }
+
+    /// A station that sends all the time from `start_s` on, first at `from_hz`, moving by `drift` Hz per second.
+    fn moving(from_hz: f64, drift: f64, start_s: f64, secs: f64) -> Vec<Frame> {
+        let mut x = render_iq(&IqScene {
+            seed: 1,
+            sample_rate: RATE,
+            duration_s: secs,
+            // the noise is 100 dB down: the station has the level of one of 20 dB in `noise`
+            noise_dbfs: -145.0,
+            stations: vec![IqStation {
+                text: "CQ CQ TEST DE SP9ABC SP9ABC".into(),
+                wpm: 24.0,
+                offset_hz: 0.0,
+                snr_db: 120.0,
+                start_s,
+                repeat_gap_s: Some(1.0),
+                carrier: false,
+            }],
+        });
+        for (k, (i, q)) in x.iter_mut().enumerate() {
+            let t = k as f64 / f64::from(RATE);
+            let u = (t - start_s).max(0.0);
+            let ph = 2.0 * PI * (from_hz * t + 0.5 * drift * u * u).fract();
+            let (s, c) = ph.sin_cos();
+            let (a, b) = (f64::from(*i), f64::from(*q));
+            (*i, *q) = ((a * c - b * s) as f32, (a * s + b * c) as f32);
+        }
+        x
+    }
+
+    fn band(change: impl FnOnce(&mut LiveConfig)) -> LiveBand {
+        let mut cfg = LiveConfig::new(RATE, Some(7_000_000.0));
+        change(&mut cfg);
+        LiveBand::new(
+            cfg,
+            load_model(Path::new("../../models/cw-v1-s-v7")).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// T44.30: a band in which nobody sends keeps the frames a new track could still ask for (5 s before its first hit), not the
+    /// whole history of 20 to 30 s.
+    #[test]
+    fn the_window_is_the_part_the_detector_looks_in() {
+        // 0.48 of the rate on each side
+        let (lo, hi) = band(|_| {}).window_bb_hz();
+        assert!((lo + 23_040.0).abs() < 1e-6 && (hi - 23_040.0).abs() < 1e-6);
+        let (lo, hi) = band(|c| c.own_bb_hz = Some((-60_000.0, 5_000.0))).window_bb_hz();
+        assert!((lo + 23_040.0).abs() < 1e-6 && (hi - 5_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_band_without_stations_keeps_a_short_history() {
+        let mut b = band(|_| ());
+        let mut out = Vec::new();
+        let x = noise(3, 36.0);
+        for (k, piece) in x.chunks(RATE as usize / 10).enumerate() {
+            b.push(piece, &mut out).unwrap();
+            let held = b.hist.held() as f64 / b.fs;
+            assert!(held < 9.0, "{held} s kept after {k} pieces");
+        }
+        assert!(out.is_empty());
+        // the rule for the first frame of a track is the same as ever
+        assert!(b.time_s() - b.hist.start() as f64 / b.fs > 20.0);
+    }
+
+    /// T44.30: the rows of the spectrum are made from the history; they come even when the history asked for is shorter than a row.
+    #[test]
+    fn a_very_short_history_does_not_stop_the_rows() {
+        let x = noise(4, 6.0);
+        let rows = |history_s: f64, piece: usize| {
+            let mut b = band(|c| (c.history_s, c.row_hz) = (history_s, 10.0));
+            let mut out = Vec::new();
+            for x in x.chunks(piece) {
+                b.push(x, &mut out).unwrap();
+            }
+            b.take_rows()
+        };
+        let want = rows(20.0, 4_800);
+        assert!(want.len() > 50, "{} rows", want.len());
+        for history_s in [0.0, 0.05, 0.3] {
+            // pieces that end where a block of the history ends are the hard case: the whole block is then older than the rule
+            for piece in [4_800, BLOCK as usize] {
+                let got = rows(history_s, piece);
+                assert!(
+                    got == want,
+                    "{history_s} s, pieces of {piece}: {} rows",
+                    got.len()
+                );
+            }
+        }
+    }
+
+    /// T44.30: giving up frames early changes nothing for tracks that are opened long after they were first heard: a station that
+    /// drifts into the part this band owns, one whose decoder comes free only later, and one that was there from the start.
+    /// The other band keeps every frame (looking for RTTY it does not know what it will need), and there is no RTTY to find.
+    #[test]
+    fn tracks_opened_late_are_decoded_as_if_every_frame_had_been_kept() {
+        let secs = 52.0;
+        let mut x = noise(4, secs);
+        for s in [
+            moving(-45.0, 4.0, 1.0, secs),
+            moving(4_060.0, -4.0, 14.0, secs),
+            moving(1_000.0, 0.0, 2.0, secs),
+            moving(2_000.0, 0.0, 20.0, secs),
+        ] {
+            for (a, b) in x.iter_mut().zip(s) {
+                *a = (a.0 + b.0, a.1 + b.1);
+            }
+        }
+        let mut bands = [false, true].map(|rtty| {
+            band(|c| {
+                c.own_bb_hz = Some((0.0, 4_000.0));
+                c.max_tracks = 1;
+                c.rtty = rtty;
+            })
+        });
+        let mut events = [Vec::new(), Vec::new()];
+        // seconds from the first hit of a track to the moment it was opened
+        let mut late = Vec::new();
+        for (k, piece) in x.chunks(5_003).enumerate() {
+            for (b, ev) in bands.iter_mut().zip(&mut events) {
+                if k == 300 {
+                    b.set_max_tracks(8);
+                }
+                let before = ev.len();
+                b.push(piece, ev).unwrap();
+                late.extend(ev[before..].iter().filter_map(|e| match e {
+                    LiveEvent::Opened { t_first, .. } => Some(b.time_s() - t_first),
+                    _ => None,
+                }));
+            }
+            assert!(bands[0].hist.held() <= bands[1].hist.held());
+        }
+        for (b, ev) in bands.iter_mut().zip(&mut events) {
+            b.finish(ev).unwrap();
+        }
+        let [got, want] = events.map(|ev| ev.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>());
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g, w);
+        }
+        late.sort_by(f64::total_cmp);
+        assert_eq!(late.len(), 8, "four stations in two bands: {late:?}");
+        assert!(late[2] > 9.0 && late[7] > 15.0, "{late:?}");
+    }
+
+    /// One step of a band as in the skimmer: a new limit, the ends it brings, the frames; everything in one plan.
+    fn step(b: &mut LiveBand, limit: usize, x: &[Frame], mut plan: Plan) -> Vec<LiveEvent> {
+        b.set_max_tracks(limit);
+        b.plan_shed(limit, &mut plan);
+        b.plan_push(x, &mut Tools::default(), &mut plan);
+        let mut out = Vec::new();
+        b.carry_out(plan, &mut out).unwrap();
+        out
+    }
+
+    /// The events of a step without the tracks that are opened and shed in it. One that nothing was reported of before (`known`)
+    /// is reported as skipped where it was opened. Gives the numbers of both kinds too.
+    fn without_the_lost(ev: &[LiveEvent], known: &mut BTreeSet<u32>) -> (Vec<String>, [usize; 2]) {
+        let mut left_out = vec![false; ev.len()];
+        let (mut out, mut n) = (Vec::new(), [0, 0]);
+        for (i, e) in ev.iter().enumerate() {
+            match e {
+                LiveEvent::Opened {
+                    track,
+                    bb_hz,
+                    snr_db,
+                    ..
+                } => {
+                    let end = ev[i..].iter().position(
+                        |e| matches!(e, LiveEvent::Closed { track: t, reason: CloseReason::Shed, .. } if t == track),
+                    );
+                    if let Some(end) = end {
+                        for (j, e) in ev.iter().enumerate().take(i + end + 1).skip(i) {
+                            left_out[j] |= match e {
+                                LiveEvent::Engine(t) => t.track == *track,
+                                LiveEvent::Closed { track: t, .. } => t == track,
+                                _ => j == i,
+                            };
+                        }
+                        n[0] += 1;
+                        if known.insert(*track) {
+                            n[1] += 1;
+                            let instead = LiveEvent::Skipped {
+                                track: *track,
+                                bb_hz: *bb_hz,
+                                snr_db: *snr_db,
+                            };
+                            out.push(format!("{instead:?}"));
+                        }
+                    }
+                    known.insert(*track);
+                }
+                LiveEvent::Skipped { track, .. } => {
+                    known.insert(*track);
+                }
+                _ => {}
+            }
+            if !left_out[i] {
+                out.push(format!("{e:?}"));
+            }
+        }
+        (out, n)
+    }
+
+    /// T44.31: in steps of a fixed length a track that would lose its decoder in the step it gets it is not opened, and nothing else
+    /// changes: the same tracks are decoded and all other events are the same, in the same order.
+    #[test]
+    fn a_track_that_loses_its_decoder_at_once_is_not_opened() {
+        // pairs that send the same at the same speed: the weaker one is heard one row of the spectrum earlier, so it gets the free
+        // place and loses it at once; every pair is stronger than the one before. They begin when the detector knows the noise.
+        let snr_db = [1.0, 6.0, 10.5, 15.5, 21.0, 28.0];
+        let x = render_iq(&IqScene {
+            seed: 31,
+            sample_rate: RATE,
+            duration_s: 16.0,
+            noise_dbfs: -45.0,
+            stations: snr_db
+                .iter()
+                .enumerate()
+                .map(|(k, &snr_db)| IqStation {
+                    text: "CQ TEST DE SP9ABC SP9ABC".into(),
+                    wpm: 24.0,
+                    offset_hz: -12_000.0 + 4_000.0 * k as f64,
+                    snr_db,
+                    start_s: 5.58 + 0.7 * (k / 2) as f64 + 0.043 * (k % 2) as f64,
+                    repeat_gap_s: Some(0.5),
+                    carrier: false,
+                })
+                .collect(),
+        });
+        let (mut old, mut new) = (band(|_| ()), band(|_| ()));
+        let mut known = BTreeSet::new();
+        // tracks left out while there is one place, and after there are more; those of them that nothing was reported of before
+        let (mut early, mut late, mut unknown) = (0, 0, 0);
+        for (k, x) in x.chunks(RATE as usize / 10).enumerate() {
+            let limit = match k {
+                0..=109 => 1,
+                110..=119 => 3,
+                120..=129 => 1,
+                _ => 4,
+            };
+            let all = step(&mut old, limit, x, Plan::default());
+            let got = step(&mut new, limit, x, Plan::of_a_fixed_step());
+            let (want, [lost, instead]) = without_the_lost(&all, &mut known);
+            let got: Vec<String> = got.iter().map(|e| format!("{e:?}")).collect();
+            assert_eq!(got, want, "step {k}");
+            assert!(old.active.keys().eq(new.active.keys()), "step {k}");
+            if k < 110 {
+                early += lost;
+            } else {
+                late += lost;
+            }
+            unknown += instead;
+        }
+        let ends = [old, new].map(|mut b| {
+            let mut out = Vec::new();
+            b.finish(&mut out).unwrap();
+            out.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()
+        });
+        assert_eq!(ends[0], ends[1]);
+        assert!(!ends[0].is_empty());
+        assert!(
+            early >= 1 && late >= 3 && unknown >= 1,
+            "{early} {late} {unknown}"
+        );
+    }
+
+    /// The second opinion about a track knows the callsigns of the others up to a moment that does not depend on the pieces.
+    #[test]
+    fn what_the_tracks_have_heard_does_not_depend_on_the_cut_of_the_input() {
+        use crate::trackdec::second_tests::{context, heard, station};
+        let x = station(RATE, 5_000.0, 24.0);
+        let run = |most: usize| {
+            let mut b = band(|c| c.context = Some(Arc::new(context())));
+            let every = b.share_every().unwrap();
+            let (mut out, mut known, mut waited) = (Vec::new(), String::new(), false);
+            for piece in x.chunks(most) {
+                let (at, before) = (b.total / every, known);
+                b.push(piece, &mut out).unwrap();
+                known = heard(b.common.context.as_ref().unwrap());
+                // what is new waits until the moment at which all are told
+                waited |= !known.contains("new: []");
+                let count = |k: &str| k.split("events: ").nth(1).map(|n| n.as_bytes()[0]);
+                if b.total / every == at && !before.is_empty() {
+                    assert_eq!(count(&known), count(&before), "frame {}", b.total);
+                }
+            }
+            b.finish(&mut out).unwrap();
+            let events: Vec<String> = out.iter().map(|e| format!("{e:?}")).collect();
+            ((known, events), waited)
+        };
+        let (whole, _) = run(usize::MAX);
+        // one callsign was heard, twice, and all know it by the end
+        assert!(whole.0.contains("events: 2") && whole.0.contains("new: []"));
+        assert!(run(5_003).1, "nothing had to wait");
+        for most in [5_003, 100_000, 300_000] {
+            assert_eq!(run(most).0, whole, "pieces of {most}");
+        }
     }
 }

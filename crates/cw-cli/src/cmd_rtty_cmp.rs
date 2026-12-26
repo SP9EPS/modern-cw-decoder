@@ -294,7 +294,7 @@ pub fn run_score_pack(a: &ScorePackArgs) -> Result<()> {
             let (chars, _) = cw_rtty::decode_clip_opts(
                 &x,
                 &RttyConfig::default(),
-                Decision::Plain,
+                Decision::default(),
                 a.sq.config(),
                 a.sq.flywheel(),
             )
@@ -443,7 +443,7 @@ pub fn run_score(a: &ScoreArgs) -> Result<()> {
                 ..RttyConfig::default()
             };
             let (chars, _) =
-                decode_clip(&x, &cfg, Decision::Plain).map_err(|e| anyhow::anyhow!("{e}"))?;
+                decode_clip(&x, &cfg, Decision::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
             raw.insert(r.file.clone(), token::decode(&tokens_of(&chars)));
             let toks = ctx.tokens(&chars, r.exchange.as_ref().map(|e| e.kind));
             cx.insert(r.file.clone(), token::decode(&toks));

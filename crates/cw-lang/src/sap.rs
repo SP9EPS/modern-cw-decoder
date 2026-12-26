@@ -130,6 +130,21 @@ pub enum Group {
     Watch,
 }
 
+impl Group {
+    /// The shape that goes with the colour of the group in every place it is drawn (M66, T66.2): the colour is never the only carrier.
+    /// A filled circle for the window, a half-filled one for the preparation, an empty one for watching.
+    pub const fn glyph(self) -> char {
+        match self {
+            Group::Window => '\u{25CF}',
+            Group::Prepare => '\u{25D0}',
+            Group::Watch => '\u{25CB}',
+        }
+    }
+}
+
+/// The shape of a station that is outside the scoring (a closed channel, no evidence): a dash, so that it is not taken for a group.
+pub const OUTSIDE_GLYPH: char = '\u{2013}';
+
 /// The five components of the score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -212,6 +227,8 @@ pub struct Reason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outside {
+    /// Worked already on this band in this mode (N1MM, FUNC2.4).
+    Worked,
     /// The channel closed.
     Closed,
     /// The newest reading is older than [`PREPARE_S`].
@@ -232,6 +249,8 @@ pub struct Score {
     /// While the group is [`Group::Window`]: the whole seconds left of the window ([`WINDOW_S`] less the age of the reading, rounded up, at
     /// least 1); `None` in the other groups (T50.10, P1: the time is shown, the window itself is the measurement and is not changed).
     pub window_left_s: Option<u32>,
+    /// Whether the station can be called, in the words of the card of the next stations (FUNC2.9).
+    pub free: crate::chase::Free,
     /// The points 0 to 100, `None` outside the scoring or under [`MIN_COVERAGE`].
     pub points: Option<u32>,
     /// The share of the weights with a measure, 0 to 1.
@@ -323,6 +342,7 @@ pub fn score_row(row: &RadarRow, profile: &Profile) -> Score {
         outside,
         group,
         window_left_s: window_left(row, group),
+        free: free_of_row(row),
         points: None,
         coverage: 0.0,
         parts: Vec::new(),
@@ -426,6 +446,17 @@ pub fn score_row(row: &RadarRow, profile: &Profile) -> Score {
     score
 }
 
+/// Whether the station of a row can be called now: the phase of its newest transmission against its age.
+fn free_of_row(row: &RadarRow) -> crate::chase::Free {
+    let phase = row.phase.as_ref().map(|p| crate::chase::PhaseSeen {
+        kind: p.kind,
+        ongoing: p.ongoing,
+        age_s: row.age_s.unwrap_or(f64::INFINITY),
+        cq_count: row.cq_count,
+    });
+    crate::chase::free_of(phase.as_ref())
+}
+
 /// The positive reason of a component.
 fn reason_of(c: Component, row: &RadarRow, group: Group) -> Option<Reason> {
     let fact = |kind, value| {
@@ -452,6 +483,8 @@ fn reason_of(c: Component, row: &RadarRow, group: Group) -> Option<Reason> {
             _ => fact(ReasonKind::TextClean, None),
         },
         Component::CqRepeat => fact(ReasonKind::CqRepeat, Some(row.cq_count as f32)),
+        // the second opinion may read another one
+        Component::Call if row.first_call => None,
         Component::Call => fact(ReasonKind::CallSure, None),
     }
 }
@@ -507,15 +540,56 @@ pub fn score_rows(rows: &[RadarRow], profile: &Profile) -> Vec<Score> {
     rows.iter().map(|r| score_row(r, profile)).collect()
 }
 
-/// The sort key of a candidate: the better group first, then the points.
-fn key(s: &Score) -> (Group, std::cmp::Reverse<u32>) {
-    (s.group, std::cmp::Reverse(s.points.unwrap_or(0)))
+/// A track this near the tone of the station the radio is on (Hz) is that station.
+pub const HERE_HZ: f64 = 50.0;
+/// A station that was not where it should be comes back with a CQ that ends later than this after the radio left (seconds): the one that is
+/// on now is of the station that is there instead.
+pub const GONE_CQ_S: f64 = 10.0;
+/// A station the radio left comes back after this time, seconds.
+pub const POSTPONE_S: f64 = crate::chase::POSTPONE_S;
+
+/// Keys from here up are not channels of the Radar: they are of stations another receiver hears (the SDR in the background, FUNC2.12), so a new
+/// epoch of the Radar does not end them.
+pub const LASTING_KEYS: u32 = 0x8000_0000;
+
+/// A station that goes over between the Radar and the other receiver, or gets a new key there, is known by its callsign for this long
+/// (seconds): the pin and the skip go with it.
+pub const CROSS_KEEP_S: f64 = 10.0;
+
+/// The two receivers date the end of the same CQ this far apart (seconds): it does not bring a skipped station back.
+const CROSS_CQ_S: f64 = 2.0;
+
+/// Whether the key outlives an epoch of the Radar (see [`LASTING_KEYS`]).
+pub fn is_lasting(key: u32) -> bool {
+    key >= LASTING_KEYS
 }
 
-/// Whether `a` is a proposal that beats `b` by the margin of the queue: a better group or [`SWITCH_MARGIN`] points more.
-fn beats(a: &Score, b: &Score) -> bool {
-    a.group < b.group
-        || (a.group == b.group && a.points.unwrap_or(0) >= b.points.unwrap_or(0) + SWITCH_MARGIN)
+/// One station as the queue sees it: the queue knows nothing of where the order comes from (the rows of the Radar here, the targets of
+/// [`crate::chase`] there), so both have the same places, the same hold and the same actions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueueItem {
+    /// The key of the station: the channel of the Radar row, or the number of the target.
+    pub channel: u32,
+    /// The class of the proposal, the smaller the better; the points decide only within a class.
+    pub tier: u8,
+    /// The points, more is better.
+    pub points: u32,
+    /// Whether the station is a proposal now.
+    pub candidate: bool,
+    /// The time written down when the operator leaves the station out (`None`: the time of the action).
+    pub skip_t: Option<f64>,
+    /// The station left out comes back when this time is later than the one written down (a new CQ, a new spot).
+    pub wake_t: Option<f64>,
+}
+
+/// The sort key of a candidate: the better class first, then the points.
+fn key(s: &QueueItem) -> (u8, std::cmp::Reverse<u32>) {
+    (s.tier, std::cmp::Reverse(s.points))
+}
+
+/// Whether `a` is a proposal that beats `b` by the margin of the queue: a better class or [`SWITCH_MARGIN`] points more.
+fn beats(a: &QueueItem, b: &QueueItem) -> bool {
+    a.tier < b.tier || (a.tier == b.tier && a.points >= b.points + SWITCH_MARGIN)
 }
 
 /// What an action of the operator asks for.
@@ -527,12 +601,14 @@ pub enum ActionKind {
     TogglePin,
     /// Leave the station out until its next CQ.
     Skip,
-    /// Back to the previous choice, when it is still a proposal.
+    /// Undoes the last choice: the station skipped just now comes back, else the previous choice, when it is still a proposal.
     Back,
     /// The station is the one to listen to (the caller tunes the sound).
     Listen,
     /// The station is chosen (a click on its place).
     Select,
+    /// A station that was left out may come back (a click on it).
+    Restore,
 }
 
 /// An action with the key of the row it was meant for, taken when the key was pressed (the epoch and the channel): it is done to that
@@ -571,8 +647,53 @@ pub struct QueueView {
     pub slots: Vec<u32>,
     /// The current choice (the pinned station, a proposal or none).
     pub selected: Option<u32>,
-    /// A previous choice can be returned to.
+    /// A previous choice can be returned to, or a station that was left out.
     pub can_back: bool,
+    /// The stations left out for a while, the newest last (FUNC2.9).
+    pub away: Vec<AwayView>,
+    /// The station the radio was tuned to from the queue: no proposal while the radio is on it (FUNC2.9; the program only).
+    pub here: Option<u32>,
+}
+
+/// A station that was left out, as it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct AwayView {
+    /// Its key.
+    pub channel: u32,
+    /// The whole seconds until it comes back; `None`: with its next CQ.
+    pub left_s: Option<u32>,
+}
+
+/// A station left out of the queue.
+#[derive(Clone, Debug, PartialEq)]
+struct Away {
+    /// Its track; `None` while it has none in this epoch of the radar.
+    channel: Option<u32>,
+    /// Its callsign, empty when it is not known: a station that comes back as a new track is found by it.
+    call: String,
+    back: Back,
+    /// It was left out until its next CQ under a key it does not have any more: since when (it waits [`CROSS_KEEP_S`] for another one).
+    gone_s: Option<f64>,
+}
+
+/// The station the radio is on.
+#[derive(Clone, Debug, PartialEq)]
+struct Here {
+    /// Its track; `None` in another epoch of the radar.
+    channel: Option<u32>,
+    /// The tone it is heard at, Hz.
+    tone_hz: f64,
+    /// Its callsign, empty when it is not known.
+    call: String,
+}
+
+/// What brings a station back that was left out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Back {
+    /// A CQ that ends after this time.
+    Cq(f64),
+    /// This time.
+    At(f64),
 }
 
 impl QueueView {
@@ -585,6 +706,18 @@ impl QueueView {
             .iter()
             .position(|&c| c == channel)
             .map(|i| (i + 1).to_string())
+    }
+
+    /// The place of a station in the lists of the Radar card: the pinned one, the places 1 to 3, then all the others (`queueRank` of
+    /// `web/radar.js` is the twin).
+    pub fn rank(&self, channel: u32) -> usize {
+        if self.pinned == Some(channel) {
+            return 0;
+        }
+        self.slots
+            .iter()
+            .position(|&c| c == channel)
+            .map_or(usize::MAX, |i| i + 1)
     }
 
     /// The station the compact bar names as the next one (T50.10, P5): the current choice, else the pinned station, else the first
@@ -605,14 +738,24 @@ pub struct NextQueue {
     freeze_until: f64,
     pinned: Option<u32>,
     lost: Option<(u32, f64)>,
+    /// The key, the callsign and the last time of the pinned station, for its change of the receiver ([`CROSS_KEEP_S`]).
+    pin_call: Option<(u32, String, f64)>,
     selected: Option<u32>,
     previous: Option<u32>,
-    /// The stations left out until their next CQ, with the end of the phase at the time of leaving them out.
-    skipped: BTreeMap<u32, f64>,
-    /// The channels of the rows of the last update and the end of their phase.
+    /// The station the last action skipped: `Back` undoes that first.
+    skipped: Option<u32>,
+    /// The stations left out, the newest last.
+    away: Vec<Away>,
+    /// The station the radio is on.
+    here: Option<Here>,
+    /// The time of the last update.
+    now_s: f64,
+    /// The stations of the last update and the time a skip of each writes down.
     alive: BTreeMap<u32, Option<f64>>,
     /// The channels that are proposals right now (candidates of the last update).
     candidates: BTreeSet<u32>,
+    /// The stations that would be proposals if they were not left out: `Back` brings only these back.
+    ready: BTreeSet<u32>,
 }
 
 impl NextQueue {
@@ -623,26 +766,196 @@ impl NextQueue {
 
     /// Works the queue out again for the rows and scores at stream time `now_s` in `epoch` of the radar.
     pub fn update(&mut self, now_s: f64, epoch: u32, rows: &[RadarRow], scores: &[Score]) {
-        if epoch != self.epoch {
-            *self = NextQueue {
-                epoch,
-                ..NextQueue::default()
-            };
-        }
-        self.alive = rows
+        let by: BTreeMap<u32, &Score> = scores.iter().map(|s| (s.channel, s)).collect();
+        let items: Vec<QueueItem> = rows
             .iter()
-            .map(|r| (r.channel, r.phase.as_ref().map(|p| p.t_end)))
+            .map(|r| {
+                let s = by.get(&r.channel);
+                let phase = r.phase.as_ref();
+                QueueItem {
+                    channel: r.channel,
+                    tier: s.map_or(Group::Watch, |s| s.group) as u8,
+                    points: s.and_then(|s| s.points).unwrap_or(0),
+                    candidate: s.is_some_and(|s| s.is_candidate()),
+                    skip_t: phase.map(|p| p.t_end),
+                    wake_t: phase.filter(|p| p.kind == PhaseKind::Cq).map(|p| p.t_end),
+                }
+            })
             .collect();
-        // a station left out comes back with its next CQ
-        let alive = self.alive.clone();
-        self.skipped.retain(|ch, t_skip| {
-            alive.contains_key(ch)
-                && !rows.iter().any(|r| {
-                    r.channel == *ch
-                        && r.phase
-                            .as_ref()
-                            .is_some_and(|p| p.kind == PhaseKind::Cq && p.t_end > *t_skip)
+        self.enter(now_s, epoch);
+        // a pin is not kept on a station that was worked
+        let worked = |c: u32| {
+            by.get(&c)
+                .is_some_and(|s| s.outside == Some(Outside::Worked))
+        };
+        if self.pinned.is_some_and(worked) {
+            self.pinned = None;
+            self.pin_call = None;
+        }
+        self.follow(rows);
+        self.cross(now_s, rows);
+        // the station the radio is on can come back as a new track
+        let mut items = items;
+        if let Some(h) = &self.here {
+            // right after a tuning the rows still have the tones from before it: another station could stand at this tone
+            let row = rows.iter().find(|r| Some(r.channel) == h.channel);
+            let moved = row.is_none_or(|r| {
+                r.closed_for_s.is_some() || (r.freq_hz - h.tone_hz).abs() <= HERE_HZ
+            });
+            for (i, r) in items.iter_mut().zip(rows) {
+                i.candidate &= !moved || (r.freq_hz - h.tone_hz).abs() > HERE_HZ;
+            }
+        }
+        self.update_items(now_s, epoch, &items);
+    }
+
+    /// A new epoch of the radar starts the queue over. The radio has not moved for that: where it is and who was left out for a time stay
+    /// known by the callsign, unless the time of the stream went back (another reception).
+    fn enter(&mut self, now_s: f64, epoch: u32) {
+        if epoch == self.epoch {
+            return;
+        }
+        let old = std::mem::take(self);
+        self.epoch = epoch;
+        if now_s < old.now_s {
+            return;
+        }
+        let stays = |c: &u32| is_lasting(*c);
+        self.here = old.here.map(|h| Here {
+            channel: h.channel.filter(stays),
+            ..h
+        });
+        self.slots = old.slots;
+        self.slots.retain(stays);
+        if !self.slots.is_empty() {
+            // the order is held on, too
+            self.changed_at = old.changed_at;
+            self.freeze_until = old.freeze_until;
+        }
+        self.pin_call = old.pin_call.filter(|p| is_lasting(p.0));
+        self.pinned = old.pinned.filter(stays);
+        self.selected = old.selected.filter(stays);
+        self.away = old.away;
+        self.away.retain(|a| {
+            a.channel.is_some_and(is_lasting) || matches!(a.back, Back::At(_)) && !a.call.is_empty()
+        });
+        for a in &mut self.away {
+            a.channel = a.channel.filter(stays);
+        }
+    }
+
+    /// Finds the stations that the radio is on or was on among the rows again: a track that closed and opened anew has another key.
+    fn follow(&mut self, rows: &[RadarRow]) {
+        let open = |c: Option<u32>| {
+            rows.iter()
+                .any(|r| Some(r.channel) == c && r.closed_for_s.is_none())
+        };
+        if let Some(h) = &mut self.here {
+            let row = rows.iter().find(|r| Some(r.channel) == h.channel);
+            if let (true, Some(c)) = (h.call.is_empty(), row.and_then(|r| r.call.as_ref())) {
+                h.call = c.text.clone();
+            }
+        }
+        for a in &mut self.away {
+            if a.call.is_empty() || !matches!(a.back, Back::At(_)) || open(a.channel) {
+                continue;
+            }
+            let same = |r: &&RadarRow| {
+                r.closed_for_s.is_none() && r.call.as_ref().is_some_and(|c| c.text == a.call)
+            };
+            if let Some(r) = rows.iter().find(same) {
+                a.channel = Some(r.channel);
+            }
+        }
+    }
+
+    /// A pinned or skipped station that one receiver lost and the other one hears, or that has a new key there, is still that station: the
+    /// pin and the skip go to its new row. Without a second receiver no key is lasting and nothing happens here.
+    fn cross(&mut self, now_s: f64, rows: &[RadarRow]) {
+        let open = |c: u32| {
+            rows.iter()
+                .any(|r| r.channel == c && r.closed_for_s.is_none())
+        };
+        let other = |c: u32, call: &str| {
+            rows.iter()
+                .find(|r| {
+                    r.channel != c
+                        && (is_lasting(r.channel) || is_lasting(c))
+                        && r.closed_for_s.is_none()
+                        && r.call.as_ref().is_some_and(|x| x.text == call)
                 })
+                .map(|r| r.channel)
+        };
+        if let Some(p) = self.pinned {
+            let row = rows.iter().find(|r| r.channel == p);
+            if let Some(c) = row.and_then(|r| r.call.as_ref()) {
+                self.pin_call = Some((p, c.text.clone(), now_s));
+            } else if self.pin_call.as_ref().is_some_and(|x| x.0 != p) {
+                self.pin_call = None;
+            }
+        }
+        if let Some((c, call, t)) = self.pin_call.clone() {
+            let mine = self.pinned == Some(c) || self.pinned.is_none();
+            if !mine || now_s - t > CROSS_KEEP_S {
+                self.pin_call = None;
+            } else if !open(c) {
+                if let Some(n) = other(c, &call) {
+                    if self.selected == self.pinned {
+                        self.selected = None;
+                    }
+                    self.slots.retain(|x| *x != n);
+                    self.pinned = Some(n);
+                    self.lost = None;
+                    self.pin_call = Some((n, call, now_s));
+                }
+            }
+        }
+        for a in &mut self.away {
+            let (Back::Cq(t), Some(c)) = (a.back, a.channel) else {
+                continue;
+            };
+            if let Some(x) = rows
+                .iter()
+                .find(|r| r.channel == c)
+                .and_then(|r| r.call.as_ref())
+            {
+                a.call.clone_from(&x.text);
+            }
+            if a.call.is_empty() || open(c) {
+                continue;
+            }
+            if let Some(n) = other(c, &a.call) {
+                a.channel = Some(n);
+                if self.skipped == Some(c) {
+                    self.skipped = Some(n);
+                }
+                a.back = Back::Cq(t + CROSS_CQ_S);
+            }
+        }
+    }
+
+    /// Works the queue out again for any list of stations (one entry per key) at time `now_s` in `epoch`.
+    pub fn update_items(&mut self, now_s: f64, epoch: u32, items: &[QueueItem]) {
+        self.enter(now_s, epoch);
+        self.alive = items.iter().map(|i| (i.channel, i.skip_t)).collect();
+        let by: BTreeMap<u32, &QueueItem> = items.iter().map(|i| (i.channel, i)).collect();
+        // a station left out comes back with its next CQ
+        self.now_s = now_s;
+        self.away.retain_mut(|a| match a.back {
+            Back::Cq(t_skip) => match a.channel.and_then(|c| by.get(&c)) {
+                Some(i) => {
+                    a.gone_s = None;
+                    !i.wake_t.is_some_and(|t| t > t_skip)
+                }
+                // a station of the other receiver can come back under another key
+                None => {
+                    !a.call.is_empty()
+                        && a.channel.is_some_and(is_lasting)
+                        && now_s - *a.gone_s.get_or_insert(now_s) <= CROSS_KEEP_S
+                }
+            },
+            // it keeps its time also while it has no row: a closed track goes before that
+            Back::At(t) => now_s < t,
         });
         // the pinned station that is gone is shown as lost for a while
         if let Some(p) = self.pinned {
@@ -654,15 +967,19 @@ impl NextQueue {
         if self.lost.is_some_and(|(_, t)| now_s - t > LOST_SHOW_S) {
             self.lost = None;
         }
-        let by: BTreeMap<u32, &Score> = scores.iter().map(|s| (s.channel, s)).collect();
-        let eligible = |ch: u32, q: &NextQueue| {
-            by.get(&ch).is_some_and(|s| s.is_candidate())
-                && Some(ch) != q.pinned
-                && !q.skipped.contains_key(&ch)
-        };
-        self.candidates = scores
+        self.candidates = items
             .iter()
-            .filter(|s| eligible(s.channel, self))
+            .filter(|s| {
+                s.candidate
+                    && Some(s.channel) != self.pinned
+                    && !self.is_away(s.channel)
+                    && self.here_channel() != Some(s.channel)
+            })
+            .map(|s| s.channel)
+            .collect();
+        self.ready = items
+            .iter()
+            .filter(|s| s.candidate)
             .map(|s| s.channel)
             .collect();
         // what no longer is a proposal goes at once
@@ -674,7 +991,7 @@ impl NextQueue {
             .collect();
         self.slots = keep;
         // an empty place is filled at once, best first
-        let mut free: Vec<&Score> = scores
+        let mut free: Vec<&QueueItem> = items
             .iter()
             .filter(|s| self.candidates.contains(&s.channel) && !self.slots.contains(&s.channel))
             .collect();
@@ -690,7 +1007,7 @@ impl NextQueue {
         if now_s >= self.freeze_until {
             let mut changed = false;
             // an outsider that beats the weakest place by the margin takes it
-            let mut outsiders: Vec<&Score> = free
+            let mut outsiders: Vec<&QueueItem> = free
                 .iter()
                 .copied()
                 .filter(|s| !self.slots.contains(&s.channel))
@@ -734,6 +1051,98 @@ impl NextQueue {
         }
     }
 
+    fn is_away(&self, c: u32) -> bool {
+        self.away.iter().any(|a| a.channel == Some(c))
+    }
+
+    fn here_channel(&self) -> Option<u32> {
+        self.here.as_ref().and_then(|h| h.channel)
+    }
+
+    /// Takes a station out of its place and writes down what brings it back.
+    fn send_away(&mut self, channel: Option<u32>, call: String, back: Back) {
+        if channel.is_none() && call.is_empty() {
+            return;
+        }
+        self.away
+            .retain(|a| channel.is_none() || a.channel != channel);
+        self.away.push(Away {
+            channel,
+            call,
+            back,
+            gone_s: None,
+        });
+        self.slots.retain(|x| Some(*x) != channel);
+        if self.selected.is_some() && self.selected == channel {
+            self.selected = None;
+        }
+    }
+
+    /// Gives a station that was left out a place again, the last one when all are taken: a click that nothing follows looks like a fault. The
+    /// rules of the queue go on from there.
+    fn bring_back(&mut self, c: u32) {
+        self.away.retain(|x| x.channel != Some(c));
+        if self.in_queue(c) {
+            return;
+        }
+        if self.slots.len() >= QUEUE_LEN {
+            let at = self.slots.iter().rposition(|x| Some(*x) != self.selected);
+            if let Some(i) = at {
+                self.slots.remove(i);
+            }
+        }
+        self.slots.push(c);
+    }
+
+    /// The radio was tuned to a station from the queue and hears it at `tone_hz`: it is no proposal any more, a pinned one neither, so that
+    /// the next press of the key goes on (FUNC2.9). `call` is its callsign, empty without one. The channel of another epoch says nothing: then
+    /// the tone alone keeps it out.
+    pub fn set_here(&mut self, epoch: u32, channel: u32, tone_hz: f64, call: &str) {
+        let call = call.to_string();
+        // the operator went on: the skip is not the last step any more
+        self.skipped = None;
+        self.away
+            .retain(|a| call.is_empty() || a.call != call || matches!(a.back, Back::Cq(_)));
+        if epoch != self.epoch && !is_lasting(channel) {
+            self.here = Some(Here {
+                channel: None,
+                tone_hz,
+                call,
+            });
+            return;
+        }
+        self.here = Some(Here {
+            channel: Some(channel),
+            tone_hz,
+            call,
+        });
+        self.away.retain(|a| a.channel != Some(channel));
+        self.slots.retain(|x| *x != channel);
+        for x in [&mut self.pinned, &mut self.selected, &mut self.previous] {
+            if *x == Some(channel) {
+                *x = None;
+            }
+        }
+    }
+
+    /// The radio left the station it was on: left out for a while, else two unworked multipliers would send the key to and fro. `gone` when
+    /// the check did not find it there: it comes back with a CQ that ends later than now by [`GONE_CQ_S`], not after [`POSTPONE_S`].
+    pub fn leave_here(&mut self, now_s: f64, gone: bool) {
+        if let Some(h) = self.here.take() {
+            let back = if gone {
+                Back::Cq(now_s + GONE_CQ_S)
+            } else {
+                Back::At(now_s + POSTPONE_S)
+            };
+            self.send_away(h.channel, h.call, back);
+        }
+    }
+
+    /// Nothing is known any more of where the radio is (the reception stopped): nobody is left out for it.
+    pub fn forget_here(&mut self) {
+        self.here = None;
+    }
+
     fn in_queue(&self, c: u32) -> bool {
         self.pinned == Some(c) || self.slots.contains(&c)
     }
@@ -743,6 +1152,13 @@ impl NextQueue {
         self.selected
             .or(self.pinned)
             .or(self.slots.first().copied())
+    }
+
+    /// The previous choice, when going back to it changes something.
+    fn back_to(&self) -> Option<u32> {
+        let now = self.current();
+        self.previous
+            .filter(|p| self.in_queue(*p) && Some(*p) != now)
     }
 
     /// The places in the order `next` goes through them: the pinned station, then the proposals.
@@ -762,7 +1178,7 @@ impl NextQueue {
         let target = a.channel.or_else(|| self.current());
         if let Some(c) = a.channel {
             // a key that names a station that is no proposal now does nothing (it left while the key was down)
-            if !self.in_queue(c) && a.kind != ActionKind::Back {
+            if !self.in_queue(c) && !matches!(a.kind, ActionKind::Back | ActionKind::Restore) {
                 return Outcome::Cancelled;
             }
         }
@@ -797,6 +1213,7 @@ impl NextQueue {
                 let Some(c) = target.filter(|c| self.in_queue(*c)) else {
                     return Outcome::Cancelled;
                 };
+                self.pin_call = None;
                 if self.pinned == Some(c) {
                     self.pinned = None;
                 } else {
@@ -813,24 +1230,62 @@ impl NextQueue {
                     return Outcome::Cancelled;
                 };
                 let t = self.alive.get(&c).copied().flatten().unwrap_or(now_s);
-                self.skipped.insert(c, t);
-                self.slots.retain(|x| *x != c);
-                if self.selected == Some(c) {
-                    self.selected = None;
-                }
+                self.send_away(Some(c), String::new(), Back::Cq(t));
+                self.skipped = Some(c);
+                self.freeze_until = now_s + ACTION_FREEZE_S;
+                return Outcome::Applied;
+            }
+            ActionKind::Restore => {
+                let Some(c) = a.channel.filter(|c| self.is_away(*c)) else {
+                    return Outcome::Cancelled;
+                };
+                self.bring_back(c);
                 Outcome::Applied
             }
             ActionKind::Back => {
-                let Some(p) = self.previous.filter(|p| self.in_queue(*p)) else {
-                    return Outcome::Cancelled;
+                // the last step first: the station that was skipped just now is there again, and chosen
+                let undone = self.skipped.filter(|c| self.can_return(*c));
+                let Some(p) = self.back_to().filter(|_| undone.is_none()) else {
+                    // no earlier choice: the station left out last that can be proposed now; the others wait where they are
+                    let Some(c) = undone.or_else(|| self.last_to_return()) else {
+                        return Outcome::Cancelled;
+                    };
+                    self.bring_back(c);
+                    self.selected = Some(c);
+                    self.skipped = None;
+                    self.freeze_until = now_s + ACTION_FREEZE_S;
+                    return Outcome::Applied;
                 };
                 self.previous = before.filter(|b| *b != p);
                 self.selected = Some(p);
                 Outcome::Applied
             }
         };
+        // an action that did something ends the right of the skip to be undone first; one that was cancelled does not get here
+        self.skipped = None;
         self.freeze_until = now_s + ACTION_FREEZE_S;
         out
+    }
+
+    /// Who is left out and has a row: the others cannot be shown or brought back, they only wait for their time.
+    fn away_shown(&self) -> impl DoubleEndedIterator<Item = &Away> {
+        self.away
+            .iter()
+            .filter(|a| a.channel.is_some_and(|c| self.alive.contains_key(&c)))
+    }
+
+    /// Whether a station is left out and would keep a place in the queue now. One in the middle of a contact would lose it at once and be in
+    /// neither list.
+    fn can_return(&self, c: u32) -> bool {
+        self.ready.contains(&c) && self.away_shown().any(|a| a.channel == Some(c))
+    }
+
+    /// The station left out last of those that can return.
+    fn last_to_return(&self) -> Option<u32> {
+        self.away_shown()
+            .rev()
+            .filter_map(|a| a.channel)
+            .find(|c| self.ready.contains(c))
     }
 
     /// The queue as it is drawn.
@@ -841,7 +1296,20 @@ impl NextQueue {
             lost: self.lost.map(|(c, _)| c),
             slots: self.slots.clone(),
             selected: self.current(),
-            can_back: self.previous.is_some_and(|p| self.in_queue(p)),
+            can_back: self.back_to().is_some() || self.last_to_return().is_some(),
+            away: self
+                .away_shown()
+                .filter_map(|a| {
+                    Some(AwayView {
+                        channel: a.channel?,
+                        left_s: match a.back {
+                            Back::Cq(_) => None,
+                            Back::At(t) => Some((t - self.now_s).max(0.0).ceil() as u32),
+                        },
+                    })
+                })
+                .collect(),
+            here: self.here_channel(),
         }
     }
 
@@ -889,7 +1357,24 @@ impl SapBoard {
 
     /// Scores the rows and works the queue out (at stream time `now_s`, in `epoch` of the radar); the view is what is drawn.
     pub fn update(&mut self, now_s: f64, epoch: u32, rows: &[RadarRow]) -> SapView {
-        let scores = score_rows(rows, &self.profile);
+        self.update_with(now_s, epoch, rows, &|_| false)
+    }
+
+    /// The same with the stations that `worked` names left out: they are neither scored nor proposed.
+    pub fn update_with(
+        &mut self,
+        now_s: f64,
+        epoch: u32,
+        rows: &[RadarRow],
+        worked: &dyn Fn(&RadarRow) -> bool,
+    ) -> SapView {
+        let mut scores = score_rows(rows, &self.profile);
+        for (s, r) in scores.iter_mut().zip(rows) {
+            if s.outside.is_none() && worked(r) {
+                s.outside = Some(Outside::Worked);
+                s.group = Group::Watch;
+            }
+        }
         self.queue.update(now_s, epoch, rows, &scores);
         SapView {
             version: VERSION,
@@ -904,6 +1389,21 @@ impl SapBoard {
         self.queue.act(a, now_s)
     }
 
+    /// The radio is on a station of the queue (see [`NextQueue::set_here`]).
+    pub fn set_here(&mut self, epoch: u32, channel: u32, tone_hz: f64, call: &str) {
+        self.queue.set_here(epoch, channel, tone_hz, call);
+    }
+
+    /// The radio left it (see [`NextQueue::leave_here`]).
+    pub fn leave_here(&mut self, now_s: f64, gone: bool) {
+        self.queue.leave_here(now_s, gone);
+    }
+
+    /// The reception stopped (see [`NextQueue::forget_here`]).
+    pub fn forget_here(&mut self) {
+        self.queue.forget_here();
+    }
+
     /// The queue (for the measurement).
     pub fn queue(&self) -> &NextQueue {
         &self.queue
@@ -915,6 +1415,345 @@ mod tests {
     use super::*;
     use crate::radar::{Doubt, PhaseSource, RadarCall, RadarPhase};
 
+    fn item(channel: u32, points: u32, wake: f64) -> QueueItem {
+        QueueItem {
+            channel,
+            tier: 0,
+            points,
+            candidate: true,
+            skip_t: Some(wake),
+            wake_t: Some(wake),
+        }
+    }
+
+    #[test]
+    fn a_station_of_another_receiver_keeps_its_place_over_an_epoch_of_the_radar() {
+        let far = LASTING_KEYS + 5;
+        assert!(is_lasting(far) && !is_lasting(5));
+        let items = [
+            item(3, 90, 1.0),
+            item(far, 80, 1.0),
+            item(far + 1, 70, 1.0),
+            item(far + 2, 60, 1.0),
+        ];
+        let mut q = NextQueue::new();
+        q.update_items(1.0, 1, &items);
+        let act = |kind, channel| Action {
+            kind,
+            epoch: 1,
+            channel: Some(channel),
+        };
+        assert_eq!(q.act(act(ActionKind::Select, far), 1.0), Outcome::Applied);
+        assert_eq!(
+            q.act(act(ActionKind::TogglePin, far), 1.0),
+            Outcome::Applied
+        );
+        q.set_here(1, far + 2, 600.0, "");
+        q.leave_here(2.0, false);
+        q.update_items(3.0, 2, &items[1..]);
+        let v = q.view();
+        assert_eq!((v.epoch, v.pinned), (2, Some(far)));
+        assert_eq!(v.slots, vec![far + 1]);
+        assert_eq!(v.away[0].channel, far + 2);
+        // a channel of the Radar is another station in the new epoch
+        assert!(v.tag(3).is_none());
+        // the time went back: another reception
+        q.update_items(0.5, 3, &items[1..]);
+        assert!(q.view().pinned.is_none() && q.view().away.is_empty());
+    }
+
+    #[test]
+    fn the_station_of_the_radio_leaves_the_queue_and_comes_back_after_its_time() {
+        let all = |t: f64| [item(7, 90, t), item(8, 60, t), item(9, 30, t)];
+        let mut q = NextQueue::new();
+        q.update_items(1.0, 0, &all(1.0));
+        // a pinned station goes too: the key must go on
+        act(&mut q, ActionKind::TogglePin, Some(7), 1.0);
+        q.set_here(0, 7, 600.0, "");
+        q.update_items(2.0, 0, &all(2.0));
+        let v = q.view();
+        assert_eq!(
+            (v.here, v.pinned, v.next_station()),
+            (Some(7), None, Some(8))
+        );
+        assert_eq!(v.slots, vec![8, 9]);
+        // the radio goes on to 8: 7 is out for its time, whatever it calls
+        q.leave_here(10.0, false);
+        q.set_here(0, 8, 600.0, "");
+        q.update_items(20.0, 0, &all(20.0));
+        let v = q.view();
+        assert_eq!(v.slots, vec![9]);
+        let left_s = Some((POSTPONE_S - 10.0) as u32);
+        assert_eq!(v.away, vec![AwayView { channel: 7, left_s }]);
+        q.update_items(10.0 + POSTPONE_S, 0, &all(20.0));
+        assert_eq!(q.view().slots, vec![9, 7]);
+        // a stop leaves nobody out
+        q.forget_here();
+        q.update_items(200.0, 0, &all(200.0));
+        assert!(q.view().slots.contains(&8) && q.view().away.is_empty());
+    }
+
+    #[test]
+    fn a_station_that_was_not_there_waits_for_a_new_cq() {
+        let mut q = NextQueue::new();
+        q.update_items(1.0, 0, &[item(7, 10, 1.0)]);
+        q.set_here(0, 7, 600.0, "");
+        q.leave_here(2.0, true);
+        // the CQ of the other station goes on, then a new one
+        q.update_items(4.0, 0, &[item(7, 10, 4.0)]);
+        assert!(q.view().slots.is_empty());
+        assert_eq!(q.view().away[0].left_s, None);
+        q.update_items(14.0, 0, &[item(7, 10, 13.0)]);
+        assert_eq!(q.view().slots, vec![7]);
+    }
+
+    #[test]
+    fn what_was_left_out_is_brought_back_by_a_click_or_by_back() {
+        let all = [item(7, 90, 1.0), item(8, 60, 1.0), item(9, 30, 1.0)];
+        let mut q = NextQueue::new();
+        q.update_items(1.0, 0, &all);
+        for c in [7, 8] {
+            assert_eq!(
+                act(&mut q, ActionKind::Skip, Some(c), 1.0),
+                Outcome::Applied
+            );
+        }
+        q.update_items(2.0, 0, &all);
+        assert!(q.view().can_back);
+        assert_eq!(
+            act(&mut q, ActionKind::Restore, Some(9), 2.0),
+            Outcome::Cancelled
+        );
+        assert_eq!(
+            act(&mut q, ActionKind::Restore, Some(7), 2.0),
+            Outcome::Applied
+        );
+        assert_eq!(act(&mut q, ActionKind::Back, None, 2.0), Outcome::Applied);
+        q.update_items(3.0, 0, &all);
+        assert_eq!(q.view().slots, vec![9, 7, 8]);
+        assert!(!q.view().can_back);
+        assert_eq!(act(&mut q, ActionKind::Back, None, 3.0), Outcome::Cancelled);
+    }
+
+    #[test]
+    fn back_leaves_a_station_in_a_contact_where_it_is_and_chooses_the_other() {
+        let mut all = [item(7, 90, 1.0), item(8, 60, 1.0), item(9, 30, 1.0)];
+        let mut q = NextQueue::new();
+        q.update_items(1.0, 0, &all);
+        for c in [7, 8] {
+            act(&mut q, ActionKind::Skip, Some(c), 1.0);
+        }
+        // the one skipped last is answered by somebody
+        all[1].candidate = false;
+        q.update_items(2.0, 0, &all);
+        assert!(q.view().can_back);
+        assert_eq!(act(&mut q, ActionKind::Back, None, 2.0), Outcome::Applied);
+        q.update_items(3.0, 0, &all);
+        let v = q.view();
+        assert_eq!((v.slots.len(), v.next_station()), (2, Some(7)));
+        assert_eq!(v.away.iter().map(|a| a.channel).collect::<Vec<_>>(), [8]);
+        assert!(!v.can_back);
+        assert_eq!(act(&mut q, ActionKind::Back, None, 3.0), Outcome::Cancelled);
+        // free again: the next press brings it back and chooses it
+        all[1].candidate = true;
+        q.update_items(4.0, 0, &all);
+        assert_eq!(act(&mut q, ActionKind::Back, None, 4.0), Outcome::Applied);
+        assert_eq!(q.view().next_station(), Some(8));
+    }
+
+    #[test]
+    fn a_station_brought_back_gets_a_place_also_in_a_full_queue() {
+        let all = [7, 8, 9, 10].map(|c| item(c, 100 - c * 9, 1.0));
+        for kind in [ActionKind::Restore, ActionKind::Back] {
+            let mut q = NextQueue::new();
+            q.update_items(1.0, 0, &all);
+            act(&mut q, ActionKind::Skip, Some(9), 1.0);
+            q.update_items(2.0, 0, &all);
+            assert_eq!(q.view().slots, vec![7, 8, 10]);
+            let c = (kind == ActionKind::Restore).then_some(9);
+            assert_eq!(act(&mut q, kind, c, 2.0), Outcome::Applied);
+            q.update_items(3.0, 0, &all);
+            assert_eq!(q.view().slots, vec![7, 8, 9], "{kind:?}");
+            assert!(q.view().away.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_pin_and_the_skip_go_with_a_station_to_the_other_receiver() {
+        let far = LASTING_KEYS + 7;
+        let step = |q: &mut NextQueue, t: f64, rows: &[RadarRow]| {
+            let p = Profile::default();
+            let s: Vec<Score> = rows.iter().map(|r| score_row(r, &p)).collect();
+            q.update(t, 1, rows, &s);
+        };
+        let shut = |mut r: RadarRow| {
+            r.closed_for_s = Some(1.0);
+            r
+        };
+        let act = |kind, channel| Action {
+            kind,
+            epoch: 1,
+            channel: Some(channel),
+        };
+        let radio = [
+            calling(1, 600.0, "OK1XYZ"),
+            calling(2, 900.0, "DL1ABC"),
+            calling(3, 1200.0, "F5IN"),
+        ];
+        let mut q = NextQueue::new();
+        step(&mut q, 100.0, &radio);
+        assert_eq!(q.act(act(ActionKind::Skip, 1), 100.0), Outcome::Applied);
+        let mut skip_only = q.clone();
+        assert_eq!(
+            q.act(act(ActionKind::TogglePin, 2), 100.0),
+            Outcome::Applied
+        );
+        // the radio lost both; the other receiver has them, the end of the CQ a little later
+        let mut a = calling(far, 600.0, "OK1XYZ");
+        if let Some(p) = &mut a.phase {
+            p.t_end += 0.8;
+        }
+        let rows = [
+            shut(radio[0].clone()),
+            shut(radio[1].clone()),
+            radio[2].clone(),
+            a.clone(),
+            calling(far + 1, 900.0, "DL1ABC"),
+        ];
+        step(&mut q, 101.0, &rows);
+        let v = q.view();
+        assert_eq!((v.pinned, v.lost), (Some(far + 1), None));
+        assert_eq!(v.slots, vec![3]);
+        assert_eq!(v.away[0].channel, far);
+        // the skip that was the last action is undone there too
+        step(&mut skip_only, 101.0, &rows);
+        let back = Action {
+            kind: ActionKind::Back,
+            epoch: 1,
+            channel: None,
+        };
+        assert_eq!(skip_only.act(back, 101.1), Outcome::Applied);
+        assert_eq!(skip_only.view().next_station(), Some(far));
+        // the other receiver starts over: the rows are away for a moment and have new keys
+        step(&mut q, 102.0, &radio[2..]);
+        assert_eq!(q.view().pinned, None);
+        a.channel = far + 20;
+        let rows = [
+            radio[2].clone(),
+            a.clone(),
+            calling(far + 21, 900.0, "DL1ABC"),
+        ];
+        step(&mut q, 106.0, &rows);
+        let v = q.view();
+        assert_eq!((v.pinned, v.away[0].channel), (Some(far + 21), far + 20));
+        // unpinned by hand it stays so, and the next CQ brings the skipped one back
+        assert_eq!(
+            q.act(act(ActionKind::TogglePin, far + 21), 106.0),
+            Outcome::Applied
+        );
+        if let Some(p) = &mut a.phase {
+            p.t_end += 9.0;
+        }
+        let rows = [radio[2].clone(), a, calling(far + 22, 900.0, "DL1ABC")];
+        step(&mut q, 107.0, &rows);
+        let v = q.view();
+        assert_eq!(v.pinned, None);
+        assert!(v.away.is_empty() && v.slots.contains(&(far + 20)));
+        // two tracks of the Radar are not joined by this rule
+        let mut q = NextQueue::new();
+        step(&mut q, 100.0, &radio);
+        q.act(act(ActionKind::TogglePin, 2), 100.0);
+        step(
+            &mut q,
+            101.0,
+            &[shut(radio[1].clone()), calling(9, 900.0, "DL1ABC")],
+        );
+        assert_eq!(q.view().pinned, Some(2));
+    }
+
+    /// A row that has just ended a CQ.
+    fn calling(channel: u32, freq_hz: f64, call: &str) -> RadarRow {
+        let mut r = with_phase(base(), PhaseKind::Cq, false);
+        (r.channel, r.freq_hz) = (channel, freq_hz);
+        r.call = Some(RadarCall {
+            text: call.into(),
+            uncertain: false,
+            in_book: true,
+        });
+        r
+    }
+
+    #[test]
+    fn a_station_that_was_left_stays_out_for_its_time_as_a_new_track_and_in_a_new_epoch() {
+        let mut b = SapBoard::new();
+        let a = |c, f| calling(c, f, "DL1ABC");
+        b.update(100.0, 0, &[a(1, 600.0), calling(2, 900.0, "OK1XYZ")]);
+        b.set_here(0, 1, 600.0, "DL1ABC");
+        b.leave_here(101.0, false);
+        // its track closed and it is read again on another one, at another tone
+        let mut closed = a(1, 600.0);
+        closed.closed_for_s = Some(5.0);
+        let q = b.update(110.0, 0, &[closed, a(5, 750.0)]).queue;
+        assert_eq!((q.slots.len(), q.away[0].channel), (0, 5));
+        // no rows at all (another area for a while), then a new epoch: still its time
+        assert!(b.update(120.0, 0, &[]).queue.away.is_empty());
+        assert!(b.update(130.0, 1, &[a(1, 700.0)]).queue.slots.is_empty());
+        let q = b.update(101.0 + POSTPONE_S, 1, &[a(1, 700.0)]).queue;
+        assert_eq!(q.slots, vec![1]);
+        // another reception knows nothing of it
+        b.set_here(1, 1, 700.0, "DL1ABC");
+        b.leave_here(195.0, false);
+        assert_eq!(b.update(1.0, 2, &[a(1, 700.0)]).queue.slots, vec![1]);
+    }
+
+    #[test]
+    fn the_station_of_the_radio_is_no_proposal_in_a_new_epoch_either() {
+        let mut b = SapBoard::new();
+        b.update(100.0, 0, &[calling(1, 600.0, "DL1ABC")]);
+        b.set_here(0, 1, 600.0, "DL1ABC");
+        let rows = [calling(1, 610.0, "DL1ABC"), calling(2, 900.0, "OK1XYZ")];
+        assert_eq!(b.update(101.0, 1, &rows).queue.slots, vec![2]);
+        b.leave_here(102.0, false);
+        let q = b.update(103.0, 1, &rows).queue;
+        assert_eq!((q.slots, q.away[0].channel), (vec![2], 1));
+    }
+
+    #[test]
+    fn a_neighbour_keeps_its_place_until_the_tones_have_moved_with_the_radio() {
+        let mut b = SapBoard::new();
+        let rows = |d: f64| {
+            [
+                calling(1, 900.0 - d, "DL1ABC"),
+                calling(2, 620.0 - d, "OK1XYZ"),
+            ]
+        };
+        b.update(100.0, 0, &rows(0.0));
+        // the radio goes to 1, which will be at 600 Hz; the rows follow a moment later
+        b.set_here(0, 1, 600.0, "DL1ABC");
+        for d in [0.0, 300.0] {
+            assert_eq!(
+                b.update(100.0 + d / 300.0, 0, &rows(d)).queue.slots,
+                vec![2]
+            );
+        }
+    }
+
+    #[test]
+    fn every_group_has_a_shape_of_its_own() {
+        // T66.2: the colour of a group always goes with a shape, so the shapes must differ (also from the outside mark)
+        let glyphs = [
+            Group::Window.glyph(),
+            Group::Prepare.glyph(),
+            Group::Watch.glyph(),
+            OUTSIDE_GLYPH,
+        ];
+        for (i, a) in glyphs.iter().enumerate() {
+            for b in &glyphs[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
     fn base() -> RadarRow {
         RadarRow {
             channel: 1,
@@ -925,6 +1764,7 @@ mod tests {
                 uncertain: false,
                 in_book: true,
             }),
+            first_call: false,
             last_read_s: Some(100.0),
             age_s: Some(2.0),
             freshness: Freshness::Live,
@@ -937,6 +1777,7 @@ mod tests {
             tail: String::new(),
             phase: None,
             cq_count: 0,
+            events: Vec::new(),
         }
     }
 
@@ -1171,6 +2012,7 @@ mod tests {
         let r = with_phase(
             RadarRow {
                 cq_count: 4,
+                events: Vec::new(),
                 ..base()
             },
             PhaseKind::Cq,
@@ -1239,6 +2081,7 @@ mod tests {
             &with_phase(
                 RadarRow {
                     cq_count: 1,
+                    events: Vec::new(),
                     ..base()
                 },
                 PhaseKind::Cq,
@@ -1250,6 +2093,7 @@ mod tests {
             &with_phase(
                 RadarRow {
                     cq_count: 4,
+                    events: Vec::new(),
                     ..base()
                 },
                 PhaseKind::Cq,
@@ -1261,6 +2105,7 @@ mod tests {
             &with_phase(
                 RadarRow {
                     cq_count: 9,
+                    events: Vec::new(),
                     ..base()
                 },
                 PhaseKind::Cq,
@@ -1458,6 +2303,57 @@ mod tests {
     }
 
     #[test]
+    fn back_undoes_a_skip_first_and_then_the_choice_before_it() {
+        let rows = vec![cq_row(1, 22.0, 1), cq_row(2, 22.0, 2), cq_row(3, 22.0, 3)];
+        let start = || {
+            let mut q = NextQueue::new();
+            step(&mut q, 100.0, &rows);
+            let order = q.view().slots.clone();
+            act(&mut q, ActionKind::Next, None, 100.1);
+            assert_eq!(act(&mut q, ActionKind::Skip, None, 100.2), Outcome::Applied);
+            step(&mut q, 100.3, &rows);
+            assert!(!q.view().slots.contains(&order[1]));
+            (q, order)
+        };
+        let (mut q, order) = start();
+        // a key that did nothing changes nothing
+        let gone = act(&mut q, ActionKind::TogglePin, Some(99), 100.4);
+        assert_eq!(gone, Outcome::Cancelled);
+        assert_eq!(act(&mut q, ActionKind::Back, None, 100.5), Outcome::Applied);
+        step(&mut q, 100.6, &rows);
+        assert_eq!(q.view().next_station(), Some(order[1]));
+        assert!(q.view().slots.contains(&order[1]) && q.view().away.is_empty());
+        assert_eq!(act(&mut q, ActionKind::Back, None, 100.7), Outcome::Applied);
+        assert_eq!(q.view().next_station(), Some(order[0]));
+        // another action after the skip: the earlier choice comes first, as before
+        let (mut q, order) = start();
+        act(&mut q, ActionKind::Next, None, 100.4);
+        let chosen = q.view().next_station();
+        act(&mut q, ActionKind::Back, None, 100.5);
+        assert_eq!(
+            (chosen, q.view().next_station()),
+            (Some(order[2]), Some(order[0]))
+        );
+        assert!(q.view().away.iter().any(|a| a.channel == order[1]));
+        // two skips after a choice: every press does something
+        let (mut q, order) = start();
+        act(&mut q, ActionKind::Skip, None, 100.4);
+        step(&mut q, 100.5, &rows);
+        assert_eq!(q.view().slots, vec![order[2]]);
+        for (t, n, chosen) in [(100.6, 2, 0), (100.7, 3, 1), (100.8, 3, 0)] {
+            assert!(q.view().can_back);
+            assert_eq!(act(&mut q, ActionKind::Back, None, t), Outcome::Applied);
+            step(&mut q, t, &rows);
+            assert_eq!(q.view().slots.len(), n);
+            assert_eq!(q.view().next_station(), Some(order[chosen]));
+        }
+        // the radio went to another station after the skip: that was the last step
+        let (mut q, order) = start();
+        q.set_here(0, order[2], 500.0, "F5IN");
+        assert_eq!(q.skipped, None);
+    }
+
+    #[test]
     fn an_action_with_an_old_key_is_cancelled_and_changes_nothing() {
         let mut q = NextQueue::new();
         let rows = vec![cq_row(1, 22.0, 1), cq_row(2, 22.0, 2)];
@@ -1535,6 +2431,9 @@ mod tests {
         assert_eq!(q.tag(3).as_deref(), Some("1"));
         assert_eq!(q.tag(4).as_deref(), Some("2"));
         assert_eq!(q.tag(9), None);
+        // the lists of the Radar card go by the same numbers; all the stations outside the queue share the last place
+        assert_eq!([7, 3, 4].map(|c| q.rank(c)), [0, 1, 2]);
+        assert_eq!([q.rank(9), q.rank(10)], [usize::MAX; 2]);
     }
 
     #[test]
@@ -1554,5 +2453,29 @@ mod tests {
             ),
             Outcome::Cancelled
         );
+    }
+
+    #[test]
+    fn a_worked_station_is_not_proposed_and_loses_its_pin() {
+        let rows = [calling(1, 600.0, "DL1ABC"), calling(2, 900.0, "G3XYZ")];
+        let mut b = SapBoard::new();
+        let v = b.update(99.0, 0, &rows);
+        let same = SapBoard::new().update_with(99.0, 0, &rows, &|_| false);
+        assert_eq!(
+            (v.scores, v.queue),
+            (same.scores, same.queue),
+            "without a log"
+        );
+        let pin = |channel| Action {
+            kind: ActionKind::TogglePin,
+            epoch: 0,
+            channel,
+        };
+        assert_eq!(b.act(pin(Some(1)), 99.0), Outcome::Applied);
+        let v = b.update_with(99.5, 0, &rows, &|r| r.channel == 1);
+        assert_eq!((v.queue.pinned, v.queue.slots.as_slice()), (None, &[2][..]));
+        assert_eq!(v.queue.next_station(), Some(2));
+        assert_eq!(v.scores[0].outside, Some(Outside::Worked));
+        assert!(v.queue.lost.is_none());
     }
 }

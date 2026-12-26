@@ -29,7 +29,7 @@ const rigctld = net.createServer((c) => {
 });
 await new Promise((r) => rigctld.listen(0, '127.0.0.1', r));
 
-const t = await start('rig-page', { fakeAudio: true, rig: `rigctld://127.0.0.1:${rigctld.address().port}` });
+const t = await start('rig-page', { audioFile: 'testdata/web/cq-sp9abc-8k.wav', rig: `rigctld://127.0.0.1:${rigctld.address().port}` });
 const { check } = t;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 10000 }).then(() => true, () => false);
@@ -92,6 +92,20 @@ try {
   check('PTT on in a live capture: the decoder is told', await until(page, () => window.__cwTest.txSent() === true));
   radio.ptt = '0';
   check('PTT off: the gate opens again', await until(page, () => window.__cwTest.txSent() === false));
+  // T39.36: the dial of the radio turned by hand takes the callsign away from the tone, and brings it back
+  await page.evaluate(() => { document.getElementById('freq-input').value = '600'; document.getElementById('freq-input').dispatchEvent(new Event('change')); });
+  const calls = () => page.evaluate(() => Object.values(window.__cwTest.channelLabels()));
+  const named = (timeout) => page.waitForFunction(() => Object.values(window.__cwTest.channelLabels()).includes('CQ SP9ABC'), null, { timeout }).then(() => true, () => false);
+  const nobody = () => until(page, () => Object.keys(window.__cwTest.channelLabels()).length === 0);
+  check('the station at the tone has its callsign', await named(40000), JSON.stringify(await calls()));
+  radio.freq += 10;
+  await sleep(1000);
+  check('fine tuning with the dial: the callsign stays', JSON.stringify(await calls()) === '["CQ SP9ABC"]', JSON.stringify(await calls()));
+  radio.freq += 900; // further than one hears: the callsign is known all the same
+  check('the dial brings another signal to the tone: it has no callsign yet', await nobody(), JSON.stringify(await calls()));
+  radio.freq -= 910;
+  check('and back: the callsign is there again, before the station sends it once more', await named(3000), JSON.stringify(await calls()));
+  check('the tone of the page stays where it is', (await page.inputValue('#freq-input')) === '600', await page.inputValue('#freq-input'));
   radio.ptt = '1';
   await until(page, () => window.__cwTest.txSent() === true);
   rigctld.close();

@@ -109,7 +109,25 @@ fn missing_fields_take_defaults() {
     assert!(!s.afc);
     assert_eq!(s.decoder_single, "neural-s");
     assert_eq!(s.decoder_multi, "neural-s");
-    assert_eq!(s.max_channels, 8);
+    assert_eq!(s.max_channels, 16);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn the_old_default_of_eight_channels_becomes_sixteen_once() {
+    let d = tmp("channels-default");
+    let p = d.join("s.json");
+    let load = |text: &str| {
+        std::fs::write(&p, text).unwrap();
+        Settings::load_checked(&p).0
+    };
+    let mut s = load(r#"{"max_channels": 8}"#);
+    assert_eq!(s.max_channels, 16);
+    assert_eq!(load(r#"{"max_channels": 5}"#).max_channels, 5);
+    // an 8 chosen after the change stays
+    s.max_channels = 8;
+    s.save(&p).unwrap();
+    assert_eq!(Settings::load_checked(&p).0.max_channels, 8);
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -329,11 +347,11 @@ fn the_rtty_receiver_gets_the_callsign_book_whatever_the_context_switch_says() {
         context: false,
         ..Settings::default()
     };
-    assert!(s.rtty_book_context(None, &d).is_none());
+    assert!(s.rtty_context_config(None, &d).is_none());
     assert!(s.receiver_context(true, None, &d).is_none());
     std::fs::create_dir_all(d.join("data")).unwrap();
     std::fs::write(d.join("data/MASTER.SCP"), "SP9ABC\n").unwrap();
-    let c = s.rtty_book_context(None, &d).unwrap();
+    let c = s.rtty_context_config(None, &d).unwrap();
     assert_eq!(
         c.scp_path.as_deref(),
         Some(d.join("data/MASTER.SCP").as_path())
@@ -350,6 +368,56 @@ fn the_rtty_receiver_gets_the_callsign_book_whatever_the_context_switch_says() {
     );
     s.rtty_enabled = true;
     assert!(s.to_engine_config(8000).rtty.is_some());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn the_rtty_context_is_off_by_default_and_reads_the_exchange_of_an_rtty_contest_only() {
+    let d = tmp("rtty-context");
+    let mut s = Settings::default();
+    assert!(!s.rtty_context);
+    std::fs::create_dir_all(d.join("models")).unwrap();
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    std::fs::write(d.join("data/MASTER.SCP"), "SP9ABC\n").unwrap();
+    let empty = |c: &ContextConfig| c.lm_path.as_os_str().is_empty();
+    s.rtty_context = true;
+    assert!(
+        empty(&s.rtty_context_config(None, &d).unwrap()),
+        "no language model file: the book alone"
+    );
+    std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
+    s.context = false;
+    let c = s.rtty_context_config(None, &d).unwrap();
+    assert!(!empty(&c) && c.scp_path.is_some());
+    assert_eq!(c.profile, ContextProfile::General);
+    // the weights are those of the measurement, whatever is set for CW
+    s.call_bonus = 9.0;
+    let c = s.rtty_context_config(None, &d).unwrap();
+    assert!((c.call_bonus - cw_engine::RTTY_CALL_BONUS).abs() < 1e-6);
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::create_dir_all(d.join("contests/lists")).unwrap();
+    // the exchange of some contests is a list in a file beside the catalogue
+    for e in std::fs::read_dir(repo.join("contests/lists")).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), d.join("contests/lists").join(e.file_name())).unwrap();
+    }
+    std::fs::copy(
+        repo.join("contests/contests.json"),
+        d.join("contests/contests.json"),
+    )
+    .unwrap();
+    s.profile = ProfileChoice::Contest;
+    let profile = |s: &Settings| s.rtty_context_config(None, &d).unwrap().profile;
+    assert_eq!(profile(&s), ContextProfile::General, "no contest chosen");
+    s.contest_id = "spdx".into();
+    assert_eq!(profile(&s), ContextProfile::General, "a CW contest");
+    s.contest_id = "arrl-rtty-ru".into();
+    assert!(matches!(profile(&s), ContextProfile::Contest { .. }));
+    s.profile = ProfileChoice::Dx;
+    assert_eq!(profile(&s), ContextProfile::General, "another area");
+    s.rtty_context = false;
+    assert!(empty(&s.rtty_context_config(None, &d).unwrap()));
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -412,13 +480,12 @@ fn defaults_match_spec() {
 fn engine_config_follows_mode_and_decoder_field() {
     let d = tmp("cfg");
     fake_model(&d.join("models"), "cw-v1-s-v7");
-    fake_model(&d.join("models"), "cw-v1-l");
     let mut s = Settings {
         target_hz: 650.0,
         capture_hz: 80.0,
         max_channels: 3,
-        decoder_single: "neural-l".into(),
-        decoder_multi: "neural-s".into(),
+        decoder_single: "neural-s".into(),
+        decoder_multi: "classic".into(),
         ..Settings::default()
     };
     assert_eq!(
@@ -429,15 +496,12 @@ fn engine_config_follows_mode_and_decoder_field() {
         }
     );
     match s.decoder_kind_in(None, &d) {
-        DecoderKind::Neural { model_dir } => assert!(model_dir.ends_with("cw-v1-l")),
+        DecoderKind::Neural { model_dir } => assert!(model_dir.ends_with("cw-v1-s-v7")),
         other => panic!("{other:?}"),
     }
     s.mode = "multi".into();
     assert_eq!(s.engine_mode(), Mode::Multi { max_channels: 3 });
-    match s.decoder_kind_in(None, &d) {
-        DecoderKind::Neural { model_dir } => assert!(model_dir.ends_with("cw-v1-s-v7")),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(s.decoder_kind_in(None, &d), DecoderKind::Classic);
     let cfg = s.to_engine_config(48000);
     assert_eq!(cfg.sample_rate, 48000);
     assert!(cfg.afc);
@@ -452,7 +516,7 @@ fn unknown_decoder_or_missing_model_means_classic() {
         ..Settings::default()
     };
     assert_eq!(s.decoder_kind_in(None, &d), DecoderKind::Classic);
-    s.decoder_single = "neural-l".into();
+    s.decoder_single = "neural-s".into();
     assert_eq!(s.decoder_kind_in(None, &d), DecoderKind::Classic);
     s.models_dir = "/does/not/exist".into();
     assert_eq!(s.decoder_kind_in(None, &d), DecoderKind::Classic);
@@ -632,21 +696,27 @@ fn window_rectangles_off_the_screen_or_too_small_are_not_used() {
 }
 
 #[test]
-fn migrate_decoder_replaces_a_missing_large_model_only() {
-    use DecoderChoice::*;
-    assert_eq!(migrate_decoder(NeuralLarge, false), NeuralSmall);
-    assert_eq!(migrate_decoder(NeuralLarge, true), NeuralLarge);
-    assert_eq!(migrate_decoder(Classic, false), Classic);
-    assert_eq!(migrate_decoder(NeuralSmall, false), NeuralSmall);
+fn the_retired_large_model_in_an_old_settings_file_is_read_as_the_small_one() {
+    assert_eq!(
+        DecoderChoice::parse("neural-l"),
+        Some(DecoderChoice::NeuralSmall)
+    );
+    let d = tmp("old-large");
+    fake_model(&d.join("models"), "cw-v1-s-v7");
+    let s = Settings {
+        decoder_single: "neural-l".into(),
+        ..Settings::default()
+    };
+    match s.decoder_kind_in(None, &d) {
+        DecoderKind::Neural { model_dir } => assert!(model_dir.ends_with("cw-v1-s-v7")),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
 fn choice_strings_round_trip() {
-    for c in [
-        DecoderChoice::Classic,
-        DecoderChoice::NeuralSmall,
-        DecoderChoice::NeuralLarge,
-    ] {
+    for c in [DecoderChoice::Classic, DecoderChoice::NeuralSmall] {
         assert_eq!(DecoderChoice::parse(c.as_str()), Some(c));
     }
     assert_eq!(DecoderChoice::parse("x"), None);
@@ -962,6 +1032,39 @@ fn the_view_settings_have_defaults_in_old_files_and_are_limited() {
     );
 }
 
+/// FUNC6.3: the horizontal view runs at 8 columns a second for everyone who has not changed the speed. The old
+/// default 4 stands in every old file, so a 4 becomes 8 once, in a file from before the letters; any other speed stays, and a 4 chosen later.
+#[test]
+fn the_old_default_speed_of_the_horizontal_view_becomes_8_once() {
+    let d = tmp("wf-speed");
+    let file = d.join("s.json");
+    let load = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        Settings::load_checked(&file).0
+    };
+    for (text, want) in [
+        (r#"{"theme": "dark"}"#, 8),
+        (r#"{"wf_speed": 4, "wf_speed_v": 4}"#, 8),
+        (r#"{"wf_speed": 3}"#, 3),
+        (r#"{"wf_speed": 12}"#, 12),
+        (r#"{"wf_speed": 4, "wf_letters": true}"#, 4),
+        (r#"{"wf_speed": 4, "wf_letters": false}"#, 4),
+    ] {
+        let s = load(text);
+        assert_eq!(s.wf_speed, want, "{text}");
+    }
+    let mut s = load(r#"{"wf_speed": 4, "wf_speed_v": 4}"#);
+    assert!(
+        s.wf_letters && s.wf_speed_v == 4,
+        "the vertical view keeps its speed"
+    );
+    // the 4 that the operator chooses after that stays
+    s.wf_speed = 4;
+    s.save(&file).unwrap();
+    assert_eq!(Settings::load_checked(&file).0.wf_speed, 4);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 #[test]
 fn the_watch_list_is_cleaned_and_the_dx_callsign_is_watched_too() {
     use crate::settings::{clean_watch, parse_watch};
@@ -1053,6 +1156,7 @@ fn radio_settings_default_to_off_and_are_limited() {
     let d = tmp("rig");
     let def = Settings::default();
     assert_eq!(def.rig_source, "off");
+    assert_eq!((def.n1mm_enabled, def.n1mm_port), (false, 12060));
     assert_eq!(def.rig_addr, DEFAULT_RIG_ADDR);
     assert_eq!(def.rig_flrig_addr, DEFAULT_FLRIG_ADDR);
     assert!(!def.rig_tune && !def.rig_axis_rf);
@@ -1091,7 +1195,20 @@ fn the_default_engine_mode_is_the_one_the_product_path_tool_measures() {
     // the context of the default settings has no channel memory and no mode models, as the header of the tool says
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let c = s.context_config(None, &root).unwrap();
-    assert!(!c.memory && !c.lm_mode && c.length_bonus.abs() < 1e-9);
+    assert!(!c.memory && !c.lm_mode);
+    // the tool refuses `--rolling`: what it measures is the context without "revise as it goes", in the general and the contest
+    // profile; that one has no length bonus either (the one of the rolling configuration, T48.13, is not in it)
+    let contest = Settings {
+        profile: ProfileChoice::Contest,
+        ..Settings::default()
+    };
+    for c in [
+        s.context_config_plain(None, &root).unwrap(),
+        contest.context_config(None, &root).unwrap(),
+    ] {
+        assert!(!c.rolling && !c.memory && !c.lm_mode && c.length_bonus.abs() < 1e-9);
+        assert!(c.lm_path.ends_with("models/lm-v1.json"));
+    }
 }
 
 /// The engine's own default of the AFC capture mode (on in `Single`) is what the program runs with: no source file of the program
@@ -1151,16 +1268,16 @@ fn revise_as_it_goes_is_on_by_default_and_only_the_general_profile_uses_it() {
     assert!(!back.context_rolling);
 }
 
-/// T48.10: the default settings give the configuration of T48.8 in the general profile; the contest and DX areas, the switch off,
+/// T48.10, T48.13: the default settings give the configuration of `rolling_context` in the general profile; the contest and DX areas, the switch off,
 /// and a file decoding give today's configuration; the missing files are told and leave what is there.
 #[test]
-fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile() {
+fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() {
     let d = repo_root();
     let s = Settings::default();
     let c = s.context_config(None, &d).unwrap();
     assert!(c.rolling && c.words_wanted());
     assert!(
-        c.lm_path.ends_with("models/lm-ragchew-open-v1.json"),
+        c.lm_path.ends_with("models/lm-ragchew-open-v2.json"),
         "{:?}",
         c.lm_path
     );
@@ -1176,11 +1293,11 @@ fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile()
         .ends_with("databases/cw-abbrev.txt"));
     assert_eq!(
         (c.lm_weight, c.word_bonus, c.word_letter_bonus),
-        (0.3, 0.5, 0.0)
+        (0.2, 0.25, 0.0)
     );
     assert_eq!(
         (c.length_bonus, c.beam, c.n_best, c.call_bonus),
-        (0.0, 32, 3, 4.0)
+        (0.3, 32, 3, 4.0)
     );
     assert_eq!(s.rolling_setup(None, &d), RollingSetup::Full);
     c.validate().unwrap();
@@ -1189,7 +1306,7 @@ fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile()
         lm_weight: 2.0,
         ..Settings::default()
     };
-    assert_eq!(heavy.context_config(None, &d).unwrap().lm_weight, 0.3);
+    assert_eq!(heavy.context_config(None, &d).unwrap().lm_weight, 0.2);
     // today's configuration: switch off, contest, DX, a file decoding
     let plain = |c: &ContextConfig| {
         !c.rolling
@@ -1213,7 +1330,7 @@ fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile()
     };
     assert!(plain(&off.context_config(None, &d).unwrap()));
     assert!(plain(&s.context_config_plain(None, &d).unwrap()));
-    // an empty tree: no ragchew model, so segments with today's model; no word list: the T48.8 values without the bonus
+    // an empty tree: no ragchew model, so segments with today's model; no word list: the values without the bonus
     let e = std::env::temp_dir().join(format!("cw-app-t4810-{}", std::process::id()));
     std::fs::create_dir_all(e.join("models")).unwrap();
     std::fs::copy(d.join("models/lm-v1.json"), e.join("models/lm-v1.json")).unwrap();
@@ -1225,14 +1342,14 @@ fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile()
         (s.lm_weight, cw_engine::DEFAULT_BEAM)
     );
     std::fs::copy(
-        d.join("models/lm-ragchew-open-v1.json"),
-        e.join("models/lm-ragchew-open-v1.json"),
+        d.join("models/lm-ragchew-open-v2.json"),
+        e.join("models/lm-ragchew-open-v2.json"),
     )
     .unwrap();
     assert_eq!(s.rolling_setup(None, &e), RollingSetup::NoWordList);
     let c = s.context_config(None, &e).unwrap();
-    assert!(c.rolling && c.lm_path.ends_with("lm-ragchew-open-v1.json") && !c.words_wanted());
-    assert_eq!((c.lm_weight, c.beam, c.word_bonus), (0.3, 32, 0.0));
+    assert!(c.rolling && c.lm_path.ends_with("lm-ragchew-open-v2.json") && !c.words_wanted());
+    assert_eq!((c.lm_weight, c.beam, c.word_bonus), (0.2, 32, 0.0));
     c.validate().unwrap();
     // the package layout: the lists in `data/`
     std::fs::create_dir_all(e.join("data")).unwrap();
@@ -1247,4 +1364,193 @@ fn the_default_settings_give_the_configuration_of_t48_8_in_the_general_profile()
         .unwrap()
         .ends_with("data/scowl-60.txt"));
     std::fs::remove_dir_all(&e).ok();
+}
+
+/// T67.7: the second opinion is on by default (a missing value; a saved one stays), the old settings file reads without error, and the
+/// configuration of the live engine, of an IQ file and of the band carry the model of the second opinion with the right limit of readings.
+#[test]
+fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model() {
+    let d = repo_root();
+    let old: Settings = serde_json::from_str(r#"{"context": true, "profile": "general"}"#).unwrap();
+    assert!(old.second_opinion, "no saved value: the default, on");
+    assert!(Settings::default().second_opinion);
+    let saved_off: Settings =
+        serde_json::from_str(r#"{"context": true, "second_opinion": false}"#).unwrap();
+    assert!(!saved_off.second_opinion, "a saved off stays off");
+    let mut s = Settings::default();
+    let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert!(back.second_opinion);
+    s.second_opinion = false;
+    let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert!(!back.second_opinion);
+    s.second_opinion = true;
+    // a file of IQ: no limit; live: half of the threads, at least 1
+    let plain = s.context_config_plain(None, &d).unwrap().second.unwrap();
+    assert_eq!(plain.at_once, 0);
+    assert!(plain.lm_path.ends_with("models/lm-v1.json") && !plain.talk);
+    let live = s.context_config(None, &d).unwrap().second.unwrap();
+    assert_eq!(live.at_once, live_second_readings());
+    assert!(live.at_once >= 1);
+    // with "revise as it goes" the second opinion knows conversations (`rolling_context` turns that on by itself); without it it is the
+    // plain one
+    assert!(live.talk && live.lm_path == plain.lm_path);
+    let plain_live = Settings {
+        context_rolling: false,
+        ..Settings::default()
+    };
+    assert!(
+        !plain_live
+            .context_config(None, &d)
+            .unwrap()
+            .second
+            .unwrap()
+            .talk
+    );
+    // in every area: the contest and DX areas have it too, with "revise as it goes" on or off
+    for profile in [ProfileChoice::Contest, ProfileChoice::Dx] {
+        let o = Settings {
+            profile,
+            ..Settings::default()
+        };
+        assert!(o.context_config(None, &d).unwrap().second.is_some());
+    }
+    let no_rolling = Settings {
+        context_rolling: false,
+        ..Settings::default()
+    };
+    assert!(no_rolling
+        .context_config(None, &d)
+        .unwrap()
+        .second
+        .is_some());
+    // the one of "revise as it goes" keeps it (its own language model is another one: the second opinion has its own file)
+    let rolling = s.context_config(None, &d).unwrap();
+    assert!(rolling.rolling && rolling.lm_path.ends_with("lm-ragchew-open-v2.json"));
+    assert!(rolling.second.unwrap().lm_path.ends_with("lm-v1.json"));
+    // off: none, and the rest is what it was
+    let off = Settings {
+        second_opinion: false,
+        ..Settings::default()
+    };
+    assert!(off.context_config(None, &d).unwrap().second.is_none());
+    assert!(off.context_config_plain(None, &d).unwrap().second.is_none());
+    // the RTTY receiver has no second opinion, with its own context off and on
+    for rtty_context in [false, true] {
+        let s = Settings {
+            rtty_context,
+            ..Settings::default()
+        };
+        assert!(s
+            .rtty_context_config(None, &d)
+            .is_none_or(|c| c.second.is_none()));
+    }
+    // the context off: no configuration at all
+    let no_context = Settings {
+        context: false,
+        ..Settings::default()
+    };
+    assert!(no_context.context_config(None, &d).is_none());
+    assert!(no_context.context_config_band(None, &d).is_none());
+}
+
+/// T67.7: the readings at the same time of the live engine are half of the processor's threads, at least one.
+#[test]
+fn the_live_readings_of_the_second_opinion_are_half_of_the_threads_and_at_least_one() {
+    assert_eq!(second_readings_for(0), 1);
+    assert_eq!(second_readings_for(1), 1);
+    assert_eq!(second_readings_for(2), 1);
+    assert_eq!(second_readings_for(3), 1);
+    assert_eq!(second_readings_for(4), 2);
+    assert_eq!(second_readings_for(16), 8);
+}
+
+/// T67.7: a missing character model of the second opinion is no failed start: the context is there without it. It is looked for next to the
+/// language model file, then in `models/`.
+#[test]
+fn a_missing_model_of_the_second_opinion_leaves_the_context_without_it() {
+    let d = tmp("second-missing");
+    std::fs::create_dir_all(d.join("models")).unwrap();
+    std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
+    let s = Settings::default();
+    assert_eq!(
+        s.second_lm_file(None, &d),
+        Some(d.join("models/lm-v1.json"))
+    );
+    assert!(s.context_config(None, &d).unwrap().second.is_some());
+    // the language model is a file of another name in another folder: the second opinion's own file stays where the models are
+    std::fs::create_dir_all(d.join("mine")).unwrap();
+    std::fs::write(d.join("mine/own.json"), "{}").unwrap();
+    let own = Settings {
+        lm_path: "mine/own.json".into(),
+        ..Settings::default()
+    };
+    assert_eq!(
+        own.second_lm_file(None, &d),
+        Some(d.join("models/lm-v1.json"))
+    );
+    std::fs::write(d.join("mine/lm-v1.json"), "{}").unwrap();
+    assert_eq!(
+        own.second_lm_file(None, &d),
+        Some(d.join("mine/lm-v1.json"))
+    );
+    // no file of that name at all: the context works, the second opinion does not
+    std::fs::remove_file(d.join("models/lm-v1.json")).unwrap();
+    std::fs::write(d.join("models/other.json"), "{}").unwrap();
+    let lone = Settings {
+        lm_path: "models/other.json".into(),
+        ..Settings::default()
+    };
+    assert!(lone.second_lm_file(None, &d).is_none());
+    let c = lone.context_config(None, &d).unwrap();
+    assert!(c.second.is_none() && c.lm_path.ends_with("other.json"));
+    assert!(lone
+        .context_config_plain(None, &d)
+        .unwrap()
+        .second
+        .is_none());
+    assert!(lone.context_config_band(None, &d).is_none());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.7: the band mode has a context only with the context and the second opinion both on (else it has none, as before): that of an IQ
+/// file with the live limit of readings.
+#[test]
+fn the_band_gets_the_plain_context_only_with_the_second_opinion_on() {
+    let d = repo_root();
+    let s = Settings::default();
+    let band = s.context_config_band(None, &d).unwrap();
+    assert!(!band.rolling && band.words_path.is_none());
+    let second = band.second.unwrap();
+    assert_eq!(second.at_once, live_second_readings());
+    assert_eq!(
+        band.lm_path,
+        s.context_config_plain(None, &d).unwrap().lm_path
+    );
+    let off = Settings {
+        second_opinion: false,
+        ..Settings::default()
+    };
+    assert!(off.context_config_band(None, &d).is_none());
+    let no_context = Settings {
+        context: false,
+        ..Settings::default()
+    };
+    assert!(no_context.context_config_band(None, &d).is_none());
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_told_and_set_aside() {
+    let d = tmp("unreadable");
+    let p = d.join("s.json");
+    std::fs::write(&p, b"{\"my_call\": \"\xff\"}").unwrap();
+    let (s, note) = Settings::load_checked(&p);
+    assert_eq!(s, Settings::default());
+    assert!(note.is_some());
+    assert!(set_aside(&p));
+    assert!(!p.exists() && d.join("s.json.bak").exists());
+    assert!(set_aside(&p), "nothing is in the way any more");
+    // a directory in place of the file: a read error of another kind than "not found"
+    std::fs::create_dir(&p).unwrap();
+    assert!(Settings::load_checked(&p).1.is_some());
+    std::fs::remove_dir_all(&d).ok();
 }

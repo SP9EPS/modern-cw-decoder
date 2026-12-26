@@ -291,7 +291,7 @@ impl Sync {
                     *k += 1;
                     return;
                 }
-                let (llr, amp) = (*llr, *amp);
+                let (mut llr, amp) = (*llr, *amp);
                 let stop_min = match (&self.flywheel, timed) {
                     (Some(fw), true) => fw.weak_stop,
                     _ => 0.0,
@@ -301,6 +301,12 @@ impl Sync {
                     self.last_good = None;
                     self.rewind(t_cross + 0.5 * self.tb);
                     return;
+                }
+                if self.open && self.decision == Decision::Level {
+                    let better = atc.learn_char(&amp);
+                    for (l, b) in llr.iter_mut().zip(better).take(6).skip(1) {
+                        *l = b as f32;
+                    }
                 }
                 // forced frames and weak stops are not clean enough to learn from
                 if self.open && !forced && l > 0.0 {

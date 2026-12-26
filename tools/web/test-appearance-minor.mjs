@@ -53,14 +53,21 @@ try {
     // labels 30 px wide: the halves fit, and are drawn
     const narrow = items.map((o) => box(o.hz, (o.left + o.right) / 2, 30));
     check('U18: a half label is drawn when it fits', pickAxisLabels(narrow, 5).every(Boolean));
+    // FUNC6.3: the axis of the horizontal view, 90 px high with ten labels 11 px high, those at the ends moved inside (the same numbers as in the
+    // program's test `the_labels_of_the_frequency_axis_stand_whole_and_apart`)
+    const tall = Array.from({ length: 10 }, (_, k) => {
+      const at = Math.min(90 - 5.5, Math.max(5.5, 10 * k));
+      return { hz: 300 + 100 * k, left: at - 5.5, right: at + 5.5 };
+    });
+    const chosen = pickAxisLabels(tall, 0).flatMap((on, k) => (on ? [k] : []));
+    check('FUNC6.3: the labels of the horizontal axis stand apart, 1000 Hz before its neighbours', chosen.join() === '0,2,4,7,9', chosen.join());
   }
 
-  // U15: the card of the exchange: the reserved line under each area is as high as its text, the areas stand 6 px apart
-  for (const [w, was] of [[1400, 221.5], [1200, 221.5], [1100, 215.5], [1024, 215.5], [900, 215.5]]) {
-    const page = await t.open({ width: w, height: 800, lang: 'en' });
-    await page.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); });
-    await page.reload();
-    await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  // U15 / RU-15: the card of the exchange: a zone note and a count do not change the height of an area. T66.15: the U15 geometry (the reserved
+  // line of 14 px, the areas 6 px apart, the baseline of the note and the count) was the previous look's, which is gone; the card has the notes
+  // at the right of the callsign line
+  await t.each([1400, 1100, 900], async (w, check) => {
+    const page = await t.open({ width: w, height: 800, lang: 'en', storage: { ws: 'contest' } });
     await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
     const put = (d) => page.evaluate((x) => window.__cw.sideCards.update(x), d);
     const measure = () => page.evaluate(() => {
@@ -71,14 +78,12 @@ try {
     const quiet = await measure();
     await put(data(area('DL1ABC', '5NN', '15', { zone_ok: false, zone_note: { zone: 15, call: 'DL1ABC', allowed: [14] }, times: 3 }), area('S52AB', '5NN', '14')));
     const noted = await measure();
-    check(`U15 ${w}: the reserved line is 14 px and the areas stand 6 px apart`, Math.abs(quiet.info - 14) < 0.6 && quiet.gap === 6, JSON.stringify(quiet));
-    check(`U15 ${w}: the two areas are shorter by what was empty (${quiet.fields.toFixed(1)} px, was ${was})`, quiet.fields <= was - 9, JSON.stringify(quiet)); // T51.4: the captions are 12 px (the plan's 12/16), 5 px more than the 11 px this was measured with
-    check(`U15 ${w}: a zone note and a count do not change the height of the area (RU-15)`, Math.abs(noted.run - quiet.run) < 0.6 && Math.abs(noted.fields - quiet.fields) < 0.6, JSON.stringify({ quiet, noted }));
-    // the note (monospace 12 px) and the count (proportional 11 px) stand on one baseline
-    const bls = await page.evaluate(() => [...document.querySelectorAll('.xarea.run .xinfo > span')].map((e) => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'; e.appendChild(m); const y = m.getBoundingClientRect().bottom; m.remove(); return y; }));
-    check(`U15 ${w}: the note and the count of the line under the row share a baseline`, bls.length === 2 && Math.abs(bls[0] - bls[1]) < 0.3, JSON.stringify(bls));
+    // T66.15 (review): the height budget of the two areas, measured 67.2 px at 1400, 1100 and 900 px (an 800 px high window: each area is
+    // one line, the callsign with the report and the field beside it); one more line of an area (a field stacked under the callsign) is ~30 px
+    check(`M66 ${w}: the two areas are at most 80 px high (${quiet.fields.toFixed(1)} px)`, quiet.fields <= 80, JSON.stringify(quiet));
+    check(`M66 ${w}: a zone note and a count do not change the height of the area (RU-15)`, Math.abs(noted.run - quiet.run) < 0.6 && Math.abs(noted.fields - quiet.fields) < 0.6, JSON.stringify({ quiet, noted }));
     await page.context().close();
-  }
+  });
 
   // U16: the foot of a scrolling body fades while there is more below, and not at the end of the content
   {
@@ -153,19 +158,20 @@ try {
   }
 
   // U16: in a short window the strip of callsigns holds one whole row of chips (it cut it in half)
-  for (const lang of ['en', 'de']) {
+  await t.each(['en', 'de'], async (lang, check) => {
     const page = await t.open({ width: 1024, height: 500, lang });
     await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
     await page.waitForSelector('#calls-list button.chip', { timeout: 10000 });
     const g = await page.evaluate(() => { const c = document.getElementById('calls-card').getBoundingClientRect(); const k = document.querySelector('#calls-list .chip-wrap, #calls-list button.chip').getBoundingClientRect(); return { card: c.bottom, chip: k.bottom, chipTop: k.top }; });
     check(`U16 ${lang} 1024x500: the first row of chips is whole inside the strip of callsigns`, g.chip <= g.card + 0.5, JSON.stringify(g));
     await page.context().close();
-  }
+  });
 
   // U19: the two buttons at the end of the bar of an IQ file wrap together
-  for (const [w, h] of [[1280, 800], [1024, 640], [900, 700], [760, 700]]) {
+  const recording = iqWav(20);
+  await t.each([[1280, 800], [1024, 640], [900, 700], [760, 700]], async ([w, h], check) => {
     const page = await t.open({ width: w, height: h, lang: 'de', permissions: ['microphone'] });
-    await page.setInputFiles('#open-wav-input', { name: '20261128T120000Z_14025000_linear.wav', mimeType: 'audio/wav', buffer: iqWav(20) });
+    await page.setInputFiles('#open-wav-input', { name: '20261128T120000Z_14025000_linear.wav', mimeType: 'audio/wav', buffer: recording });
     await page.waitForFunction(() => window.__cw.wide && window.__cw.wide.state === 'ready' && window.__cw.wide.grid, null, { timeout: 60000 });
     await page.waitForTimeout(300);
     const g = await page.evaluate(() => { const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return { top: Math.round(b.top), left: Math.round(b.left) }; }; return { a: r('wide-wfpanel-btn'), b: r('wide-info-btn'), end: document.getElementById('wide-wfpanel-btn').parentElement.className }; });
@@ -175,7 +181,7 @@ try {
     check(`U16 ${w}x${h}: the data panel of the file fades at its foot exactly while it has more below`, ip.more === ip.fade && ip.pad === '16px' && ip.shown && (h !== 640 || ip.more), JSON.stringify(ip));
     check(`U19 ${w}x${h}: the two buttons stand in one row, in one group`, g.a.top === g.b.top && g.end === 'wide-bar-end', JSON.stringify(g));
     await page.context().close();
-  }
+  });
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }

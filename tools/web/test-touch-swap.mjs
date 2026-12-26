@@ -13,10 +13,7 @@ try {
       return { h: Math.round(r.height), coarse: matchMedia('(pointer: coarse)').matches, shown: r.width > 0 };
     });
 
-  const touch = await t.open({ width: 1024, height: 600, lang: 'en', touch: true });
-  await touch.evaluate(() => localStorage.setItem('cw.ws', 'contest'));
-  await touch.reload();
-  await touch.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const touch = await t.open({ width: 1024, height: 600, lang: 'en', touch: true, storage: { ws: 'contest' } });
   await touch.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   const wide = await touch.evaluate(() => {
     const b = document.getElementById('exchange-line-swap');
@@ -33,12 +30,10 @@ try {
   check('CR38c-2: at 1024 px on touch the full card has no note with a key', noteFull === '', JSON.stringify(noteFull));
   check('CR38c-2: on touch the one-line form says the ⇄ takes it back', noteLine === 'swapped by hand (⇄ undoes it)', noteLine);
   check('no page errors (touch)', touch.errors.length === 0, touch.errors.join(' | '));
+  await touch.context().close();
 
   // D-6: a narrow touch window shows the exchange as its one-line form, with a finger-sized swap beside it; the full card does not
-  const narrow = await t.open({ width: 800, height: 560, lang: 'en', touch: true });
-  await narrow.evaluate(() => localStorage.setItem('cw.ws', 'contest'));
-  await narrow.reload();
-  await narrow.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const narrow = await t.open({ width: 800, height: 560, lang: 'en', touch: true, storage: { ws: 'contest' } });
   await narrow.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   const one = await narrow.evaluate(() => {
     const b = document.getElementById('exchange-line-swap');
@@ -55,14 +50,15 @@ try {
   check('D-6: the one-line swap takes the words of the card button (no new text)', one.label === 'Swap' && one.title.includes('(key X)'), JSON.stringify(one));
   check('D-6: off after the feed (the session has stopped)', one.disabled === true, JSON.stringify(one));
   check('no page errors (narrow touch)', narrow.errors.length === 0, narrow.errors.join(' | '));
+  await narrow.context().close();
 
-  const mouse = await t.open({ width: 1024, height: 600, lang: 'en' });
-  await mouse.evaluate(() => localStorage.setItem('cw.ws', 'contest'));
-  await mouse.reload();
-  await mouse.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const mouse = await t.open({ width: 1024, height: 600, lang: 'en', storage: { ws: 'contest' } });
   await mouse.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
+  // T66.12: since M66 the card gives the swap button of its head the touch height by design (D3, `--touch`); T66.15 removed the old look and
+  // with it the compact size without touch
   const m = await size(mouse);
-  check('without touch the button keeps its compact size', !m.coarse && m.h < 32, JSON.stringify(m));
+  const touchPx = await mouse.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--touch')) || 44);
+  check('new look: without touch the button has the height of the card head (--touch)', !m.coarse && Math.abs(m.h - touchPx) <= 1, JSON.stringify({ ...m, touchPx }));
   const noteMouse = await mouse.evaluate(() => window.__cw.sideCards.swapNote(false));
   check('UX38c-2: without touch the note names the key X', noteMouse === 'swapped by hand (X undoes it)', noteMouse);
   const noteMouseLine = await mouse.evaluate(() => window.__cw.sideCards.swapNote(true));

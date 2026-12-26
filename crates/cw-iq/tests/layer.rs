@@ -185,6 +185,7 @@ fn memory_context(memory: bool, from_memory: bool) -> Arc<TrackContext> {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
+        second: None,
     };
     let c = if from_memory {
         let lm = NgramModel::load(&cfg.lm_path).unwrap();

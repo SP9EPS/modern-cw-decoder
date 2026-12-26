@@ -166,6 +166,10 @@ fn run(
     let out = job.finish();
     set(shared, |s, v| {
         s.events.extend(rest);
+        if aborted {
+            let unjudged = cw_iq::play::unjudged_rest(&s.events);
+            s.events.extend(unjudged);
+        }
         v.events = s.events.len();
         s.tracks = tracks;
         v.decoding = s.tracks.len();

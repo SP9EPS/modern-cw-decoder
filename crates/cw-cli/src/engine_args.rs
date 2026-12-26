@@ -5,7 +5,7 @@ use clap::{Args, ValueEnum};
 use cw_core::decoder::{ProsignFallback, ProsignRule};
 use cw_engine::{
     ContextConfig, ContextProfile, CopyGuardConfig, DecoderKind, Engine, EngineConfig, Mode,
-    QrnCond, QrnFeature, QrnGuardConfig,
+    QrnCond, QrnFeature, QrnGuardConfig, SecondOpinion,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -447,6 +447,12 @@ pub struct ContextArgs {
     /// the flag is ignored (a warning on stderr). Off by default.
     #[arg(long)]
     pub rolling: bool,
+    /// Second opinion (T67.7), for `--context`: every transmission of which the network is not sure is read once more from its
+    /// sound by another decoder, whose character model this file is (`models/lm-v1.json`, also with another `--lm`); the
+    /// callsigns are those of `--scp`. With `--rolling` it knows conversations as well (from `--lm` and `--words`), and it reads
+    /// also what a hand keyed and the network is sure of. Off by default; the programs have it on.
+    #[arg(long, value_name = "FILE")]
+    pub second_lm: Option<PathBuf>,
     /// Word list and rewards of the word scorer (T48.7).
     #[command(flatten)]
     pub words: WordsArgs,
@@ -556,6 +562,16 @@ pub fn rolling_applies(profile: &ContextProfile) -> bool {
     }
 }
 
+/// The second opinion of `--second-lm`: every transmission that needs one is read again, however long it takes; with `--rolling` it
+/// knows conversations as well, as in the programs.
+pub(crate) fn second_opinion(lm: Option<&Path>, rolling: bool) -> Option<SecondOpinion> {
+    lm.map(|p| SecondOpinion {
+        lm_path: p.to_path_buf(),
+        at_once: 0,
+        talk: rolling,
+    })
+}
+
 impl ContextArgs {
     /// Refuses `--rolling` where the context is not the engine's (the `iq` commands of `cw-lab`
     /// keep the measurements of the band on the behaviour of before M48).
@@ -601,6 +617,9 @@ impl ContextArgs {
             if self.rolling {
                 bail!("--rolling needs --context");
             }
+            if self.second_lm.is_some() {
+                bail!("--second-lm needs --context");
+            }
             self.words.need_context()?;
             return Ok(None);
         }
@@ -642,6 +661,7 @@ impl ContextArgs {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: second_opinion(self.second_lm.as_deref(), rolling),
         };
         self.words.apply(&mut cfg);
         cfg.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -778,8 +798,28 @@ mod tests {
             lm_mode: false,
             memory: false,
             rolling: false,
+            second_lm: None,
             words: WordsArgs::default(),
         }
+    }
+
+    #[test]
+    fn the_second_opinion_is_off_by_default_and_needs_context() {
+        let mut a = ctx_args();
+        a.second_lm = Some(PathBuf::from("models/lm-v1.json"));
+        assert_eq!(
+            a.config().unwrap_err().to_string(),
+            "--second-lm needs --context"
+        );
+        a.context = true;
+        a.lm = Some(PathBuf::from("lm.json"));
+        let second = a.config().unwrap().unwrap().second.unwrap();
+        assert_eq!(
+            (Some(second.lm_path), second.at_once),
+            (a.second_lm.clone(), 0)
+        );
+        a.second_lm = None;
+        assert_eq!(a.config().unwrap().unwrap().second, None);
     }
 
     #[test]

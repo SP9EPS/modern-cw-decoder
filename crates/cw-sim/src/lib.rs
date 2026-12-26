@@ -6,6 +6,7 @@ pub mod callrep;
 pub mod clean;
 pub mod crop;
 pub mod dist;
+pub mod dxpile;
 pub mod error;
 pub mod fading;
 pub mod fist;

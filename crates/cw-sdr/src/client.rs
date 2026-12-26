@@ -9,8 +9,10 @@ use crate::proto::{
     SampleFormat, WireError, MAX_DATA_FRAMES,
 };
 use crate::{
-    Command, DeviceError, DeviceInfo, Frame, IqDevice, LinkState, Mark, MarkKind, Settings,
+    Command, DeviceError, DeviceInfo, Frame, IqDevice, LateAnswer, LinkState, Mark, MarkKind,
+    Settings,
 };
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -144,6 +146,8 @@ impl Remote {
             delivered: 0,
             pending: None,
             closed: false,
+            asked: VecDeque::new(),
+            late: VecDeque::new(),
         }
     }
 }
@@ -269,6 +273,36 @@ pub struct RemoteDevice {
     delivered: u64,
     pending: Option<Mark>,
     closed: bool,
+    /// Changes the helper has not answered yet.
+    asked: VecDeque<Command>,
+    /// Answers the receiver has not taken yet.
+    late: VecDeque<LateAnswer>,
+}
+
+/// Takes the reply to the oldest unanswered change: the settings in force after it, or the refusal. The centre and the rate are not
+/// taken from here: their markers say from which frame they hold.
+fn answer_of(reply: Reply, command: &Command, now: &mut Settings) -> Option<LateAnswer> {
+    match reply {
+        Reply::Ok {
+            settings: Some(real),
+        } => {
+            now.gain_db = real.gain_db;
+            now.agc = real.agc;
+            now.antenna = real.antenna;
+        }
+        // a helper of an older version: it does not say, so the value asked for has to do
+        Reply::Ok { settings: None } => match command {
+            Command::Retune(_) | Command::Rate(_) => {}
+            Command::Gain(v) => now.gain_db = Some(*v),
+            Command::Agc(v) => now.agc = *v,
+            Command::Antenna(v) => now.antenna = Some(v.clone()),
+        },
+        Reply::Error { message } => {
+            return Some(LateAnswer::Refused(DeviceError::Refused(message)))
+        }
+        _ => return None,
+    }
+    Some(LateAnswer::Applied(now.clone()))
 }
 
 impl IqDevice for RemoteDevice {
@@ -334,7 +368,27 @@ impl IqDevice for RemoteDevice {
                             ))
                         }
                         MarkKind::State(LinkState::Ended) => return Err(DeviceError::EndOfStream),
-                        _ => continue,
+                        MarkKind::Retune { center_hz } => {
+                            if let Some(now) = self.settings.as_mut() {
+                                if now.center_hz != center_hz {
+                                    now.center_hz = center_hz;
+                                    self.late.push_back(LateAnswer::Settings(now.clone()));
+                                    return Ok(0);
+                                }
+                            }
+                            continue;
+                        }
+                        MarkKind::Rate { sample_rate } => {
+                            if let Some(now) = self.settings.as_mut() {
+                                if now.sample_rate != sample_rate {
+                                    now.sample_rate = sample_rate;
+                                    self.late.push_back(LateAnswer::Settings(now.clone()));
+                                    return Ok(0);
+                                }
+                            }
+                            continue;
+                        }
+                        MarkKind::State(_) => continue,
                     }
                 }
             }
@@ -353,7 +407,17 @@ impl IqDevice for RemoteDevice {
                         remote.last_log = t;
                         continue;
                     }
-                    Ok(Event::Reply(_)) => continue,
+                    Ok(Event::Reply(r)) => {
+                        if let (Some(c), Some(now)) =
+                            (self.asked.pop_front(), self.settings.as_mut())
+                        {
+                            if let Some(a) = answer_of(r, &c, now) {
+                                self.late.push_back(a);
+                                return Ok(0);
+                            }
+                        }
+                        continue;
+                    }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
@@ -383,7 +447,7 @@ impl IqDevice for RemoteDevice {
     }
 
     fn apply(&mut self, command: &Command) -> Result<Settings, DeviceError> {
-        let (Some(remote), Some(now)) = (self.remote.as_mut(), self.settings.as_mut()) else {
+        let (Some(remote), Some(now)) = (self.remote.as_mut(), self.settings.as_ref()) else {
             return Err(DeviceError::Disconnected);
         };
         let mut req = Request::Set {
@@ -413,15 +477,17 @@ impl IqDevice for RemoteDevice {
             WireError::Invalid(m) => DeviceError::Refused(m),
             other => DeviceError::Other(other.to_string()),
         })?;
-        // the helper confirms with a marker; the values in force are what the helper reports later
-        match command {
-            Command::Retune(v) => now.center_hz = *v,
-            Command::Rate(v) => now.sample_rate = *v,
-            Command::Gain(v) => now.gain_db = Some(*v),
-            Command::Agc(v) => now.agc = *v,
-            Command::Antenna(v) => now.antenna = Some(v.clone()),
-        }
+        // the helper answers later: until then nothing has changed
+        self.asked.push_back(command.clone());
         Ok(now.clone())
+    }
+
+    fn answers_late(&self) -> bool {
+        true
+    }
+
+    fn late_answer(&mut self) -> Option<LateAnswer> {
+        self.late.pop_front()
     }
 
     fn stop(&mut self) {

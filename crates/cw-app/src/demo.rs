@@ -83,6 +83,11 @@ pub struct Args {
     /// `--open <wav>`: play this file as the scene (instead of `--demo`); the window runs like a demo (temporary settings),
     /// so that the program can play the same scene WAVs as the page.
     pub open: Option<PathBuf>,
+    /// `--ears <file>`: this IQ recording is the SDR in the background of the scene (FUNC2.12, for the screenshots; the scene then runs in real
+    /// time).
+    pub ears: Option<PathBuf>,
+    /// `--rig <host:port>`: the radio of the scene is this `rigctld` (for the screenshots).
+    pub rig: Option<String>,
     /// `--iq <file>`: open this IQ recording in the panel of the scene window (T43.2, for the screenshots; the scene goes on
     /// behind it so that the window runs for the shot).
     pub iq: Option<PathBuf>,
@@ -127,6 +132,9 @@ pub struct Args {
     pub wf_px: Option<f32>,
     /// `--wf-panel`: the settings panel of the waterfall is open (T39.23, for the screenshots).
     pub wf_panel: bool,
+    /// `--settings-json <json>`: fields of the settings of the scene window, e.g. `{"context": false}` (T67.7, for the screenshots of the
+    /// switches that depend on them; never written to the settings).
+    pub settings_json: Option<String>,
     /// `--tutorial-step N` (with `--tutorial`): the step the tutorial opens at, 1 to 8 (T39.24, T39.53, for the screenshots).
     pub tutorial_step: Option<usize>,
     /// `--workspace ragchew|contest|dx|learn`: the work area of the demo window.
@@ -139,14 +147,20 @@ pub struct Args {
     pub mode: Option<crate::models::ModeChoice>,
     /// `--per-channel`: the cards per channel on (they show in the many-signals mode, RU-19).
     pub per_channel: bool,
+    /// The callers of the DX station are read (FUNC3.4, for screenshots).
+    pub dx_listen: bool,
     /// `--rolling`: "revise as it goes" is on in the scene window (M48, T48.5, for the screenshots; never written to the settings).
     pub rolling: bool,
     /// `--forecast`: the forecast of the end of a QSO on the Radar card is on in the scene window (M50, T50.5, for the screenshots; never
     /// written to the settings).
     pub forecast: bool,
+    /// `--film`: the window of "Replay of the DX" opens two seconds of stream before the shot (FUNC5.5; for screenshots).
+    pub film: bool,
     /// `--magnify`: "Magic selection" opens three seconds of stream before the shot with the last 6 s round the tuning, read and played
     /// (M50, T50.7, for the screenshots).
     pub magnify: bool,
+    /// `--cq-place`: the panel "A place for CQ" is open (FUNC4.3, for the screenshots).
+    pub cq_place: bool,
     /// `--learn a,b,...`: the settings of the Learn area of the scene window (T49.19, for the screenshots; never written to the settings):
     /// `chars`, `blind`, `nomask`, `quiz`, `monitor`, `auto`, `slow` (a replay at 50 %), `nokeybar`, `notrace`, `nohand`, `fold` (the Stations card folded, T49.22; since T56.7 it is the default), `stations` (the Stations card open), `sound` and `aids` (the panels "Sound" and "Hints" open, T56.7), and the acts done
     /// two seconds of stream before the shot: `replay` (the last 5 s again), `loop` (a loop of the last 5 s).
@@ -201,6 +215,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.demo_seconds = Some(v);
             }
             "--open" => out.open = Some(PathBuf::from(value("--open")?)),
+            "--ears" => out.ears = Some(PathBuf::from(value("--ears")?)),
+            "--rig" => out.rig = Some(value("--rig")?),
             "--iq" => out.iq = Some(PathBuf::from(value("--iq")?)),
             "--iq-center" => out.iq_center = Some(value("--iq-center")?),
             "--iq-view" => {
@@ -268,10 +284,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     _ => return Err(format!("unknown mode '{v}' (single, multi)")),
                 });
             }
+            "--settings-json" => out.settings_json = Some(value("--settings-json")?),
             "--per-channel" => out.per_channel = true,
+            "--dx-listen" => out.dx_listen = true,
             "--rolling" => out.rolling = true,
             "--forecast" => out.forecast = true,
             "--magnify" => out.magnify = true,
+            "--cq-place" => out.cq_place = true,
+            "--film" => out.film = true,
             "--learn" => {
                 let v = value("--learn")?;
                 for w in v.split(',').filter(|w| !w.is_empty()) {
@@ -382,11 +402,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if out.tutorial && !out.is_scene() {
         return Err("--tutorial needs --demo or --open".into());
     }
-    if (out.exchange.is_some() || out.mode.is_some() || out.per_channel) && !out.is_scene() {
-        return Err("--exchange, --mode and --per-channel need --demo or --open".into());
+    if (out.exchange.is_some() || out.mode.is_some() || out.per_channel || out.dx_listen)
+        && !out.is_scene()
+    {
+        return Err(
+            "--exchange, --mode, --per-channel and --dx-listen need --demo or --open".into(),
+        );
     }
     if out.rolling && !out.is_scene() {
         return Err("--rolling needs --demo or --open".into());
+    }
+    if out.film && !out.is_scene() {
+        return Err("--film needs --demo or --open".into());
     }
     if out.magnify && !out.is_scene() {
         return Err("--magnify needs --demo or --open".into());
@@ -715,9 +742,33 @@ mod tests {
         assert_eq!(x.exchange, Some(crate::settings::ExchangeChoice::Serial));
         assert_eq!(x.mode, Some(crate::models::ModeChoice::Multi));
         assert!(x.per_channel);
+        assert!(
+            !x.dx_listen
+                && parse_args(&s(&["--demo", "dx", "--dx-listen"]))
+                    .unwrap()
+                    .dx_listen
+        );
         assert!(parse_args(&s(&["--demo", "dx", "--exchange", "nope"])).is_err());
         assert!(parse_args(&s(&["--demo", "dx", "--mode", "rtty"])).is_err());
         assert!(parse_args(&s(&["--per-channel"])).is_err());
+        // T67.7: fields of the settings of a scene window
+        assert_eq!(
+            parse_args(&s(&[
+                "--demo",
+                "ragchew",
+                "--settings-json",
+                r#"{"context":false}"#
+            ]))
+            .unwrap()
+            .settings_json
+            .as_deref(),
+            Some(r#"{"context":false}"#)
+        );
+        assert!(parse_args(&s(&["--demo", "ragchew"]))
+            .unwrap()
+            .settings_json
+            .is_none());
+        assert!(parse_args(&s(&["--demo", "ragchew", "--settings-json"])).is_err());
         // T48.5: "revise as it goes" in a scene window
         assert!(
             parse_args(&s(&["--demo", "ragchew", "--rolling"]))
@@ -741,6 +792,9 @@ mod tests {
                 .magnify
         );
         assert!(parse_args(&s(&["--magnify"])).is_err());
+        let film = parse_args(&s(&["--demo", "dx", "--film"]));
+        assert!(film.is_ok_and(|a| a.film));
+        assert!(parse_args(&s(&["--film"])).is_err());
     }
 
     #[test]

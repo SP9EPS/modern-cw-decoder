@@ -21,8 +21,8 @@ pub const REPEAT_PREFIX_SHORT: f64 = 0.80;
 pub const PREFIX_LONG: usize = 20;
 /// The overs kept per channel (the chain of repeats runs through them).
 pub const KEEP_OVERS: usize = 12;
-/// The channels kept.
-pub const MAX_CHANNELS: usize = 8;
+/// The channels kept: as many as the engine can have open.
+pub const MAX_CHANNELS: usize = 32;
 
 /// The text of an over as it is compared: upper case, without spaces and without the `?` the decoder puts for a letter it could not read.
 pub fn normalize(items: impl Iterator<Item = String>) -> Vec<char> {
@@ -39,18 +39,7 @@ pub fn normalize(items: impl Iterator<Item = String>) -> Vec<char> {
 
 /// The edit distance (insert, delete, replace, each 1) of two texts.
 fn edit_distance(a: &[char], b: &[char]) -> usize {
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != cb);
-            let del = prev[j + 1] + 1;
-            let ins = cur[j] + 1;
-            cur.push(sub.min(del).min(ins));
-        }
-        prev = cur;
-    }
-    prev[b.len()]
+    cw_core::score::edit_distance_by(a, b, |x, y| x == y)
 }
 
 /// How alike two normalised texts are, 0 to 1: `1 - distance / length of the longer`. Two empty texts are not alike (0).
@@ -340,14 +329,14 @@ mod tests {
         );
         t.observe_live(&s);
         assert!(t.apply(&mut s).iter().all(|n| n.repeat.is_none()));
-        // 30 overs through one channel keep at most KEEP_OVERS; 20 channels keep at most MAX_CHANNELS
+        // 30 overs through one channel keep at most KEEP_OVERS; 50 channels keep at most MAX_CHANNELS
         for i in 0..30 {
             let mut one = snap(vec![row(100.0 + f64::from(i), "AAAA BBBB CCCC")]);
             t.observe_live(&one);
             t.apply(&mut one);
         }
         assert!(t.chans[&0].len() <= KEEP_OVERS);
-        for ch in 1..20 {
+        for ch in 1..50 {
             t.observe_live(&LearnSnapshot {
                 channel: ch,
                 rows: vec![row(0.0, "AAAA BBBB CCCC")],

@@ -23,6 +23,7 @@ fn scene() -> SimScene {
             amp: 0.5,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         }],
         rates: Vec::new(),
     }
@@ -140,6 +141,75 @@ fn the_client_lists_devices_and_streams_the_same_frames_as_the_device() {
             sample_rate: 96_000
         }));
     assert_eq!(rx.link_state(), LinkState::Running);
+}
+
+/// Counts up, as fast as it is read: frame `n` is `(n, 0)`.
+struct Counting(u64);
+
+impl IqDevice for Counting {
+    fn describe(&self) -> cw_sdr::DeviceInfo {
+        SimDevice::new(scene(), SimFaults::default()).describe()
+    }
+    fn start(&mut self, s: &Settings) -> Result<Settings, DeviceError> {
+        Ok(s.clone())
+    }
+    fn read(&mut self, out: &mut [(f32, f32)]) -> Result<usize, DeviceError> {
+        for f in out.iter_mut() {
+            *f = (self.0 as f32, 0.0);
+            self.0 += 1;
+        }
+        Ok(out.len())
+    }
+    fn apply(&mut self, _: &Command) -> Result<Settings, DeviceError> {
+        Err(DeviceError::Refused("fixed".into()))
+    }
+    fn stop(&mut self) {}
+}
+
+struct CountingHost;
+
+impl Host for CountingHost {
+    fn list(&mut self) -> Vec<DeviceEntry> {
+        Vec::new()
+    }
+    fn open(&mut self, _: &str) -> Result<Box<dyn IqDevice>, DeviceError> {
+        Ok(Box::new(Counting(0)))
+    }
+}
+
+/// A reader that falls behind: the ring of the helper is full and wraps inside a block of data again and again. No frame may get
+/// lost on the way (a block longer than a data frame can carry was cut, and the client then gave the connection up).
+#[test]
+fn a_backlog_that_wraps_the_ring_of_the_helper_loses_nothing() {
+    let (a, b) = UnixStream::pair().unwrap();
+    let (b_read, b_write) = (b.try_clone().unwrap(), b);
+    // not a multiple of the block, so the ring wraps at another place of a block each time
+    let small = ReceiverConfig {
+        ring_frames: 20_011,
+        ..cfg()
+    };
+    std::thread::spawn(move || {
+        let _ = serve(BufReader::new(b_read), b_write, CountingHost, "h", small);
+    });
+    let remote = Remote::connect(a.try_clone().unwrap(), a).unwrap();
+    let mut slot = Some(remote.into_device("x", SampleFormat::Cf32));
+    let factory: cw_sdr::DeviceFactory = Box::new(move || {
+        slot.take()
+            .map(|d| Box::new(d) as Box<dyn IqDevice>)
+            .ok_or(DeviceError::Disconnected)
+    });
+    let mut rx = Receiver::spawn(factory, settings(), cfg()).unwrap();
+    // long enough for every buffer on the way to fill up
+    std::thread::sleep(Duration::from_millis(300));
+    let (frames, marks) = drain_until(&mut rx, 20, |_, f, _| f.len() >= 1_000_000);
+    assert!(
+        frames.len() >= 1_000_000,
+        "{} {} {marks:?}",
+        frames.len(),
+        rx.last_error()
+    );
+    assert!(frames.iter().enumerate().all(|(n, f)| f.0 == n as f32));
+    assert_eq!(rx.link_state(), LinkState::Running, "{}", rx.last_error());
 }
 
 #[test]

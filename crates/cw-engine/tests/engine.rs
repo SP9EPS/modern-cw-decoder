@@ -853,6 +853,7 @@ fn context_cfg(scp: Option<std::path::PathBuf>) -> cw_engine::ContextConfig {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
+        second: None,
     }
 }
 
@@ -910,10 +911,14 @@ fn context_keeps_the_raw_characters_and_reports_revisions_consistently() {
             ctx,
             raw_tokens,
             ctx_tokens,
+            ctx_times,
             alternatives,
+            second,
         } = e
         {
             assert_eq!(*channel, 0);
+            assert!(!second, "no second opinion was asked for");
+            assert!(ctx_times.is_empty(), "only a second opinion has them");
             assert!(t_end >= t_start && *t_start >= 0.0);
             assert_ne!(raw, ctx, "an event is sent only when the text differs");
             assert_ne!(raw_tokens, ctx_tokens);
@@ -1565,6 +1570,7 @@ fn with_parts_equals_new() {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
+        second: None,
     };
     let config = EngineConfig {
         rtty: None,
@@ -1590,6 +1596,7 @@ fn with_parts_equals_new() {
         book: Some(Arc::new(book)),
         cty: None,
         memory: None,
+        ..EngineParts::default()
     };
     let mut e = Engine::with_parts(config, parts).unwrap();
     let mut from_parts = Vec::new();
@@ -1828,6 +1835,7 @@ fn the_context_memory_comes_in_with_the_parts_and_goes_out_after_finish() {
         book: Some(Arc::new(book.clone())),
         cty: None,
         memory: Some(handed_in.clone()),
+        ..EngineParts::default()
     };
 
     let mut e = Engine::with_parts(config.clone(), parts()).unwrap();

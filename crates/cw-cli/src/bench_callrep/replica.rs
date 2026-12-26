@@ -39,7 +39,6 @@ pub(super) fn greedy_tokens(rows: &[f32]) -> Vec<u8> {
 /// without key-down) and of `ContextBuf::frame` (silence before the first character skipped; a
 /// transmission ends after 94 blank frames, or is cut at 3750 frames at a blank / 4250 in any
 /// case). The last transmission ends with the stream.
-#[cfg(test)]
 pub(crate) fn transmission_rows(model: &Arc<Model>, frames: &[FeatFrame]) -> Result<Vec<Vec<f32>>> {
     Ok(transmission_rows_at(model, frames)?
         .into_iter()

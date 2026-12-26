@@ -13,10 +13,17 @@ context_rolling_general_only | Ragchewエリアでのみ働きます。コンテ
 context_rolling_needs_context | 先にコンテキストをオンにしてください
 context_rolling_inactive | コンテキストが有効なときだけ働きます（上記）
 context_rolling_iq | IQファイルのデコード中は使われません
+context_rolling_band | 「バンド」モードでは使われません
 context_rolling_hint | 薄く表示された末尾のテキストはまだ変わる可能性があります。
-context_rolling_weight_fixed | 「リアルタイムで補正」がオンの間は 0.3 で固定
+context_rolling_fixed | 「リアルタイムで補正」がオンの間は固定
 context_rolling_no_lm | {} が見つかりません。通常の言語モデルで、単語ボーナスなしでリアルタイム補正します。
 context_rolling_no_words | {} が見つかりません。単語ボーナスなしでリアルタイム補正します。
+second_opinion | セカンドオピニオン
+second_opinion_tip | 1つ目のデコーダーに自信がなかったとき、2つ目のデコーダーがテキストを音声からもう一度読み、その結果に置き換えます。読み直すのは送信が終わった後で、「リアルタイムで補正」がオンのときは数秒ごとです。その場合は、ストレートキーやバグキーのテキストもすべて読み直します。単語の区切りを間違えやすいためです。変わった文字と数字には下線が付きます。区切りがずれただけの場合は印が付きません。誰も送信していなかったところには、小さく「ノイズ」と残ります。注意：コールサインが変わることもあります（特にデータベースにないもの）。CWのみ。CPU時間を多く使います。
+second_opinion_cw | CWのみ、ニューラルデコーダー使用時（「デコーダー」タブ）
+second_opinion_hint | コールサインの一覧、メモ、スポットはセカンドオピニオンを待ちます。送信が終わって数秒後、切れ目のない送信では最長1分です。カードとアラームは最初の読みから始まります。N1MMには最初の読みだけが届きます。
+second_opinion_no_lm | {} が見つかりません。セカンドオピニオンは使えません。
+second_opinion_band | バンドは開始したときの設定でデコードされます。変更はバンドを開始し直すと有効になります。
 context_missing_file | {} がプログラムの隣にも作業フォルダーにもありません
 tnc_port | TNCポート
 tnc_hint | 例: COM16
@@ -36,13 +43,14 @@ tut_areas_head | 作業エリア
 tut_areas_text | Ragchew、Contest、DXは3つの作業エリアです。それぞれが独自の設定（コンテキスト、文字サイズ、サイドカード、ウォーターフォールの高さ）を保持し、切り替えてもテキストは残ります。下で選ぶか、Ctrl+1、Ctrl+2、Ctrl+3を押してください。
 tut_area_ragchew | Ragchewは雑談（ラグチュー）です。コンテキストは言語モデルとコールサイン帳を使います。サイドカードはQSOメモ（名前、QTH、レポート）を表示し、ここでは初期状態でオンです。
 tut_area_contest | Contestはコンテストの交換用です。カタログからコンテストを選ぶか、独自の交換形式（ゾーン、通し番号、任意、またはファイルのリスト）を選びます。サイドカードは交換内容（CALL、RST、ZONE、NR、FIELD）を表示し、コンテキストは交換のフィールドを優先します。
-tut_area_dx | DXは遠征局用です。その局のコールサイン（任意）を入力すると、コンテキストはそのコールサイン、定型句、「UP n」を優先します。サイドカードはDX局自身の信号を追い、1時間あたりのQSO数と交信済みの局を表示します。パイルアップは解読しません。
+tut_area_dx | DXは遠征局用です。その局のコールサイン（任意）を入力すると、コンテキストはそのコールサイン、定型句、「UP n」を優先します。サイドカードはDX局自身の信号を追い、1時間あたりのQSO数と交信済みの局を表示します。「呼び出し局を読む」をオンにすると、その局が実際に受信している場所も表示します。
 tut_marks_head | 不確かな文字の読み方
 tut_marks_text | デコーダーは各文字の確からしさを示します。確かな文字は通常どおり表示されます。下の行にすべての印があるので、左から右へ読んでください。
 tut_marks_example | 各印を示すための架空の例です。CQ DE SP9ABC? では、9 は確度45％で読まれ（灰色）、A はコンテキストが H を修正したもの（オレンジの下線。最初の読みはツールチップ）、B は確度58％で読まれ、次点の 8 は37％（紫の下線、上付きの 8）、? は読めませんでした（確度30％未満）。
 tut_marks_grey | 灰色（9）：デコーダーはその文字に確信がなく、確度は灰色表示のしきい値（既定60％）未満です。
 tut_marks_q | ? ：確度は疑問符のしきい値（既定30％）未満で、文字は読めず、プログラムは推測しません。
-tut_marks_orange | オレンジの下線（A）：送信が終わった後にコンテキストがこの文字を変更しました。マウスを重ねると最初の読みが見えます。
+tut_marks_orange | オレンジの下線（A）：送信が終わった後にコンテキストまたはセカンドオピニオンがこの文字を変更しました。マウスを重ねると最初の読みが見えます。
+tut_marks_noise | 行の中の「…」、またはテキスト全体があった場所の小さな「ノイズ」：そこでは誰も送信していなかったとセカンドオピニオンが判断しました。マウスを重ねると最初の読みが見えます。
 tut_marks_purple | 紫の下線と小さな上付き文字（B と 8）：デコーダーの次点候補です。「テキスト内」では上付き文字が表示され、「ホバー時」はツールチップ（「B 58％ · 8 37％」）だけに出ます。「オフ」では表示されません。
 tut_next | 次へ
 tut_back | 戻る
@@ -65,11 +73,12 @@ catalogue_error | コンテストカタログを利用できません: {}
 list_file_hint | リストのファイル
 dx_call_hint | DXコールサイン
 profile_reminder | プロファイル: {}
-settings_unreadable | 設定: {}。既定値を使います{}
+settings_unreadable | 設定を読み込めないため、既定値を使っています。自分のコールサインと入力を確認してください{}
+settings_held | 設定ファイルの読み込みも名前の変更もできません。既定値を使い、変更は保存されません。ファイルを使用中のプログラムを閉じてください。
 settings_backup_note | \s（旧ファイル: settings.json.bak）
 settings_save_error | 設定の保存: {}
 time | 時間: {} s
-overruns | オーバーラン: {}
+overruns | 失われた音声: {} 秒
 clear | クリア
 uncertain_lt | 不確か <
 unreadable_for | 「?」にする基準
@@ -88,6 +97,7 @@ on_top_label | 最前面
 on_top_tip | 通常のウィンドウを他のウィンドウより手前に保ちます（Ctrl+T）。バーではありません。バーは常に最前面です。
 on_top_bar_tip | バーは常に最前面です。Ctrl+. で通常のウィンドウに戻ります
 calls_header | コールサイン
+calls_wait | セカンドオピニオンを待っています…
 none | なし
 call_matches | 一致: {}
 col_hz | =
@@ -98,7 +108,9 @@ alert_exact | ⚑ あなたのコールサイン
 alert_near | ⚑ あなたのコールサインかも
 alert_partial | ⚑ あなたのコールサインの一部
 alert_dismiss | 閉じる
+alert_show | 表示
 alert_line | =
+quoted | 「{}」
 alerts_header | 警報
 alert_hist_tip | クリックで文字起こしのこの位置へ移動
 tab_mycall | 自局コールと警報
@@ -172,7 +184,7 @@ card_dx_worked | 交信済み
 card_dx_free | 今呼ぶ
 card_dx_suggest | {} をDX局に設定しますか?
 card_dx_suggest_btn | 設定
-card_dx_tip | DX局自身の信号（その送信周波数）で動きます。パイルアップはデコードせず、その局がどの周波数で受信しているかも分かりません。
+card_dx_tip | DX局自身の信号（その送信周波数）で動きます。「呼び出し局を読む」をオンにすると、その局が実際に受信している場所も表示します。
 ago_s | {} 秒前
 ago_min | {} 分前
 card_notes | QSOメモ
@@ -301,7 +313,7 @@ rig_display_signal | ピッチで聞こえる信号
 rig_display_carrier | キャリア（BFO）
 rig_pitch | 無線機のピッチ
 rig_tune | クリックで無線機を同調できる
-rig_tune_tip | オペレーターの明示的な操作のときだけ。同調はウォーターフォールから後の段階で追加されます。
+rig_tune_tip | オペレーターの明示的な操作のみ：ウォーターフォールのメニュー、Ctrl+Enter または Ctrl+R。
 rig_axis_rf | ウォーターフォールの軸を無線機のkHzで
 rig_status_qrg | =
 rig_status_stale | {}（古い）
@@ -310,7 +322,7 @@ rig_status_error | 無線機：接続なし
 menu_tune_radio | ここで無線機を同調
 menu_tune_sdr | ここに受信機を合わせる
 rig_tuning | 無線機を同調中…
-rig_refuse_off | ウォーターフォールからの同調はオフです（設定、無線機）
+rig_refuse_off | 無線機の同調はオフです（設定、無線機）
 rig_refuse_source | 無線機が接続されていません（設定、無線機）
 rig_refuse_stale | 無線機から新しい周波数がありません
 rig_refuse_tx | 無線機が送信中：同調しません
@@ -350,6 +362,9 @@ rtty_baud | ボーレート
 rtty_reverse | markとspaceを入れ替え
 rtty_usos | スペースの後に文字へ戻る（USOS）
 rtty_usos_tip | スペースの後、受信機は文字に戻ります。文字シフトを明示的に送る局にはオフにしてください
+rtty_context | 送信終了後に文を修正（試用）
+rtty_context_tip | 送信が終わると、言語とデータベースのコールサインの知識を使ってもう一度読み、文を修正します。注意：データベースにないコールサインが、データベースにある近いコールサインに変わることがあります。変わった文字には下線が付き、前の文字はツールチップに出ます。コールサインの一覧、カード、アラームは最初の読みのままです。交換ナンバーは、ContestでRTTYコンテストを選んだときだけ使われます（コンテキスト）
+rtty_context_error | RTTYの文は修正されません：言語モデルを読み込めませんでした。受信は続きます。（{}）
 status_rtty_baud | =
 afc | 自動同調（AFC）
 capture_range | キャプチャ範囲
@@ -394,6 +409,7 @@ tnc_disconnect | 切断
 tnc_button_tip | 切断はポートをすぐに閉じ、接続をクリックするまで再び開きません
 app:tnc_help | デコードした文字を、N1MMがTNCとして読むシリアルポートへ書き込みます。仮想ポートの対（com0com）を作り、片方をここに入力し、もう片方をN1MMのCW Readerポートに指定してください。
 web:tnc_help | デコードした文字を、N1MMがTNCとして読むシリアルポートへ書き込みます（仮想ポートの対、例: com0com）。ポートからは何も読みません。
+tnc_second | N1MMには最初の読みが届きます。セカンドオピニオンが直すのはここの文字だけです。
 input_label | 入力: {} {} Hz
 input_file | ファイル
 model_label | モデル: {}
@@ -401,6 +417,9 @@ model_classic | 従来型
 tnc_status | =
 interface_error | インターフェース
 engine_error | エンジン
+decoder_failed_note | デコーダーが停止し、テキストを出力できません。停止を押してから開始を押してください
+state_decoder_failed | デコーダーの故障
+sound_lost_note | 音声出力がないため、アラームは聞こえません。次のアラームで再試行します。
 no_wpm | =
 wpm_unit | =
 profile_tip | コンテキストのプロファイル。クリックで変更
@@ -422,7 +441,6 @@ exch_list | ファイルのリスト
 exch_any | 任意
 dec_classic | 従来型
 dec_small | ニューラル（推奨）
-dec_large | ニューラル（大）
 language_label | 言語
 about_btn | 情報
 about_tip | プログラム、作者、ライセンスの情報（Ctrl+F1）
@@ -457,7 +475,7 @@ dim_hint | 薄く表示された行の左には、半分塗りつぶした円が
 dim_multi_tip | 「全局」モードでは薄くなりません。このモードは送信ではなくチャンネルを表示します。
 marks_off_status | 印 √ ≈ は無効
 tnc_port_list_tip | 検出したシリアルポート（開くたびに更新）。名前を直接入力することもできます。
-ctx_area_general | Ragchewエリアは汎用の言語モデルとコールサイン帳を使います。コンテスト（Contest）とDXコールサインは、バーでエリアを切り替えたあとに設定します。
+ctx_area_general | Ragchewエリアは言語モデルとコールサイン帳を使います。コンテスト（Contest）とDXコールサインは、バーでエリアを切り替えたあとに設定します。
 tune_step_label | 矢印キーとホイールの同調ステップ
 tune_step_tip | 矢印またはホイールにShiftを併用すると5ステップです。
 open_wav | WAVを開く…
@@ -655,6 +673,7 @@ alert_none | 警報なし
 mycall_title_mark | =
 call_tip | クリック: コピー
 copied_call | コピーしました {}
+first_reading | 最初の読み
 new_tip | 末尾までスクロール（Endキー）
 wf_aria | ウォーターフォール: クリックで同調、ホイールで周波数を {} Hz 変更（Shiftで {} Hz）
 tnc_test | テストを送信
@@ -698,6 +717,8 @@ rule_assisted | CWデコーダーは補助とみなされます。Assisted部門
 rule_multi_forbidden | マルチチャンネルのデコーダーはUnlimited部門以外では禁止です。複数の信号を同時に表示するプログラム（複数信号モード）はマルチチャンネルです。
 rule_allowed_all | すべての部門で補助が認められています。
 rule_allowed_no_classic | Classicオーバーレイを除くすべての部門で補助が認められています（Classicでは禁止）。
+rule_forbidden | 規約でデコーダーの使用が禁止されています。このコンテストでは聴覚で受信してください。
+rule_forbidden_status | 規約でデコーダー使用禁止
 state_file | ファイルを再生中
 state_capture_stopped | サウンドカードの受信を停止中。開始で再開します
 zone_hint | {}: CQゾーン {}?
@@ -705,11 +726,18 @@ area_run | CQ局（ラン）
 area_caller | 呼ぶ局（QSO）
 per_channel_cards | チャンネルごとのカード（全局）
 per_channel_cards_tip | 複数信号モード：チャンネルごとに専用の交換カードを作り、異なるチャンネルの語が一枚のカードに混ざることはありません。オフ：従来どおり一枚のカード。横向きのウォーターフォールは、これがオンのときだけチャンネルのコールサインを表示します
+dx_listen_label | 呼び出し局も読む（DXエリア）
+dx_listen_tip | DX局と並行して最大32局の呼び出しを読み、実際にどこを聞いているかを調べます。「1局」モード、CW、ニューラルデコーダー、無線機の広いフィルターが必要です。CPUの負荷が増えます。
+dx_listen_off | 現在は動作しません。「1局」とニューラルデコーダーを選んでください。
 card_channels | チャンネルのカード
 card_follow | 最新を追う
 card_follow_tip | 最後に送信したチャンネルのカードに追従します（行をクリックするとそのカードに固定）
 rev_raw | 生: {}
 rev_other | 他: {}
+rev_second | セカンドオピニオン
+rev_nobody | セカンドオピニオン：誰も送信していませんでした
+rev_noise | ノイズ
+rev_nothing | なし
 listen_only | コールサインなし（受信のみ）
 listen_only_tip | バーの「自局コールサイン」の表示と交換カードのヒントを消します
 wf_look_label | ウォーターフォールの見た目
@@ -751,6 +779,8 @@ tut_about | バージョン、作者、ライセンスは設定の最後のタ�
 tut_panel_esc | パネルは見出しの ✕ で閉じるか、キーボードがパネル内にあるときの Esc で閉じます。
 tut_rtty_head | RTTY（テレプリンタ）
 tut_rtty_text | このプログラムはRTTY（テレプリンタ）も受信します。バーの「RTTY」ボタン、または Ctrl+Y で切り替えます。
+tut_learn_head | オンエア学習
+tut_learn_text | 学習エリア（Ctrl+4）では、受信中の信号でCWの聞き取りを試せます。デコーダが答え合わせをします。試聴をオンにしてヘッドホンを着け、自分で聞き取ってください。文字は遅れて表示され（それまでは点 •）、R ですべて表示、« 5 s で直前の数秒を再生します。ライブの入力（サウンドカードまたはSDR）が必要で、ファイルには試聴音がありません。
 sc_copy_call | Ctrl+Shift+C 最新のコールサインをコピー
 pick_input_btn | 入力を選ぶ
 audio_settings_btn | 音声の設定
@@ -773,6 +803,14 @@ bar_stopped | ■ 停止中 · Ctrl+Shift+Enter
 bar_no_input | 入力信号なし
 bar_keyboard | キーボード：デコーダー
 card_dx_listen_caption | 受信中
+card_dx_read | 呼び出し局を読む
+card_dx_measured | 測定
+card_dx_unknown | 不明
+card_dx_count | 検出：{} / {}
+card_dx_up | 上へ移動中
+card_dx_down | 下へ移動中
+card_dx_steady | 移動なし
+card_dx_measured_tip | DX局が応答した局が呼んでいた場所です。DX局の周波数からの差で示します（精度は約100 Hz）。約2.5 kHz以内で両方の局が聞こえている必要があります。強いパイルアップでは、受信機のAGCを遅くするかオフにしてください。数字は、DX局の直近4回の応答のうち場所が分かった数です。ウォーターフォールの三角はその場所を示し、最新のものが最も明るく表示されます。
 new_paragraphs | ↓ 新着（{}）
 copy_all_tip | 全文を時刻付きで、1段落1行でコピーします
 uncertain_tip | 信頼度がこの値より低い文字は灰色になります
@@ -795,6 +833,8 @@ wf_speed_tip | ウォーターフォールの表示中、+ と − で速度を�
 card_swap | 入れ替え
 card_swap_tip | このエクスチェンジで CQ局と呼ぶ局を入れ替えます（キー X）
 card_swapped | 手動で入れ替え済み（X で戻す）
+card_first | 最初の読み
+card_first_tip | 最初の読みです。セカンドオピニオンはまもなく届きます
 card_swapped_touch | 手動で入れ替え済み（⇄ で戻す）
 sc_swap | X CQ局と呼ぶ局を入れ替え（コンテスト）
 wav_why_empty | ファイルが空です（0 B）
@@ -932,7 +972,7 @@ sdr_mode_band | バンド（すべての信号）
 sdr_mode_tip | 受信機は設定した周波数の信号を1つデコードします。バンドはストリーム全体を調べ、見つけた信号をそれぞれデコードします。信号をクリックすると聴けます。
 sdr_max_tracks | 同時にデコードする信号数
 sdr_rtty | RTTYもデコード
-sdr_rtty_tip | 170 Hz差の2つのトーン（マークは低い方、リバースなし）はCWではなくRTTY（45.45、50、75ボー）としてデコードされ、spotにもRTTYと付きます。次のスタートから有効。処理が少し増えます。
+sdr_rtty_tip | 170 Hz差の2つのトーン（マークは高い方、リバースなし）はCWではなくRTTY（45.45、50、75ボー）としてデコードされ、spotにもRTTYと付きます。次のスタートから有効。処理が少し増えます。
 band_centre | 中心（kHz）
 band_centre_tip | 受信機がカバーするストリームの中心です。96 kS/sでは両側約45 kHzまでの信号が見えます。
 band_status | {} 件検出 · {} 件デコード中
@@ -1033,17 +1073,8 @@ sap_strategy_tip | 最も重視する点：楽＝自分に近い速度、速い�
 sap_group_window | 呼べる
 sap_group_prepare | 準備
 sap_group_watch | 様子見
-sap_points | {}点
-sap_no_points | 採点なし
 sap_why | 理由
 sap_care | 注意
-sap_note | 点数はあなたの好みを示すもので、交信できる確率ではありません。「呼べる」は8秒以内に終わったCQ、交信の終わりは推測です。
-sap_parts | 構成要素（重み×値）
-sap_c_phase | フェーズ
-sap_c_tempo | 速度
-sap_c_quality | 受信
-sap_c_cq | 繰り返しCQ
-sap_c_call | コールサイン
 sap_r_cq_ended | CQが終わったところ
 sap_r_cq_going | CQ送信中
 sap_r_ending | 交信を終えるところらしい
@@ -1061,17 +1092,14 @@ sap_r_call_unsure | コールサイン不確か
 sap_r_call_none | コールサインなし
 sap_r_doubt | 怪しい文字{}個
 sap_r_no_data | 測定が少なすぎる
-sap_q_title | 次の局
-sap_q_empty | 今は候補なし
-sap_q_pinned | 固定中
 sap_q_lost | 固定した局が消えました
 sap_q_next | 次へ
 sap_q_pin | 固定
 sap_q_unpin | 固定解除
 sap_q_skip | スキップ
 sap_q_listen | 聴く
-sap_q_back | 戻る
-sap_q_tip | 下の点数による上位3件の候補です。固定した局は消えるまで残ります。無線機にもログにも何も送りません。「聴く」はこのプログラムのトーンを動かすだけです。
+sap_q_back | 元に戻す
+sap_q_tip | 局の評価による上位3件の候補です（採点の設定は下）。固定した局は消えるまで残ります。これらのボタンは無線機にもログにも何も送りません。「聴く」はこのプログラムのトーンを動かすだけです。
 sc_sap_next | N 次の候補（コンテスト）
 sc_sap_pin | F 選んだ局を固定／解除（コンテスト）
 sc_sap_skip | K 選んだ局を次のCQまでスキップ（コンテスト）
@@ -1124,3 +1152,198 @@ learn_panel_show | パネルを表示（選択は記憶されます）
 learn_panel_hide | パネルを隠す
 transcript_label | 文字起こし
 learn_rows_label | 学習の行
+wf_labels_off | オフ
+wf_labels_call | コールサイン
+wf_labels_full | すべて（＋残り時間）
+wf_letters_label | ウォーターフォールに文字を表示
+wf_letters_tip | 横表示では、デコードした文字を元の信号に重ねて表示します。タテ表示では、局の信号の横に単語ごとに表示します。学習、RTTY、タテ表示の「リッジ」では表示しません。
+qso_steps_label | QSOの手順
+qso_step_call | 呼び出し
+role_cq | CQ
+role_caller | 呼出
+field_sure | 確実
+field_unsure | 不確実
+field_missing | 未受信
+prev_complete | 完了
+prev_partial | 未完了
+stations_reach_ok | 聞き取れる
+stations_reach_fast | 速すぎる
+stations_reach_weak | 弱すぎる
+stations_reach_both | 速すぎて弱い
+exchange_collapse | エクスチェンジカードを折りたたむ
+exchange_expand | エクスチェンジカードを展開
+radar_map_label | 局マップ（矢印キー：次の局）
+wf_labels_sr | ウォーターフォール上の局ラベル
+sc_tune_next | Ctrl+Enter 無線機をキューの次の局に同調（コンテスト）
+sc_tune_back | Ctrl+R 無線機を Ctrl+Enter の前の周波数に戻す（コンテスト）
+rig_refuse_home | 戻る周波数がありません
+rig_refuse_home_band | 戻る周波数は別のバンドです：同調しません
+rig_refuse_home_hidden | Ctrl+R は ↩ と周波数の表示中に動作します（Contest）
+rig_refuse_target | 同調できる局がありません
+rig_refuse_heard | この局は聴こえません：同調しません
+rig_refuse_hidden | Ctrl+Enter は次の局の表示中に同調します（Contest）
+rig_refuse_file | ファイルの再生中：同調しません
+rig_refuse_changed | 局が変わりました：もう一度
+rig_source_n1mm | =
+rig_tune_n1mm | N1MMから確認がありません。無線機の周波数を確認してください
+rig_refuse_n1mm_radio | N1MMが無線機に接続されていないため同調しません
+rig_n1mm_changed | N1MMのアクティブな無線機が変わりました。周波数を確認してください
+rig_tune_n1mm_note | 無線機につないだキーやPTTで送信していても、プログラムには分からず、無線機を同調することがあります。キー操作はこのプログラムのウィンドウで有効です。N1MMではCtrl+Enterは交信を記録します。
+n1mm_enable | N1MMからデータを受け取る（UDP）
+n1mm_tip | 周波数、モード、N1MMが送信中かどうか。記録された交信も。このコンピューターからのみ。UDPでN1MMへ送るのは無線機の同調だけで、あなたが操作したときに限ります。
+n1mm_port | UDPポート
+n1mm_howto | N1MMで：Config、Config Ports、Broadcast Data：Radio + Contactsにチェックを入れ、アドレス 127.0.0.1:{} を追加します。ほかのアドレスは残してください。
+n1mm_key_note | N1MMが知らせるのは自分が送信したものだけです。無線機につないだキーやPTTは分かりません。
+n1mm_waiting | N1MMを待っています（ポート{}）
+n1mm_no_radio | N1MM：パケットは届いていますが、周波数がありません。Broadcast DataでRadioにチェックを入れてください。
+n1mm_unreadable | N1MM：読めないパケット（{}）
+n1mm_busy_help | そのプログラムを閉じるか、ここに別のポートを入力してN1MMにも追加してください。プログラムは自動で再試行します。
+n1mm_use | N1MMの周波数を使う
+n1mm_ok | N1MM：受信{}、拒否{}
+n1mm_busy | N1MM：ポート{}は別のプログラムが使用中です
+n1mm_failed | N1MM：ポート{}で待ち受けできません（{}）
+n1mm_follow | 自局コールサインとコンテストをN1MMに合わせる
+n1mm_follow_tip | N1MMが新しい値を出したときだけです。後でここで変えた内容は残ります。コンテストは最初の交信が記録された後に分かります。
+n1mm_close | 交信が記録されたら交換カードを閉じる
+n1mm_close_tip | オフ：局にはB4（交信済み）の印だけが付きます。
+n1mm_no_rig | N1MMは無線機に接続されていません。周波数はN1MMに入力されたものです。
+n1mm_log | N1MMログ：{}、プログラム開始後の交信：{}
+worked_tip | このバンドで交信済み {} UTC（N1MMログ）
+logged_second | セカンドオピニオン: {}
+logged_second_tip | ログには {} とありますが、セカンドオピニオンは {} と読んでいます。N1MMの記録を確認してください。
+next_worked | 読んだ局はすべて交信済みです（B4）。
+n1mm_contest_unknown | このコンテストはプログラムにありません。手動で選んでください。
+check_target | {} です
+check_other | 他の局です: {}（予定: {}）
+check_silence | 読み取れません: {}
+check_unknown | {} か不明です
+rig_refuse_band | 局がアマチュアバンド外です：同調しません
+rig_refuse_other_band | 局が無線機と別のバンドにあります：同調しません
+rig_refuse_soon | 無線機は同調したばかりです：もう一度押してください
+next_title | 次の局
+next_none | 次の局はまだありません。局を読むと表示します。
+next_heard | 受信 {} dB
+next_free_waiting | CQ終了、待機中
+next_free_cq | CQを出しています
+next_free_repeats | CQを繰り返し
+next_free_ending | 交信終了のようです
+next_free_busy | 交信中
+next_free_unknown | 空きか不明
+bar_free | 空き
+bar_busy | 交信中
+next_away | 後回し:
+next_away_cq | 新しいCQまで
+next_away_tip | 一覧に戻す
+next_tune | 同調: {}
+here_radio | 無線機:
+here_checking | 確認中…
+here_target | この局です
+here_other | 別の局
+here_other_who | {} がいます
+here_busy | 他局に応答: {}
+here_silence | 読み取れません
+ears_title | バックグラウンドのSDR
+ears_enable | 無線機の音声を解読している間、SDRがバンド全体を受信
+ears_tip | 聞こえている範囲の外の局は「次の局」カードに入ります（Contest、CW）。SDRは自動で無線機のバンドに合わせます。無線機は操作しません。CQを出す静かな場所も探します（Ragchew、Contest、DX）。
+ears_main | SDRはメインの信号源です（設定、SDR）。バックグラウンドでは受信しません。
+ears_pick | 「{}」を押して受信機を選択してください（シミュレーションはここでは使えません）
+ears_wait | 無線機の周波数を待っています
+ears_wait_rx | CWの受信と同時に開始します（Ragchew、Contest、DX）
+ears_run | {}–{} kHz
+ears_clock | SDRのクロック: 補正 {} ppm
+ears_clock_new | SDRのクロックは未確認です。局の周波数がずれている場合があります。無線機とSDRの両方で受信した最初の局から補正します。
+ears_clock_forget | 補正を消去
+ears_clock_forget_tip | SDR のクロック補正を消去します。同調が局からずれるときに使います。RIT がオンだと無線機の周波数が正しくないことがあります。RIT をオフにしてください。
+ears_listen | この局はSDRだけに聞こえます。Ctrl+Enterで無線機を同調します。
+ears_off | 動作していません
+ears_fail | 動作していません。15秒ごとに再試行します: {}
+ears_card_off | SDR停止中
+ears_card_off_tip | リストには無線機で聞こえる局だけがあります。
+ears_unchecked | クロック未確認
+ears_quiet | 何も読めません。SDRのクロックは未確認です。近くを探してください
+ears_category | バックグラウンドのSDRはスキマーと同じ働きをします。コンテストでは、規則に別の定めがない限りAssisted部門でのみ使ってください。
+ears_rig | 無線機との接続が必要です: Hamlib または flrig（上）
+ears_row_tip | SDRには聞こえますが、無線機にはまだ聞こえません。レベルはSDRのアンテナのものです。
+ears_signals | 解読中の局: {}
+ears_over | SDR過大入力
+ears_locked | 受信機を変更するには、バックグラウンドのSDRを一度オフにしてください。
+here_unknown | この局か不明
+film_calling | {} がコール中…
+film_callers | 呼んでいる局: {}+
+film_will_answer | {} は応答する？
+film_answers | が応答…
+film_you | あなたに！
+film_sends | {} が送るコールサイン
+film_own_call | あなたのコールサイン
+film_on_air | 送信中
+film_others | 他に呼んでいた局: {} 以上
+film_try | ブラウザで開くだけ、インストール不要:
+replay_btn | リプレイ
+replay_tip | この交信の短い動画: 音声、ウォーターフォール、文字
+replay_title | DX交信のリプレイ
+replay_list | 交信（最新の10件、閉じるまで）
+replay_my_call | 自局のコールサイン
+replay_english | 文字を英語にする
+replay_play | 再生
+replay_stop | 停止
+replay_save | 動画を保存
+replay_cancel | 中止
+replay_share | 共有
+replay_progress | 進行状況
+replay_recording | 録画中: {} / {} 秒。このタブを表示したままにしてください。
+replay_saved | {} に保存しました
+replay_cancelled | 録画を中止しました。ファイルはありません。
+replay_hidden | タブが隠れたため録画を中止しました。もう一度保存してください。
+replay_error | 動画を録画できませんでした: {}
+replay_webm | このブラウザは MP4 ではなく WebM で保存します。開けないスマホやアプリがあります。
+replay_no_format | このブラウザは動画を録画できません。
+replay_none | この交信の動画はありません。コールサイン全体を読めなかったか、音声が残っていません。
+replay_live | 交信はまだ続いています。終わると動画全体がここに表示されます。
+replay_local | 動画はこの端末で作られます。プログラムはどこにも送信しません。
+replay_open | 動画をブラウザで開く
+replay_open_hint | プログラムは録音フォルダーにファイルを保存し、ブラウザで開きます。そこで動画を見て、コールサインを直し、動画ファイルとして保存できます。
+replay_file | 保存しました: {}
+replay_write_failed | ファイルを書き込めませんでした: {}
+replay_file_hint | ブラウザが開かない場合は、このファイルを開いてください。
+replay_copy_path | パスをコピー
+replay_going_on | 交信中
+replay_partial | この動画は途中までです。まだ交信中でした。
+replay_takes | 保存には約{}秒かかります。その間、このタブを表示したままにしてください。
+sc_replay | V DX交信のリプレイ: 最新の交信の動画
+cq_title | CQを出す場所
+cq_tip | CQを出したい周波数が静かかどうか (Q)
+cq_quiet | {}間静か
+cq_up | 最も近い信号: {}上、{}
+cq_down | 最も近い信号: {}下、{}
+cq_beside | 最も近い信号: {}離れた所、{}
+cq_no_near | 近くに信号は聞こえません
+cq_weak | 弱い
+cq_strong | 強い
+cq_ask | 「静か」とは、ここでは何も聞こえないという意味です。CQの前に受信し、QRL?と尋ねてください。
+cq_early | バンドを受信中: {} / {}
+cq_early_why | これより短いと、静かな場所と送信の合間の局を区別できません。
+cq_crowd | 静かな場所が見つかりません
+cq_crowd_why | 静かな場所ができると自動で表示します。受信範囲 {}–{} kHz。
+cq_no_segment | SDRの受信範囲 {}–{} kHz にCW区分がありません。SDRを同調し直してください。
+cq_here | 無線機の周波数{}: {}間静か
+cq_here_busy | 無線機の周波数{}: 信号が聞こえます
+app:cq_here_sdr | バンド全体の静かな場所はSDRで表示できます（設定、SDR）。
+web:cq_here_sdr | バンド全体の静かな場所は、SDR受信機を使うWindows版で表示します。
+cq_tuned | 同調済み
+cq_tuned_ask | CQの前に受信し、QRL?と尋ねてください。
+cq_back | {}に戻る
+cq_more | 他の場所を表示
+cq_live | ライブ受信を開始してください。ファイルからは静かな場所を判断できません。
+cq_unsure | ≈ SDRのクロックは未確認のため、周波数がずれている可能性があります。
+cq_changed | 場所が変わったばかりです。もう一度押してください
+cq_here_none | 無線機の周波数{}: 受信中…
+cq_here_early | 無線機の周波数{}: 今のところ静か、{}間
+cq_here_tx | 無線機が送信中：受信していません
+cq_here_no_near | 無線機のフィルター内に他の信号は聞こえません
+cq_filter | 狭いフィルターでは近くの局が聞こえません。少し広げてください。
+cq_ask_rtty | 「静か」とは、ここでは何も聞こえないという意味です。CQの前に受信し、周波数が使用中か尋ねてください。
+cq_tuned_busy | 信号が聞こえます：CQの前に受信してください
+cq_quiet_least | {}間以上静か
+cq_refuse_segment | CW区分の外です：同調しません
+cq_refuse_band | SDRは無線機と別のバンドを受信しています：同調しません
+sc_cq | Q CQを出す場所: CQを出したい周波数が静かかどうか

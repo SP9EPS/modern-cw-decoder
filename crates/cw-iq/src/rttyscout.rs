@@ -1,47 +1,53 @@
-//! Finds RTTY signals in the rows of the wideband spectrum (T44.19, SPEC §17 for the signal; thresholds R2 and R3 of `docs/QUESTIONS.md`).
+//! Finds RTTY signals in an IQ stream (T44.19, rewritten in T69.5 for the short transmissions of a contest; SPEC §17 for the signal).
 //!
-//! An RTTY signal is two tones a known shift apart (170 Hz for amateur RTTY) that take turns: when the mark is on the space is off. A CW
-//! signal is one keyed tone, and two CW stations 170 Hz apart are independent. So the test is on the time series of the two tones in the rows
-//! of the spectrum: both are above the floor on average, and their powers are **anti-correlated** over a few seconds (a row is
-//! 0.17 s long at 384 kS/s, several bits, so it carries the share of marks in it; the shares of mark and space add up to one).
+//! An RTTY signal is two tones 170 Hz apart that take turns: when the mark is on the space is off. The scout has rows of its own
+//! ([`RttyScout::spectrum`]), about 43 ms long, two bits, and looks at a window of about a second at a time: both tones are above the
+//! floor and the logarithms of their powers are **anti-correlated**. Two CW stations 170 Hz apart are independent. One window proves
+//! little, so the windows of a frequency add up over the last minute, whatever pauses are between them: transmissions of three
+//! seconds are enough. FT8 also has tones that take turns, but they last 160 ms ([`lasting`]).
 //!
-//! The scout reads the same rows the CW detector reads and changes nothing in them; a [`crate::live::LiveBand`] without it decodes exactly as
-//! before (R6). It finds the pair and its centre; the baud rate is for the decoder to try.
+//! The scout changes nothing for the CW detector; a [`crate::live::LiveBand`] without it decodes exactly as before. The baud rate is
+//! for the decoder to try.
 
+use crate::error::IqError;
+use crate::spectrum::{fft_len, WideSpectrum};
 use std::collections::VecDeque;
 
-/// Rows of the series the correlation is computed on (about 8 s at 384 kS/s, hop N/4 = 43 ms).
-pub const SERIES_ROWS: usize = 192;
-/// Fewest rows of a series before a pair can be confirmed.
-pub const MIN_ROWS: usize = 100;
-/// Both tones must be this far above the floor on average, dB.
-pub const TONE_MIN_DB: f64 = 6.0;
-/// The mean powers of the two tones may differ by this much, dB.
-pub const TONE_BALANCE_DB: f64 = 10.0;
-/// A pair is RTTY when the correlation of its tones is below this.
-pub const CORR_MAX: f64 = -0.35;
-/// A pair is confirmed when this many of the last [`CHECKS`] checks were below [`CORR_MAX`].
-pub const CONFIRM_CHECKS: usize = 6;
-/// Checks kept per pair.
-pub const CHECKS: usize = 8;
-/// A pair not seen for this long is forgotten, seconds.
-pub const DROP_AFTER_S: f64 = 4.0;
-/// Pairs followed at once.
-pub const MAX_PAIRS: usize = 128;
-/// The distance of the tones from the nominal shift that still counts, bins.
-const SHIFT_TOL_BINS: usize = 2;
-/// The series takes the power of the bins up to this many on each side of a tone (the keying spreads a tone over some tens of Hz) ...
-const SUM_HALF_BINS: usize = 12;
-/// ... but only the bins that are this far over the floor on average (the rest is noise that blurs the series).
-const SUM_MIN_DB: f64 = 3.0;
-/// A tone is a local maximum over this many bins on each side.
-const PEAK_HALF_BINS: usize = 3;
-/// Bins of a block whose median is the floor.
-const FLOOR_BLOCK: usize = 64;
-/// Time between two looks at the averages, seconds.
-const UPDATE_S: f64 = 0.128;
-/// Time constant of the average, seconds.
-const AVG_S: f64 = 1.0;
+/// Distance of the tones, Hz.
+pub const SHIFT_HZ: f64 = 170.0;
+/// Rows of a window (about a second), and the step from one window to the next.
+pub const WINDOW_ROWS: usize = 48;
+/// See [`WINDOW_ROWS`].
+pub const WINDOW_STEP: usize = 24;
+/// Middles of a pair looked at are this many bins apart.
+pub const STEP_BINS: f64 = 0.5;
+/// The tones of a window take turns when the correlation of their logarithms is below this.
+pub const TURNS_MAX: f64 = -0.45;
+/// Each tone's mean power over the floor in a window, at least (a ratio).
+pub const TONE_MIN: f64 = 2.0;
+/// The larger tone's mean power against the smaller one's, at most.
+pub const BALANCE_MAX: f64 = 30.0;
+/// Rows between the two looks of [`lasting`], about 85 ms.
+pub const LATER: usize = 4;
+/// A signal whose tones last longer than this ([`lasting`], the mean of its windows) is not RTTY. On a synthetic contest the first
+/// look at a station gives 0.04 (median) and 0.21 (95 %), and FT8 went as low as 0.208 in one of 24 signals.
+pub const LASTING_MAX: f64 = 0.2;
+/// Fewest windows of a signal.
+pub const MIN_WINDOWS: usize = 6;
+/// Windows this close in frequency are one signal, Hz.
+pub const SAME_HZ: f64 = 40.0;
+/// A frequency with less than [`BESIDE_SHARE`] of the windows of a neighbour nearer than this is that neighbour's side, Hz.
+pub const BESIDE_HZ: f64 = 230.0;
+/// See [`BESIDE_HZ`].
+pub const BESIDE_SHARE: f64 = 0.25;
+/// Windows older than this are forgotten, seconds.
+pub const MEMORY_S: f64 = 60.0;
+/// A signal without a window for this long is gone, seconds: longer than a station listens between two calls.
+pub const DROP_AFTER_S: f64 = 30.0;
+/// Signals followed at once.
+pub const MAX_PAIRS: usize = 256;
+/// Time constant of the mean the floor is taken from, seconds.
+const MEAN_S: f64 = 20.0;
 
 /// An RTTY signal found.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,316 +58,384 @@ pub struct RttyFind {
     pub center_bb_hz: f64,
     /// Distance of the tones, Hz.
     pub shift_hz: f64,
-    /// The weaker tone's mean power over the floor, dB.
+    /// The weaker tone's mean power over the floor in its latest windows, dB.
     pub snr_db: f64,
-    /// Correlation of the two tones' powers (negative for RTTY).
-    pub corr: f64,
-    /// Time of the first confirmation, seconds of the stream.
+    /// Start of its first window, seconds of the stream.
     pub t_first_s: f64,
+    /// When there were enough windows, seconds of the stream.
+    pub t_found_s: f64,
+}
+
+/// A window that looks like RTTY.
+#[derive(Clone, Copy)]
+struct Hit {
+    /// Index of the middle.
+    mid: usize,
+    /// Start of the window, seconds.
+    t: f64,
+    /// The weaker tone over the floor, dB.
+    db: f64,
+    lasting: f64,
 }
 
 struct Pair {
-    id: u32,
-    lo: usize,
-    hi: usize,
-    /// The bins that make the series of each tone: the ones around it that stand out of the floor when the pair was found.
-    bins: [Vec<usize>; 2],
-    shift_hz: f64,
-    snr_db: f64,
-    series: VecDeque<(f32, f32)>,
-    checks: VecDeque<bool>,
+    find: RttyFind,
     last_seen: f64,
-    corr: f64,
-    confirmed: Option<f64>,
 }
 
-/// The scout of one window.
+/// The scout of one window of the band.
 pub struct RttyScout {
     n: usize,
     bin_hz: f64,
-    row_s: f64,
     fs: f64,
-    lo: usize,
-    hi: usize,
-    shifts_bins: Vec<(f64, usize)>,
-    avg: Vec<f64>,
-    floor: Vec<f64>,
-    scratch: Vec<f64>,
-    alpha: f64,
-    rows: u64,
-    update_rows: u64,
+    /// The middles looked at: `first + i · STEP_BINS`, bins.
+    first: f64,
+    count: usize,
+    /// The last [`WINDOW_ROWS`] rows and the frame each starts at.
+    rows: VecDeque<(u64, Vec<f32>)>,
+    seen: u64,
+    /// Rows the mean goes back.
+    memory_rows: f64,
+    mean: Vec<f64>,
+    floor: Vec<f32>,
+    hits: VecDeque<Hit>,
     pairs: Vec<Pair>,
     next_id: u32,
 }
 
 impl RttyScout {
-    /// A scout for rows of `n` bins covering `fs` Hz (ordered from `-fs/2`), `hop` frames apart, looking only at `|f| <= usable_hz`,
-    /// for pairs of tones `shifts_hz` apart (170 Hz for amateur RTTY).
-    pub fn new(fs: f64, n: usize, hop: usize, usable_hz: f64, shifts_hz: &[f64]) -> Self {
-        let bin_hz = fs / n as f64;
-        let row_s = hop as f64 / fs;
-        let c = n / 2;
-        let half = (usable_hz / bin_hz).floor() as usize;
+    /// The spectrum whose rows the scout takes: a quarter of the length of that of the CW detector, half a row apart.
+    pub fn spectrum(sample_rate: u32) -> Result<WideSpectrum, IqError> {
+        let n = fft_len(sample_rate)? / 4;
+        WideSpectrum::with_len(sample_rate, n, n / 2)
+    }
+
+    /// A scout for the rows of `spec` ([`RttyScout::spectrum`]), looking only at `|f| <= usable_hz`.
+    pub fn new(spec: &WideSpectrum, usable_hz: f64) -> Self {
+        let (n, bin_hz) = (spec.n, spec.bin_hz());
+        let half = (usable_hz - SHIFT_HZ / 2.0).max(0.0) / bin_hz;
         RttyScout {
             n,
             bin_hz,
-            row_s,
-            fs,
-            lo: c
-                .saturating_sub(half)
-                .max(SUM_HALF_BINS + PEAK_HALF_BINS + 1),
-            hi: (c + half + 1).min(n - SUM_HALF_BINS - PEAK_HALF_BINS - 1),
-            shifts_bins: shifts_hz
-                .iter()
-                .map(|&s| (s, (s / bin_hz).round() as usize))
-                .collect(),
-            avg: vec![0.0; n],
-            floor: vec![0.0; n],
-            scratch: Vec::new(),
-            alpha: (row_s / AVG_S).min(0.5),
-            rows: 0,
-            update_rows: (UPDATE_S / row_s).round().max(1.0) as u64,
+            fs: spec.fs,
+            first: n as f64 / 2.0 - half,
+            count: (2.0 * half / STEP_BINS) as usize,
+            rows: VecDeque::new(),
+            seen: 0,
+            memory_rows: MEAN_S * spec.fs / spec.hop as f64,
+            mean: vec![0.0; n],
+            floor: vec![1.0; n],
+            hits: VecDeque::new(),
             pairs: Vec::new(),
             next_id: 1,
         }
     }
 
-    /// Takes one row of power (`power[j]` for baseband frequency `(j - n/2)·bin_hz`) that starts at frame `start_frame`.
-    pub fn push_row(&mut self, start_frame: u64, power: &[f32]) {
-        self.rows += 1;
-        for (a, &p) in self.avg.iter_mut().zip(power) {
-            *a += self.alpha * (f64::from(p) - *a);
+    /// Takes one row of power (`power[j]` for baseband frequency `(j - n/2) · bin`) that starts at frame `start`. Returns whether the
+    /// finds were looked at anew.
+    pub fn push_row(&mut self, start: u64, power: &[f32]) -> bool {
+        self.seen += 1;
+        let alpha = 1.0 / (self.seen as f64).min(self.memory_rows);
+        for (m, &p) in self.mean.iter_mut().zip(power) {
+            *m += alpha * (f64::from(p) - *m);
         }
-        for pair in &mut self.pairs {
-            let s = |b: &[usize]| b.iter().map(|&k| power[k]).sum::<f32>();
-            if pair.series.len() == SERIES_ROWS {
-                pair.series.pop_front();
-            }
-            pair.series.push_back((s(&pair.bins[0]), s(&pair.bins[1])));
-        }
-        let warm = (1.5 / self.row_s) as u64;
-        if self.rows <= warm || !self.rows.is_multiple_of(self.update_rows) {
-            return;
-        }
-        let now = (start_frame as f64 + self.n as f64 / 2.0) / self.fs;
-        self.update(now, power);
-    }
-
-    /// The RTTY signals confirmed now.
-    pub fn finds(&self) -> Vec<RttyFind> {
-        self.pairs
-            .iter()
-            .filter_map(|p| {
-                p.confirmed.map(|t| RttyFind {
-                    id: p.id,
-                    center_bb_hz: ((p.lo + p.hi) as f64 / 2.0 - (self.n / 2) as f64) * self.bin_hz,
-                    shift_hz: p.shift_hz,
-                    snr_db: p.snr_db,
-                    corr: p.corr,
-                    t_first_s: t,
-                })
-            })
-            .collect()
-    }
-
-    fn compute_floor(&mut self) {
-        let mut k = self.lo;
-        while k < self.hi {
-            let end = (k + FLOOR_BLOCK).min(self.hi);
-            self.scratch.clear();
-            self.scratch.extend_from_slice(&self.avg[k..end]);
-            let idx = (self.scratch.len() - 1) / 2;
-            let v = *self.scratch.select_nth_unstable_by(idx, f64::total_cmp).1;
-            self.floor[k..end].fill(v);
-            k = end;
-        }
-    }
-
-    fn is_tone(&self, k: usize, ratio: f64) -> bool {
-        let v = self.avg[k];
-        if v <= self.floor[k] * ratio || v <= 0.0 {
+        let mut row = if self.rows.len() == WINDOW_ROWS {
+            self.rows.pop_front().map(|r| r.1).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        row.clear();
+        row.extend_from_slice(power);
+        self.rows.push_back((start, row));
+        if self.rows.len() < WINDOW_ROWS || !self.seen.is_multiple_of(WINDOW_STEP as u64) {
             return false;
         }
-        (k - PEAK_HALF_BINS..=k + PEAK_HALF_BINS).all(|j| {
-            if j < k {
-                v > self.avg[j]
-            } else {
-                v >= self.avg[j]
-            }
-        })
+        self.look();
+        self.update((start + self.n as u64) as f64 / self.fs);
+        true
     }
 
-    fn update(&mut self, now: f64, power: &[f32]) {
-        let _ = power;
-        self.compute_floor();
-        let ratio = 10f64.powf(TONE_MIN_DB / 10.0);
-        let balance = 10f64.powf(TONE_BALANCE_DB / 10.0);
-        // the tones: local maxima of the average well above the floor
-        let mut tones: Vec<usize> = (self.lo + PEAK_HALF_BINS..self.hi - PEAK_HALF_BINS)
-            .filter(|&k| self.is_tone(k, ratio))
-            .collect();
-        tones.dedup_by(|b, a| *b - *a <= PEAK_HALF_BINS); // a flat top is one tone
-        let mut seen: Vec<usize> = Vec::new();
-        for (i, &p) in tones.iter().enumerate() {
-            for &(shift_hz, sb) in &self.shifts_bins {
-                for &q in tones[i + 1..]
-                    .iter()
-                    .take_while(|&&q| q <= p + sb + SHIFT_TOL_BINS)
-                {
-                    if q + SHIFT_TOL_BINS < p + sb {
-                        continue;
-                    }
-                    let (a, b) = (self.avg[p], self.avg[q]);
-                    if a > b * balance || b > a * balance {
-                        continue;
-                    }
-                    let snr = 10.0 * (a.min(b) / self.floor[p].max(1e-30)).log10();
-                    let centre = (p + q) / 2;
-                    match self.pairs.iter().position(|x| {
-                        (x.lo + x.hi) / 2 + 3 >= centre && (x.lo + x.hi) / 2 <= centre + 3
-                    }) {
-                        Some(j) => {
-                            let x = &mut self.pairs[j];
-                            x.last_seen = now;
-                            x.snr_db = snr;
-                            seen.push(j);
-                        }
-                        None if self.pairs.len() < MAX_PAIRS => {
-                            let id = self.next_id;
-                            self.next_id += 1;
-                            let gate = 10f64.powf(SUM_MIN_DB / 10.0);
-                            // each bin belongs to the nearer tone
-                            let mid = (p + q) / 2;
-                            let bins_of = |k: usize| -> Vec<usize> {
-                                (k - SUM_HALF_BINS..=k + SUM_HALF_BINS)
-                                    .filter(|&j| (j <= mid) == (k <= mid))
-                                    .filter(|&j| j == k || self.avg[j] > self.floor[j] * gate)
-                                    .collect()
-                            };
-                            let bins = [bins_of(p), bins_of(q)];
-                            self.pairs.push(Pair {
-                                id,
-                                lo: p,
-                                hi: q,
-                                bins,
-                                shift_hz,
-                                snr_db: snr,
-                                series: VecDeque::new(),
-                                checks: VecDeque::new(),
-                                last_seen: now,
-                                corr: 0.0,
-                                confirmed: None,
-                            });
-                        }
-                        None => {}
-                    }
-                }
+    /// The RTTY signals there are now.
+    pub fn finds(&self) -> Vec<RttyFind> {
+        self.pairs.iter().map(|p| p.find).collect()
+    }
+
+    /// Baseband frequency of a middle, Hz.
+    fn hz(&self, i: f64) -> f64 {
+        (self.first + i * STEP_BINS - self.n as f64 / 2.0) * self.bin_hz
+    }
+
+    /// The floor of a bin: the quiet quarter of the mean power of the bins around it.
+    fn find_floor(&mut self) {
+        let lo = (self.first as usize).saturating_sub(4);
+        let hi = self.n - lo;
+        let mut v = Vec::new();
+        for from in (lo..hi).step_by(128) {
+            let to = (from + 128).min(hi);
+            v.clear();
+            v.extend_from_slice(&self.mean[to.saturating_sub(256).max(lo)..to]);
+            let quarter = v.len() / 4;
+            let (_, q, _) = v.select_nth_unstable_by(quarter, f64::total_cmp);
+            self.floor[from..to].fill(q.max(1e-30) as f32);
+        }
+    }
+
+    /// Looks for pairs in the window of the last rows.
+    fn look(&mut self) {
+        self.find_floor();
+        let mut mean = vec![0.0f32; self.n];
+        for (_, r) in &self.rows {
+            for (m, p) in mean.iter_mut().zip(r) {
+                *m += p / WINDOW_ROWS as f32;
             }
         }
-        for pair in &mut self.pairs {
-            if pair.series.len() >= MIN_ROWS {
-                pair.corr = correlation(&pair.series);
-                if pair.checks.len() == CHECKS {
-                    pair.checks.pop_front();
-                }
-                pair.checks.push_back(pair.corr < CORR_MAX);
-                let good = pair.checks.iter().filter(|&&c| c).count();
-                if pair.confirmed.is_none() && good >= CONFIRM_CHECKS {
-                    pair.confirmed = Some(now);
-                }
-                if pair.confirmed.is_some() && pair.checks.len() == CHECKS && good == 0 {
-                    pair.confirmed = None;
-                }
+        for (m, f) in mean.iter_mut().zip(&self.floor) {
+            *m /= f;
+        }
+        let at = |v: &[f32], x: f64| {
+            let (k, w) = (x as usize, x.fract() as f32);
+            v[k] * (1.0 - w) + v[k + 1] * w
+        };
+        let t = self.rows.front().map_or(0.0, |r| r.0 as f64 / self.fs);
+        let tone = SHIFT_HZ / 2.0 / self.bin_hz;
+        let mut logs = Vec::with_capacity(WINDOW_ROWS);
+        for mid in 0..self.count {
+            let x = self.first + mid as f64 * STEP_BINS;
+            let (a, b) = (x - tone, x + tone);
+            if a < 1.0 || b + 2.0 > self.n as f64 {
+                continue;
+            }
+            let m = [a, b].map(|x| f64::from(at(&mean, x)));
+            let weak = m[0].min(m[1]);
+            if weak < TONE_MIN || m[0].max(m[1]) > BALANCE_MAX * weak {
+                continue;
+            }
+            logs.clear();
+            logs.extend(self.rows.iter().map(|(_, r)| {
+                // the floor hardly changes over a bin
+                [a, b].map(|x| (0.5 + at(r, x) / self.floor[x as usize]).ln())
+            }));
+            if correlation(&logs) < TURNS_MAX {
+                self.hits.push_back(Hit {
+                    mid,
+                    t,
+                    db: 10.0 * weak.log10(),
+                    lasting: lasting(&logs),
+                });
+            }
+        }
+    }
+
+    /// Puts the windows of the last minute together: the middle with the most of them takes what is near it.
+    fn update(&mut self, now: f64) {
+        while self.hits.front().is_some_and(|h| h.t < now - MEMORY_S) {
+            self.hits.pop_front();
+        }
+        let bins = |hz: f64| hz / self.bin_hz / STEP_BINS;
+        let (near, beside) = (bins(SAME_HZ), bins(BESIDE_HZ));
+        for p in &mut self.pairs {
+            let mid =
+                (p.find.center_bb_hz / self.bin_hz + self.n as f64 / 2.0 - self.first) / STEP_BINS;
+            let mine = |h: &&Hit| (h.mid as f64 - mid).abs() <= near;
+            if let Some(last) = self.hits.iter().rev().find(mine) {
+                p.last_seen = last.t;
+                // the strongest of the middles of the latest window
+                p.find.snr_db = self
+                    .hits
+                    .iter()
+                    .rev()
+                    .take_while(|h| h.t >= last.t)
+                    .filter(mine)
+                    .map(|h| h.db)
+                    .fold(f64::MIN, f64::max);
             }
         }
         self.pairs.retain(|p| now - p.last_seen <= DROP_AFTER_S);
+        let mut count = vec![0u32; self.count + 2];
+        for h in &self.hits {
+            count[h.mid + 1] += 1;
+        }
+        // three neighbours together: a station lies between the middles looked at
+        let sum: Vec<u32> = count.windows(3).map(|w| w.iter().sum()).collect();
+        let mut order: Vec<usize> = (0..sum.len())
+            .filter(|&i| sum[i] >= MIN_WINDOWS as u32)
+            .collect();
+        order.sort_by_key(|&i| (std::cmp::Reverse(sum[i]), i));
+        let mut peaks: Vec<usize> = Vec::new();
+        for i in order {
+            let side = peaks.iter().any(|&p| {
+                let far = (p as f64 - i as f64).abs();
+                far <= 1.5 * near
+                    || (far <= beside && f64::from(sum[i]) < BESIDE_SHARE * f64::from(sum[p]))
+            });
+            if !side {
+                peaks.push(i);
+            }
+        }
+        for p in peaks {
+            let bb = self.hz(p as f64);
+            let known = |x: &Pair| (x.find.center_bb_hz - bb).abs() <= 1.5 * SAME_HZ;
+            if self.pairs.len() >= MAX_PAIRS || self.pairs.iter().any(known) {
+                continue;
+            }
+            let mine: Vec<&Hit> = self
+                .hits
+                .iter()
+                .filter(|h| (h.mid as f64 - p as f64).abs() <= near)
+                .collect();
+            let windows = 1 + mine.windows(2).filter(|w| w[0].t < w[1].t).count();
+            let n = mine.len() as f64;
+            let mean = |f: &dyn Fn(&Hit) -> f64| mine.iter().map(|h| f(h)).sum::<f64>() / n;
+            let (Some(first), Some(last)) = (mine.first(), mine.last()) else {
+                continue;
+            };
+            if windows < MIN_WINDOWS
+                || now - last.t > DROP_AFTER_S
+                || mean(&|h| h.lasting) > LASTING_MAX
+            {
+                continue;
+            }
+            self.pairs.push(Pair {
+                find: RttyFind {
+                    id: self.next_id,
+                    center_bb_hz: self.hz(mean(&|h| h.mid as f64)),
+                    shift_hz: SHIFT_HZ,
+                    snr_db: mean(&|h| h.db),
+                    t_first_s: first.t,
+                    t_found_s: now,
+                },
+                last_seen: last.t,
+            });
+            self.next_id += 1;
+        }
     }
 }
 
-/// Pearson correlation of the two columns of a series (0 when one of them does not vary).
-fn correlation(s: &VecDeque<(f32, f32)>) -> f64 {
-    let n = s.len() as f64;
-    let (ma, mb) = s.iter().fold((0.0, 0.0), |(a, b), &(x, y)| {
-        (a + f64::from(x), b + f64::from(y))
-    });
-    let (ma, mb) = (ma / n, mb / n);
-    let (mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0);
-    for &(x, y) in s {
-        let (da, db) = (f64::from(x) - ma, f64::from(y) - mb);
-        saa += da * da;
-        sbb += db * db;
-        sab += da * db;
+/// How much the tone of a row is still that of the row [`LATER`] rows on: about 0 for RTTY, whose bits are shorter than that, and
+/// about a half for FT8, whose tones last 160 ms. (A correlation of the differences of the two logarithms.)
+pub fn lasting(v: &[[f32; 2]]) -> f64 {
+    let d: Vec<f64> = v.iter().map(|x| f64::from(x[0] - x[1])).collect();
+    let mean = d.iter().sum::<f64>() / d.len().max(1) as f64;
+    let all: f64 = d.iter().map(|x| (x - mean).powi(2)).sum();
+    if all <= 0.0 || d.len() <= LATER {
+        return 0.0;
     }
-    if saa <= 0.0 || sbb <= 0.0 {
-        0.0
+    let later: f64 = d
+        .iter()
+        .zip(&d[LATER..])
+        .map(|(a, b)| (a - mean) * (b - mean))
+        .sum();
+    later / all * d.len() as f64 / (d.len() - LATER) as f64
+}
+
+/// Correlation of the two columns; 0 when one of them does not vary.
+pub fn correlation(v: &[[f32; 2]]) -> f64 {
+    let n = v.len() as f64;
+    let mean = [0, 1].map(|j| v.iter().map(|x| f64::from(x[j])).sum::<f64>() / n);
+    let (mut aa, mut bb, mut ab) = (0.0, 0.0, 0.0);
+    for x in v {
+        let (a, b) = (f64::from(x[0]) - mean[0], f64::from(x[1]) - mean[1]);
+        aa += a * a;
+        bb += b * b;
+        ab += a * b;
+    }
+    if aa * bb > 0.0 {
+        ab / (aa * bb).sqrt()
     } else {
-        sab / (saa * sbb).sqrt()
+        0.0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_core::rng::Rng;
 
-    #[test]
-    fn the_correlation_is_minus_one_for_complementary_series_and_zero_for_a_constant() {
-        let anti: VecDeque<(f32, f32)> = (0..50)
+    const RATE: u32 = 24_000;
+
+    /// The finds after `secs` of a tone in noise: `tone(t)` is its baseband frequency, or silence.
+    fn finds(secs: f64, tone: impl Fn(f64) -> Option<f64>) -> Vec<RttyFind> {
+        let fs = f64::from(RATE);
+        let mut rng = Rng::from_seed(7);
+        let mut phase = 0.0f64;
+        let x: Vec<(f32, f32)> = (0..(secs * fs) as usize)
             .map(|i| {
+                let f = tone(i as f64 / fs);
+                phase += 2.0 * std::f64::consts::PI * f.unwrap_or(0.0) / fs;
+                let a = if f.is_some() { 0.5 } else { 0.0 };
                 (
-                    if i % 3 == 0 { 1.0 } else { 0.0 },
-                    if i % 3 == 0 { 0.0 } else { 1.0 },
+                    (a * phase.cos() + 0.3 * rng.normal()) as f32,
+                    (a * phase.sin() + 0.3 * rng.normal()) as f32,
                 )
             })
             .collect();
+        let mut spec = RttyScout::spectrum(RATE).unwrap();
+        let mut scout = RttyScout::new(&spec, 0.46 * fs);
+        spec.process(&x, &mut |start, row| {
+            scout.push_row(start, row);
+        });
+        scout.finds()
+    }
+
+    /// A random bit that lasts `len` seconds.
+    fn bit(t: f64, len: f64) -> bool {
+        Rng::from_seed(5).fork((t / len) as u64).bool(0.5)
+    }
+
+    #[test]
+    fn the_correlation_is_minus_one_for_complementary_series_and_zero_for_a_constant() {
+        let anti: Vec<[f32; 2]> = (0..50)
+            .map(|i| if i % 3 == 0 { [1.0, 0.0] } else { [0.0, 1.0] })
+            .collect();
         assert!((correlation(&anti) + 1.0).abs() < 1e-9);
-        let flat: VecDeque<(f32, f32)> = (0..50).map(|_| (1.0, 2.0)).collect();
-        assert!(correlation(&flat).abs() < 1e-12);
+        assert!(correlation(&[[1.0, 2.0]; 50]).abs() < 1e-12);
     }
 
     #[test]
-    fn two_tones_that_take_turns_are_found_at_their_middle_and_two_keyed_independently_are_not() {
-        let (n, hop) = (4096usize, 1024usize);
-        let fs = 96_000.0;
-        let bin = fs / n as f64;
-        let (k0, k1) = (n / 2 + 100, n / 2 + 100 + (170.0 / bin).round() as usize);
-        let rows = |alternate: bool| {
-            let mut sc = RttyScout::new(fs, n, hop, 0.48 * fs, &[170.0]);
-            let mut rng = cw_core::rng::Rng::from_seed(4);
-            for r in 0..600u64 {
-                let mut row = vec![1e-6f32; n];
-                let a = rng.bool(0.5);
-                let b = if alternate { !a } else { rng.bool(0.5) };
-                row[k0] = if a { 1e-3 } else { 2e-4 };
-                row[k1] = if b { 1e-3 } else { 2e-4 };
-                sc.push_row(r * hop as u64, &row);
-            }
-            sc.finds()
+    fn lasting_tells_tones_of_one_row_from_tones_of_eight() {
+        let series = |len: f64| -> Vec<[f32; 2]> {
+            (0..480)
+                .map(|i| {
+                    if bit(f64::from(i), len) {
+                        [1.0, 0.0]
+                    } else {
+                        [0.0, 1.0]
+                    }
+                })
+                .collect()
         };
-        let f = rows(true);
-        assert_eq!(f.len(), 1, "{f:?}");
-        let mid = ((k0 + k1) as f64 / 2.0 - (n / 2) as f64) * bin;
-        assert!(
-            (f[0].center_bb_hz - mid).abs() <= 2.0 * bin && (f[0].shift_hz - 170.0).abs() < 1e-9
-        );
-        assert!(f[0].corr < CORR_MAX);
-        assert!(rows(false).is_empty());
+        assert!(lasting(&series(1.0)).abs() < 0.15);
+        assert!(lasting(&series(8.0)) > 0.35);
+        assert_eq!(lasting(&[[1.0, 0.0]; 48]), 0.0);
     }
 
     #[test]
-    fn a_scout_on_empty_rows_finds_nothing_and_a_pair_of_steady_tones_is_not_rtty() {
-        let (n, hop) = (4096usize, 1024usize);
-        let fs = 96_000.0;
-        let mut sc = RttyScout::new(fs, n, hop, 0.48 * fs, &[170.0]);
-        let bin = fs / n as f64;
-        let k0 = n / 2 + 100;
-        let k1 = k0 + (170.0 / bin).round() as usize;
-        for r in 0..400u64 {
-            let mut row = vec![1e-6f32; n];
-            for k in [k0, k1] {
-                row[k] = 1e-3; // both on all the time: not a keyed pair
-            }
-            sc.push_row(r * hop as u64, &row);
-        }
-        assert!(sc.finds().is_empty());
+    fn short_transmissions_with_pauses_are_one_signal_at_the_middle_of_the_pair() {
+        let f = finds(40.0, |t| {
+            (t % 9.0 < 3.0).then(|| 3000.0 + if bit(t, 0.022) { 85.0 } else { -85.0 })
+        });
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!((f[0].center_bb_hz - 3000.0).abs() < 12.0, "{f:?}");
+        assert!(f[0].t_first_s < 1.5, "{f:?}");
+    }
+
+    #[test]
+    fn a_signal_that_ended_is_gone_after_the_drop_time_and_not_before() {
+        let end = 8.0;
+        let on = |t: f64| (t < end).then(|| if bit(t, 0.022) { 1085.0 } else { 915.0 });
+        assert_eq!(finds(end + DROP_AFTER_S - 4.0, on).len(), 1);
+        assert!(finds(end + DROP_AFTER_S + 3.0, on).is_empty());
+    }
+
+    #[test]
+    fn noise_a_carrier_a_keyed_tone_and_slow_tones_are_not_rtty() {
+        assert!(finds(40.0, |_| None).is_empty());
+        assert!(finds(40.0, |_| Some(3000.0)).is_empty());
+        assert!(finds(40.0, |t| bit(t, 0.05).then_some(3000.0)).is_empty());
+        // tones of 160 ms, as those of FT8
+        let slow = finds(40.0, |t| {
+            Some(3000.0 + if bit(t, 0.16) { 85.0 } else { -85.0 })
+        });
+        assert!(slow.is_empty(), "{slow:?}");
     }
 }

@@ -53,7 +53,13 @@ try {
   const page = await t.open({ width: 1200, height: 700 });
   await page.keyboard.press('Control+Shift+Enter');
   await page.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 15000 });
-  await page.waitForTimeout(1500);
+  // the shortcuts must leave the text alone, so there has to be one, and the reception must not add to it meanwhile: the beeps of the fake microphone
+  // give an `E` now and then, in some runs every second. After the first one the microphone is silent; the receiver runs on
+  const text = () => page.evaluate(() => window.__cw.transcript.plainText());
+  await page.waitForFunction(() => window.__cw.transcript.plainText() !== '', null, { timeout: 15000 });
+  await page.evaluate(() => (window.__cw.stream.getAudioTracks()[0].enabled = false));
+  for (let last = null; last !== (last = await text()); ) await page.waitForTimeout(1500);
+  check('there is a text for the shortcuts to leave alone, and the receiver runs on', (await text()) !== '' && (await page.evaluate(() => window.__cw.state)) === 'running', await text());
 
   const modals = {
     settings: {

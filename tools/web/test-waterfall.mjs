@@ -215,6 +215,22 @@ try {
     return { between, text, line, px };
   });
   check('U7: the line is drawn and the label starts clear of it', clear.line && clear.between === 0 && clear.text > 20, JSON.stringify(clear));
+  // the label of the space tone of the RTTY pair is its letter alone (it was "undefinedS": the plain marker had no arrow)
+  const spaceText = await page.evaluate(() => {
+    const w = window.__cw.wf;
+    const ctx = document.getElementById('waterfall').getContext('2d');
+    const texts = [];
+    const orig = ctx.fillText;
+    ctx.fillText = function (t, ...rest) {
+      texts.push(String(t));
+      return orig.call(this, t, ...rest);
+    };
+    w.setMarkers([{ hz: 600, label: 'M', alarm: false }, { hz: 770, label: 'S', plain: true }], null);
+    w.draw();
+    ctx.fillText = orig;
+    return texts;
+  });
+  check('RTTY: the label of the space tone is "S", no "undefined" in any label', spaceText.includes('S') && !spaceText.some((s) => s.includes('undefined')), JSON.stringify(spaceText));
   await page.evaluate(() => window.__cw.wf.setMarkers([], null));
 
   // RTTY (L3, decisions 8 and 9): a click puts the MARK tone at the click (NOR: the lower one, REV: the upper one);
@@ -252,6 +268,7 @@ try {
     document.getElementById('rtty-shift').dispatchEvent(new Event('change'));
   });
   await page.click('#mode-one-btn');
+  await page.context().close();
 
   // T39.12: the quick choice on the picture is the span setting (both agree), and the horizontal view starts on the wide CW span
   const quick = await t.open({ width: 1200, height: 700 });

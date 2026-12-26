@@ -25,10 +25,7 @@ const press = (page, key, opts = {}) =>
   );
 
 try {
-  const page = await t.open({ width: 1200, height: 800, lang: 'en' });
-  await page.evaluate(() => localStorage.setItem('cw.ws', 'contest'));
-  await page.reload();
-  await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const page = await t.open({ width: 1200, height: 800, lang: 'en', storage: { ws: 'contest' } });
   // UX38-9: before the first cards the button has its words and is off (not an empty bar); UX38-6: not swapped, no note
   const empty = await page.evaluate(() => {
     const b = document.getElementById('exchange-swap');

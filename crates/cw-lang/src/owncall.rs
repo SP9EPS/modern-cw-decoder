@@ -169,7 +169,7 @@ impl OwnCallMatcher {
     /// known callsign.
     pub fn new(cfg: OwnCallConfig, book: Option<&CallBook>) -> Result<Self, OwnCallError> {
         let call = cfg.call.trim().to_uppercase();
-        if call.chars().count() < 3 || !callsign_shaped(&call) {
+        if !callsign_shaped(&call) {
             return Err(OwnCallError::InvalidCall(cfg.call));
         }
         let own = encode(&call).map_err(|_| OwnCallError::InvalidCall(call.clone()))?;

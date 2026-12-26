@@ -2,61 +2,79 @@ name: Release
 
 # A version tag (v*) builds the Windows package with tools/package-windows.ps1 and publishes it as a GitHub Release.
 # The package: ModernCwDecoder-windows-x64.zip (cw-app.exe, cw-cli.exe, the model, the context files) and SHA256SUMS.txt.
+#
+# Two jobs. `build` compiles and packs with a read-only token and without any cache: what is published is built from
+# the sources of the tagged commit and from crates.io, not from files left by an earlier run. `publish` runs no code of
+# the repository: it takes the package from `build`, records a build provenance attestation and creates the release.
+# A user checks a downloaded package with:
+#   gh attestation verify ModernCwDecoder-windows-x64.zip --repo <owner>/<repository>
 
 on:
   push:
     tags: ["v*"]
 
-# least privilege: only the release job may write (to create the release)
+# least privilege: only the publish job may write
 permissions:
   contents: read
 
 jobs:
-  windows:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 90
-    permissions:
-      contents: write
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v6
+      # the whole history, so that the step below can tell whether the tag is on main
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
+      # a release is built only from a commit of main: a tag on any other commit stops here
+      - name: The tagged commit is on main
+        shell: bash
+        run: |
+          git rev-parse --verify --quiet origin/main >/dev/null || { echo "origin/main was not fetched" >&2; exit 1; }
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "the tag $GITHUB_REF_NAME ($GITHUB_SHA) is not on main: no release" >&2
+            exit 1
+          fi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # branch stable
+        with:
+          toolchain: stable
 
       # python runs tools/models/unpack.py and tools/scp/update.py (the callsign book download) in the package script
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-
-      # one download of the callsign book per day (tools/scp/update.py also keeps its own 24 h interval)
-      - name: Day of the run
-        id: day
-        shell: bash
-        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the callsign book
-        uses: actions/cache@v5
-        with:
-          path: data/scp
-          key: scp-windows-${{ steps.day.outputs.day }}
 
       - name: Unpack the model
         shell: pwsh
         run: python tools/models/unpack.py
+
+      # SoapySDR (headers, SoapySDR.lib and the .pc file) for the SDR helper cw-sdr-soapy.exe: built by vcpkg, found by the
+      # soapysdr-sys crate through pkg-config. The packaged helper needs SoapySDR.dll next to it on the user's machine
+      # (the package script says so in SDR.md); the runner has no receiver, so --self-check there is informational only.
+      - name: Install SoapySDR and pkg-config
+        shell: pwsh
+        run: |
+          choco install pkgconfiglite -y --no-progress
+          vcpkg install soapysdr:x64-windows
+          $root = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "PKG_CONFIG_ALLOW_SYSTEM_LIBS=1" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "$root\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
 
       # the release profile of the programs: thin LTO, the files that go to users (docs/build-windows.md)
       - name: Build the programs
         shell: pwsh
         run: cargo build --profile dist --locked -p cw-app -p cw-cli --features cw-cli/audio
 
-      # assembles ModernCwDecoder\ and ModernCwDecoder-windows-x64.zip, then verifies the package from a clean folder
+      # assembles ModernCwDecoder\ and ModernCwDecoder-windows-x64.zip, then verifies the package from a clean folder;
+      # the script downloads the callsign book (tools/scp/update.py)
       - name: Assemble and verify the package
         shell: pwsh
-        # -SkipSdr: the runner has no SoapySDR, so the release has no cw-sdr-soapy.exe (a local package has it)
-        run: ./tools/package-windows.ps1 -SkipSdr
+        # builds cw-sdr-soapy.exe (--features soapy) and puts it in the package; --self-check in the report is informational
+        run: ./tools/package-windows.ps1
 
       - name: Checksum of the package
         shell: pwsh
@@ -65,12 +83,43 @@ jobs:
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Set-Content -Encoding ascii SHA256SUMS.txt
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: |
+            ModernCwDecoder-windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write       # creates the release
+      id-token: write       # signs the attestation
+      attestations: write   # stores the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+
+      # the package is the one the build job hashed (SHA256SUMS.txt was written on Windows: the line may end with CR)
+      - name: Check the package against its checksum
+        run: |
+          hash="$(cut -c1-64 SHA256SUMS.txt | head -n 1)"
+          echo "$hash  ModernCwDecoder-windows-x64.zip" | sha256sum --check --strict -
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ModernCwDecoder-windows-x64.zip
+
       - name: Publish the GitHub Release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
                 ModernCwDecoder-windows-x64.zip SHA256SUMS.txt)
           # a tag with a dash (v1.2.0-rc1) is a pre-release
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi

@@ -31,6 +31,16 @@ pub enum DeviceError {
     Other(String),
 }
 
+impl DeviceError {
+    /// Why, for the person: the text without the word of the error's kind (it may already come from another program that added its own).
+    pub fn reason(&self) -> String {
+        match self {
+            DeviceError::Refused(m) | DeviceError::Unsupported(m) => m.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
 /// Errors of the receiver API.
 #[derive(Debug, Error)]
 pub enum SdrError {

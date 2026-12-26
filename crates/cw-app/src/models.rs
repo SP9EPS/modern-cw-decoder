@@ -11,8 +11,6 @@ pub enum DecoderChoice {
     Classic,
     /// `cw-v1-s-v7`.
     NeuralSmall,
-    /// `cw-v1-l` (`"neural-l"`).
-    NeuralLarge,
 }
 
 impl DecoderChoice {
@@ -21,16 +19,15 @@ impl DecoderChoice {
         match self {
             DecoderChoice::Classic => "classic",
             DecoderChoice::NeuralSmall => "neural-s",
-            DecoderChoice::NeuralLarge => "neural-l",
         }
     }
 
-    /// Parses a settings value; unknown text gives `None`.
+    /// Parses a settings value; unknown text gives `None`. `"neural-l"`, the large model `cw-v1-l` retired
+    /// 2026-11-21, is read from an old settings file as the small model.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "classic" => Some(DecoderChoice::Classic),
-            "neural-s" => Some(DecoderChoice::NeuralSmall),
-            "neural-l" => Some(DecoderChoice::NeuralLarge),
+            "neural-s" | "neural-l" => Some(DecoderChoice::NeuralSmall),
             _ => None,
         }
     }
@@ -40,7 +37,6 @@ impl DecoderChoice {
         match self {
             DecoderChoice::Classic => txt().dec_classic,
             DecoderChoice::NeuralSmall => txt().dec_small,
-            DecoderChoice::NeuralLarge => txt().dec_large,
         }
     }
 
@@ -49,7 +45,6 @@ impl DecoderChoice {
         match self {
             DecoderChoice::Classic => None,
             DecoderChoice::NeuralSmall => Some("cw-v1-s-v7"),
-            DecoderChoice::NeuralLarge => Some("cw-v1-l"),
         }
     }
 }
@@ -86,16 +81,6 @@ impl ModeChoice {
 ///.
 pub fn default_decoder() -> DecoderChoice {
     DecoderChoice::NeuralSmall
-}
-
-/// Migrates a stored choice: `neural-l` with no `cw-v1-l` directory on disk becomes the small
-/// model, everything else is kept.
-pub fn migrate_decoder(choice: DecoderChoice, large_available: bool) -> DecoderChoice {
-    if choice == DecoderChoice::NeuralLarge && !large_available {
-        DecoderChoice::NeuralSmall
-    } else {
-        choice
-    }
 }
 
 /// Finds `<models_dir>/<name>` (with `model.onnx` and `model.json`): an absolute

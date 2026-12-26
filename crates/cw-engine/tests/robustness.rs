@@ -75,7 +75,11 @@ fn recover_after(disturb: impl FnOnce(&mut Engine, &mut Vec<EngineEvent>)) -> En
             EngineEvent::CallCandidate(c) => {
                 assert!(c.t_first.is_finite() && c.t_last.is_finite() && c.mean_conf.is_finite());
             }
-            EngineEvent::Spectrum { .. }
+            EngineEvent::PileupWord(w) => assert!(w.offset_hz.is_finite()),
+            EngineEvent::FinalText { .. } => panic!("no second opinion here"),
+            EngineEvent::PileupReset
+            | EngineEvent::DialTurned { .. }
+            | EngineEvent::Spectrum { .. }
             | EngineEvent::Status { .. }
             | EngineEvent::RecordingStarted { .. }
             | EngineEvent::RecordingStopped
@@ -84,6 +88,7 @@ fn recover_after(disturb: impl FnOnce(&mut Engine, &mut Vec<EngineEvent>)) -> En
             | EngineEvent::Settled { .. }
             | EngineEvent::KeyRun { .. }
             | EngineEvent::ZoneWarnings { .. }
+            | EngineEvent::DecoderStopped(_)
             | EngineEvent::Error(_) => {}
         }
     }

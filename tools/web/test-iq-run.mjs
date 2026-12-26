@@ -158,11 +158,24 @@ try {
   await page.waitForFunction(() => /DL1ABC/.test(window.__cwTest.text()), null, { timeout: 120000 });
   check('a jump back plays the text again from the start', true);
 
+  // a row that is no track of the run (every row of a file without a centre frequency is one): the line under the picture says so
+  await q(() => {
+    window.__cw.transcript.setFreq(99, 1);
+    window.__cw.transcript.onChannelClick(99);
+  });
+  check('a click on the frequency of a row without a track is answered', /Brak toru dla tego wiersza/.test(await page.textContent('#iq-run-status')), await page.textContent('#iq-run-status'));
+
   // Stop
   await page.click('#run-btn');
   await page.waitForFunction(() => window.__cw.state === 'idle' && !window.__cw.iqRun, null, { timeout: 30000 });
   const ended = await q(() => ({ wide: !document.getElementById('wide-panel').hidden, note: document.getElementById('iq-run-status').textContent, tracks: window.__cw.wide.tracks.length, decode: !document.getElementById('iq-run-decode').hidden }));
   check('Stop gives the idle state with the picture, the tracks and a note', ended.wide && /Zdekodowano torów/.test(ended.note) && ended.tracks > 0 && ended.decode, JSON.stringify(ended));
+
+  // the note stays after the run, and so does the answer to the click, in the language of the page
+  await page.setLang('en');
+  const noteEn = await page.textContent('#iq-run-status');
+  await page.setLang('pl');
+  check('the note of the run that ended follows the language', /^\d+ tracks decoded · No track for this row\./.test(noteEn) && (await page.textContent('#iq-run-status')) === ended.note, noteEn);
 
   // a second run over a stretch and a band is possible, and Stop in the middle says "Przerwano"
   await page.fill('#iq-run-from', '0:02');

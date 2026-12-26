@@ -13,15 +13,17 @@ const MARGIN = 12;
 const TARGETS = ['#run-btn', '#record-btn', '#ws-ragchew-btn', '#ws-contest-btn', '#ws-dx-btn', '#ws-learn-btn', '#mode-one-btn', '#mode-many-btn', '#mode-rtty-btn', '#settings-btn', '#bar-call',
   '#freq-input', '#wf-quick button', '#wf-panel-btn', '#side-toggle', '#clear-btn', '#copy-btn', '#download-btn', '#mark-btn', '#calls-card > summary', '#calls-sort'];
 try {
-  for (const [w, h] of SIZES) {
+  // one page for a size: it is opened and decodes once, in the first language, and goes through the others (page.setLang)
+  await t.each(SIZES, async ([w, h], check) => {
     const bad = [];
     const rowsBad = [];
     const marginBad = [];
     const scrollBad = [];
+    const page = await t.open({ width: w, height: h, lang: LANGS[0], touch: true, init: () => { try { localStorage.setItem('cw.mycall', 'SP9XYZ/QRP'); } catch {} } });
+    await page.click('[data-ws="contest"]');
+    await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
     for (const lang of LANGS) {
-      const page = await t.open({ width: w, height: h, lang, touch: true, init: () => { try { localStorage.setItem('cw.mycall', 'SP9XYZ/QRP'); } catch {} } });
-      await page.click('[data-ws="contest"]');
-      await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
+      if (lang !== LANGS[0]) await page.setLang(lang);
       await page.waitForTimeout(250);
       const r = await page.evaluate(({ targets, margin }) => {
         const out = { small: [], bar: 0, rows: 0, left: [], scrollX: document.documentElement.scrollWidth > innerWidth };
@@ -49,14 +51,14 @@ try {
       if (r.bar > 3 * 44 + 2 * 4 + 8 + 1 || r.rows > 3) rowsBad.push(`${lang}: ${r.bar} px, ${r.rows} rows`);
       for (const [name, x] of r.left) if (x === null || Math.abs(x - MARGIN) > 1.5) marginBad.push(`${lang} ${name}: ${x}`);
       if (r.scrollX) scrollBad.push(lang);
-      await page.close();
     }
+    await page.close();
     const tag = `${w} x ${h}`;
     check(`T51.6 ${tag}: the most used buttons are at least 44 x 44 px in all 16 languages`, bad.length === 0, bad.join(' | '));
     check(`T51.6 ${tag}: the bar is three rows of 44 px (with a long callsign) in all 16 languages`, rowsBad.length === 0, rowsBad.join(' | '));
     check(`T51.6 ${tag}: the rows (bar, waterfall strip, Cards, Clear, callsigns, text) start on the common margin of ${MARGIN} px`, marginBad.length === 0, marginBad.join(' | '));
     check(`T51.6 ${tag}: no sideways scrolling in 16 languages`, scrollBad.length === 0, scrollBad.join(','));
-  }
+  });
 
   // the text has more of the width than before (the time column and the margins): the text column of a row is at least 270 px at 360 px
   {

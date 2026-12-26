@@ -3,7 +3,8 @@
 //! rule (±[`MERGE_MAX_HZ`], [`MERGE_MAX_GAP_S`]) and the same spot values.
 //!
 //! Memory is bounded: at most [`MAX_OPEN_SPOTS`] open spots (the one idle longest is dropped
-//! first) and [`MAX_READINGS_PER_SPOT`] readings per spot (the oldest is dropped first). Nothing
+//! first) and [`MAX_READINGS_PER_SPOT`] readings per spot (the oldest is dropped first); both
+//! limits can be raised ([`SpotLimits`], the skimmer). Nothing
 //! here reads a clock or a hash map: the same input in the same order gives the same lines.
 
 use crate::format::SpotLine;
@@ -18,6 +19,32 @@ pub const REPUBLISH_S: f64 = 600.0;
 /// ... or at once when its frequency moved by at least this many Hz from the published one
 /// *(preliminary, D6)*.
 pub const REPUBLISH_HZ: f64 = 200.0;
+
+/// The bounds of a [`SpotStream`]. The default is the product's: [`MAX_OPEN_SPOTS`], [`MAX_READINGS_PER_SPOT`], no span.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotLimits {
+    /// Open spots kept at once.
+    pub max_open: usize,
+    /// Readings kept per open spot.
+    pub max_readings: usize,
+    /// A reading that starts more than this many seconds after the first reading of a spot starts a new spot, and
+    /// [`SpotStream::tick`] closes such a spot; `None` = a spot lasts as long as it is heard.
+    pub max_span_s: Option<f64>,
+}
+
+impl Default for SpotLimits {
+    fn default() -> Self {
+        Self {
+            max_open: MAX_OPEN_SPOTS,
+            max_readings: MAX_READINGS_PER_SPOT,
+            max_span_s: None,
+        }
+    }
+}
+
+/// How long after the end of its span [`SpotStream::tick`] still keeps a spot: a reading is made when its transmission ends,
+/// so it may arrive after a later time was seen.
+pub const SPAN_SLACK_S: f64 = 60.0;
 
 /// When a spot is worth publishing. The default publishes nothing until T41.3 chooses values.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +102,8 @@ struct Open {
     /// Sum of `rf_hz` and count of all readings ever joined (the mean the joining rule uses).
     rf_sum: f64,
     count: u64,
+    /// Start of the first reading ever joined (readings may be dropped from the list).
+    t_start: f64,
     t_last: f64,
     /// Frequency and time of the last publication.
     published: Option<(f64, f64)>,
@@ -104,6 +133,9 @@ pub struct Published {
 #[derive(Default)]
 pub struct SpotStream {
     rule: PublishRule,
+    limits: SpotLimits,
+    /// `Some` = the spots that leave the stream are kept for [`SpotStream::take_closed`].
+    closed: Option<Vec<Spot>>,
     open: Vec<Open>,
 }
 
@@ -112,7 +144,33 @@ impl SpotStream {
     pub fn new(rule: PublishRule) -> Self {
         Self {
             rule,
+            limits: SpotLimits::default(),
+            closed: None,
             open: Vec::new(),
+        }
+    }
+
+    /// A stream with other bounds that also keeps every spot that leaves it (idle, past its span or pushed out by the limit)
+    /// for [`SpotStream::take_closed`], with its final number of readings.
+    pub fn with_limits(rule: PublishRule, limits: SpotLimits) -> Self {
+        Self {
+            limits,
+            closed: Some(Vec::new()),
+            ..Self::new(rule)
+        }
+    }
+
+    /// The spots that left the stream since the last call, in the order they left (empty for a stream made by
+    /// [`SpotStream::new`]).
+    pub fn take_closed(&mut self) -> Vec<Spot> {
+        self.closed.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Closes every open spot (the end of the input); they can be taken with [`SpotStream::take_closed`].
+    pub fn close_all(&mut self) {
+        let all = std::mem::take(&mut self.open);
+        if let Some(c) = self.closed.as_mut() {
+            c.extend(all.iter().map(Open::spot));
         }
     }
 
@@ -127,6 +185,10 @@ impl SpotStream {
                 g.call == r.call
                     && (r.rf_hz - g.mean()).abs() <= MERGE_MAX_HZ
                     && r.t_first - g.t_last <= MERGE_MAX_GAP_S
+                    && self
+                        .limits
+                        .max_span_s
+                        .is_none_or(|s| r.t_first - g.t_start <= s)
             })
             .min_by(|(ia, a), (ib, b)| {
                 (r.rf_hz - a.mean())
@@ -140,16 +202,17 @@ impl SpotStream {
                 let g = &mut self.open[i];
                 g.rf_sum += r.rf_hz;
                 g.count += 1;
+                g.t_start = g.t_start.min(r.t_first);
                 g.t_last = g.t_last.max(r.t_last);
                 let at = g.readings.partition_point(|x| x.t_first <= r.t_first);
                 g.readings.insert(at, r);
-                if g.readings.len() > MAX_READINGS_PER_SPOT {
+                if g.readings.len() > self.limits.max_readings.max(1) {
                     g.readings.remove(0);
                 }
                 i
             }
             None => {
-                if self.open.len() >= MAX_OPEN_SPOTS {
+                if self.open.len() >= self.limits.max_open.max(1) {
                     if let Some(old) = self
                         .open
                         .iter()
@@ -157,13 +220,17 @@ impl SpotStream {
                         .min_by(|(ia, a), (ib, b)| a.t_last.total_cmp(&b.t_last).then(ia.cmp(ib)))
                         .map(|(i, _)| i)
                     {
-                        self.open.remove(old);
+                        let gone = self.open.remove(old);
+                        if let Some(c) = self.closed.as_mut() {
+                            c.push(gone.spot());
+                        }
                     }
                 }
                 self.open.push(Open {
                     call: r.call.clone(),
                     rf_sum: r.rf_hz,
                     count: 1,
+                    t_start: r.t_first,
                     t_last: r.t_last,
                     readings: vec![r],
                     published: None,
@@ -196,10 +263,19 @@ impl SpotStream {
     }
 
     /// Closes the spots idle for more than [`MERGE_MAX_GAP_S`] before `now_s` (Unix seconds; a
-    /// later reading of the callsign starts a new spot). Returns how many were closed.
+    /// later reading of the callsign starts a new spot), and with [`SpotLimits::max_span_s`] also
+    /// those that started more than the span plus [`SPAN_SLACK_S`] ago. Returns how many were closed.
     pub fn tick(&mut self, now_s: f64) -> usize {
         let before = self.open.len();
-        self.open.retain(|g| now_s - g.t_last <= MERGE_MAX_GAP_S);
+        let span = self.limits.max_span_s;
+        let keep = |g: &Open| {
+            now_s - g.t_last <= MERGE_MAX_GAP_S
+                && span.is_none_or(|s| now_s - g.t_start <= s + SPAN_SLACK_S)
+        };
+        if let Some(c) = self.closed.as_mut() {
+            c.extend(self.open.iter().filter(|g| !keep(g)).map(Open::spot));
+        }
+        self.open.retain(keep);
         before - self.open.len()
     }
 
@@ -223,5 +299,74 @@ impl SpotStream {
     /// `true` when no spot is open.
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn reading(call: &str, t: f64) -> Reading {
+        Reading {
+            call: call.into(),
+            confidence: 0.9,
+            rf_hz: 7_010_000.0,
+            t_first: t,
+            t_last: t + 2.0,
+            snr_db: 15.0,
+            wpm: Some(28.0),
+            cq: true,
+            rtty: false,
+            gaps: false,
+            file: "live".into(),
+            file_id: "40m".into(),
+            track: 1,
+        }
+    }
+
+    #[test]
+    fn a_stream_with_limits_hands_back_what_leaves_it_with_the_final_count() {
+        let limits = SpotLimits {
+            max_open: 2,
+            max_readings: 8,
+            max_span_s: Some(600.0),
+        };
+        let mut s = SpotStream::with_limits(PublishRule::default(), limits);
+        s.push_reading(reading("SP9AAA", 0.0));
+        s.push_reading(reading("SP9AAA", 100.0));
+        s.push_reading(reading("SP9BBB", 110.0));
+        // the limit: the one idle longest leaves
+        s.push_reading(reading("SP9CCC", 120.0));
+        let gone = s.take_closed();
+        assert_eq!(gone.len(), 1);
+        assert_eq!((gone[0].call.as_str(), gone[0].n_reads), ("SP9AAA", 2));
+        // the span: a reading past it starts a new spot, and the old one leaves in `tick`
+        s.push_reading(reading("SP9CCC", 400.0));
+        s.push_reading(reading("SP9CCC", 721.0));
+        assert_eq!(s.len(), 2);
+        // SP9BBB is idle, the first SP9CCC is past its span
+        s.tick(400.0 + 600.0);
+        let gone = s.take_closed();
+        assert_eq!(
+            gone.iter()
+                .map(|g| (g.call.as_str(), g.n_reads))
+                .collect::<Vec<_>>(),
+            [("SP9BBB", 1), ("SP9CCC", 2)]
+        );
+        s.close_all();
+        assert_eq!(s.take_closed().len(), 1);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_stream_without_limits_keeps_nothing() {
+        let mut s = SpotStream::new(PublishRule::default());
+        s.push_reading(reading("SP9AAA", 0.0));
+        s.tick(10_000.0);
+        assert!(s.take_closed().is_empty());
+        s.push_reading(reading("SP9AAA", 0.0));
+        s.close_all();
+        assert!(s.is_empty() && s.take_closed().is_empty());
+        assert_eq!(SpotLimits::default().max_open, MAX_OPEN_SPOTS);
     }
 }

@@ -67,7 +67,7 @@ try {
   // the speed stays at 1000 px, and the bar does not scroll
   const orderBad = [];
   const seen = {};
-  for (const code of CODES) {
+  await t.each(CODES, async (code) => {
     const p = await t.open({ width: 1000, height: 700, lang: code });
     const r = await p.evaluate(() => {
       const vis = (id) => {
@@ -82,7 +82,8 @@ try {
     // the speed is in the bar in every language at 1000 px
     if (!r.speed) orderBad.push(`${code}:no-speed`);
     if (r.hs > 0) orderBad.push(`${code}:scrolls`);
-  }
+    await p.context().close();
+  });
   check('L6-P5: at 1000 px the button for a file (whole, short or the icon) and the speed are in the bar in every language, no scrolling', orderBad.length === 0, `${orderBad.join()} ${JSON.stringify(seen)}`);
   console.log('INFO the form of the button for a file at 1000 px:', JSON.stringify(seen));
 
@@ -97,21 +98,17 @@ try {
   await wait(() => window.__cw.state === 'idle', null, 60000);
   check('L6-U6: after the file the status says that the capture is stopped', (await page.textContent('#status-state')) === (await text('state_capture_stopped')), await page.textContent('#status-state'));
   await page.click('#clear-btn');
+  await page.context().close();
 
   // decision 4 and 1 on the page: the card of S&P is the CQ station's; the operator who runs sees the callers
-  const sp = await t.open({ width: 1200, height: 700, lang: 'en' });
-  await sp.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); localStorage.setItem('cw.mycall', 'SP9XYZ'); });
-  await sp.reload();
-  await sp.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const sp = await t.open({ width: 1200, height: 700, lang: 'en', storage: { ws: 'contest', mycall: 'SP9XYZ' } });
   await sp.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   const callOf = async (p, area = 'run') => p.$$eval(`#exchange-fields .xarea.${area} .big`, (els) => els.map((e) => e.textContent));
   check('S&P: the card is the CQ station (DL1ABC)', (await callOf(sp)).join() === 'DL1ABC,5NN,15', (await callOf(sp)).join());
+  // T66.12: since T66.6 a line of the list starts with the mark of its state (● whole, ◐ partial), so the pattern allows it
   const prev = await sp.$$eval('#exchange-previous li', (els) => els.map((e) => e.textContent));
-  check('S&P: the answers of the other stations are in the list, with the sender and a colon', prev.length >= 2 && prev.every((l) => /^\d\d:\d\d:\d\d {2}[A-Z0-9?]+: 5NN \d+$/.test(l)) && prev.some((l) => /OK1ABC: 5NN 15/.test(l)), prev.join(' | '));
-  const run = await t.open({ width: 1200, height: 700, lang: 'en' });
-  await run.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); localStorage.setItem('cw.mycall', 'DL1ABC'); });
-  await run.reload();
-  await run.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  check('S&P: the answers of the other stations are in the list, with the sender and a colon', prev.length >= 2 && prev.every((l) => /^(?:[●◐] )?\d\d:\d\d:\d\d {2}[A-Z0-9?]+: 5NN \d+$/.test(l)) && prev.some((l) => /OK1ABC: 5NN 15/.test(l)), prev.join(' | '));
+  const run = await t.open({ width: 1200, height: 700, lang: 'en', storage: { ws: 'contest', mycall: 'DL1ABC' } });
   await run.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   check('a run (the own callsign is the CQ station): the card is the last caller (S52AB)', (await callOf(run, 'caller'))[0] === 'S52AB', (await callOf(run, 'caller')).join());
 
@@ -119,11 +116,9 @@ try {
   // where to enter the callsign; the hint is gone as soon as one is set, in every language
   const hintOf = (p) => p.evaluate(() => { const h = document.getElementById('exchange-call-hint'); return { shown: h.getClientRects().length > 0 && getComputedStyle(h).display !== 'none', text: h.textContent }; });
   check('hint: hidden while a callsign is set (S&P)', !(await hintOf(sp)).shown && !(await hintOf(run)).shown);
+  await sp.context().close(); await run.context().close();
   const { STRINGS } = await import('../../web/strings.js');
-  const anon = await t.open({ width: 1200, height: 700, lang: 'en' });
-  await anon.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); localStorage.removeItem('cw.mycall'); });
-  await anon.reload();
-  await anon.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const anon = await t.open({ width: 1200, height: 700, lang: 'en', storage: { ws: 'contest', mycall: null } });
   await anon.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   let h = await hintOf(anon);
   check('hint: with no callsign the card is the CQ station\'s as before and the hint is beside it', h.shown && h.text === 'Enter your callsign' && (await callOf(anon)).join() === 'DL1ABC,5NN,15', JSON.stringify([h, await callOf(anon)]));
@@ -140,17 +135,15 @@ try {
   await anon.waitForFunction(() => window.__cw.myCall === '');
   await closeSettings(anon);
   check('hint: and back when the callsign is cleared', (await hintOf(anon)).shown);
+  await anon.context().close();
   const hintBad = [];
-  for (const code of CODES) {
+  await t.each(CODES, async (code) => {
     const table = code === 'pl' || code === 'en' ? STRINGS[code] : (await import(`../../web/lang/${code}.js`)).default;
-    const p = await t.open({ width: 1200, height: 700, lang: code });
-    await p.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); localStorage.removeItem('cw.mycall'); });
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+    const p = await t.open({ width: 1200, height: 700, lang: code, storage: { ws: 'contest', mycall: null } });
     const r = await hintOf(p);
     if (!(r.shown && r.text === table.card_exchange_call_hint && r.text.length > 5)) hintBad.push(`${code}:${JSON.stringify(r)}`);
     await p.context().close();
-  }
+  });
   check('hint: in all 16 languages, in the language of the page', hintBad.length === 0, hintBad.join(' '));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

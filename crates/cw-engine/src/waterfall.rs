@@ -2,6 +2,8 @@
 //! between frequency and column. Pure logic: no window needed (moved from `cw-app` in T18.1 so
 //! the web page uses the same code).
 
+use cw_lang::turns::{FastTurns, FAST_BEFORE_S};
+
 /// First spectrum bin shown (about 203 Hz).
 const FIRST_BIN: usize = 26;
 /// Last spectrum bin shown (about 3992 Hz: the whole band the spectrum row has, so that the RTTY
@@ -21,6 +23,9 @@ pub const TUNE_MIN_HZ: f64 = 200.0;
 
 /// The highest tuning frequency of the CW tone field, Hz (T39.61): the upper edge of the detector's range (`cw-dsp`).
 pub const TUNE_MAX_HZ: f64 = 3500.0;
+
+/// The tones that can be listened to: from [`TUNE_MIN_HZ`] to [`TUNE_MAX_HZ`].
+pub const TUNE_BAND_HZ: std::ops::RangeInclusive<f64> = TUNE_MIN_HZ..=TUNE_MAX_HZ;
 /// Bin spacing in Hz (8000 / 1024).
 const BIN_HZ: f64 = 7.8125;
 /// Smoothing factor of the noise floor.
@@ -295,7 +300,31 @@ pub fn resolve_click(hz: f64, tracks_hz: &[f64], capture_hz: f64) -> ClickTarget
 pub struct TrackFinder {
     detector: cw_dsp::detector::Detector,
     rows: u64,
+    /// The rows before this one are not looked at: they hold sound from before the band moved.
+    blind_until: u64,
+    levels: Vec<Level>,
 }
+
+/// How strong a track is kept in the averaged spectrum.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    id: u32,
+    /// The level it was at, falling by [`KEYED_FALL_DB_S`], dB.
+    db: f64,
+    /// When the track was last looked at and last at that level, s.
+    seen_s: f64,
+    keyed_s: f64,
+}
+
+/// A signal that is gone falls by up to 2 dB a second in the averaged spectrum of the detector, and by less where the floor falls with it; one that is
+/// keyed keeps its level, dB/s.
+const KEYED_FALL_DB_S: f64 = 0.5;
+
+/// The rows whose window reaches back over one moment.
+const WINDOW_ROWS: u64 = 4;
+/// A track whose level fell for longer than this is not heard now, s: the averaged spectrum shows a signal that is gone for many seconds, but
+/// one that is keyed raises it with every element.
+const HEARD_S: f64 = 3.0;
 
 impl Default for TrackFinder {
     fn default() -> Self {
@@ -321,6 +350,8 @@ impl TrackFinder {
                 ..cw_dsp::detector::DetectorConfig::default()
             }),
             rows: 0,
+            blind_until: 0,
+            levels: Vec::new(),
         }
     }
 
@@ -329,8 +360,68 @@ impl TrackFinder {
         if power.len() < cw_dsp::spectrum::SPEC_BINS {
             return;
         }
-        self.detector.push_row(self.rows, power);
+        if self.rows >= self.blind_until && self.detector.push_row(self.rows, power) {
+            let was = std::mem::take(&mut self.levels);
+            self.levels.extend(self.detector.tracks().iter().map(|t| {
+                let (db, seen_s) = (f64::from(t.snr_db), t.last_seen_s);
+                let new = Level {
+                    id: t.id,
+                    db,
+                    seen_s,
+                    keyed_s: seen_s,
+                };
+                let old = was.iter().find(|w| w.id == t.id);
+                old.map_or(new, |w| {
+                    let falls_to = w.db - KEYED_FALL_DB_S * (seen_s - w.seen_s);
+                    if seen_s <= w.seen_s {
+                        *w
+                    } else if db >= falls_to {
+                        new
+                    } else {
+                        Level {
+                            db: falls_to,
+                            seen_s,
+                            ..*w
+                        }
+                    }
+                })
+            }));
+        }
         self.rows += 1;
+    }
+
+    /// The stream time of the next row, s.
+    fn now_s(&self) -> f64 {
+        self.rows as f64 * cw_dsp::spectrum::SPEC_HOP as f64 / 8000.0
+    }
+
+    /// The dial of the radio, or a tuning from the program, moved the tones by `delta_hz`: the tracks go with them, as those of the engine do.
+    pub fn shift(&mut self, delta_hz: f64) {
+        if !delta_hz.is_finite() || delta_hz == 0.0 {
+            return;
+        }
+        self.detector.shift(delta_hz);
+        let mut rows = WINDOW_ROWS;
+        if FastTurns::is_fast(delta_hz) {
+            self.detector.restart(self.now_s() - FAST_BEFORE_S);
+            rows += crate::engine::blind_rows();
+        }
+        // the slow end of a fast turn does not open its eyes sooner
+        self.blind_until = self.blind_until.max(self.rows + rows);
+    }
+
+    /// The radio is somewhere else: nothing that was heard is there.
+    pub fn leave(&mut self) {
+        self.detector.forget();
+        self.blind_until = self.rows + WINDOW_ROWS;
+    }
+
+    /// Frequencies (Hz) of the tracks that are heard now, in ascending order: those keyed in the last [`HEARD_S`].
+    pub fn heard_hz(&self) -> Vec<f64> {
+        let since = self.now_s() - HEARD_S;
+        let gone = |id: u32| self.levels.iter().any(|l| l.id == id && l.keyed_s < since);
+        let heard = self.detector.tracks().iter();
+        heard.filter(|t| !gone(t.id)).map(|t| t.freq_hz).collect()
     }
 
     /// Forgets everything (a new source or a cleared picture).
@@ -525,10 +616,45 @@ mod tests {
         assert_eq!(t.len(), 1, "{t:?}");
         assert!((t[0] - 703.125).abs() < 8.0, "{t:?}");
         assert_eq!(f.resolve(720.0, 100.0), ClickTarget::Snapped(705.0));
+        f.leave();
         f.clear();
-        assert!(f.tracks_hz().is_empty());
+        assert!(f.tracks_hz().is_empty() && f.blind_until == 0);
         f.push_row(&[1.0; 10]); // a short row is ignored
         assert_eq!(f.rows, 0);
+    }
+
+    #[test]
+    fn the_tracks_go_with_the_dial_and_a_tone_that_is_gone_is_soon_not_heard() {
+        let row = |bin: usize| {
+            let mut row = vec![1e-6f32; 513];
+            row[bin] = 1e-3;
+            row
+        };
+        let near = |f: &[f64], hz: f64| f.len() == 1 && (f[0] - hz).abs() < 8.0;
+        // the dial moves the tone from 703 to 1094 Hz, at once
+        for told in [true, false] {
+            let mut f = TrackFinder::new();
+            (0..300).for_each(|_| f.push_row(&row(90)));
+            assert!(near(&f.heard_hz(), 703.125));
+            if told {
+                f.shift(390.625);
+                // a click there finds the station before the picture has heard it again
+                assert!(near(&f.tracks_hz(), 1093.75));
+                assert!(matches!(f.resolve(1080.0, 100.0), ClickTarget::Snapped(_)));
+            }
+            // 1.2 s until the turn is over, the rest for the average; without a word of the dial the old tone lasts 3 s longer
+            (0..150).for_each(|_| f.push_row(&row(140)));
+            let heard = f.heard_hz();
+            assert!(near(&heard, 1093.75), "{told}: {heard:?}");
+            assert_eq!(f.tracks_hz().len(), if told { 1 } else { 2 });
+            f.leave();
+            assert!(f.tracks_hz().is_empty() && f.heard_hz().is_empty());
+        }
+        let mut f = TrackFinder::new();
+        (0..300).for_each(|_| f.push_row(&row(90)));
+        f.shift(f64::NAN);
+        f.shift(0.0);
+        assert!(near(&f.tracks_hz(), 703.125) && f.blind_until == 0);
     }
 
     fn noise_row(level: f32) -> Vec<f32> {

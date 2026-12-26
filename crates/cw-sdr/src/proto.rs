@@ -518,13 +518,26 @@ pub enum Reply {
         /// Settings in force.
         settings: Settings,
     },
-    /// The request was accepted.
-    Ok,
+    /// The request was carried out.
+    Ok {
+        /// After a `set`: the settings in force (a helper of an older version does not send them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<Settings>,
+    },
     /// The request failed.
     Error {
         /// Why, for people.
         message: String,
     },
+}
+
+fn check_settings(s: &Settings) -> Result<(), WireError> {
+    check_center(s.center_hz)?;
+    check_rate(s.sample_rate)?;
+    s.gain_db.map_or(Ok(()), check_gain)?;
+    s.antenna
+        .as_deref()
+        .map_or(Ok(()), |a| check_text("antenna", a))
 }
 
 impl Reply {
@@ -546,15 +559,9 @@ impl Reply {
             }
             Reply::Opened { name, settings } => {
                 check_text("name", name)?;
-                check_center(settings.center_hz)?;
-                check_rate(settings.sample_rate)?;
-                settings.gain_db.map_or(Ok(()), check_gain)?;
-                settings
-                    .antenna
-                    .as_deref()
-                    .map_or(Ok(()), |a| check_text("antenna", a))?;
+                check_settings(settings)?;
             }
-            Reply::Ok => {}
+            Reply::Ok { settings } => settings.as_ref().map_or(Ok(()), check_settings)?,
             Reply::Error { message } => {
                 if message.len() > MAX_PAYLOAD {
                     return Err(WireError::Invalid("message is too long".to_string()));

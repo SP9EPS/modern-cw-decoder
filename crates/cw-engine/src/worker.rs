@@ -2,8 +2,10 @@
 
 use crate::engine::{ContextConfig, DecoderKind, Engine, EngineConfig, EngineEvent, Mode};
 use crate::error::EngineError;
+use crate::pileup::{PileupReader, PileupWord};
 use crate::recorder::Recorder;
 use crate::segrec::SegmentedRecorder;
+use cw_lang::CallCandidate;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
@@ -31,7 +33,7 @@ pub enum Command {
     /// `SetDecoder` otherwise: the old channel is closed, a new one opens at the new frequency.
     SetRtty(Option<cw_rtty::RttyConfig>),
     /// [`Command::SetRtty`] and [`Command::SetContext`] in one rebuild: the receiver and the context configuration that goes with
-    /// it (for RTTY the context carries the callsign book of the marks only, T52.4), so that a switch of the receiver rebuilds the
+    /// it (for RTTY the callsign book of the marks and what the text is corrected with, T52.4, T69.2), so that a switch of the receiver rebuilds the
     /// engine once and never builds a CW engine from the configuration of the RTTY one.
     SetReceiver(Option<cw_rtty::RttyConfig>, Option<ContextConfig>),
     /// Forget the CQ station of every channel's zone check (`Engine::forget_zone_stations`), as Clear does: the text
@@ -46,6 +48,13 @@ pub enum Command {
     /// The whole audio spectrum was shifted by this many Hz (the radio was retuned, T40.6): the open channels, the detector's tracks
     /// and the frequency of the mode move by it (`Engine::shift_tracks`); nothing is closed or rebuilt.
     ShiftTracks(f64),
+    /// The dial of the radio was turned by hand and the band moved by this many Hz (T39.36, `Engine::turn_dial`): the tone that is listened to stays.
+    TurnDial(f64),
+    /// The radio is somewhere else (T39.36, `Engine::leave_band`): close all channels, forget what was heard and switch to a mode.
+    LeaveBand(Mode),
+    /// Read the callers of the DX station next to it ([`crate::pileup::PileupReader`], FUNC3.3) and report their callsigns as
+    /// `EngineEvent::PileupWord`, or stop; the worker keeps the choice for the engines it rebuilds and the modes it switches to.
+    SetPileup(bool),
     /// Record the input to a WAV file at 8 kHz (about 1 MB per minute, whatever the sound card
     /// runs at); replaces a running recording.
     StartRecording(PathBuf),
@@ -126,9 +135,18 @@ impl StreamOffsets {
                     channel,
                     t_start,
                     t_end,
+                    ctx_times,
                     ..
+                } => {
+                    *t_start += self.time_offset_s;
+                    *t_end += self.time_offset_s;
+                    for t in ctx_times {
+                        *t += self.time_offset_s;
+                    }
+                    *channel = channel.saturating_add(self.id_offset);
+                    self.max_id = self.max_id.max(*channel);
                 }
-                | EngineEvent::ZoneWarnings {
+                EngineEvent::ZoneWarnings {
                     channel,
                     t_start,
                     t_end,
@@ -163,18 +181,45 @@ impl StreamOffsets {
                     *channel = channel.saturating_add(self.id_offset);
                     self.max_id = self.max_id.max(*channel);
                 }
-                EngineEvent::CallCandidate(c) => {
-                    c.id = c.id.saturating_add(self.call_offset);
-                    c.t_first += self.time_offset_s;
-                    c.t_last += self.time_offset_s;
-                    self.next_call_id = self.next_call_id.max(c.id.saturating_add(1));
+                EngineEvent::CallCandidate(c) => self.shift_call(c),
+                EngineEvent::FinalText {
+                    channel,
+                    t,
+                    chars,
+                    calls,
+                } => {
+                    *t += self.time_offset_s;
+                    *channel = channel.saturating_add(self.id_offset);
+                    self.max_id = self.max_id.max(*channel);
+                    for ch in chars {
+                        ch.time_s += self.time_offset_s;
+                    }
+                    for c in calls {
+                        self.shift_call(c);
+                    }
                 }
-                EngineEvent::Status { .. }
+                EngineEvent::DialTurned { time_s, .. } => *time_s += self.time_offset_s,
+                // (the reader gives stream times itself)
+                EngineEvent::PileupWord(_)
+                | EngineEvent::PileupReset
+                | EngineEvent::Status { .. }
                 | EngineEvent::Error(_)
+                | EngineEvent::DecoderStopped(_)
                 | EngineEvent::RecordingStarted { .. }
                 | EngineEvent::RecordingStopped => {}
             }
         }
+    }
+
+    /// A candidate of the current engine, of its raw text or of its final one: an engine shows only one of the two on the list, so they may share numbers.
+    fn shift_call(&mut self, c: &mut CallCandidate) {
+        c.id = c.id.saturating_add(self.call_offset);
+        // the cards and the Radar give the callsign to its channel, so it needs the number that channel has here
+        c.channel = c.channel.saturating_add(self.id_offset);
+        self.max_id = self.max_id.max(c.channel);
+        c.t_first += self.time_offset_s;
+        c.t_last += self.time_offset_s;
+        self.next_call_id = self.next_call_id.max(c.id.saturating_add(1));
     }
 
     /// Call after the old engine's last events were shifted: the next engine continues from here.
@@ -195,6 +240,11 @@ struct State {
     segments: Option<Segments>,
     /// The key-down stretches are reported (`Command::SetKeyRuns`); applied again to a rebuilt engine.
     key_runs: bool,
+    /// The callers are wanted (`Command::SetPileup`).
+    pileup_on: bool,
+    /// Reads them, while they are wanted and the engine is one that has callers.
+    pileup: Option<PileupReader>,
+    pile_words: Vec<PileupWord>,
 }
 
 /// A running segmented recording.
@@ -258,7 +308,36 @@ impl State {
         let from = events.len();
         self.engine.push_audio(audio, events);
         self.shift(events, from);
+        // after the DX station, which never waits for its callers, and before the status, whose tick reads them
+        if let Some(p) = &mut self.pileup {
+            p.push_audio(audio, &self.engine, &mut self.pile_words);
+            events.extend(self.pile_words.drain(..).map(EngineEvent::PileupWord));
+        }
         self.status(events);
+    }
+
+    /// The engine listens to its tone anew: what the reader of the callers knew there does not hold.
+    fn retuned(&mut self, events: &mut Vec<EngineEvent>) {
+        if let Some(p) = &mut self.pileup {
+            p.retuned();
+            events.push(EngineEvent::PileupReset);
+        }
+    }
+
+    /// Starts or stops the reader of the callers after a change of what is wanted or of the engine.
+    fn sync_pileup(&mut self, events: &mut Vec<EngineEvent>) {
+        let now = self.engine.stream_time_s() + self.offsets.time_offset_s;
+        let made = PileupReader::sync(&mut self.pileup, self.pileup_on, &self.engine, now);
+        self.pileup_result(made, events);
+    }
+
+    /// A reader that cannot be made is reported and not tried again; the DX station goes on.
+    fn pileup_result(&mut self, made: Result<(), EngineError>, events: &mut Vec<EngineEvent>) {
+        if let Err(e) = made {
+            self.pileup = None;
+            self.pileup_on = false;
+            events.push(EngineEvent::Error(e.to_string()));
+        }
     }
 
     fn status(&mut self, events: &mut Vec<EngineEvent>) {
@@ -292,6 +371,10 @@ impl State {
                 self.engine.set_key_runs(self.key_runs);
                 self.cfg = cfg;
                 self.next_status_s = 0.0;
+                let now = self.offsets.time_offset_s;
+                let made =
+                    PileupReader::restart(&mut self.pileup, self.pileup_on, &self.engine, now);
+                self.pileup_result(made, events);
                 // deliver the initial ChannelOpened without waiting for audio
                 self.push(&[], events);
             }
@@ -345,6 +428,27 @@ impl State {
                 let from = events.len();
                 self.engine.set_mode(mode, events);
                 self.shift(events, from);
+                self.retuned(events);
+                self.sync_pileup(events);
+            }
+            Command::LeaveBand(mode) => {
+                self.cfg.mode = mode.clone();
+                let from = events.len();
+                self.engine.leave_band(mode, events);
+                self.shift(events, from);
+                self.retuned(events);
+                self.sync_pileup(events);
+            }
+            Command::TurnDial(delta_hz) => {
+                let from = events.len();
+                let left = self.engine.turn_dial(delta_hz, events);
+                self.shift(events, from);
+                if let Some(p) = &mut self.pileup {
+                    p.shift_tracks(delta_hz);
+                }
+                if left {
+                    self.retuned(events);
+                }
             }
             Command::ForgetZoneStations => self.engine.forget_zone_stations(),
             Command::ShiftTracks(delta_hz) => {
@@ -362,6 +466,9 @@ impl State {
                     m => m,
                 };
                 self.engine.shift_tracks(delta_hz);
+                if let Some(p) = &mut self.pileup {
+                    p.shift_tracks(delta_hz);
+                }
             }
             Command::SetAfc(on) => {
                 self.cfg.afc = on;
@@ -370,6 +477,10 @@ impl State {
             Command::SetKeyRuns(on) => {
                 self.key_runs = on;
                 self.engine.set_key_runs(on);
+            }
+            Command::SetPileup(on) => {
+                self.pileup_on = on;
+                self.sync_pileup(events);
             }
             Command::SetDecoder(kind) => {
                 let mut cfg = self.cfg.clone();
@@ -380,6 +491,17 @@ impl State {
                 let mut cfg = self.cfg.clone();
                 cfg.rtty = rtty;
                 self.rebuild(cfg, events);
+            }
+            // a step of the tuning of RTTY: nothing has to be read from the disk again (T69.2, the language model takes about 0.1 s)
+            Command::SetReceiver(Some(rtty), context)
+                if self.cfg.rtty.is_some() && context == self.cfg.context =>
+            {
+                let from = events.len();
+                match self.engine.tune_rtty(rtty.clone(), events) {
+                    Ok(()) => self.cfg.rtty = Some(rtty),
+                    Err(e) => events.push(EngineEvent::Error(e.to_string())),
+                }
+                self.shift(events, from);
             }
             Command::SetReceiver(rtty, context) => {
                 let mut cfg = self.cfg.clone();
@@ -440,6 +562,9 @@ fn run(
             // the file was seeked: what was heard before is closed as it stands, the new decoder starts at the new place
             let cfg = state.cfg.clone();
             state.rebuild(cfg, &mut events);
+            if state.pileup.is_some() {
+                events.push(EngineEvent::PileupReset);
+            }
         }
         if n > 0 {
             let block = &buf[..n.min(READ_BLOCK)];
@@ -478,6 +603,9 @@ impl Worker {
             recorder: None,
             segments: None,
             key_runs: false,
+            pileup_on: false,
+            pileup: None,
+            pile_words: Vec::new(),
         };
         let handle = std::thread::Builder::new()
             .name("cw-engine".into())
@@ -546,6 +674,9 @@ mod tests {
             recorder: None,
             segments: None,
             key_runs: false,
+            pileup_on: false,
+            pileup: None,
+            pile_words: Vec::new(),
         }
     }
 
@@ -589,6 +720,119 @@ mod tests {
         let mut st = state(0.0, 0);
         st.shift(&mut ev, 1);
         assert!(matches!(&ev[0], EngineEvent::CallCandidate(c) if c.id == 0));
+    }
+
+    #[test]
+    fn shift_moves_the_channel_of_a_candidate_as_that_of_its_characters() {
+        // the UX review of T39.36: after the DX callsign was typed (the decoder is built again) the callsigns went to the card of an older channel
+        // or to none, and the station at the tone stayed without a name
+        let mut o = StreamOffsets::default();
+        o.shift(&mut [
+            EngineEvent::ChannelOpened {
+                channel: 2,
+                freq_hz: 600.0,
+                time_s: 1.0,
+            },
+            cand(0),
+        ]);
+        o.advance(10.0);
+        let mut ev = [
+            EngineEvent::ChannelOpened {
+                channel: 0,
+                freq_hz: 600.0,
+                time_s: 0.5,
+            },
+            cand(0),
+            EngineEvent::DialTurned {
+                delta_hz: 50.0,
+                tone_hz: None,
+                time_s: 0.75,
+            },
+        ];
+        o.shift(&mut ev);
+        match &ev {
+            [EngineEvent::ChannelOpened { channel, .. }, EngineEvent::CallCandidate(c), EngineEvent::DialTurned { time_s, .. }] =>
+            {
+                assert_eq!((*channel, c.channel), (3, 3));
+                assert!((time_s - 10.75).abs() < 1e-12, "the time of the letters");
+            }
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn shift_moves_the_times_of_a_revision_and_of_its_characters() {
+        let mut o = StreamOffsets {
+            time_offset_s: 10.0,
+            id_offset: 3,
+            ..StreamOffsets::default()
+        };
+        let mut ev = [EngineEvent::Revision {
+            channel: 1,
+            t_start: 2.0,
+            t_end: 2.5,
+            raw: "EE".into(),
+            ctx: "TEST".into(),
+            alternatives: Vec::new(),
+            raw_tokens: vec![6, 6],
+            ctx_tokens: vec![21, 6, 20, 21],
+            ctx_times: vec![1.9, 2.1, 2.3, 2.6],
+            second: true,
+        }];
+        o.shift(&mut ev);
+        let [EngineEvent::Revision {
+            channel,
+            t_start,
+            t_end,
+            ctx_times,
+            ..
+        }] = &ev
+        else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(*channel, 4);
+        let got = [&[*t_start, *t_end], &ctx_times[..]].concat();
+        let want = [12.0, 12.5, 11.9, 12.1, 12.3, 12.6];
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-12));
+    }
+
+    #[test]
+    fn shift_moves_the_final_text_with_its_characters_and_callsigns() {
+        let mut o = StreamOffsets {
+            time_offset_s: 10.0,
+            id_offset: 3,
+            call_offset: 7,
+            ..StreamOffsets::default()
+        };
+        let EngineEvent::CallCandidate(call) = cand(2) else {
+            unreachable!()
+        };
+        let mut ev = [EngineEvent::FinalText {
+            channel: 1,
+            t: 4.0,
+            chars: vec![cw_core::decoder::DecodedChar::new(6, 2.0, 1.0)],
+            calls: vec![call],
+        }];
+        o.shift(&mut ev);
+        let [EngineEvent::FinalText {
+            channel,
+            t,
+            chars,
+            calls,
+        }] = &ev
+        else {
+            panic!("{ev:?}")
+        };
+        let c = &calls[0];
+        assert_eq!((*channel, c.channel, c.id), (4, 3, 9));
+        let got = [*t, chars[0].time_s, c.t_first, c.t_last];
+        let want = [14.0, 12.0, 11.0, 12.0];
+        assert!(
+            got.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-12),
+            "{got:?}"
+        );
+        assert_eq!((o.max_id, o.next_call_id), (4, 10));
     }
 
     #[test]

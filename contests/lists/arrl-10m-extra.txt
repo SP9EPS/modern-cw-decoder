@@ -1,0 +1,36 @@
+# ARRL 10-Meter Contest: Alaska, Hawaii and the 32 Mexican areas (the other W/VE areas: arrl-dx-wve.txt).
+# Source: https://contests.arrl.org/contestmultipliers.php?a=xe and ?a=usa, read 2026-12-23.
+AK
+HI
+AGS
+BAC
+BCS
+CAM
+CHI
+CHH
+CMX
+COA
+COL
+DGO
+EMX
+GTO
+GRO
+HGO
+JAL
+MIC
+MOR
+NAY
+NLE
+OAX
+PUE
+QRO
+QUI
+SLP
+SIN
+SON
+TAB
+TAM
+TLX
+VER
+YUC
+ZAC

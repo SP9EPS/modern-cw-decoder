@@ -4,7 +4,8 @@
 //! The read loop does not allocate, lock or log: buffers are made before the first read, the ring is lock-free, the
 //! counters are atomics. Locks and text are used only on the slow paths (start, reconnect, command).
 
-use crate::{Command, DeviceError, Frame, IqDevice, SdrError, Settings};
+use crate::{Command, DeviceError, Frame, IqDevice, LateAnswer, SdrError, Settings};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -12,6 +13,20 @@ use std::time::Duration;
 
 /// Consecutive time-outs after which the link counts as "not responding" (2 s at a 100 ms time-out).
 pub const TIMEOUT_LIMIT: u32 = 20;
+
+/// Answers kept for [`Receiver::take_answer`]; more are dropped when nobody takes them.
+const ANSWERS_KEPT: usize = 256;
+
+/// What became of a change asked for with [`Receiver::command`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandAnswer {
+    /// The number `command` returned.
+    pub id: u64,
+    /// The change.
+    pub command: Command,
+    /// Done, or why not (for the person); after a refusal the settings are as before.
+    pub result: Result<(), String>,
+}
 
 /// Opens a device; called again after each loss of the device.
 pub type DeviceFactory = Box<dyn FnMut() -> Result<Box<dyn IqDevice>, DeviceError> + Send>;
@@ -211,6 +226,8 @@ struct Shared {
     state: AtomicU8,
     settings: Mutex<Settings>,
     last_error: Mutex<String>,
+    /// The last error that was not a refused change.
+    last_fault: Mutex<String>,
 }
 
 /// One piece of the stream, in order, for [`Receiver::drain`].
@@ -226,7 +243,9 @@ pub enum Piece<'a> {
 pub struct Receiver {
     frames: rtrb::Consumer<Frame>,
     marks: rtrb::Consumer<Mark>,
-    commands: rtrb::Producer<Command>,
+    commands: rtrb::Producer<(u64, Command)>,
+    answers: rtrb::Consumer<(u64, CommandAnswer)>,
+    asked: u64,
     shared: Arc<Shared>,
     popped: u64,
     join: Option<JoinHandle<()>>,
@@ -235,6 +254,7 @@ pub struct Receiver {
 struct Out {
     frames: rtrb::Producer<Frame>,
     marks: rtrb::Producer<Mark>,
+    answers: rtrb::Producer<(u64, CommandAnswer)>,
     pushed: u64,
     shared: Arc<Shared>,
     lossless: bool,
@@ -324,6 +344,53 @@ impl Out {
         }
     }
 
+    /// Reports what became of a change; a refusal also counts and becomes the last error.
+    fn answer(&mut self, id: u64, command: Command, result: Result<(), DeviceError>) {
+        if let Err(e) = &result {
+            self.shared
+                .counters
+                .command_errors
+                .fetch_add(1, Ordering::Relaxed);
+            // not a fault of the stream: it goes on as it was
+            if let Ok(mut g) = self.shared.last_error.lock() {
+                *g = e.to_string();
+            }
+        }
+        // full only when the program takes no answers
+        let answer = CommandAnswer {
+            id,
+            command,
+            result: result.map_err(|e| e.reason()),
+        };
+        let _ = self.answers.push((self.pushed, answer));
+    }
+
+    /// The settings in force are `now`: marks for the centre and the rate when they changed, then the settings for the readers.
+    fn in_force(&mut self, now: Settings, desired: &mut Settings) {
+        if now.center_hz != desired.center_hz {
+            self.mark(MarkKind::Retune {
+                center_hz: now.center_hz,
+            });
+        }
+        if now.sample_rate != desired.sample_rate {
+            self.mark(MarkKind::Rate {
+                sample_rate: now.sample_rate,
+            });
+        }
+        *desired = now.clone();
+        if let Ok(mut g) = self.shared.settings.lock() {
+            *g = now;
+        }
+    }
+
+    /// The device is gone: the changes it had not answered are not in force.
+    fn unanswered(&mut self, waiting: &mut VecDeque<(u64, Command)>) {
+        for (id, c) in waiting.drain(..) {
+            let gone = DeviceError::Other("the receiver was lost before it answered".to_string());
+            self.answer(id, c, Err(gone));
+        }
+    }
+
     fn started(&mut self, s: &Settings) {
         self.mark(MarkKind::Rate {
             sample_rate: s.sample_rate,
@@ -335,6 +402,9 @@ impl Out {
 }
 
 fn note_error(shared: &Shared, text: String) {
+    if let Ok(mut g) = shared.last_fault.lock() {
+        g.clone_from(&text);
+    }
     if let Ok(mut g) = shared.last_error.lock() {
         *g = text;
     }
@@ -355,12 +425,14 @@ fn run(
     mut desired: Settings,
     cfg: ReceiverConfig,
     mut out: Out,
-    mut cmds: rtrb::Consumer<Command>,
+    mut cmds: rtrb::Consumer<(u64, Command)>,
 ) {
     let shared = out.shared.clone();
     let mut backoff = Backoff::new(cfg.reconnect_min, cfg.reconnect_max);
     let mut buf: Vec<Frame> = vec![(0.0, 0.0); cfg.block_frames.max(1)];
     let mut first = true;
+    // changes a device that answers late has not answered yet
+    let mut waiting: VecDeque<(u64, Command)> = VecDeque::new();
     'outer: loop {
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -372,6 +444,7 @@ fn run(
             }
         }
         first = false;
+        out.unanswered(&mut waiting);
         out.state(LinkState::Connecting);
         let mut dev = match factory() {
             Ok(d) => d,
@@ -402,35 +475,37 @@ fn run(
                 dev.stop();
                 break 'outer;
             }
-            while let Ok(cmd) = cmds.pop() {
+            while let Ok((id, cmd)) = cmds.pop() {
                 match dev.apply(&cmd) {
                     Ok(now) => {
-                        if now.center_hz != desired.center_hz {
-                            out.mark(MarkKind::Retune {
-                                center_hz: now.center_hz,
-                            });
-                        }
-                        if now.sample_rate != desired.sample_rate {
-                            out.mark(MarkKind::Rate {
-                                sample_rate: now.sample_rate,
-                            });
-                        }
-                        desired = now.clone();
-                        if let Ok(mut g) = shared.settings.lock() {
-                            *g = now;
+                        out.in_force(now, &mut desired);
+                        if dev.answers_late() {
+                            waiting.push_back((id, cmd));
+                        } else {
+                            out.answer(id, cmd, Ok(()));
                         }
                     }
-                    Err(e) => {
-                        shared
-                            .counters
-                            .command_errors
-                            .fetch_add(1, Ordering::Relaxed);
-                        note_error(&shared, e.to_string());
+                    Err(e) => out.answer(id, cmd, Err(e)),
+                }
+            }
+            while let Some(late) = dev.late_answer() {
+                let result = match late {
+                    LateAnswer::Settings(now) => {
+                        out.in_force(now, &mut desired);
+                        continue;
                     }
+                    LateAnswer::Applied(now) => {
+                        out.in_force(now, &mut desired);
+                        Ok(())
+                    }
+                    LateAnswer::Refused(e) => Err(e),
+                };
+                if let Some((id, cmd)) = waiting.pop_front() {
+                    out.answer(id, cmd, result);
                 }
             }
             match dev.read(&mut buf) {
-                Ok(0) => std::thread::yield_now(),
+                Ok(0) => std::thread::yield_now(), // an answer waits
                 Ok(n) => {
                     timeouts = 0;
                     backoff.reset();
@@ -474,6 +549,7 @@ fn run(
             }
         }
     }
+    out.unanswered(&mut waiting);
     out.state(LinkState::Ended);
 }
 
@@ -492,16 +568,19 @@ impl Receiver {
         let (fp, fc) = rtrb::RingBuffer::new(cfg.ring_frames);
         let (mp, mc) = rtrb::RingBuffer::new(cfg.mark_capacity);
         let (cp, cc) = rtrb::RingBuffer::new(32);
+        let (ap, ac) = rtrb::RingBuffer::new(ANSWERS_KEPT);
         let shared = Arc::new(Shared {
             counters: Counters::default(),
             stop: AtomicBool::new(false),
             state: AtomicU8::new(LinkState::Connecting.code()),
             settings: Mutex::new(settings.clone()),
             last_error: Mutex::new(String::new()),
+            last_fault: Mutex::new(String::new()),
         });
         let out = Out {
             frames: fp,
             marks: mp,
+            answers: ap,
             pushed: 0,
             shared: shared.clone(),
             lossless: cfg.lossless,
@@ -516,6 +595,8 @@ impl Receiver {
             frames: fc,
             marks: mc,
             commands: cp,
+            answers: ac,
+            asked: 0,
             shared,
             popped: 0,
             join: Some(join),
@@ -563,12 +644,29 @@ impl Receiver {
         }
     }
 
-    /// Sends a change to the device thread (applied between reads).
-    pub fn command(&mut self, c: Command) -> Result<(), SdrError> {
+    /// Sends a change to the device thread (applied between reads). Returns the number its [`CommandAnswer`] will carry.
+    pub fn command(&mut self, c: Command) -> Result<u64, SdrError> {
         if self.commands.is_abandoned() {
             return Err(SdrError::Stopped);
         }
-        self.commands.push(c).map_err(|_| SdrError::QueueFull)
+        let id = self.asked + 1;
+        self.commands
+            .push((id, c))
+            .map_err(|_| SdrError::QueueFull)?;
+        self.asked = id;
+        Ok(id)
+    }
+
+    /// The next answer to a change, in the order the device gave them. It has its place in the stream: it is held back until
+    /// [`Self::drain`] has given the frames and the marks before it, so the mark of a retune always comes before its answer.
+    pub fn take_answer(&mut self) -> Option<CommandAnswer> {
+        let (at_frame, _) = self.answers.peek().ok()?;
+        // looked at after the answer: the device pushes the marks before it, so none of them can be missed here
+        let mark_waits = self.marks.peek().is_ok_and(|m| m.at_frame <= *at_frame);
+        if *at_frame > self.popped || mark_waits {
+            return None;
+        }
+        self.answers.pop().ok().map(|(_, a)| a)
     }
 
     /// Frames handed over so far.
@@ -634,6 +732,17 @@ impl Monitor {
     pub fn last_error(&self) -> String {
         self.0
             .last_error
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Monitor {
+    /// As [`Self::last_error`] without the refused changes, which do not disturb the stream: why it stopped or stutters.
+    pub fn last_fault(&self) -> String {
+        self.0
+            .last_fault
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()

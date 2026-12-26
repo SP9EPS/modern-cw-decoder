@@ -41,6 +41,12 @@ const lum = (h) => { const [r, g, b] = rgb(h).map(lin); return 0.2126 * r + 0.71
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 const mix = (a, b, t) => '#' + rgb(a).map((v, i) => Math.round(v + (rgb(b)[i] - v) * t).toString(16).padStart(2, '0')).join('');
 
+// M66 (T66.2): the colours of the groups of the scoring: `--group-window` and `--group-prepare` are colours of their own in every theme, `--group-watch` and
+// `--group-outside` are aliases of the dim and the faint text (`var(--text-dim)`); an alias is read from the CSS, so that a changed alias is checked
+const GROUPS = Object.fromEntries(['window', 'prepare', 'watch', 'outside'].map((g) => {
+  const m = new RegExp(`--group-${g}:\\s*var\\(--([a-z-]+)\\)\\s*;`).exec(css);
+  return [g, m ? m[1] : `group-${g}`];
+}));
 const TEXT = 4.5, NONTEXT = 3.0;
 /** [what, foreground, background, limit]; a name starting with `=` is a literal colour. */
 function pairs(t, name) {
@@ -57,6 +63,7 @@ function pairs(t, name) {
   for (const bg of ['bg-window', 'bg-panel']) add(`procedure words / ${bg}`, 'proc', bg, TEXT);
   for (const k of ['alt', 'ok', 'warn', 'error']) for (const bg of ['bg-window', 'bg-panel']) add(`${k} (state, level) / ${bg}`, k, bg, TEXT);
   if (t['zone-warn']) add('zone warning / bg-panel', 'zone-warn', 'bg-panel', TEXT);
+  for (const [g, token] of Object.entries(GROUPS)) for (const bg of ['bg-window', 'bg-panel', 'bg-widget']) add(`group ${g} (${token}) / ${bg}`, token, bg, TEXT);
   add('Start: window colour on call', 'bg-window', 'call', TEXT);
   add('pressed switch: text / bg-panel', 'text', 'bg-panel', TEXT);
   add('pressed .seg button (call mix over the control): text', 'text', `=${mix(t['bg-widget'], t.call, name === 'night' ? 0.2 : 0.28)}`, TEXT);

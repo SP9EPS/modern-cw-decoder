@@ -145,34 +145,19 @@ impl NoiseIndex {
     }
 }
 
-/// Reads a WAV file (first channel) as 8 kHz audio.
+/// Reads a WAV file (first channel) as 8 kHz audio, with the one reader of the workspace (`cw_dsp::wav`, T34.21: the same
+/// header rules, formats and in-memory limit as the engine's file input).
 pub fn read_8k(path: &Path) -> Result<Vec<f32>, SimError> {
-    let mut r = hound::WavReader::open(path)?;
-    let spec = r.spec();
-    if u64::from(r.duration()) > cw_core::limits::MAX_WAV_SAMPLES_IN_MEMORY {
-        return Err(SimError::Unsupported(format!(
-            "{} frames, more than the limit of {}",
-            r.duration(),
-            cw_core::limits::MAX_WAV_SAMPLES_IN_MEMORY
-        )));
-    }
-    let ch = usize::from(spec.channels.max(1));
-    let x: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (hound::SampleFormat::Int, 16) => r
-            .samples::<i16>()
-            .step_by(ch)
-            .map(|s| s.map(|v| f32::from(v) / 32768.0))
-            .collect::<Result<_, _>>()?,
-        (hound::SampleFormat::Float, 32) => {
-            r.samples::<f32>().step_by(ch).collect::<Result<_, _>>()?
-        }
-        (f, b) => return Err(SimError::Unsupported(format!("{f:?} {b}-bit"))),
-    };
-    if spec.sample_rate == 8000 {
+    let (x, rate) = cw_dsp::wav::read_wav(path).map_err(|e| match e {
+        cw_dsp::wav::WavError::Wav(h) => SimError::Wav(h),
+        cw_dsp::wav::WavError::Unsupported(s) => SimError::Unsupported(s),
+        cw_dsp::wav::WavError::Invalid(s) => SimError::Invalid(s),
+    })?;
+    if rate == 8000 {
         return Ok(x);
     }
-    let mut rs = Resampler::new(spec.sample_rate)
-        .map_err(|e| SimError::Unsupported(format!("sample rate {}: {e}", spec.sample_rate)))?;
+    let mut rs = Resampler::new(rate)
+        .map_err(|e| SimError::Unsupported(format!("sample rate {rate}: {e}")))?;
     let mut out = Vec::new();
     rs.process(&x, &mut out);
     Ok(out)

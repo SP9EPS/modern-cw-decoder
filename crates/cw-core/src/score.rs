@@ -11,12 +11,21 @@ pub fn normalize_for_scoring(text: &str) -> Vec<u8> {
 
 /// Levenshtein distance over tokens (insert/delete/substitute cost 1).
 pub fn edit_distance(a: &[u8], b: &[u8]) -> usize {
+    edit_distance_by(a, b, |x, y| x == y)
+}
+
+/// Levenshtein distance of two sequences (insert, delete and substitute cost 1) in which `same(x, y)` says whether an
+/// element `x` of `a` matches an element `y` of `b`. The one edit distance of the workspace (T34.19): tokens
+/// ([`edit_distance`]), characters, and the reports' rules for `?` (it matches anything on both sides in `cw-lab`'s
+/// disagreement report, only in the second text in the recording report) are all a choice of `same`. A bounded
+/// distance without allocation for a hot loop is `cw_lang::callposterior` (on purpose a separate function).
+pub fn edit_distance_by<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> usize {
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0usize; b.len() + 1];
-    for (i, &x) in a.iter().enumerate() {
+    for (i, x) in a.iter().enumerate() {
         cur[0] = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(x != y);
+        for (j, y) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(!same(x, y));
             cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
         }
         std::mem::swap(&mut prev, &mut cur);
@@ -128,16 +137,21 @@ pub fn edit_ref_errors(reference: &[u8], hypothesis: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Whether `w` has the shape of a callsign: 3-14 characters of `A-Z`, `0-9` and `/`, with at
-/// least one letter and one digit, not a report word (`5NN`, `9NN`, `ENN`).
-pub fn callsign_shaped(w: &str) -> bool {
+/// The shape every callsign has (T34.20): 3-14 characters of `A-Z`, `0-9` and `/`, with at least one letter and one digit.
+/// The two checks built on it add their own exclusion, on purpose different: [`callsign_shaped`] (words of a decoded text)
+/// leaves out a report word, `cw_lang::profile::valid_call` (a callsign the operator typed) a `/` at the start or the end.
+pub fn has_callsign_form(w: &str) -> bool {
     let n = w.chars().count();
     (3..=14).contains(&n)
         && w.chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/')
         && w.chars().any(|c| c.is_ascii_uppercase())
         && w.chars().any(|c| c.is_ascii_digit())
-        && !matches!(w, "5NN" | "9NN" | "ENN")
+}
+
+/// Whether `w` has the shape of a callsign: [`has_callsign_form`] and not a report word (`5NN`, `9NN`, `ENN`).
+pub fn callsign_shaped(w: &str) -> bool {
+    has_callsign_form(w) && !matches!(w, "5NN" | "9NN" | "ENN")
 }
 
 /// Raw precision of callsigns in a hypothesis, at 100% coverage: of the words of `hypothesis`
@@ -306,6 +320,60 @@ mod tests {
 
     fn ed(a: &str, b: &str) -> usize {
         edit_distance(&encode(a).unwrap(), &encode(b).unwrap())
+    }
+
+    #[test]
+    fn callsign_form_and_its_two_variants_on_the_edge_cases() {
+        // (word, has_callsign_form, callsign_shaped, valid_call as cw-lang defines it: form and no `/` at an end)
+        let valid_call = |w: &str| has_callsign_form(w) && !w.starts_with('/') && !w.ends_with('/');
+        for (w, form, shaped, valid) in [
+            ("SP9XYZ", true, true, true),
+            ("K1A", true, true, true),
+            ("5NN", true, false, true),
+            ("9NN", true, false, true),
+            ("ENN", false, false, false),
+            ("DL/SP9XYZ", true, true, true),
+            ("SP9XYZ/P", true, true, true),
+            ("/SP9XYZ", true, true, false),
+            ("SP9XYZ/", true, true, false),
+            ("K1", false, false, false),
+            ("ABCDEFGHIJKLM1", true, true, true),
+            ("ABCDEFGHIJKLMN1", false, false, false),
+            ("sp9xyz", false, false, false),
+            ("SP9X?Z", false, false, false),
+            ("CQTEST", false, false, false),
+            ("599", false, false, false),
+            ("ŁA1A", false, false, false),
+            ("", false, false, false),
+        ] {
+            assert_eq!(has_callsign_form(w), form, "{w}");
+            assert_eq!(callsign_shaped(w), shaped, "{w}");
+            assert_eq!(valid_call(w), valid, "{w}");
+        }
+    }
+
+    #[test]
+    fn edit_distance_by_takes_the_rule_of_what_matches() {
+        let c = |t: &str| t.chars().collect::<Vec<char>>();
+        let eq = |x: &char, y: &char| x == y;
+        assert_eq!(edit_distance_by(&c("ŁÓDŹ"), &c("LODZ"), eq), 3);
+        assert_eq!(edit_distance_by(&c("ŁÓDŹ"), &c("ŁÓDŹ"), eq), 0);
+        assert_eq!(edit_distance_by(&c(""), &c("ABC"), eq), 3);
+        assert_eq!(edit_distance_by(&c("ABC"), &c(""), eq), 3);
+        // `?` only in the second text (the recording report)
+        let wild_b = |x: &char, y: &char| x == y || *y == '?';
+        assert_eq!(edit_distance_by(&c("SV9RN"), &c("S?9RN"), wild_b), 0);
+        assert_eq!(edit_distance_by(&c("S?9RN"), &c("SV9RN"), wild_b), 1);
+        // `?` on both sides (the disagreement report), over bytes
+        let wild = |x: &u8, y: &u8| x == y || *x == b'?' || *y == b'?';
+        assert_eq!(edit_distance_by(b"S?9RN", b"SV9RN", wild), 0);
+        assert_eq!(edit_distance_by(b"SV9RN", b"S?9RN", wild), 0);
+        assert_eq!(edit_distance_by(b"S?ERN", b"SV9RN", wild), 1);
+        // tokens: the same as `edit_distance`
+        assert_eq!(
+            edit_distance_by(b"KITTEN", b"SITTING", |x, y| x == y),
+            edit_distance(b"KITTEN", b"SITTING")
+        );
     }
 
     #[test]

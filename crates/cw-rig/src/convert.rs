@@ -29,7 +29,7 @@ pub struct Convention {
 }
 
 /// The sign of the tone against the radio frequency and the tone `d` of a signal at the displayed frequency.
-fn rule(mode: RigMode, conv: &Convention) -> Result<(f64, f64), RigError> {
+pub(crate) fn rule(mode: RigMode, conv: &Convention) -> Result<(f64, f64), RigError> {
     match mode {
         RigMode::Cw => Ok((
             1.0,

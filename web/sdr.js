@@ -7,6 +7,8 @@ export const AUDIO_RATE = 8000;
 export const POLL_MS = 100;
 export const STATE_MS = 500;
 export const RETRY_MS = 2000;
+/** How long a setting may take, ms: the bridge itself waits up to 6 s for the receiver to do it or to refuse, and its answer must be heard. */
+export const SET_MS = 8000;
 /** The most a chunk of audio may hold (the bridge's is 2 s); a longer body is refused. */
 export const MAX_BODY_BYTES = 16 + 2 * 4 * AUDIO_RATE;
 export const DIAL_MIN_HZ = 100000;
@@ -51,6 +53,50 @@ export function parseAudio(buffer) {
   return { start, dial: Number.isFinite(dial) ? dial : null, samples };
 }
 
+/**
+ * The audio between the answers of the bridge and the blocks of the decoder: what waits (at most `limit` samples, the oldest goes first), where to go on
+ * asking (`since`) and how many samples were lost (`lost`): dropped here, or gone from the ring of the bridge before the page asked for them.
+ */
+export class SdrQueue {
+  constructor(since, limit) {
+    this.since = since;
+    this.limit = limit;
+    this.parts = [];
+    this.waiting = 0;
+    this.lost = 0;
+  }
+
+  /** Takes an answer `{start, samples}`. A `start` before `since` is a bridge that was started again and counts from zero: the page follows it. */
+  take(got) {
+    if (got.start > this.since) this.lost += got.start - this.since;
+    this.since = got.start + got.samples.length;
+    if (got.samples.length === 0) return;
+    this.parts.push(got.samples);
+    this.waiting += got.samples.length;
+    while (this.waiting > this.limit) {
+      const n = this.parts.shift().length;
+      this.waiting -= n;
+      this.lost += n;
+    }
+  }
+
+  /** Fills `out` with the oldest samples; false (and nothing taken) when fewer wait. */
+  fill(out) {
+    if (this.waiting < out.length) return false;
+    let at = 0;
+    while (at < out.length) {
+      const head = this.parts[0];
+      const take = Math.min(head.length, out.length - at);
+      out.set(head.subarray(0, take), at);
+      at += take;
+      if (take === head.length) this.parts.shift();
+      else this.parts[0] = head.subarray(take);
+    }
+    this.waiting -= out.length;
+    return true;
+  }
+}
+
 /** Talks to the SDR of the bridge at `base` ("" = the server the page came from). */
 export class SdrLink {
   constructor(base = '', { fetchFn = (...a) => fetch(...a), now = () => performance.now() } = {}) {
@@ -62,6 +108,7 @@ export class SdrLink {
     this.timer = null;
     this.stopped = false;
     this.onChange = null;
+    this.queue = Promise.resolve(); // the settings on their way, see `set`
   }
 
   async getJson(path) {
@@ -126,18 +173,31 @@ export class SdrLink {
     }
   }
 
-  /** Sets `{dial_hz, gain_db, agc}` (any of them): one key per request. Rejects with the reason of the bridge. */
-  async set(fields) {
-    const k = await this.fetchFn(`${this.base}/api/sdr/key`, { cache: 'no-store' });
+  /**
+   * Sets `{dial_hz, gain_db, agc}` (any of them): one key per request. Resolves when the receiver has done it (the state then has the gain and the
+   * AGC in force); rejects with the reason, `refused` true when it is the receiver's own (nothing has changed then). One setting at a time, in the
+   * order asked: two requests in flight on separate connections can reach the bridge the other way round, and the receiver would keep the older value.
+   */
+  set(fields) {
+    const turn = this.queue.then(() => this.send(fields));
+    this.queue = turn.catch(() => {}); // a refused setting does not stop the next one
+    return turn;
+  }
+
+  /** One request of `set`; each step has its limit, so that a bridge that does not answer does not hold the settings that wait. */
+  async send(fields) {
+    const k = await this.fetchFn(`${this.base}/api/sdr/key`, { cache: 'no-store', signal: AbortSignal.timeout(RETRY_MS) });
     if (!k.ok) throw new Error(`key: HTTP ${k.status}`);
     const { key } = await k.json();
     const r = await this.fetchFn(`${this.base}/api/sdr/set`, {
       method: 'POST',
       headers: { 'X-CW-Sdr': key, 'Content-Type': 'application/json' },
       body: JSON.stringify(fields),
+      signal: AbortSignal.timeout(SET_MS),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(j.error ?? `HTTP ${r.status}`), { refused: r.status === 409 });
+    if (this.state) for (const k of ['gain_db', 'agc']) if (k in j) this.state[k] = j[k];
     return j;
   }
 }

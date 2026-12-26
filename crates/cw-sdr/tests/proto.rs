@@ -216,7 +216,16 @@ fn replies_and_the_hello_are_validated() {
         antenna: None,
     };
     for r in [
-        Reply::Ok,
+        Reply::Ok { settings: None },
+        Reply::Ok {
+            settings: Some(Settings {
+                center_hz: 7e6,
+                sample_rate: 96_000,
+                gain_db: Some(20.0),
+                agc: true,
+                antenna: None,
+            }),
+        },
         Reply::Error {
             message: "no".to_string(),
         },
@@ -269,7 +278,11 @@ fn hostile_bytes_never_panic_and_never_allocate_past_the_limits() {
             kind: MarkKind::Gap { lost: Some(3) },
         },
     );
-    encode_text(&mut w, FrameKind::Reply, &Reply::Ok.to_text());
+    encode_text(
+        &mut w,
+        FrameKind::Reply,
+        &Reply::Ok { settings: None }.to_text(),
+    );
     let valid_line =
         br#"{"cmd":"open","device":"sim:1","center_hz":7010000.0,"sample_rate":96000}"#;
     let mut buf = Vec::new();

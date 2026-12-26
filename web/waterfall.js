@@ -2,9 +2,11 @@
 // the frequency axis, the channel markers and the tuning band. It computes nothing about
 // frequencies itself except the linear map of the geometry the decoder supplied; the rounding of
 // a click and the wheel steps come from the decoder (see app.js).
+import { placeFloors, MAX_FLOORS } from './wflabel.js';
 import { ageFrac, timeAt } from './magnify.js';
-import { LevelHistory, ROWS, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
+import { LevelHistory, ColumnTimes, ROWS, HALF_ROW_S, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
 import { DEFAULT_STYLE } from './waterfall-looks.js';
+import { LetterPainter, LINE_H, leftOfTrace, letterAsk, letterFont, letterInks, letterSpots, lineAsk, linePlaces, lineSpots, spotAt } from './wf-letters.js';
 
 const AXIS_H = 18;
 // a station of the queue "Next Best Station" (M50, T50.4) has its line in this colour (not the red of the channels, not the alarm colour)
@@ -17,8 +19,41 @@ function tagged(m, text) {
   return m.tag ? `${queueMark(m.tag)} ${text}` : text;
 }
 
+/** The backing and the ink of a text on the picture: dark on light in the light look, in amber at night as its picture (as `label_colours` of the program). */
+export function plateLook(ink, light, night) {
+  if (!light) return ['rgba(0,0,0,0.6)', ink];
+  return night ? ['rgba(208,140,80,0.88)', '#1c1006'] : ['rgba(255,255,255,0.88)', '#12234a'];
+}
+
+/** The same for the label of a station: `plate`, but the one the Radar card shows is filled with the colour of its group, as its pin. */
+function labelLook(m, col, plate) {
+  return m?.chosen ? [col[`group_${m.group}`] || col.group_outside, col.ink] : plate;
+}
+
+// the triangle of a listening place of the DX station, CSS pixels (as PLACE_LEN and PLACE_HALF of the program)
+const PLACE_LEN = 11;
+const PLACE_HALF = 6;
 // distance of the label of a marker from its line, CSS pixels (as LABEL_GAP of the program)
 const LABEL_GAP = 5;
+// the height of a floor of labels at the axis of the vertical view, CSS pixels
+export const LABEL_FLOOR_H = 16;
+// the height of the text at the cursor with its backing, CSS pixels; a pointer at the top of the vertical picture has it so far below, clear of the word it
+// is on and of the arrow of the mouse
+export const CURSOR_TEXT_H = 16;
+export const CURSOR_TEXT_BELOW = 20;
+
+/**
+ * Where the text at the cursor of the vertical view begins, `w` wide in a picture between `edges`: on the `left` of the cursor's line `at` and of the
+ * `trace` of the station it is on, else on the right of both, also where there is no room on the left, but always inside the picture. All in canvas
+ * pixels, `dpr` of them a CSS pixel. The program's `note_from`.
+ */
+export function noteFrom(at, trace, left, w, edges, dpr = 1) {
+  const [before, after] = [Math.min(at, trace) - LABEL_GAP * dpr - w, Math.max(at, trace) + LABEL_GAP * dpr];
+  // its backing is 2 pixels wider on each side
+  const [first, last] = [edges[0] + 2 * dpr, edges[1] - w - 2 * dpr];
+  return left && before >= first ? before : Math.max(first, Math.min(last, after));
+}
+
 // The display spans of the picture (the same as cw_engine::waterfall::SPAN_NAMES): the whole band,
 // a wide CW view and a narrow one; only the picture is cropped. [from Hz, to Hz, tick step Hz]
 /**
@@ -53,9 +88,19 @@ export const SPANS = { full: null, wide: [200, 2000, 200], cw: [300, 1200, 100] 
 const TONE_MARGIN_HZ = 30;
 // the width of the label strip of the horizontal view, characters (T39.39, as LABEL_CHARS of the program)
 const HLABEL_CHARS = 14;
-// the horizontal view (T39.2): the width of the axis strip at the left and the distance between two callsign labels, CSS pixels
+// the horizontal view (T39.2): the width of the axis strip at the left and the smallest distance between two labels, CSS pixels: one line without a gap
+// (17 before FUNC6.3), so that two close stations keep their labels beside the picture that gave 13 pixels to the seconds
 const HAXIS_W = 52;
-const HLABEL_ROW_H = 17;
+const HLABEL_ROW_H = 15;
+// the strip of the seconds under the horizontal picture and the lowest canvas that has one, CSS pixels (FUNC6.3; as SECONDS_H and SECONDS_FROM of the
+// program): on the picture they covered the trace of the lowest station
+export const SECONDS_H = 13;
+export const SECONDS_FROM = 60;
+
+/** The height of the horizontal picture in a canvas `h` CSS pixels high: what the strip of the seconds leaves (as `picture_and_seconds`). */
+export function pictureHeight(h) {
+  return h >= SECONDS_FROM ? h - SECONDS_H : h;
+}
 // the smallest distance between two labels of the time scale, CSS pixels (UX38-3; as TIME_LABEL_GAP of the program)
 const TIME_LABEL_GAP = 16;
 // the edge flash (UX38-2): the block at the top (vertical view) or the right edge (horizontal view), CSS pixels, and the level
@@ -67,6 +112,8 @@ const FLASH_LEVEL = 0.3;
 const TONE_MARK = 10;
 // the dash and the gap of the dashed line of the RTTY space tone in the horizontal view, CSS pixels
 const DASH = 4;
+// the profile lines of the ridge look; they stand 1/(RIDGE_ROWS - 4) of the picture apart
+const RIDGE_ROWS = 46;
 // The night draws the picture itself in amber: the brightness of each pixel scales this colour (as `Theme::night().wf_amber`
 // of the program, `amber_rgba`); the lines and labels are drawn after it, in their own colours.
 export const NIGHT_AMBER = [0xd0, 0x8c, 0x50];
@@ -150,6 +197,17 @@ export function spanForTones(name, tones) {
   return 'full';
 }
 
+/** The triangle of a listening place (`frac` of an axis `len` long) as `[along, away from the axis]`, the tip first (the program's `place_triangle`); `null` for an older place outside. */
+export function placeTriangle(frac, len, newest, dpr = 1) {
+  const long = PLACE_LEN * dpr;
+  const half = PLACE_HALF * dpr;
+  if (frac >= 0 && frac <= 1) return [[frac * len, 0], [frac * len - half, long], [frac * len + half, long]];
+  if (!newest) return null;
+  const tip = frac < 0 ? 0 : len;
+  const base = frac < 0 ? long : len - long;
+  return [[tip, half + dpr], [base, dpr], [base, 2 * half + dpr]];
+}
+
 export class Waterfall {
   /**
    * @param canvas the visible canvas (its CSS size decides the pixel size)
@@ -187,21 +245,35 @@ export class Waterfall {
     this.amberDirty = true;
     this.preview = null; // RTTY: (hz) => { tones: [mark, space], ok, label }, the pair a click at hz would set
     this.markers = []; // {hz, label, alarm}
+    this.placesFresh = true;
+    this.places = []; // the listening places of the DX station, Hz, newest first
     this.band = null; // {from, to} in Hz
     this.span = 'full';
     this.brightness = 1; // 0.2 to 1: dims the picture only
     this.tones = null; // RTTY: the two tones, which a span must not hide
-    this.hoverX = null; // the pointer as a fraction of the visible picture
+    this.pointer = null; // the pointer {x, y} on the canvas, CSS pixels
     this.dirty = true;
     this.rowsAdded = 0;
     // the speed of the horizontal picture (T38.16): columns per second, 0 when every decoder row is a column; the decoder
     // rows of one column are merged by their loudest value per bin (as the program), so no tone is lost at a slow speed
     this.rowsPerS = 0;
     this.engineRows = 0;
-    this.pending = null; // the column being made: {g, v, count}
+    this.pending = null; // the column being made: {g, v, count, startS}
+    this.times = new ColumnTimes(ROWS); // when each column began (FUNC6.2): the letters find their place by it
+    // the letters on the traces (FUNC6.3) or the words beside them (FUNC6.4): the page says whether it wants them and with which settings, the picture asks
+    // for its size
+    this.lettersWanted = () => null; // () => {uncertain_below, unreadable_below, revised, front} or null
+    this.onLettersAsk = () => {}; // ({columns_per_s, picture, lines}) => void: what the decoder is told
+    this.lettersOn = { picture: null, lines: null }; // what they stand on: the horizontal picture (`letterAsk`) or the vertical one (`lineAsk`)
+    this.lettersAsked = ''; // what the decoder was told last
+    this.words = []; // its answer: `PictureWord`s of the horizontal picture, `PictureLine`s of the vertical one
+    this.wordSpots = []; // where the words stand, as they were last drawn (`letterSpots`, `lineSpots`), and the pixels of the canvas a CSS pixel then
+    this.spotsDpr = 1;
+    this.letterPainter = new LetterPainter();
     this.noteUntil = 0; // time (ms) until which the note of the speed stays on the picture (after a key)
     this.dimRange = false; // CW: the part of the picture outside the tuning range is dimmed (not in RTTY; T39.61)
-    this.hoverNote = () => ''; // the tip "station at X Hz, out of reach" under the cursor (T39.67; set by the page: it has the capture range and the texts)
+    this.hoverStation = () => null; // the tone of the station that a click at this tone takes, or null (set by the page)
+    this.hoverNote = () => ''; // where a click at this tone goes, or where a station out of reach is (T39.67; set by the page: it has the capture range and the texts)
     this.outOfRange = () => ''; // the tip "out of range" under the cursor there (set by the page: it has the texts)
     this.tuneHz = null; // the tuning of the field outside the many-signals mode: its arrow at the edge when it lies outside the picture (T39.61), or null
     this.flashHz = null; // the tuned station of the single mode, which flashes at its edge too (T38.18), or null
@@ -214,6 +286,8 @@ export class Waterfall {
     this.rowAt = 0; // time (ms) of the newest row, and the time between two rows (smooth scrolling)
     this.rowGap = 0;
     this.onClick = null; // (frac) => void
+    this.onLabel = null; // (channel) => true when the click on a label was taken
+    this.labelHits = [];
     this.onWheel = null; // (dy, shift) => void
     this.onContext = null; // (frac, clientX, clientY) => void, the right button
     this.rfLabel = null; // (hz) => text | null: the axis in the radio's kHz (M40), null = the audio labels
@@ -222,7 +296,10 @@ export class Waterfall {
     this.headS = null; // () => seconds, or null
     this.selectMode = false; // a drag makes a rectangle (instead of nothing)
     this.onSelect = null; // (sel, done) => void while a rectangle is dragged
-    this.picBox = null; // the picture in CSS pixels, {l, t, r, b}: set by every draw
+    this.covered = 0; // the banner of an alarm covers this much of the top of the canvas, CSS pixels
+    // the picture that is seen, CSS pixels, {l, t, r, b, deep}: set by every draw; `deep` is the height of the whole picture, whose lower end is behind the
+    // axis while a banner lies over the top
+    this.picBox = null;
     this.drag = null; // {t, hz, x, y, moved}
     this.noClick = false; // the click that ends a drag is not a tuning
     canvas.addEventListener('pointerdown', (e) => {
@@ -234,7 +311,7 @@ export class Waterfall {
       canvas.setPointerCapture?.(e.pointerId);
     });
     canvas.addEventListener('pointermove', (e) => {
-      this.hoverX = this.viewFracOf(e);
+      this.pointer = this.pointOf(e);
       this.dirty = true;
       const d = this.drag;
       if (!d) return;
@@ -252,7 +329,7 @@ export class Waterfall {
       if (p && this.onSelect) this.onSelect({ t0: Math.min(d.t, p.t), t1: Math.max(d.t, p.t), fLo: Math.min(d.hz, p.hz), fHi: Math.max(d.hz, p.hz) }, true);
     });
     canvas.addEventListener('pointerleave', () => {
-      this.hoverX = null;
+      this.pointer = null;
       this.dirty = true;
     });
     canvas.addEventListener('click', (e) => {
@@ -260,12 +337,20 @@ export class Waterfall {
         this.noClick = false;
         return;
       }
-      if (this.onClick) this.onClick(this.fracOf(e));
+      // a click on the label of a station chooses it (M66, T66.4); the tuning stays
+      const p = this.pointOf(e);
+      if (this.onLabel) {
+        const hit = this.labelHits.find((b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1);
+        if (hit && this.onLabel(hit.channel)) return;
+      }
+      const at = this.viewFracAt(p);
+      if (at !== null && this.onClick) this.onClick(this.toImageFrac(at));
     });
     canvas.addEventListener('contextmenu', (e) => {
       if (!this.onContext) return;
       e.preventDefault();
-      this.onContext(this.fracOf(e), e.clientX, e.clientY);
+      const at = this.viewFracAt(this.pointOf(e));
+      if (at !== null) this.onContext(this.toImageFrac(at), e.clientX, e.clientY);
     });
     canvas.addEventListener(
       'wheel',
@@ -290,9 +375,9 @@ export class Waterfall {
     if (!clamp && (x < b.l || x > b.r || y < b.t || y > b.b)) return null;
     x = Math.min(b.r, Math.max(b.l, x));
     y = Math.min(b.b, Math.max(b.t, y));
-    const spanS = ROWS * this.columnS();
+    const spanS = this.columnsAcross() * this.columnS();
     const along = this.horizontal ? (y - b.t) / (b.b - b.t) : (x - b.l) / (b.r - b.l);
-    const age = this.horizontal ? (b.r - x) / (b.r - b.l) : (y - b.t) / (b.b - b.t);
+    const age = this.horizontal ? (b.r - x) / (b.r - b.l) : (y - b.t) / b.deep;
     return { t: timeAt(head, age, spanS), hz: this.g.hz_at_left + this.toImageFrac(along) * this.g.hz_span };
   }
 
@@ -301,9 +386,9 @@ export class Waterfall {
     const b = this.picBox;
     const head = this.headS ? this.headS() : null;
     if (!b || !Number.isFinite(head)) return null;
-    const age = ageFrac(head, t, ROWS * this.columnS());
+    const age = ageFrac(head, t, this.columnsAcross() * this.columnS());
     const f = this.viewFracOfHz(hz);
-    return this.horizontal ? { x: b.r - age * (b.r - b.l), y: b.t + f * (b.b - b.t) } : { x: b.l + f * (b.r - b.l), y: b.t + age * (b.b - b.t) };
+    return this.horizontal ? { x: b.r - age * (b.r - b.l), y: b.t + f * (b.b - b.t) } : { x: b.l + f * (b.r - b.l), y: b.t + age * b.deep };
   }
 
   /** Draws the rectangle of the selection over the picture. */
@@ -343,6 +428,11 @@ export class Waterfall {
 
   /** The direction of the picture: `true` for the horizontal view (time to the right, frequency down; T39.2). */
   setOrientation(horizontal) {
+    if (Boolean(horizontal) !== this.horizontal) {
+      // the words are those of the other direction, and so is an answer on its way: it is dropped, the next drawing asks for its own
+      this.lettersOn = { picture: null, lines: null };
+      this.words = this.wordSpots = [];
+    }
     this.horizontal = Boolean(horizontal);
     this.picDirty = true;
     this.dirty = true;
@@ -397,16 +487,28 @@ export class Waterfall {
     return a + view * (b - a);
   }
 
-  /** Position of a pointer event as a fraction of the visible width. */
-  viewFracOf(e) {
+  /** Where a pointer event is on the canvas, CSS pixels. */
+  pointOf(e) {
     const r = this.canvas.getBoundingClientRect();
-    const along = this.horizontal ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-    return Math.min(1, Math.max(0, along));
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
-  /** Position of a pointer event as a fraction of the whole picture (what the tuning arithmetic takes). */
-  fracOf(e) {
-    return this.toImageFrac(this.viewFracOf(e));
+  /** The word of the picture `b` under a point of the canvas, or null. */
+  wordUnder({ x, y }, b) {
+    const inside = x >= b.l && x <= b.r && y >= b.t && y <= b.b;
+    return inside ? spotAt(this.wordSpots, x * this.spotsDpr, y * this.spotsDpr, this.spotsDpr) : null;
+  }
+
+  /**
+   * What a point of the canvas means along the frequency, as a fraction of the visible part. A point on a word means the trace of its station (FUNC6.3; the
+   * part of a word that the edge of the picture cuts off is not there), and one under the horizontal picture, on the seconds, means nothing: null.
+   */
+  viewFracAt({ x, y }) {
+    const b = this.picBox || { l: 0, t: 0, r: this.canvas.clientWidth, b: this.canvas.clientHeight };
+    if (this.horizontal && y > b.b) return null;
+    const word = this.wordUnder({ x, y }, b);
+    if (word) return this.viewFracOfHz(word.hz);
+    return Math.min(1, Math.max(0, this.horizontal ? (y - b.t) / (b.b - b.t) : (x - b.l) / (b.r - b.l)));
   }
 
   /** Sets the radio axis (M40): `fn(hz)` gives the label of a tick in radio kHz, or null for the audio label; `null` removes it. */
@@ -449,20 +551,27 @@ export class Waterfall {
     this.dirty = true;
   }
 
-
+  /** The banner of an alarm covers this many CSS pixels of the top of the canvas (0: there is none): the vertical picture begins under it (FUNC6.4). */
+  setCovered(px) {
+    const v = Math.max(0, Math.round(px || 0));
+    if (v === this.covered) return;
+    this.covered = v;
+    this.dirty = true;
+  }
 
   /**
-   * Adds dB rows (`cols` little-endian float32 per row, oldest first) from the decoder; the newest row is drawn at the top.
+   * Adds dB rows (`cols` little-endian float32 per row, oldest first) from the decoder; the newest row is drawn at the top. `times` are the
+   * times of their middles, seconds on the clock of the picture (FUNC6.2).
    * At a speed of `rowsPerS` columns per second (T38.16) the decoder rows are merged into columns: a column is drawn when the
    * next one starts, so the newest column can lag by one column.
    */
-  addDb(bytes) {
+  addDb(bytes, times = []) {
     const cols = this.g.cols;
     const copy = new Uint8Array(bytes); // an aligned copy for the float view
     const f = new Float32Array(copy.buffer);
     const n = Math.floor(f.length / cols);
     let added = 0;
-    for (let i = 0; i < n; i++) added += this.addRow(f.subarray(i * cols, (i + 1) * cols));
+    for (let i = 0; i < n; i++) added += this.addRow(f.subarray(i * cols, (i + 1) * cols), times[i]);
     if (n === 0) return;
     // a row merged into the column being made changes no column, but the edge flash reads the newest row: it is drawn again
     // at once, so that it follows the keying with stepped scrolling too (UX38b-5)
@@ -496,14 +605,12 @@ export class Waterfall {
     this.picDirty = true;
   }
 
-  /** One decoder row (T38.16): a column of the history, or merged into the column being made. Returns 1 when a column was added. */
-  addRow(row) {
+  /** One decoder row with the time of its middle (T38.16): a column of the history, or merged into the column being made. Returns 1 when a column was added. */
+  addRow(row, timeS) {
     const n = this.engineRows++;
+    const startS = timeS - HALF_ROW_S;
     this.history.setNow(row); // the edge flash reads the newest decoder row, whatever the speed (UX38-2, D-1)
-    if (this.rowsPerS === 0) {
-      this.history.push(row);
-      return 1;
-    }
+    if (this.rowsPerS === 0) return this.writeColumn({ v: row, count: 1, startS });
     const g = speedGroup(n, this.rowsPerS);
     if (this.pending && this.pending.g === g) {
       const v = this.pending.v;
@@ -511,13 +618,24 @@ export class Waterfall {
       this.pending.count += 1;
       return 0;
     }
-    let added = 0;
-    if (this.pending) {
-      this.history.push(this.pending.v, this.pending.count);
-      added = 1;
-    }
-    this.pending = { g, v: Float32Array.from(row), count: 1 };
+    const added = this.pending ? this.writeColumn(this.pending) : 0;
+    this.pending = { g, v: Float32Array.from(row), count: 1, startS };
     return added;
+  }
+
+  /** Writes a column into the history; returns 1. */
+  writeColumn({ v, count, startS }) {
+    this.history.push(v, count);
+    this.times.push(startS);
+    return 1;
+  }
+
+  /**
+   * The place of the time `tS` on the horizontal picture, in columns from its left edge (the right edge is `ROWS`, a moment that has left the
+   * picture is negative; FUNC6.2); `null` for one that is forgotten or was never on it.
+   */
+  placeOf(tS) {
+    return this.times.xOf(tS, this.columnS());
   }
 
   /**
@@ -528,11 +646,11 @@ export class Waterfall {
     const r = rowsPerS === 0 ? 0 : Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(Number(rowsPerS)) || SPEED_MIN));
     if (r === this.rowsPerS) return;
     if (this.pending) {
-      this.history.push(this.pending.v, this.pending.count);
+      this.rowsAdded += this.writeColumn(this.pending);
       this.pending = null;
-      this.rowsAdded += 1;
     }
     this.rowsPerS = r;
+    this.askLetters(this.lettersOn);
     this.picDirty = true;
     this.dirty = true;
   }
@@ -545,11 +663,12 @@ export class Waterfall {
   }
 
   /** The position of a frequency outside the tuning range in the hover and click rules: true when a click there tunes nothing. */
-  /** The words under the cursor at `hz`: the frequency, with the tip of the dimmed part or of a station out of reach (T39.67). */
+  /** The words under the cursor at `hz`: the frequency, with the tip of the dimmed part or of a station out of reach; for a click that goes to a station only where it goes (`1170 → 1150 Hz`; T39.67). The program's `cursor_text`. */
   hoverLabel(hz) {
     const f = `${Math.round(hz)} Hz`;
     if (this.outsideRange(hz)) return `${f} - ${this.outOfRange()}`;
     const note = this.hoverNote(hz);
+    if (note && this.hoverStation(hz) !== null) return note;
     return note ? `${f} - ${note}` : f;
   }
 
@@ -560,11 +679,12 @@ export class Waterfall {
 
   /**
    * Dims the part outside the tuning range and, when the tuned station lies outside the visible part, writes the note of its
-   * side (T39.61). `part` is `dim` (right after the picture) or `note` (after the marks); `box` is the picture, `horizontal` its direction.
+   * side (T39.61). `part` is `dim` (right after the picture) or `note` (after the marks, in the colours of `plateLook`); `box` is the picture,
+   * `horizontal` its direction. Returns the box of the note `[left, top, right, bottom]`, canvas pixels, or null without one.
    */
-  paintRange(ctx, box, horizontal, dpr, labelColor, part) {
+  paintRange(ctx, box, horizontal, dpr, [back, ink], part) {
     if (part === 'dim') {
-      if (!this.dimRange) return;
+      if (!this.dimRange) return null;
       const along = horizontal ? box.h : box.w;
       const lo = Math.min(1, Math.max(0, this.viewFracOfHz(this.g.tune_min_hz))) * along;
       const hi = Math.min(1, Math.max(0, this.viewFracOfHz(this.g.tune_max_hz))) * along;
@@ -576,12 +696,12 @@ export class Waterfall {
         ctx.fillRect(box.x, box.y, lo, box.h);
         ctx.fillRect(box.x + hi, box.y, box.w - hi, box.h);
       }
-      return;
+      return null;
     }
-    if (this.tuneHz === null) return;
+    if (this.tuneHz === null) return null;
     const view = this.viewFracOfHz(this.tuneHz);
     const text = offViewText(view, this.tuneHz, horizontal);
-    if (!text) return;
+    if (!text) return null;
     ctx.font = `${Math.round(12 * dpr)}px ui-monospace, Consolas, monospace`;
     ctx.textBaseline = 'middle';
     const tw = ctx.measureText(text).width;
@@ -589,19 +709,20 @@ export class Waterfall {
     let x;
     let y;
     if (horizontal) {
-      // away from the axis labels (not "1000 → 2500") and above the time scale at the bottom (as the program)
+      // away from the axis labels (not "1000 → 2500"; as the program)
       x = box.x + 30 * dpr;
-      y = beyondEnd ? box.y + box.h - 32 * dpr : box.y + 11 * dpr;
+      y = beyondEnd ? box.y + box.h - 11 * dpr : box.y + 11 * dpr;
     } else {
       x = beyondEnd ? box.x + box.w - 3 * dpr - tw : box.x + 3 * dpr;
       y = box.y + box.h / 2;
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillStyle = back;
     ctx.fillRect(x - 2 * dpr, y - 8 * dpr, tw + 4 * dpr, 16 * dpr);
-    ctx.fillStyle = labelColor;
+    ctx.fillStyle = ink;
     ctx.textAlign = 'left';
     ctx.fillText(text, x, y);
     ctx.textBaseline = 'top';
+    return [x - 2 * dpr, y - 8 * dpr, x + tw + 2 * dpr, y + 8 * dpr];
   }
 
   /** The tuning of the field, for the arrow at the edge when it lies outside the visible part (T39.61): in Hz, or null (RTTY, many signals). */
@@ -632,8 +753,8 @@ export class Waterfall {
     this.dirty = true;
   }
 
-  /** Draws the note of the speed at the top left of the picture, while it is shown (T38.16). */
-  paintNote(ctx, dpr) {
+  /** Draws the note of the speed at the top left of the picture, which begins at `top` (canvas pixels), while it is shown (T38.16). */
+  paintNote(ctx, dpr, top = 0) {
     if (!this.noteUntil) return;
     if (performance.now() >= this.noteUntil) {
       this.noteUntil = 0;
@@ -649,9 +770,140 @@ export class Waterfall {
     const width = ctx.measureText(this.note).width + 2 * pad;
     const h = 20 * dpr;
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(6 * dpr, 6 * dpr, width, h);
+    ctx.fillRect(6 * dpr, top + 6 * dpr, width, h);
     ctx.fillStyle = col.label || '#fff';
-    ctx.fillText(this.note, 6 * dpr + pad, 6 * dpr + 3 * dpr);
+    ctx.fillText(this.note, 6 * dpr + pad, top + 6 * dpr + 3 * dpr);
+    ctx.restore();
+  }
+
+  /**
+   * Tells the decoder what is new: the speed of the picture, and what the letters stand on, `{picture, lines}` (`letterAsk`, `lineAsk`); both null: the
+   * picture shows none, and they go at once. The speed is told also without them: the letters read meanwhile get their places by it (the columns keep the
+   * length they were made with).
+   */
+  askLetters(on) {
+    this.lettersOn = on;
+    if (!on.picture && !on.lines) this.words = this.wordSpots = [];
+    const ask = { columns_per_s: 1 / this.columnS(), ...on };
+    const json = JSON.stringify(ask);
+    if (json === this.lettersAsked) return;
+    this.lettersAsked = json;
+    this.onLettersAsk(ask);
+  }
+
+  /** A new decoder worker counts its time from 0 again and was told nothing yet: the picture stays, without the letters of the old one. */
+  newClock() {
+    this.times = new ColumnTimes(ROWS);
+    this.words = this.wordSpots = [];
+    this.lettersAsked = '';
+    this.askLetters(this.lettersOn);
+    this.dirty = true;
+  }
+
+  /**
+   * The words of the decoder (`PictureWord`s or `PictureLine`s of `cw_lang::wf_letters`); an answer that comes after they were turned off or for the other
+   * direction of the picture is dropped.
+   */
+  setLetters(words) {
+    const { picture, lines } = this.lettersOn;
+    const on = words.length === 0 ? picture ?? lines : 'words' in words[0] ? lines : picture;
+    if (!on) return;
+    this.words = words;
+    this.dirty = true;
+  }
+
+  /** The width of a letter on the picture, canvas pixels. */
+  letterWidth(ctx, dpr) {
+    const { font } = ctx; // of the labels
+    ctx.font = letterFont(dpr);
+    const { width } = ctx.measureText('0');
+    ctx.font = font;
+    return width;
+  }
+
+  /** The letters on the traces of the horizontal picture `box` (canvas pixels): asks for those of its size and draws the ones it has. */
+  drawLetters(ctx, box, dpr) {
+    const across = this.columnsAcross();
+    const charW = this.letterWidth(ctx, dpr);
+    const [top, bottom] = this.edges().map((f) => this.g.hz_at_left + f * this.g.hz_span);
+    this.askLetters({ picture: letterAsk({ w: box.w / dpr, h: box.h / dpr, loHz: top, hiHz: bottom, across, charW: charW / dpr, choices: this.lettersWanted() }), lines: null });
+    this.wordSpots = [];
+    if (this.words.length === 0) return;
+    // the first column that the picture shows; a profile line of the ridge look stands where its column ends, a column of the others around its middle
+    const first = ROWS - across - (this.style.kind === 'ridge' ? 0.5 : 0) + this.slideFrac();
+    const place = (tS) => {
+      const column = this.placeOf(tS);
+      return column === null ? null : column - first;
+    };
+    this.wordSpots = letterSpots(this.words, { box, across, place, charW, dpr });
+    this.spotsDpr = dpr;
+    this.letterPainter.paint(ctx, this.wordSpots, box, letterInks(document.documentElement.dataset.theme, this.style.light), dpr);
+  }
+
+  /**
+   * The words beside the traces of the vertical picture `box` (canvas pixels; FUNC6.4), of which only `seen` is seen: asks for the lines of its size and
+   * draws the ones it has. A line that would touch one of the boxes `taken` (`[left, top, right, bottom]`, canvas pixels: the labels, the marks at the
+   * scale) is not drawn. The ridge look has none: its lines cover the picture.
+   */
+  drawLines(ctx, box, seen, taken, dpr) {
+    const letterW = this.letterWidth(ctx, dpr) / dpr;
+    const [loHz, hiHz] = this.edges().map((f) => this.g.hz_at_left + f * this.g.hz_span);
+    const choices = this.style.kind === 'ridge' ? null : this.lettersWanted();
+    this.askLetters({ picture: null, lines: lineAsk({ w: box.w / dpr, h: box.h / dpr, loHz, hiHz, rows: ROWS, charW: letterW, choices }) });
+    this.wordSpots = [];
+    if (this.words.length === 0) return;
+    const rowH = box.h / dpr / ROWS;
+    const slid = this.slideFrac();
+    const depth = (tS) => {
+      const column = this.placeOf(tS);
+      return column === null ? null : (ROWS - column + slid) * rowH;
+    };
+    const boxes = taken.map(([left, top, right, bottom]) => [left / dpr, (top - box.y) / dpr, right / dpr, (bottom - box.y) / dpr]);
+    const places = linePlaces(this.words, { letterW, rowH, height: (seen.y + seen.h - box.y) / dpr }, boxes, depth);
+    this.wordSpots = lineSpots(this.words, places, { box, letterW, dpr });
+    this.spotsDpr = dpr;
+    this.letterPainter.paint(ctx, this.wordSpots, seen, letterInks(document.documentElement.dataset.theme, this.style.light), dpr);
+  }
+
+  /** How many columns (rows in the vertical view) the picture shows: all, or the newest ones that the ridge look draws. */
+  columnsAcross() {
+    return this.style.kind === 'ridge' ? RIDGE_ROWS - 4 : ROWS;
+  }
+
+  /** The places where the DX station found its last callers, Hz, newest first (FUNC3.4). */
+  setPlaces(places, fresh = true) {
+    if (places.join() === this.places.join() && fresh === this.placesFresh) return;
+    this.places = places;
+    this.placesFresh = fresh; // the newest is not old yet: an old one is dimmed as its value on the card is
+    this.dirty = true;
+  }
+
+  /** The triangles of the places at a frequency axis `len` long, the older ones first, so that the newest lies on top: `{points, newest}` (`placeTriangle`; the program's `dx_places`). */
+  placeTriangles(len, dpr) {
+    return this.places
+      .map((hz, i) => ({ points: placeTriangle(this.viewFracOfHz(hz), len, i === 0, dpr), newest: i === 0 }))
+      .filter((p) => p.points)
+      .reverse();
+  }
+
+  /** Draws the triangles of the places at the frequency axis: the newest full, the older ones dimmed; the newest outside the picture points over its edge. */
+  paintPlaces(ctx, box, horizontal, dpr, plate) {
+    ctx.save();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = plate[0];
+    ctx.fillStyle = plate[1]; // the colours of the labels: they are seen on every look of the picture, in the light theme too
+    for (const { points, newest } of this.placeTriangles(horizontal ? box.h : box.w, dpr)) {
+      ctx.globalAlpha = newest && this.placesFresh ? 1 : 0.5;
+      ctx.beginPath();
+      points.forEach(([along, away], k) => {
+        const [x, y] = horizontal ? [box.x + away, box.y + along] : [box.x + along, box.y + box.h - away];
+        if (k === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -663,13 +915,14 @@ export class Waterfall {
 
   /**
    * The horizontal view (T39.2): time runs to the right, the newest at the right edge; frequency runs down. The axis is at
-   * the left, every marker is a line across the picture at its tone, and its text (the callsign, `CQ` when it runs; the
-   * RTTY mark and space) stands at the right edge, on a dark backing, at that height.
+   * the left and the seconds are under the picture, every marker is a line across the picture at its tone, and its text (the callsign,
+   * `CQ` when it runs; the RTTY mark and space) stands at the right edge, on a dark backing, at that height.
    */
   drawHorizontal(ctx, w, h, dpr, col) {
     const axisW = HAXIS_W * dpr;
     const gap = LABEL_GAP * dpr;
     const labelColor = col.label || '#fff';
+    const plate = plateLook(labelColor, this.style.light, col.night);
     ctx.font = `${Math.round(12 * dpr)}px ui-monospace, Consolas, monospace`;
     ctx.textBaseline = 'middle';
     // the text of a marker: its callsign (`call`, null when unknown) or, for the RTTY tones, its label
@@ -686,8 +939,11 @@ export class Waterfall {
     const labelW = labelStripWidth(labelsOn, ctx.measureText('0'.repeat(HLABEL_CHARS)).width, w, gap);
     const pl = axisW;
     const pr = w - labelW;
-    this.picBox = { l: pl / dpr, t: 0, r: pr / dpr, b: h / dpr };
-    const yOf = (hz) => this.viewFracOfHz(hz) * h;
+    const ph = Math.round(pictureHeight(h / dpr) * dpr); // the seconds are under it
+    const box = { x: pl, y: 0, w: pr - pl, h: ph };
+    this.labelHits = []; // the labels of this view take no clicks: those of the vertical one must not stay behind
+    this.picBox = { l: pl / dpr, t: 0, r: pr / dpr, b: ph / dpr, deep: ph / dpr };
+    const yOf = (hz) => this.viewFracOfHz(hz) * ph;
     // the picture: the visible part of the turned image (night: in amber, as the vertical view)
     let source = this.offH;
     if (col.night) {
@@ -701,12 +957,12 @@ export class Waterfall {
       this.amberDirty = true;
     }
     const [edgeA, edgeB] = this.edges();
-    this.paintPicture(ctx, { x: pl, y: 0, w: pr - pl, h }, { x: 0, y: edgeA * this.offH.height, w: this.offH.width, h: (edgeB - edgeA) * this.offH.height }, source, true, col, dpr);
+    this.paintPicture(ctx, box, { x: 0, y: edgeA * this.offH.height, w: this.offH.width, h: (edgeB - edgeA) * this.offH.height }, source, true, col, dpr);
     if (this.brightness < 1) {
       ctx.fillStyle = `rgba(0,0,0,${1 - this.brightness})`;
-      ctx.fillRect(pl, 0, pr - pl, h);
+      ctx.fillRect(pl, 0, pr - pl, ph);
     }
-    this.paintRange(ctx, { x: pl, y: 0, w: pr - pl, h }, true, dpr, labelColor, 'dim');
+    this.paintRange(ctx, box, true, dpr, plate, 'dim');
     if (this.band) {
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       const y1 = yOf(this.band.from);
@@ -736,11 +992,12 @@ export class Waterfall {
       }
       const t = textOf(m);
       // the callsigns (and the RTTY tones) are placed first; a frequency label only where it fits at its own tone (T39.32)
-      if (t) labels.push({ y: py, text: t, prio: m.call != null || Boolean(m.rtty) });
+      if (t) labels.push({ y: py, tone: py, text: t, m, prio: m.call != null || Boolean(m.rtty) });
     }
+    this.drawLetters(ctx, box, dpr);
     // the same rule as the program (`place_labels`): a label moves down within half a row of its tone, else it is left out
     const tol = HLABEL_ROW_H * dpr;
-    const shown = [];
+    let shown = [];
     let last = -Infinity;
     for (const l of labels.filter((x) => x.prio).sort((a, b) => a.y - b.y)) {
       const y = Math.max(l.y, last + tol);
@@ -754,17 +1011,21 @@ export class Waterfall {
     for (const l of labels.filter((x) => !x.prio).sort((a, b) => a.y - b.y)) {
       if (freeAt(l.y)) shown.push(l);
     }
+    // the chosen station is never left out: it takes the place of the labels that stand in its way
+    const chosen = labels.find((l) => l.m.chosen);
+    if (chosen && !shown.includes(chosen)) shown = [...shown.filter((s) => Math.abs(s.y - chosen.tone) >= tol - 1e-3), chosen];
     const leftOut = labels.length - shown.length;
     for (const l of shown) {
       const tw = ctx.measureText(l.text).width;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(pr + gap - 2 * dpr, l.y - 8 * dpr, tw + 4 * dpr, 16 * dpr);
-      ctx.fillStyle = labelColor;
+      const [back, ink] = labelLook(l.m, col, plate);
+      ctx.fillStyle = back;
+      ctx.fillRect(pr + gap - 2 * dpr, l.y - tol / 2, tw + 4 * dpr, tol);
+      ctx.fillStyle = ink;
       ctx.textAlign = 'left';
       ctx.fillText(l.text, pr + gap, l.y);
     }
     if (leftOut > 0) {
-      // the counter goes to the lowest row that no label takes
+      // the counter goes to the lowest row that no label takes, beside the seconds
       let at = null;
       for (let y = h - tol / 2; y >= 0; y -= tol) {
         if (freeAt(y)) {
@@ -775,32 +1036,38 @@ export class Waterfall {
       if (at !== null) {
         const text = `+${leftOut}`;
         const tw = ctx.measureText(text).width;
-        ctx.fillStyle = 'rgba(0,0,0,0.6)';
-        ctx.fillRect(pr + gap - 2 * dpr, at - 8 * dpr, tw + 4 * dpr, 16 * dpr);
-        ctx.fillStyle = labelColor;
+        ctx.fillStyle = plate[0];
+        ctx.fillRect(pr + gap - 2 * dpr, at - tol / 2, tw + 4 * dpr, tol);
+        ctx.fillStyle = plate[1];
         ctx.textAlign = 'left';
         ctx.fillText(text, pr + gap, at);
       }
     }
-    this.paintTimeScale(ctx, pl, pr, h, dpr, labelColor);
+    if (ph < h) this.paintTimeScale(ctx, box, dpr, col);
     // the flash after the marks and their labels, so that nothing covers it (UX38-2)
-    this.paintEdges(ctx, { x: pl, y: 0, w: pr - pl, h }, true, dpr, labelColor);
-    this.paintRange(ctx, { x: pl, y: 0, w: pr - pl, h }, true, dpr, labelColor, 'note');
+    this.paintEdges(ctx, box, true, dpr, labelColor);
+    this.paintRange(ctx, box, true, dpr, plate, 'note');
+    this.paintPlaces(ctx, box, true, dpr, plate);
     // the cursor: a thin line across the picture and its frequency inside it
-    if (this.hoverX !== null) {
-      const py = this.hoverX * h;
-      const hz = this.g.hz_at_left + this.toImageFrac(this.hoverX) * this.g.hz_span;
+    const hover = this.pointer && this.viewFracAt(this.pointer);
+    if (hover !== null) {
+      const py = hover * ph;
+      const hz = this.g.hz_at_left + this.toImageFrac(hover) * this.g.hz_span;
       ctx.strokeStyle = 'rgba(255,255,255,0.5)';
       ctx.lineWidth = dpr;
       ctx.beginPath();
       ctx.moveTo(pl, py + 0.5);
       ctx.lineTo(pr, py + 0.5);
       ctx.stroke();
-      ctx.fillStyle = labelColor;
       ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      // above the time scale at the bottom edge, not on its labels
-      ctx.fillText(this.hoverLabel(hz), pl + 4 * dpr, Math.min(py - 3 * dpr, h - 24 * dpr));
+      ctx.textBaseline = 'middle';
+      // above the line, on a backing, because the letters of a station can stand there (FUNC6.3)
+      const text = this.hoverLabel(hz);
+      const ty = Math.max(8 * dpr, py - 11 * dpr);
+      ctx.fillStyle = plate[0];
+      ctx.fillRect(pl + 2 * dpr, ty - 8 * dpr, ctx.measureText(text).width + 4 * dpr, 16 * dpr);
+      ctx.fillStyle = plate[1];
+      ctx.fillText(text, pl + 4 * dpr, ty);
     }
     // the frequency axis at the left: a tick, and a label where there is room for it
     ctx.fillStyle = col.dim;
@@ -809,47 +1076,50 @@ export class Waterfall {
     ctx.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    let lastY = -Infinity;
-    for (const tick of this.ticks()) {
-      const y = yOf(tick.hz);
+    // the labels at the ends stand whole inside the canvas (they were cut in half at its edge); their neighbours give way where there is no room
+    const half = 5.5 * dpr;
+    const ticks = this.ticks().map(({ hz, label }) => {
+      const y = yOf(hz);
+      const at = Math.min(h - half, Math.max(half, y));
+      return { hz, label, y, at, left: at - half, right: at + half };
+    });
+    const labelled = pickAxisLabels(ticks, 0);
+    ticks.forEach(({ label, y, at }, i) => {
       ctx.beginPath();
       ctx.moveTo(pl - 4 * dpr, Math.round(y) + 0.5);
       ctx.lineTo(pl, Math.round(y) + 0.5);
       ctx.stroke();
-      if (y - lastY < 11 * dpr) continue;
-      lastY = y;
-      ctx.fillText(tick.label, pl - 6 * dpr, y);
-    }
+      if (labelled[i]) ctx.fillText(label, pl - 6 * dpr, at);
+    });
     ctx.textBaseline = 'top';
   }
 
   /**
-   * The time scale of the horizontal view (T39.16, as the program): a tick at the bottom edge every step seconds back from the
-   * newest column (UX38-3), with its number of seconds; a tick whose text would run past the left edge of the picture is left out.
+   * The time scale of the horizontal view (T39.16, as the program) in the strip under the picture `box`: a tick every step seconds back from the
+   * newest column (UX38-3), with its number of seconds at its left; a tick whose text would run past the left edge of the picture is left out.
    */
-  paintTimeScale(ctx, pl, pr, h, dpr, labelColor) {
-    ctx.font = `${Math.round(11 * dpr)}px ui-monospace, Consolas, monospace`;
-    ctx.textBaseline = 'bottom';
-    ctx.textAlign = 'left';
-    const pad = 4 * dpr;
+  paintTimeScale(ctx, box, dpr, col) {
+    // an axis as that of the frequency
+    ctx.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = col.dim;
+    ctx.strokeStyle = col.dim;
+    ctx.lineWidth = dpr;
+    const bottom = box.y + box.h;
     // the step: the finest that keeps the labels apart (UX38-3)
-    const step = timeStepS(ROWS, this.columnS(), pr - pl, (secs) => ctx.measureText(`-${secs} s`).width, TIME_LABEL_GAP * dpr);
-    for (const { secs, frac } of timeTicks(ROWS, this.columnS(), step)) {
-      const x = Math.round(pr - frac * (pr - pl)) + 0.5;
+    const across = this.columnsAcross();
+    const step = timeStepS(across, this.columnS(), box.w, (secs) => ctx.measureText(`-${secs} s`).width, TIME_LABEL_GAP * dpr);
+    for (const { secs, frac } of timeTicks(across, this.columnS(), step)) {
+      const x = Math.round(box.x + (1 - frac) * box.w) + 0.5;
       const text = `-${secs} s`;
-      const tw = ctx.measureText(text).width;
-      const left = x - pad - tw;
-      if (left < pl) continue;
-      ctx.strokeStyle = labelColor;
-      ctx.lineWidth = dpr;
+      const right = x - 3 * dpr;
+      if (right - ctx.measureText(text).width < box.x) continue;
       ctx.beginPath();
-      ctx.moveTo(x, h - 6 * dpr);
-      ctx.lineTo(x, h);
+      ctx.moveTo(x, bottom);
+      ctx.lineTo(x, bottom + 6 * dpr);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(left - 2 * dpr, h - 6 * dpr - 14 * dpr, tw + 4 * dpr, 14 * dpr);
-      ctx.fillStyle = labelColor;
-      ctx.fillText(text, left, h - 6 * dpr);
+      ctx.fillText(text, right, bottom + (SECONDS_H / 2) * dpr);
     }
     ctx.textBaseline = 'top';
   }
@@ -938,7 +1208,7 @@ export class Waterfall {
       if (view < 0 || view > 1) continue;
       if (!this.flashLit(hz)) continue;
       const x = horizontal ? dst.x + dst.w - (2 + fw) * dpr : dst.x + view * dst.w - (fw / 2) * dpr;
-      // the vertical flash is below the label row, so that it does not cover the label of its tone (UX38b-2)
+      // the vertical flash stands on the newest rows, away from the labels at the axis
       const y = horizontal ? dst.y + view * dst.h - (fh / 2) * dpr : dst.y + FLASH_V_TOP * dpr;
       const { fill, outline } = flashColours(this.style.light, ink, this.style.bg);
       ctx.save();
@@ -956,7 +1226,6 @@ export class Waterfall {
    * top (vertical) or at the right edge (horizontal); each row covers the ones behind it with the ground colour.
    */
   drawRidges(ctx, dst, horizontal, col, dpr) {
-    const RIDGE_ROWS = 46;
     const POINTS = 120;
     // the mockup's canvas is 270 units high: the row step and the padding are in those units
     const step = 1 / (RIDGE_ROWS - 4);
@@ -1053,7 +1322,6 @@ export class Waterfall {
     const col = this.colors();
     const axis = AXIS_H * dpr;
     const imgH = h - axis;
-    if (!this.horizontal) this.picBox = { l: 0, t: 0, r: w / dpr, b: imgH / dpr };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = col.panel;
     ctx.fillRect(0, 0, w, h);
@@ -1063,6 +1331,11 @@ export class Waterfall {
       this.paintNote(ctx, dpr);
       return;
     }
+    // a banner over the top moves the picture down under itself: the newest rows are seen, the oldest are behind the axis as long as it is there (FUNC6.4)
+    const top = Math.max(0, Math.min(imgH, this.covered * dpr));
+    const pic = { x: 0, y: top, w, h: imgH };
+    const seen = { x: 0, y: top, w, h: imgH - top }; // the part of the picture that is seen
+    this.picBox = { l: 0, t: top / dpr, r: w / dpr, b: imgH / dpr, deep: imgH / dpr };
     ctx.imageSmoothingEnabled = true;
     const [edgeA, edgeB] = this.edges();
     let source = this.off;
@@ -1076,23 +1349,33 @@ export class Waterfall {
     } else {
       this.amberDirty = true;
     }
-    this.paintPicture(ctx, { x: 0, y: 0, w, h: imgH }, { x: edgeA * this.off.width, y: 0, w: (edgeB - edgeA) * this.off.width, h: this.off.height }, source, false, col, dpr);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(seen.x, seen.y, seen.w, seen.h);
+    ctx.clip();
+    this.paintPicture(ctx, pic, { x: edgeA * this.off.width, y: 0, w: (edgeB - edgeA) * this.off.width, h: this.off.height }, source, false, col, dpr);
+    ctx.restore();
     if (this.brightness < 1) {
       ctx.fillStyle = `rgba(0,0,0,${1 - this.brightness})`;
-      ctx.fillRect(0, 0, w, imgH);
+      ctx.fillRect(0, top, w, imgH - top);
     }
-    this.paintRange(ctx, { x: 0, y: 0, w, h: imgH }, false, dpr, col.label || '#fff', 'dim');
+    const labelColor = col.label || '#fff';
+    const plate = plateLook(labelColor, this.style.light, col.night);
+    this.paintRange(ctx, seen, false, dpr, plate, 'dim');
     const x = (hz) => this.viewFracOfHz(hz) * w;
     if (this.band) {
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.fillRect(x(this.band.from), 0, x(this.band.to) - x(this.band.from), imgH);
+      ctx.fillRect(x(this.band.from), top, x(this.band.to) - x(this.band.from), imgH - top);
     }
     ctx.font = `${Math.round(12 * dpr)}px ui-monospace, Consolas, monospace`;
     ctx.textBaseline = 'top';
     // the lines first, then the labels on a dark backing, so that no line crosses a label; the lines and labels are
     // drawn after the picture, without any filter, in the colours of the palette
-    const labelColor = col.label || '#fff';
     const labels = [];
+    // under a banner a low picture (Ragchew) has no room for a label and a line of words: the words stay, the callsign that raised the alarm is one of them,
+    // and the labels are back when the banner goes
+    const low = top > 0 && imgH - top < (LABEL_FLOOR_H + LINE_H) * dpr;
+    const bare = low && this.style.kind !== 'ridge' && this.lettersWanted() !== null;
     for (const m of this.markers) {
       const px = Math.round(x(m.hz));
       if (m.plain) {
@@ -1100,22 +1383,28 @@ export class Waterfall {
         ctx.strokeStyle = labelColor;
         ctx.lineWidth = dpr;
         ctx.beginPath();
-        ctx.moveTo(px + 0.5, 0);
+        ctx.moveTo(px + 0.5, top);
         ctx.lineTo(px + 0.5, imgH);
         ctx.stroke();
-        if (m.label && this.showLabel(m)) labels.push({ px, m });
+        if (m.label && this.showLabel(m)) labels.push({ px, m, arrow: '' });
         continue;
       }
-      ctx.strokeStyle = m.tag ? QUEUE_COLOR : m.alarm ? col.alarm : col.error;
-      ctx.lineWidth = (m.tag ? 3 : 1.5) * dpr;
-      ctx.beginPath();
-      ctx.moveTo(px, 0);
-      ctx.lineTo(px, imgH);
-      ctx.stroke();
-      if (this.showLabel(m)) labels.push({ px, m });
+      // the colour of the group of a scored station, a dashed line outside the scoring (M66, T66.4); the alarm comes first, then the queue (as in the program)
+      ctx.strokeStyle = m.dxFree ? col.ok || '#50c878' : m.alarm ? col.alarm : m.tag ? QUEUE_COLOR : m.group && col[`group_${m.group}`] ? col[`group_${m.group}`] : col.error;
+      ctx.lineWidth = (m.tag || m.dxFree ? 3 : 1.5) * dpr; // the DX station that is free: the colour of "ok" and a heavier line (T66.7)
+      const inside = px >= 0 && px <= w;
+      if (inside) {
+        if (m.group === 'outside' && !m.tag && !m.alarm) ctx.setLineDash([6 * dpr, 4 * dpr]);
+        ctx.beginPath();
+        ctx.moveTo(px, top);
+        ctx.lineTo(px, imgH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (this.showLabel(m) && !bare) labels.push({ px: Math.min(w, Math.max(0, px)), m, arrow: inside ? '' : px < 0 ? '\u25c0 ' : '\u25b6 ' });
     }
-    // S-1: a label takes its full text where it stays clear of the labels placed before it, else its short form (the frequency),
-    // else it is left out and counted in "+N" at the right end (the program's `place_top_labels`)
+    // S-1: a label takes its full text where it stays clear of the labels placed before it and of the triangles of the listening places, else its short form
+    // (the frequency), else it is left out and counted in "+N" at the right end (the program's `place_floors`)
     const place = (px, m, text) => {
       const tw = ctx.measureText(text).width;
       const gap = LABEL_GAP * dpr;
@@ -1125,34 +1414,73 @@ export class Waterfall {
       const span = placeLeft ? [lx - tw - 2 * dpr, lx + 2 * dpr] : [lx - 2 * dpr, lx + tw + 2 * dpr];
       return { text, tw, lx, placeLeft, span };
     };
-    const items = labels.map(({ px, m }) => ({ m, full: place(px, m, tagged(m, m.label)), short: m.short ? place(px, m, tagged(m, m.short)) : null }));
-    const plan = placeTopLabels(items.map((it) => ({ full: it.full.span, short: it.short ? it.short.span : null })), 4 * dpr);
+    const items = labels.map(({ px, m, arrow }) => ({ m, full: place(px, m, `${arrow}${tagged(m, m.label)}`), short: m.short ? place(px, m, `${arrow}${tagged(m, m.short)}`) : null }));
+    // what a line of words must not touch: the triangles, the labels, the note of a tuning outside the picture, as [left, top, right, bottom]
+    const taken = this.placeTriangles(w, dpr).map(({ points }) => {
+      const [along, away] = [points.map((p) => p[0]), points.map((p) => p[1])];
+      return [Math.min(...along), imgH - Math.max(...away), Math.max(...along), imgH - Math.min(...away)];
+    });
+    const atAxis = taken.map(([left, , right]) => [left, right]);
+    const floorH = LABEL_FLOOR_H * dpr;
+    // on a low picture there are fewer floors: the newest rows, on which the flash stands, stay free
+    const free = imgH - top - (FLASH_V_TOP + FLASH_V[1]) * dpr;
+    const most = Math.min(MAX_FLOORS, Math.floor(free / floorH));
+    const floors = () => placeFloors(items.map((it) => ({ full: it.full.span, short: it.short ? it.short.span : null })), atAxis, 4 * dpr, most);
+    let plan = floors();
+    // the chosen station is never one of the "+N": only when it has no place it goes first, so that the labels do not jump at every choice
+    const at = items.findIndex((it) => it.m.chosen);
+    if (at >= 0 && !plan[at]) {
+      items.unshift(...items.splice(at, 1));
+      plan = floors();
+    }
     let hidden = 0;
-    const draw = (p) => {
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(p.span[0], 0, p.span[1] - p.span[0], 16 * dpr);
-      ctx.fillStyle = labelColor;
+    // the labels stand at the axis, floor 0 beside it, so that the newest rows are free (FUNC6.4)
+    const draw = (p, floor, m = null) => {
+      const [back, ink] = labelLook(m, col, plate);
+      const y = imgH - (floor + 1) * floorH;
+      ctx.fillStyle = back;
+      ctx.fillRect(p.span[0], y, p.span[1] - p.span[0], floorH);
+      ctx.fillStyle = ink;
       ctx.textAlign = p.placeLeft ? 'right' : 'left';
-      ctx.fillText(p.text, p.lx, 2 * dpr);
+      ctx.fillText(p.text, p.lx, y + 2 * dpr);
+      const box = [p.span[0], y, p.span[1], y + floorH];
+      taken.push(box);
+      return box;
     };
+    // where the labels of the stations stand, in CSS pixels: a click on one chooses its station (M66, T66.4)
+    this.labelHits = [];
     items.forEach((it, i) => {
-      if (plan[i] === 'hidden') hidden++;
-      else draw(plan[i] === 'full' ? it.full : it.short);
+      const pl = plan[i];
+      if (!pl) {
+        hidden++;
+        return;
+      }
+      const [x0, y0, x1, y1] = draw(pl.short ? it.short : it.full, pl.floor, it.m).map((v) => v / dpr);
+      if (it.m.channel !== undefined) this.labelHits.push({ x0, x1, y0, y1, channel: it.m.channel });
     });
     if (hidden > 0) {
       const text = `+${hidden}`;
       const tw = ctx.measureText(text).width;
-      draw({ text, tw, lx: w - LABEL_GAP * dpr, placeLeft: true, span: [w - LABEL_GAP * dpr - tw - 2 * dpr, w - LABEL_GAP * dpr + 2 * dpr] });
+      draw({ text, tw, lx: w - LABEL_GAP * dpr, placeLeft: true, span: [w - LABEL_GAP * dpr - tw - 2 * dpr, w - LABEL_GAP * dpr + 2 * dpr] }, 0);
     }
-    // the flash at the top edge, after the labels of the tones (UX38-2)
-    this.paintEdges(ctx, { x: 0, y: 0, w, h: imgH }, false, dpr, labelColor);
-    this.paintRange(ctx, { x: 0, y: 0, w, h: imgH }, false, dpr, labelColor, 'note');
-    if (this.hoverX !== null) {
-      const px = this.hoverX * w;
-      const hz = this.g.hz_at_left + this.toImageFrac(this.hoverX) * this.g.hz_span;
+    const note = this.paintRange(ctx, seen, false, dpr, plate, 'note');
+    this.drawLines(ctx, pic, seen, note ? [...taken, note] : taken, dpr);
+    // the flash at the top edge, over all (UX38-2)
+    this.paintEdges(ctx, seen, false, dpr, labelColor);
+    this.paintPlaces(ctx, seen, false, dpr, plate);
+    const hover = this.pointer && this.viewFracAt(this.pointer);
+    if (hover !== null) {
+      const px = hover * w;
+      const hz = this.g.hz_at_left + this.toImageFrac(hover) * this.g.hz_span;
       let label = this.hoverLabel(hz);
-      let color = labelColor;
+      let color = plate[1];
       const pair = this.preview ? this.preview(Math.round(hz)) : null;
+      // the text stands left of the station that a click takes, whose words are on the right, else right of the cursor, where no words begin so near;
+      // `tone`: the trace that it leaves free too, that of the station, or the other one of the pair in RTTY
+      const station = pair ? pair.tones[1] : this.hoverStation(hz);
+      const tone = station ?? hz;
+      const trace = x(tone);
+      const left = (station !== null || this.wordUnder(this.pointer, this.picBox) !== null) && !leftOfTrace(this.wordSpots, tone, trace);
       ctx.lineWidth = dpr;
       if (pair) {
         // the pair as a click here would set it: two lines at both tones (2 px: a 1 px line is lost on the noise), red when a
@@ -1166,12 +1494,12 @@ export class Waterfall {
             ctx.fillStyle = pair.ok ? ctx.strokeStyle : col.error;
             ctx.textBaseline = 'middle';
             ctx.textAlign = tx < 0 ? 'left' : 'right';
-            ctx.fillText(tx < 0 ? '◀' : '▶', tx < 0 ? 2 * dpr : w - 2 * dpr, imgH / 2);
+            ctx.fillText(tx < 0 ? '◀' : '▶', tx < 0 ? 2 * dpr : w - 2 * dpr, (top + imgH) / 2);
             ctx.textBaseline = 'top';
             continue;
           }
           ctx.beginPath();
-          ctx.moveTo(tx, 0);
+          ctx.moveTo(tx, top);
           ctx.lineTo(tx, imgH);
           ctx.stroke();
         }
@@ -1181,14 +1509,21 @@ export class Waterfall {
       } else {
         ctx.strokeStyle = 'rgba(255,255,255,0.5)';
         ctx.beginPath();
-        ctx.moveTo(px, 0);
+        ctx.moveTo(px, top);
         ctx.lineTo(px, imgH);
         ctx.stroke();
       }
+      // the text at the top, on a backing, because a trace or a word can stand there; a pointer there has it below, so that it does not cover the word it is on
+      const tw = ctx.measureText(label).width;
+      const lx = noteFrom(px, trace, left, tw, [0, w], dpr);
+      const at = this.pointer.y * dpr;
+      const ty = at < top + (CURSOR_TEXT_H + 2) * dpr ? at + CURSOR_TEXT_BELOW * dpr : top;
+      ctx.fillStyle = plate[0];
+      ctx.fillRect(lx - 2 * dpr, ty, tw + 4 * dpr, CURSOR_TEXT_H * dpr);
       ctx.fillStyle = color;
-      ctx.textBaseline = 'bottom';
-      ctx.textAlign = this.hoverX > 0.5 ? 'right' : 'left';
-      ctx.fillText(label, this.hoverX > 0.5 ? px - 5 * dpr : px + 5 * dpr, imgH - 3 * dpr);
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(label, lx, ty + (CURSOR_TEXT_H / 2) * dpr);
       ctx.textBaseline = 'top';
     }
     // the axis
@@ -1218,6 +1553,6 @@ export class Waterfall {
       if (shown[i]) ctx.fillText(t.label, t.left, imgH + 5 * dpr);
     });
     this.paintSelection(ctx, dpr, col);
-    this.paintNote(ctx, dpr);
+    this.paintNote(ctx, dpr, top);
   }
 }

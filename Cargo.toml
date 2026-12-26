@@ -24,6 +24,7 @@ cw-rtty = { path = "crates/cw-rtty" }
 cw-rig = { path = "crates/cw-rig" }
 cw-spots = { path = "crates/cw-spots" }
 cw-sdr = { path = "crates/cw-sdr" }
+cw-skim = { path = "crates/cw-skim" }
 
 rustfft = "6.4"
 hound = "3.5"
@@ -42,6 +43,9 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 wasm-bindgen = "=0.2.130"
 soapysdr = { version = "=0.5.1", default-features = false }
 num-complex = "0.4"
+# Only cw-sdr and only on Linux: the socket of `cw-sdr-radiod` needs SO_REUSEADDR/SO_REUSEPORT before `bind`, which
+# `std::net` cannot set (FUNC1.3, decision of 2026-12-22).
+rustix = { version = "1.1", default-features = false, features = ["std", "net"] }
 windows-sys = { version = "0.61", default-features = false, features = ["Win32_Globalization"] }
 
 # `crates/cw-app` does not use `workspace = true` for its lints: Cargo does not mix it with an own table, and that crate
@@ -74,3 +78,26 @@ incremental = false
 opt-level = 1
 # line tables only: with the full debug information of every dependency `cargo test --workspace` needed more than 20 GB in target/debug
 debug = "line-tables-only"
+
+# The number loops of the tests are here: small crates, so the longer compilation costs little, and the time of the tests is
+# mostly theirs. Only the optimisation differs: debug assertions and overflow checks stay on, as in the rest of `dev`.
+[profile.dev.package.cw-core]
+opt-level = 3
+
+[profile.dev.package.cw-dsp]
+opt-level = 3
+
+[profile.dev.package.cw-sim]
+opt-level = 3
+
+[profile.dev.package.cw-lang]
+opt-level = 3
+
+[profile.dev.package.cw-classic]
+opt-level = 3
+
+[profile.dev.package.cw-decode]
+opt-level = 3
+
+[profile.dev.package.matrixmultiply]
+opt-level = 3

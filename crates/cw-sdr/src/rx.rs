@@ -11,6 +11,7 @@
 
 use crate::decimate::{kaiser_lowpass, DecimateError, Decimator};
 use crate::record::{Recorder, RecorderConfig, RecorderView};
+use crate::CommandAnswer;
 use crate::{
     Command, CountersSnapshot, Frame, LinkState, MarkKind, Monitor, Piece, Receiver, Settings,
 };
@@ -279,6 +280,15 @@ impl TuneHandle {
     pub fn set(&self, tune_hz: f64) {
         self.0.store(tune_hz.to_bits(), Ordering::Relaxed);
     }
+    /// Sets `to` unless another frequency than `from` was set meanwhile.
+    fn replace(&self, from: f64, to: f64) {
+        let _ = self.0.compare_exchange(
+            from.to_bits(),
+            to.to_bits(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
     /// The frequency last set.
     pub fn get(&self) -> f64 {
         f64::from_bits(self.0.load(Ordering::Relaxed))
@@ -306,6 +316,44 @@ pub struct AxisChange {
     pub center_hz: f64,
 }
 
+/// Answers of the receiver kept for the display and the bridge.
+const ANSWERS_KEPT: usize = 64;
+
+/// The changes on their way to the receiver and its answers.
+#[derive(Default)]
+struct Changes {
+    /// The number of the last change asked for.
+    asked: u64,
+    queued: VecDeque<(u64, Command)>,
+    /// Sent to the receiver: its number and ours.
+    sent: VecDeque<(u64, u64)>,
+    /// Those of them that are retunes (our numbers).
+    sent_retunes: Vec<u64>,
+    /// The centre of the last retune asked for and not yet seen in the settings (the monitor lags the commands).
+    want_center: Option<f64>,
+    answers: VecDeque<CommandAnswer>,
+}
+
+impl Changes {
+    fn ask(&mut self, c: Command) -> u64 {
+        if let Command::Retune(center) = &c {
+            self.want_center = Some(*center);
+        }
+        self.asked += 1;
+        self.queued.push_back((self.asked, c));
+        self.asked
+    }
+
+    /// Whether a retune has not been answered yet.
+    fn retunes(&self) -> bool {
+        !self.sent_retunes.is_empty()
+            || self
+                .queued
+                .iter()
+                .any(|(_, c)| matches!(c, Command::Retune(_)))
+    }
+}
+
 /// What the display needs to know of the running receiver.
 #[derive(Clone, Debug)]
 pub struct SdrStatus {
@@ -315,7 +363,8 @@ pub struct SdrStatus {
     pub counters: CountersSnapshot,
     /// The settings in force.
     pub settings: Settings,
-    /// The text of the last error, or of the fault that stopped the source (empty when none).
+    /// The text of the last error, or of the fault that stopped the source (empty when none). A refused change is not here: see
+    /// [`SdrHandle::answers_after`].
     pub error: String,
     /// The input was overdriven (peak at least [`OVERLOAD_PEAK`], or frames were lost) within the last [`OVERLOAD_HOLD`].
     pub overload: bool,
@@ -337,13 +386,11 @@ struct OverloadMemo {
 pub struct SdrHandle {
     tune: TuneHandle,
     monitor: Monitor,
-    cmds: Arc<Mutex<VecDeque<Command>>>,
+    changes: Arc<Mutex<Changes>>,
     axis: Arc<Mutex<Vec<AxisChange>>>,
     memo: Arc<Mutex<OverloadMemo>>,
     rec: Arc<Mutex<Option<Option<Recorder>>>>,
     fault: Arc<Mutex<String>>,
-    /// The centre of the last retune asked for and not yet seen in the settings (the monitor lags the commands).
-    want_center: Arc<Mutex<Option<f64>>>,
 }
 
 impl SdrHandle {
@@ -353,22 +400,23 @@ impl SdrHandle {
     }
 
     /// Moves the dial; retunes the SDR first when the window would leave the band the stream covers (`rate` = frames per second).
-    pub fn move_dial(&self, dial_hz: f64, rate: u32) {
-        let center = self.effective_center();
-        if needs_retune(dial_hz, center, rate) {
-            self.command(Command::Retune(center_for(dial_hz)));
-        }
+    /// Returns the number of the retune, if one was needed. When the SDR refuses it, the dial goes back to the one that is received.
+    pub fn move_dial(&self, dial_hz: f64, rate: u32) -> Option<u64> {
+        let retune = needs_retune(dial_hz, self.effective_center(), rate);
+        // both under one lock: the refusal of an older jump must not put back the dial of this one
+        let mut ch = self.changes.lock().unwrap_or_else(|p| p.into_inner());
         self.set_dial(dial_hz);
+        retune.then(|| ch.ask(Command::Retune(center_for(dial_hz))))
     }
 
     /// The centre the stream has or is about to have: the last retune asked for until the settings show it, else the settings'.
     fn effective_center(&self) -> f64 {
         let seen = self.monitor.settings().center_hz;
-        match self.want_center.lock() {
-            Ok(mut w) => match *w {
+        match self.changes.lock() {
+            Ok(mut w) => match w.want_center {
                 Some(c) if (c - seen).abs() >= 1.0 => c,
                 _ => {
-                    *w = None;
+                    w.want_center = None;
                     seen
                 }
             },
@@ -381,14 +429,26 @@ impl SdrHandle {
         self.tune.get()
     }
 
-    /// Asks the device for a change (applied between reads; a retune also moves the centre of the axis).
-    pub fn command(&self, c: Command) {
-        if let (Command::Retune(center), Ok(mut w)) = (&c, self.want_center.lock()) {
-            *w = Some(*center);
-        }
-        if let Ok(mut q) = self.cmds.lock() {
-            q.push_back(c);
-        }
+    /// Asks the device for a change (applied between reads; a retune also moves the centre of the axis). Returns the number that the
+    /// answer will carry (see [`Self::answers_after`]).
+    pub fn command(&self, c: Command) -> u64 {
+        self.changes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ask(c)
+    }
+
+    /// The answers of the device to the changes after the number `id` (0: all that are kept, the last 64), in order.
+    pub fn answers_after(&self, id: u64) -> Vec<CommandAnswer> {
+        self.changes
+            .lock()
+            .map(|ch| ch.answers.iter().filter(|a| a.id > id).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The settings in force now.
+    pub fn settings(&self) -> Settings {
+        self.monitor.settings()
     }
 
     /// The state for the display; `now` is the clock. Reading takes the peak since the last call, so one display thread calls it.
@@ -411,7 +471,7 @@ impl SdrHandle {
             error: {
                 let fault = self.fault.lock().map(|f| f.clone()).unwrap_or_default();
                 if fault.is_empty() {
-                    self.monitor.last_error()
+                    self.monitor.last_fault()
                 } else {
                     fault
                 }
@@ -466,8 +526,7 @@ pub struct SdrAudioSource {
     drained_end: bool,
     error: Option<String>,
     produced: u64,
-    cmds: Arc<Mutex<VecDeque<Command>>>,
-    want_center: Arc<Mutex<Option<f64>>>,
+    changes: Arc<Mutex<Changes>>,
     axis: Arc<Mutex<Vec<AxisChange>>>,
     memo: Arc<Mutex<OverloadMemo>>,
     rec: Arc<Mutex<Option<Option<Recorder>>>>,
@@ -491,8 +550,7 @@ impl SdrAudioSource {
             drained_end: false,
             error: None,
             produced: 0,
-            cmds: Arc::new(Mutex::new(VecDeque::new())),
-            want_center: Arc::new(Mutex::new(None)),
+            changes: Arc::new(Mutex::new(Changes::default())),
             axis: Arc::new(Mutex::new(vec![AxisChange {
                 audio_index: 0,
                 dial_hz: tune_hz,
@@ -510,12 +568,11 @@ impl SdrAudioSource {
         SdrHandle {
             tune: self.tune.clone(),
             monitor: self.rx.monitor(),
-            cmds: Arc::clone(&self.cmds),
+            changes: Arc::clone(&self.changes),
             axis: Arc::clone(&self.axis),
             memo: Arc::clone(&self.memo),
             rec: Arc::clone(&self.rec),
             fault: Arc::clone(&self.fault),
-            want_center: Arc::clone(&self.want_center),
         }
     }
 
@@ -548,18 +605,69 @@ impl SdrAudioSource {
         self.error.as_deref()
     }
 
+    /// Hands the changes asked for to the device and takes its answers. A refused retune puts the dial back to the one received.
+    fn exchange(&mut self) {
+        let changes = Arc::clone(&self.changes);
+        let Ok(mut ch) = changes.lock() else {
+            return;
+        };
+        let mut answers: Vec<CommandAnswer> = Vec::new();
+        while let Some((id, c)) = ch.queued.pop_front() {
+            match self.rx.command(c.clone()) {
+                Ok(n) => {
+                    ch.sent.push_back((n, id));
+                    if matches!(c, Command::Retune(_)) {
+                        ch.sent_retunes.push(id);
+                    }
+                }
+                Err(crate::SdrError::QueueFull) => {
+                    // the device thread has not caught up: again at the next read
+                    ch.queued.push_front((id, c));
+                    break;
+                }
+                Err(e) => answers.push(CommandAnswer {
+                    id,
+                    command: c,
+                    result: Err(e.to_string()),
+                }),
+            }
+        }
+        while let Some(a) = self.rx.take_answer() {
+            // a change made on the receiver directly has no number here
+            if let Some(at) = ch.sent.iter().position(|(n, _)| *n == a.id) {
+                if let Some((_, id)) = ch.sent.remove(at) {
+                    ch.sent_retunes.retain(|r| *r != id);
+                    answers.push(CommandAnswer { id, ..a });
+                }
+            }
+        }
+        for a in answers {
+            if let (Command::Retune(c), Err(_)) = (&a.command, &a.result) {
+                // a later retune is still on its way with a dial of its own
+                if ch.want_center == Some(*c) {
+                    ch.want_center = None;
+                    let asked = self.tune.get();
+                    // the dial fits the old centre after all (only the spike of the SDR is close): it is the one received
+                    if self.conv.tune_hz() != asked {
+                        if self.conv.set_tune(asked).is_ok() {
+                            self.note_axis();
+                        } else {
+                            self.tune.replace(asked, self.conv.tune_hz());
+                        }
+                    }
+                }
+            }
+            if ch.answers.len() == ANSWERS_KEPT {
+                ch.answers.pop_front();
+            }
+            ch.answers.push_back(a);
+        }
+    }
+
     /// Moves what has arrived into the audio queue. Returns the number of frames taken.
     fn pump(&mut self) -> usize {
         // changes the display asked for: commands to the device first, then the dial
-        let queued: Vec<Command> = self
-            .cmds
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default();
-        for c in queued {
-            // a full queue or a stopped device is the receiver's to report (its counters and `last_error`)
-            let _ = self.rx.command(c);
-        }
+        self.exchange();
         let pending = self.rec.lock().ok().and_then(|mut p| p.take());
         if let Some(new) = pending {
             self.recorder = new;
@@ -574,6 +682,8 @@ impl SdrAudioSource {
         }
         let mut produced = self.produced;
         let wanted_dial = self.tune.clone();
+        // without a retune on its way nothing will bring a centre for a dial that does not fit
+        let settled = self.changes.lock().is_ok_and(|ch| !ch.retunes());
         let mut changes: Vec<AxisChange> = Vec::new();
         let recorder = &self.recorder;
         let (conv, audio, scratch, error) = (
@@ -619,17 +729,22 @@ impl SdrAudioSource {
                     }
                     // the dial asked for may already be past this retune (two quick jumps): then the dial this centre was chosen for
                     // stands until the next mark brings the centre of the later jump
-                    let fitted = conv
-                        .set_center_tune(center_hz, wanted_dial.get())
-                        .or_else(|_| {
-                            conv.set_center_tune(center_hz, center_hz + CENTER_BELOW_DIAL_HZ)
-                        });
+                    let wanted = wanted_dial.get();
+                    let fitted = conv.set_center_tune(center_hz, wanted).or_else(|_| {
+                        conv.set_center_tune(center_hz, center_hz + CENTER_BELOW_DIAL_HZ)
+                    });
                     match fitted {
-                        Ok(()) => changes.push(AxisChange {
-                            audio_index: produced,
-                            dial_hz: conv.tune_hz(),
-                            center_hz,
-                        }),
+                        Ok(()) => {
+                            if settled {
+                                // e.g. a retune carried out after it had been given up: the dial is the one received
+                                wanted_dial.replace(wanted, conv.tune_hz());
+                            }
+                            changes.push(AxisChange {
+                                audio_index: produced,
+                                dial_hz: conv.tune_hz(),
+                                center_hz,
+                            });
+                        }
                         Err(e) => *error = Some(e.to_string()),
                     }
                 }

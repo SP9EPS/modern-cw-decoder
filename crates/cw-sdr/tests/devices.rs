@@ -3,7 +3,8 @@
 
 use cw_iq::iqfile::{header_bytes, IqHeader, IqReader, SampleFormat};
 use cw_sdr::{
-    Command, DeviceError, FileDevice, IqDevice, Settings, SimDevice, SimFaults, SimScene, SimTone,
+    morse_runs, Command, DeviceError, FileDevice, IqDevice, Settings, SimDevice, SimFaults,
+    SimScene, SimTone,
 };
 use std::io::Cursor;
 
@@ -16,6 +17,7 @@ fn scene() -> SimScene {
             amp: 0.5,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         }],
         rates: vec![48_000, 96_000],
     }
@@ -69,6 +71,61 @@ fn the_same_frames_come_out_for_any_read_size() {
         read_all(&mut a, 5000, &[5000]),
         read_all(&mut b, 5000, &[1, 7, 333, 64])
     );
+}
+
+#[test]
+fn the_keying_of_a_text_has_exact_dits_dahs_and_gaps() {
+    // 20 WPM: a dit is 60 ms, 60 frames at 1000 frames per second
+    let runs = morse_runs("ET A", 20.0, 4.0, 1000).unwrap();
+    assert_eq!(runs, [60, 180, 180, 420, 60, 60, 180, 4000]);
+    // the lengths are rounded where they end, so that a long text keeps its speed: PARIS is 50 dits, here of 50 / 3 frames
+    let word = morse_runs("PARIS PARIS PARIS PARIS PARIS E", 24.0, 0.0, 1000 / 3).unwrap();
+    let dit = 0.05 * f64::from(1000 / 3);
+    let all: u64 = word.iter().sum();
+    assert!((all as f64 - 251.0 * dit).abs() <= 1.0, "{all}");
+    // a prosign is one character; nothing to send; a character without a code
+    assert_eq!(morse_runs("<SK>", 20.0, 1.0, 1000).unwrap().len(), 12);
+    assert!(morse_runs("  ", 20.0, 1.0, 1000).unwrap().is_empty());
+    assert!(morse_runs("A%", 20.0, 1.0, 1000).is_err());
+    // no silence after the text is the least there can be
+    assert_eq!(morse_runs("E", 20.0, -1.0, 1000).unwrap(), [60, 0]);
+}
+
+#[test]
+fn a_station_sends_its_text_again_and_again_with_soft_edges() {
+    // "A" at 20 WPM and 0.5 s of silence: dit 5760 frames, gap 5760, dah 17280, silence 48000
+    let runs = morse_runs("A", 20.0, 0.5, 96_000).unwrap();
+    assert_eq!(runs, [5760, 5760, 17_280, 48_000]);
+    let text = || SimScene {
+        noise: 0.0,
+        tones: vec![SimTone {
+            runs: runs.clone(),
+            ..scene().tones.remove(0)
+        }],
+        ..scene()
+    };
+    let round = 76_800;
+    let mut a = SimDevice::new(text(), SimFaults::default());
+    let mut b = SimDevice::new(text(), SimFaults::default());
+    a.start(&settings()).unwrap();
+    b.start(&settings()).unwrap();
+    let f = read_all(&mut a, 2 * round, &[4096]);
+    assert_eq!(f, read_all(&mut b, 2 * round, &[1, 7, 333, 5000]));
+    let amp = |k: usize| f64::from(f[k].0.hypot(f[k].1));
+    for start in [0, round] {
+        // down in the middle of the dit and of the dah, up between them and after the text
+        for (at, want) in [(2880, 0.5), (8640, 0.0), (20_000, 0.5), (60_000, 0.0)] {
+            assert!((amp(start + at) - want).abs() < 1e-3, "{start} {at}");
+        }
+        // 5 ms of rise and of fall, alike
+        assert!(amp(start) < 0.01 && amp(start + 5759) < 0.01);
+        assert!(
+            (amp(start + 240) - 0.25).abs() < 0.01,
+            "{}",
+            amp(start + 240)
+        );
+        assert!((amp(start + 5519) - 0.25).abs() < 0.01);
+    }
 }
 
 #[test]

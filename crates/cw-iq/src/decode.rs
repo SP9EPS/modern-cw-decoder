@@ -18,6 +18,7 @@ use cw_decode::context::MEMORY_WINDOW_S;
 use cw_decode::Model;
 use cw_engine::annotation::transmissions_of;
 use cw_engine::{ContextConfig, ContextProfile};
+use cw_lang::revised::{takes_all, WordBorders};
 use cw_lang::words::{mask_low_confidence, masked_call_ok, CALL_MIN_CONF};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek};
@@ -148,6 +149,10 @@ pub struct TxContext {
     /// Written only when it is on, so that results without the memory are the same bytes as before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub memory: bool,
+    /// The second opinion (T67.7): what the network heard badly was read again; the file of the character model it reads with.
+    /// Written only when it is on, so that results without it are the same bytes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_lm: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -197,6 +202,7 @@ impl TxContext {
             n_best: c.n_best,
             lm_mode: c.lm_mode,
             memory: c.memory,
+            second_lm: c.second.as_ref().map(|s| s.lm_path.display().to_string()),
         }
     }
 }
@@ -375,6 +381,8 @@ pub(crate) struct Work {
     pub(crate) ddc: Option<Ddc>,
     pub(crate) dec: Option<TrackDecoder>,
     pub(crate) done: Option<Vec<TxLine>>,
+    /// The track is taken away from a station that may still send ([`TrackDecoder::cut_sound`] before the decoder is finished).
+    pub(crate) cut: bool,
     /// Revisions of this track that no transmission took (see [`revisions_within`]).
     pub(crate) unmatched: usize,
     /// The memory the channel starts with, on this track's time base (T38.4, stage 4).
@@ -442,22 +450,107 @@ pub fn revisions_within(
         .collect()
 }
 
+/// The parts of a text of the second opinion for the transmissions (`spans` = their start and end) that hold characters of the network
+/// (`chars`) which it replaces. The engine ends a transmission after 1.5 s without anything from the network, the tools after 2 s
+/// between two characters (a space of the network may lie between them), so the text may be of more than one. Every word goes to
+/// the transmission whose replaced characters are nearest in time ([`TrackRevision::ctx_times`]); a space that the text begins or
+/// ends with goes with its first or last word. A revision of the context, whose characters have no times, and one that no
+/// transmission holds stay as they are.
+pub fn shared_out(
+    rev: &TrackRevision,
+    chars: &[DecodedChar],
+    spans: &[(f64, f64)],
+) -> Vec<TrackRevision> {
+    if !rev.second || rev.ctx_times.len() != rev.ctx_tokens.len() {
+        return vec![rev.clone()];
+    }
+    // of every transmission with characters that are replaced: its part, with the times of the first and the last of them
+    let mut parts: Vec<(TrackRevision, (f64, f64))> = spans
+        .iter()
+        .filter_map(|&(a, b)| {
+            let part = TrackRevision {
+                t_start: rev.t_start.max(a),
+                t_end: rev.t_end.min(b),
+                raw: rev.raw.clone(),
+                second: true,
+                ..TrackRevision::default()
+            };
+            let held = revision_span(chars, &part)?;
+            Some((part, held))
+        })
+        .collect();
+    if parts.is_empty() {
+        return vec![rev.clone()];
+    }
+    let tokens: Vec<(u8, f64)> = rev
+        .ctx_tokens
+        .iter()
+        .copied()
+        .zip(rev.ctx_times.iter().copied())
+        .collect();
+    let space = |t: Option<&(u8, f64)>| t.copied().filter(|t| t.0 == SPACE);
+    let (mut before, mut after) = (space(tokens.first()), space(tokens.last()));
+    let words: Vec<&[(u8, f64)]> = tokens
+        .split(|t| t.0 == SPACE)
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        // nothing but a space: it still parts what is before from what comes after
+        if let (Some((p, _)), Some(t)) = (parts.first_mut(), before.take()) {
+            p.ctx_tokens.push(t.0);
+            p.ctx_times.push(t.1);
+        }
+        after = None;
+    }
+    for (k, word) in words.iter().enumerate() {
+        let (from, to) = (word[0].1, word[word.len() - 1].1);
+        let middle = (from + to) / 2.0;
+        let far = |held: (f64, f64)| (held.0 - middle).max(middle - held.1).max(0.0);
+        let near = parts
+            .iter_mut()
+            .min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+        if let Some((p, _)) = near {
+            let first = p.ctx_tokens.is_empty();
+            let space = if first {
+                before.take()
+            } else {
+                Some((SPACE, from))
+            };
+            let end = after.filter(|_| k + 1 == words.len());
+            for t in space.iter().chain(*word).chain(&end) {
+                p.ctx_tokens.push(t.0);
+                p.ctx_times.push(t.1);
+            }
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(mut p, _)| {
+            p.ctx = decode(&p.ctx_tokens);
+            p
+        })
+        .collect()
+}
+
 /// The characters of a transmission with `revs` applied, as `cw-cli decode` does: the characters
 /// inside the time span of a revision are replaced by the tokens of its text with context. The
 /// new characters take the mean confidence of the characters they replace (0 when there is none),
-/// so a callsign of the revised text is masked like one of the raw text. `chars` and `revs` are in
-/// the same time base.
+/// so a callsign of the revised text is masked like one of the raw text. Those of the second opinion take 1: that
+/// decoder has a threshold of its own (SPEC §35), and the network's doubt was the reason to ask it. A space stands where a revision took a
+/// whole text away between two letters ([`WordBorders`]). `chars` and `revs` are in the same time base.
 pub fn apply_revisions(chars: &[DecodedChar], revs: &[&TrackRevision]) -> Vec<DecodedChar> {
     let inside = |r: &TrackRevision, t: f64| t >= r.t_start - REV_EPS && t <= r.t_end + REV_EPS;
-    // (time, order, characters): a revision comes before the characters of the same instant
-    let mut items: Vec<(f64, u8, Vec<DecodedChar>)> = Vec::new();
+    // (time, order, whether a whole text is gone here, characters): a revision comes before the characters of the same instant
+    let mut items: Vec<(f64, u8, bool, Vec<DecodedChar>)> = Vec::new();
     for r in revs {
         let conf: Vec<f32> = chars
             .iter()
             .filter(|c| c.token != SPACE && inside(r, c.time_s))
             .map(|c| c.confidence)
             .collect();
-        let mean = if conf.is_empty() {
+        let mean = if r.second {
+            1.0
+        } else if conf.is_empty() {
             0.0
         } else {
             conf.iter().sum::<f32>() / conf.len() as f32
@@ -467,16 +560,29 @@ pub fn apply_revisions(chars: &[DecodedChar], revs: &[&TrackRevision]) -> Vec<De
             .iter()
             .map(|&t| DecodedChar::new(t, r.t_start, mean))
             .collect();
-        items.push((r.t_start, 0, new));
+        items.push((r.t_start, 0, takes_all(&r.raw, &r.ctx), new));
     }
     for c in chars
         .iter()
         .filter(|c| !revs.iter().any(|r| inside(r, c.time_s)))
     {
-        items.push((c.time_s, 1, vec![c.clone()]));
+        items.push((c.time_s, 1, false, vec![c.clone()]));
     }
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    items.into_iter().flat_map(|i| i.2).collect()
+    let mut borders = WordBorders::default();
+    let mut out = Vec::with_capacity(chars.len());
+    for (_, _, gone, new) in items {
+        if gone {
+            borders.gone();
+        }
+        for c in new {
+            if borders.missing_before(c.token == SPACE) {
+                out.push(DecodedChar::new(SPACE, c.time_s, 1.0));
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn words_of(chars: &[(&DecodedChar, &str)]) -> Vec<Vec<(String, f32)>> {
@@ -589,11 +695,7 @@ pub fn track_transmissions(
         .iter()
         .map(|&(t, f)| (t + shift, f))
         .collect();
-    let level: Vec<(f64, f32)> = dec
-        .level_track()
-        .iter()
-        .map(|&(t, l)| (t + shift, l))
-        .collect();
+    let level: Vec<(f64, f32)> = dec.level_track().map(|(t, l)| (t + shift, l)).collect();
     let nbest: Vec<NbestLine> = dec
         .nbest()
         .iter()
@@ -618,10 +720,17 @@ pub fn track_transmissions(
             raw: r.raw.clone(),
             ctx: r.ctx.clone(),
             ctx_tokens: r.ctx_tokens.clone(),
+            ctx_times: r.ctx_times.iter().map(|t| t + shift).collect(),
+            second: r.second,
         })
         .collect();
-    let mut used = vec![false; revs.len()];
     let all_chars: Vec<DecodedChar> = chars.iter().map(|(c, _)| c.clone()).collect();
+    let bounds: Vec<(f64, f64)> = segs.iter().map(|s| (s.t_start, s.t_end)).collect();
+    let revs: Vec<TrackRevision> = revs
+        .iter()
+        .flat_map(|r| shared_out(r, &all_chars, &bounds))
+        .collect();
+    let mut used = vec![false; revs.len()];
     let spans: Vec<Option<(f64, f64)>> =
         revs.iter().map(|r| revision_span(&all_chars, r)).collect();
     let mut out = Vec::new();
@@ -655,7 +764,8 @@ pub fn track_transmissions(
                 let rc = apply_revisions(&decoded, &rs);
                 let tokens: Vec<u8> = rc.iter().map(|c| c.token).collect();
                 let revised = decode(&tokens).trim().to_string();
-                if !revised.is_empty() {
+                // only the second opinion says that nobody sent anything
+                if !revised.is_empty() || rs.iter().any(|r| r.second) {
                     for &i in &idx {
                         used[i] = true;
                     }
@@ -722,6 +832,7 @@ impl Work {
             ddc: None,
             dec: None,
             done: None,
+            cut: false,
             unmatched: 0,
             memory_in: None,
             memory_out: None,
@@ -810,6 +921,9 @@ impl Work {
         audio.clear();
         ddc.finish(audio);
         dec.push(audio);
+        if self.cut {
+            dec.cut_sound();
+        }
         dec.finish();
         if ctx.keep_events {
             let shift = self.f0 as f64 / f64::from(ctx.sample_rate);
@@ -1242,7 +1356,7 @@ pub struct TrackEvent {
 }
 
 /// The time of an engine event that orders it among the others (the time of the character, of the opening or closing, the end of
-/// a revised transmission, the last character of a callsign); 0 for events without a time.
+/// a revised transmission, the last character of a callsign, the time up to which a text is judged); 0 for events without a time.
 pub fn event_time(ev: &cw_engine::EngineEvent) -> f64 {
     use cw_engine::EngineEvent as E;
     match ev {
@@ -1251,6 +1365,7 @@ pub fn event_time(ev: &cw_engine::EngineEvent) -> f64 {
         E::Revision { t_end, .. } | E::ZoneWarnings { t_end, .. } => *t_end,
         E::CallCandidate(c) => c.t_last,
         E::Status { stream_time_s, .. } => *stream_time_s,
+        E::FinalText { t, .. } => *t,
         _ => 0.0,
     }
 }
@@ -1260,6 +1375,12 @@ pub fn event_time(ev: &cw_engine::EngineEvent) -> f64 {
 /// spectrum, the feature frames, the status, the recording).
 fn file_event(ev: cw_engine::EngineEvent, shift: f64, track: u32) -> Option<TrackEvent> {
     use cw_engine::EngineEvent as E;
+    let call = |c: &mut cw_lang::CallCandidate| {
+        c.channel = track;
+        c.id = track.saturating_mul(4096).saturating_add(c.id.min(4095));
+        c.t_first += shift;
+        c.t_last += shift;
+    };
     let mut ev = ev;
     match &mut ev {
         E::ChannelOpened {
@@ -1277,9 +1398,15 @@ fn file_event(ev: cw_engine::EngineEvent, shift: f64, track: u32) -> Option<Trac
             channel,
             t_start,
             t_end,
+            ctx_times,
             ..
+        } => {
+            *channel = track;
+            *t_start += shift;
+            *t_end += shift;
+            ctx_times.iter_mut().for_each(|t| *t += shift);
         }
-        | E::ZoneWarnings {
+        E::ZoneWarnings {
             channel,
             t_start,
             t_end,
@@ -1289,11 +1416,17 @@ fn file_event(ev: cw_engine::EngineEvent, shift: f64, track: u32) -> Option<Trac
             *t_start += shift;
             *t_end += shift;
         }
-        E::CallCandidate(c) => {
-            c.channel = track;
-            c.id = track.saturating_mul(4096).saturating_add(c.id.min(4095));
-            c.t_first += shift;
-            c.t_last += shift;
+        E::CallCandidate(c) => call(c),
+        E::FinalText {
+            channel,
+            t,
+            chars,
+            calls,
+        } => {
+            *channel = track;
+            *t += shift;
+            chars.iter_mut().for_each(|c| c.time_s += shift);
+            calls.iter_mut().for_each(call);
         }
         _ => return None,
     }
@@ -1369,6 +1502,7 @@ impl DecodeRun {
                 ddc: None,
                 dec: None,
                 done: None,
+                cut: false,
                 unmatched: 0,
                 memory_in: None,
                 memory_out: None,
@@ -1385,11 +1519,17 @@ impl DecodeRun {
         let gain = normalization_gain(level);
         let decoded = works.len();
         let memory = opts.context.as_ref().is_some_and(|c| c.config().memory);
+        // the tracks go through the file together, block by block, so each may know what the others have heard; those of the chains
+        // (one after another, in any order) may not
+        let context = match &opts.context {
+            Some(c) if !memory => Some(Arc::new(c.side_by_side())),
+            c => c.clone(),
+        };
         let first = works.iter().map(|w| w.f0).min().unwrap_or(0);
         let last = works.iter().map(|w| w.f1).max().unwrap_or(0);
         Ok(DecodeRun {
             model: model.clone(),
-            context: opts.context.clone(),
+            context,
             nbest: opts.nbest,
             keep_events: opts.keep_events,
             jobs: opts.jobs.max(1),
@@ -1533,8 +1673,9 @@ impl DecodeRun {
             .filter(|w| w.done.is_none() && w.f0 < b1 && block_start < w.f1.max(w.f0 + 1))
             .collect();
         // Every thread takes the next track that nobody has taken yet, so no thread waits
-        // while another still has tracks left. A track is advanced by exactly one thread and
-        // tracks do not share state, so the result does not depend on who takes which.
+        // while another still has tracks left. A track is advanced by exactly one thread, and what
+        // the tracks share (the callsigns heard, for the second opinion) changes only between two
+        // blocks, so the result does not depend on who takes which.
         let threads = jobs.min(active.len());
         // With no thread the callback is also called after every track of the block (T43.1f): a block
         // with many tracks takes seconds in a browser, and the callback must not wait for all of them.
@@ -1598,6 +1739,9 @@ impl DecodeRun {
             for r in results {
                 r?;
             }
+        }
+        if let Some(c) = &self.context {
+            c.share_heard();
         }
         if !reported
             && progress(Progress {
@@ -1894,6 +2038,8 @@ mod tests {
             raw: String::new(),
             ctx: ctx.into(),
             ctx_tokens: cw_core::token::encode(ctx).unwrap(),
+            ctx_times: Vec::new(),
+            second: false,
         }
     }
 
@@ -1927,6 +2073,197 @@ mod tests {
         assert!(revisions_within(30.0, 40.0, &spans, &free).is_empty());
     }
 
+    /// A text of the second opinion with the time of the first character of every word; the characters follow 0.1 s apart.
+    fn second(t0: f64, t1: f64, words: &[(&str, f64)]) -> TrackRevision {
+        let text = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+        let mut r = rev(t0, t1, &text);
+        for (word, at) in words {
+            // the space before a word has the time of its first character
+            r.ctx_times.extend((!r.ctx_times.is_empty()).then_some(*at));
+            r.ctx_times
+                .extend((0..word.len()).map(|i| at + 0.1 * i as f64));
+        }
+        assert_eq!(r.ctx_times.len(), r.ctx_tokens.len());
+        r.second = true;
+        r
+    }
+
+    #[test]
+    fn a_text_of_the_second_opinion_is_shared_out_between_the_transmissions_it_covers() {
+        // the engine hears one transmission (a space lies in the gap), the tools two
+        let chars = [
+            ch("T", 1.0, 0.4),
+            ch("E", 1.4, 0.4),
+            ch(" ", 2.6, 0.9),
+            ch("K", 4.0, 0.4),
+            ch("1", 4.6, 0.4),
+        ];
+        let spans = [(0.5, 1.9), (3.5, 5.1)];
+        let words = [("DE", 0.2), ("TEST", 1.0), ("A", 2.9), ("K1ABC", 4.0)];
+        let r = second(0.9, 6.5, &words);
+        let parts = shared_out(&r, &chars, &spans);
+        let text = |p: &TrackRevision| (p.t_start, p.t_end, p.ctx.clone());
+        // a word outside of both goes to the nearer one: "A" ends 1.5 s after the first and begins 1.1 s before the second
+        let want = [
+            (0.9, 1.9, "DE TEST".to_string()),
+            (3.5, 5.1, "A K1ABC".to_string()),
+        ];
+        assert_eq!(parts.iter().map(text).collect::<Vec<_>>(), want);
+        for p in &parts {
+            assert!(p.second && p.ctx_times.len() == p.ctx_tokens.len());
+            assert_eq!(cw_core::token::decode(&p.ctx_tokens), p.ctx);
+        }
+        // each part has its transmission, which the whole text has not
+        let free = [false; 2];
+        let given = |revs: &[TrackRevision]| {
+            let sp: Vec<_> = revs.iter().map(|r| revision_span(&chars, r)).collect();
+            spans.map(|(a, b)| revisions_within(a, b, &sp, &free))
+        };
+        assert_eq!(given(&parts), [vec![0], vec![1]]);
+        assert!(given(std::slice::from_ref(&r)).iter().all(Vec::is_empty));
+        // nobody sent the first one
+        let parts = shared_out(&second(0.9, 6.5, &[("K1ABC", 4.0)]), &chars, &spans);
+        assert_eq!(text(&parts[0]), (0.9, 1.9, String::new()));
+        assert_eq!(parts[1].ctx, "K1ABC");
+        // of one transmission: all of the text
+        let parts = shared_out(&r, &chars[..2], &spans);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].ctx, r.ctx);
+    }
+
+    #[test]
+    fn a_text_that_is_shared_out_keeps_its_space_from_what_is_before_and_after() {
+        // two transmissions of the engine in one of the tools: the second one begins and ends with a space
+        let chars = [
+            ch("T", 1.0, 0.9),
+            ch("U", 1.4, 0.9),
+            ch(" ", 2.9, 0.4),
+            ch("E", 3.0, 0.4),
+            ch("K", 3.3, 0.4),
+            ch(" ", 3.4, 0.4),
+            ch("R", 5.2, 0.9),
+        ];
+        let spaced = |words: &[(&str, f64)]| {
+            let mut r = second(2.8, 5.0, words);
+            r.ctx_tokens.insert(0, SPACE);
+            r.ctx_times.insert(0, 2.8);
+            r.ctx_tokens.push(SPACE);
+            r.ctx_times.push(3.5);
+            r
+        };
+        let shown = |r: &TrackRevision, spans: &[(f64, f64)]| {
+            let parts = shared_out(r, &chars, spans);
+            let all = apply_revisions(&chars, &parts.iter().collect::<Vec<_>>());
+            decode(&all.iter().map(|c| c.token).collect::<Vec<_>>())
+        };
+        let r = spaced(&[("DE", 2.9), ("K", 3.3)]);
+        assert_eq!(shown(&r, &[(0.5, 5.7)]), "TU DE K R");
+        // nobody sent anything, and the words before and after are still two
+        let mut none = r.clone();
+        (none.ctx_tokens, none.ctx_times) = (vec![SPACE], vec![3.0]);
+        assert_eq!(shown(&none, &[(0.5, 5.7)]), "TU R");
+        // the space is there once, also when the text covers two transmissions of the tools
+        let two = shared_out(&r, &chars, &[(0.5, 3.1), (3.2, 5.7)]);
+        let text: Vec<&str> = two.iter().map(|p| p.ctx.as_str()).collect();
+        assert_eq!(text, [" DE", "K "]);
+    }
+
+    #[test]
+    fn the_times_of_the_characters_of_a_revision_are_those_of_the_file() {
+        let ev = cw_engine::EngineEvent::Revision {
+            channel: 0,
+            t_start: 1.0,
+            t_end: 2.0,
+            raw: "TT".into(),
+            ctx: "M".into(),
+            alternatives: Vec::new(),
+            raw_tokens: vec![21, 21],
+            ctx_tokens: vec![14],
+            ctx_times: vec![1.5],
+            second: true,
+        };
+        let e = file_event(ev, 100.0, 7).unwrap();
+        let cw_engine::EngineEvent::Revision {
+            channel,
+            t_start,
+            ctx_times,
+            ..
+        } = e.event
+        else {
+            panic!("{:?}", e.event);
+        };
+        assert_eq!((channel, e.track), (7, 7));
+        assert!((t_start - 101.0).abs() < 1e-9 && (ctx_times[0] - 101.5).abs() < 1e-9);
+    }
+
+    /// T67.16: the final text of a track in the stream of the file: the times of the file, the number of the track, the callsigns numbered as its raw ones.
+    #[test]
+    fn the_final_text_of_a_track_has_the_times_of_the_file() {
+        use cw_engine::EngineEvent as E;
+        let call = cw_lang::CallCandidate {
+            id: 3,
+            text: "K1ABC".into(),
+            min_conf: 1.0,
+            mean_conf: 1.0,
+            seen: 1,
+            agree: 1,
+            pos_conf: vec![1.0; 5],
+            t_first: 1.0,
+            t_last: 2.0,
+            status: cw_lang::calltracker::CallStatus::Unknown,
+            matches: Vec::new(),
+            alts: Vec::new(),
+            freq_min_hz: 700.0,
+            freq_max_hz: 700.0,
+            channel: 0,
+        };
+        let raw = file_event(E::CallCandidate(call.clone()), 100.0, 7).unwrap();
+        let E::CallCandidate(raw) = raw.event else {
+            panic!("{:?}", raw.event);
+        };
+        let ev = E::FinalText {
+            channel: 0,
+            t: 3.5,
+            chars: vec![ch("K", 1.0, 1.0)],
+            calls: vec![call],
+        };
+        let e = file_event(ev, 100.0, 7).unwrap();
+        assert!(e.track == 7 && (e.time_s - 103.5).abs() < 1e-9);
+        let E::FinalText {
+            channel,
+            t,
+            chars,
+            calls,
+        } = e.event
+        else {
+            panic!("{:?}", e.event);
+        };
+        assert!(channel == 7 && (t - 103.5).abs() < 1e-9);
+        assert!((chars[0].time_s - 101.0).abs() < 1e-9);
+        assert_eq!(calls, [raw]);
+        assert_eq!((calls[0].id, calls[0].channel), (7 * 4096 + 3, 7));
+    }
+
+    #[test]
+    fn a_revision_that_cannot_be_shared_out_stays_as_it_is() {
+        let chars = [ch("T", 1.0, 0.4), ch("K", 4.0, 0.4)];
+        let spans = [(0.5, 1.5), (3.5, 4.5)];
+        let r = second(0.9, 6.5, &[("TEST", 1.0), ("K1ABC", 4.0)]);
+        // one of the context, one without times, one that no transmission holds
+        let context = TrackRevision {
+            second: false,
+            ..r.clone()
+        };
+        let untimed = TrackRevision {
+            ctx_times: Vec::new(),
+            ..r.clone()
+        };
+        for (r, spans) in [(&context, &spans[..]), (&untimed, &spans), (&r, &[])] {
+            assert_eq!(shared_out(r, &chars, spans), std::slice::from_ref(r));
+        }
+        assert_eq!(shared_out(&r, &chars, &spans).len(), 2);
+    }
+
     #[test]
     fn revisions_replace_the_characters_of_their_span() {
         let chars = [
@@ -1947,6 +2284,12 @@ mod tests {
         assert!((t.confidence - 0.5).abs() < 1e-6, "{}", t.confidence);
         // no revision: the characters as they were
         assert_eq!(apply_revisions(&chars, &[]).len(), chars.len());
+        // a part that nobody sent leaves two words
+        let mut noise = second(1.3, 1.5, &[]);
+        noise.raw = "Q".into();
+        let out = apply_revisions(&[&chars[..2], &chars[3..4]].concat(), &[&noise]);
+        let text = cw_core::token::decode(&out.iter().map(|c| c.token).collect::<Vec<_>>());
+        assert_eq!(text, "C T");
     }
 
     #[test]
@@ -1988,6 +2331,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         assert!(old.same_setup(&TxContext::from_config(&c)));
         for other in [
@@ -2035,6 +2379,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let a = TxContext::from_config(&c);
         let b = TxContext {
@@ -2071,6 +2416,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let t = TxContext::from_config(&c);
         assert_eq!(t.profile, "DX (3Y0X)");
@@ -2185,6 +2531,22 @@ mod memory_chain_tests {
             tl(3, 30.0, 40.0, 1000.0),
         ];
         assert_eq!(chains(&v), vec![vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn a_header_says_whether_there_was_a_second_opinion() {
+        let c = crate::trackdec::second_tests::context().config().clone();
+        let with = TxContext::from_config(&c);
+        let lm = with.second_lm.as_deref().unwrap();
+        assert!(lm.ends_with(cw_engine::SECOND_LM_FILE), "{lm}");
+        let without = TxContext::from_config(&ContextConfig { second: None, ..c });
+        assert!(with.same_setup(&with) && !with.same_setup(&without));
+        let json = |c: &TxContext| serde_json::to_string(c).unwrap();
+        // nothing is written without one: the results stay the same bytes
+        assert!(!json(&without).contains("second"));
+        for c in [&with, &without] {
+            assert_eq!(&serde_json::from_str::<TxContext>(&json(c)).unwrap(), c);
+        }
     }
 
     #[test]

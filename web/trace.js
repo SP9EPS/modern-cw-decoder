@@ -34,6 +34,15 @@ export function nearest(trace, t) {
   return best;
 }
 
+/** The ticks of the time axis, seconds before the right edge, newest first (`cw_lang::trace::axis_ticks`: a round step, at most six, not the edge itself). */
+export function axisTicks(spanS) {
+  if (!Number.isFinite(spanS) || spanS < 5) return [];
+  const step = [5, 10, 20, 30, 60].find((st) => spanS / st <= 6) ?? 60;
+  const out = [];
+  for (let k = 1; k * step < spanS - step * 0.25; k++) out.push(k * step);
+  return out;
+}
+
 export class TraceView {
   /** `canvas` is drawn on; `t` translates; `onSeek(streamTime)` is called by a click. */
   constructor(canvas, t, onSeek) {
@@ -113,6 +122,17 @@ export class TraceView {
     };
     line(2, 6, css.getPropertyValue('--text-faint').trim() || '#8493a1', 1);
     line(1, 6, css.color || '#ddd', 2);
+    // the time axis (M66, T66.8b): a tick and its distance from now ("-20 s") along the lower edge; a click still replays from the place
+    ctx.fillStyle = css.getPropertyValue('--text-dim').trim() || '#b4c0cc';
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textBaseline = 'bottom';
+    ctx.textAlign = 'right';
+    for (const back of axisTicks(span)) {
+      const x = w - (back / span) * w;
+      ctx.fillRect(Math.round(x), h - 8, 1, 7);
+      ctx.fillText(`\u2212${Math.round(back)} s`, x - 3, h - 2);
+    }
+    ctx.textAlign = 'left';
     const legend = this.legend();
     ctx.fillStyle = css.getPropertyValue('--text-faint').trim() || '#8493a1';
     ctx.font = '10px system-ui, sans-serif';

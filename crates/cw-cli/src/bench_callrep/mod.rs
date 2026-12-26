@@ -16,11 +16,8 @@
 //!   transmissions of `ContextBuf`) from the features the engine captured; the replica's greedy
 //!   tokens are compared with the engine's characters (`replica_mismatch`).
 //!
-//! * **posterior** (only with `--posterior`, T21.7): the `CallPosterior` of the readings of the
-//!   same transmissions (`cw_lang::callposterior`), scored on the rows of the replica.
-//!
 //! The callsigns come from `--scp` (any callsign book); its SHA-256 is written into the result.
-//! `--callrep-gate` and `--callrep-cells` only skip clips: the seed and the content of a clip
+//! `--callrep-cells` only skips clips: the seed and the content of a clip
 //! depend on (cell, clip index) alone.
 
 use crate::bench_pileup::{
@@ -34,16 +31,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use cw_core::consts::VOCAB;
 use cw_core::decoder::{DecodedChar, FeatFrame};
 use cw_core::score::precision_at_coverage;
-use cw_core::timing::out_time;
 use cw_core::token::{decode, BLANK, SPACE};
 use cw_decode::context::{END_BLANK_FRAMES, HARD_MAX_FRAMES, MAX_FRAMES};
 use cw_decode::neural::SILENCE_RESET_FRAMES;
 use cw_decode::{Model, ModelStream};
-use cw_engine::{
-    ContextConfig, ContextProfile, DecoderKind, Engine, EngineConfig, EngineEvent, Mode,
-};
-use cw_lang::callposterior::{beam_variants, readings_of_rows, CandState, PriorHints};
-use cw_lang::{beam_search, Calibration, CallBook, CallPosterior, NullScorer, PosteriorConfig};
+use cw_engine::{ContextConfig, DecoderKind, Engine, EngineConfig, EngineEvent, Mode};
+use cw_lang::{beam_search, NullScorer};
 use cw_sim::callrep::{
     callrep_cells, callrep_scenario, callrep_separate, CallGroup, CallrepBook, CallrepCell,
     CALLREP_CLIPS, CALLREP_SEED, CALLREP_SNRS_DB,
@@ -103,8 +96,6 @@ pub(crate) struct ClipRes {
     pub(crate) transmissions: usize,
     /// The replica's greedy tokens differ from the engine's characters.
     pub(crate) replica_mismatch: bool,
-    /// With `--posterior`: what `CallPosterior` says.
-    pub(crate) post: Option<PostClip>,
     pub(crate) audio_s: f64,
     pub(crate) decode_s: f64,
     /// `--dump-clips`: what the decoder wrote around the station (no number is derived from it).
@@ -112,28 +103,8 @@ pub(crate) struct ClipRes {
     /// With `--context --rolling` (general profile): `(late, settled)` of the context run, the
     /// revisions the engine dropped as late and the `Settled` events it sent (`None` otherwise).
     pub(crate) rolling: Option<(u64, u64)>,
-}
-
-/// What `CallPosterior` says about one clip.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct PostClip {
-    /// The best candidate of the best group, if the clip has one.
-    pub(crate) top: Option<String>,
-    /// Its `p` (after the calibration, if any) and the softmax before it.
-    pub(crate) p: f32,
-    pub(crate) p_raw: f32,
-    pub(crate) state: Option<CandState>,
-    pub(crate) in_book: bool,
-    /// The best candidate is the callsign.
-    pub(crate) correct: bool,
-    /// Position (from 0) of the callsign among the listed candidates of the best group.
-    pub(crate) rank: Option<usize>,
-    /// Groups of readings, readings of the best group, listed candidates of the best group.
-    pub(crate) groups: usize,
-    pub(crate) readings: usize,
-    pub(crate) listed: usize,
-    /// The distinct readings of the best group.
-    pub(crate) heard_as: Vec<String>,
+    /// With `--context --second-lm`: how many revisions of the context run have the text of the second opinion.
+    pub(crate) second: Option<u64>,
 }
 
 /// Whole words of `text` equal to `call`: (any, count).
@@ -174,6 +145,8 @@ pub(super) struct Run {
     seconds: f64,
     /// With the rolling option of the context: `(Engine::rolling_late(), Settled events)`.
     rolling: Option<(u64, u64)>,
+    /// With the second opinion: how many revisions have its text.
+    second: Option<u64>,
 }
 
 /// Decodes `audio` in `Fixed` mode; with `capture` the feature frames are kept, with `context` the
@@ -216,6 +189,10 @@ pub(super) fn run_engine(
             .count() as u64;
         (e.rolling_late(), settled)
     });
+    let again = |x: &&EngineEvent| matches!(x, EngineEvent::Revision { second: true, .. });
+    let second = context
+        .and_then(|c| c.second.as_ref())
+        .map(|_| ev.iter().filter(again).count() as u64);
     let mut freqs: Vec<(u32, f64)> = Vec::new();
     let (mut obs, mut frames, mut revs) = (Vec::new(), Vec::new(), Vec::new());
     for x in ev {
@@ -261,6 +238,7 @@ pub(super) fn run_engine(
         revs,
         seconds,
         rolling,
+        second,
     })
 }
 
@@ -275,72 +253,6 @@ pub(super) struct Setup<'a> {
     clip_start: u32,
     /// `--dump-clips` was given.
     dump: bool,
-    /// With `--posterior`: the callsign book and the settings of `CallPosterior`.
-    post: Option<(CallBook, PosteriorConfig)>,
-}
-
-/// The (cell, group) pairs the T21.7 gate needs (the final T21.7 gate, "T21.7: bramka ostateczna"):
-/// book: (-9 dB, 2 repetitions), (-12, 4), (-6, 3-4), (-3, 1-4); random: every cell; trap: every
-/// cell with SNR of at least -9 dB.
-pub(crate) fn gate_needs(cell: &CallrepCell, group: usize) -> bool {
-    let (snr, rep) = (cell.snr_db, cell.repeats);
-    match group {
-        0 => {
-            (snr == -9.0 && rep == 2)
-                || (snr == -12.0 && rep == 4)
-                || (snr == -6.0 && rep >= 3)
-                || snr == -3.0
-        }
-        1 => true,
-        _ => snr >= -9.0,
-    }
-}
-
-/// `CallPosterior` of one clip from the rows of its transmissions (with the output frame at
-/// which each starts): the readings of every transmission, the variants of a beam of 16 (10
-/// best hypotheses), no hints (the clip has one callsign and no exchange).
-pub(super) fn posterior_clip(
-    txs: &[(u64, Vec<f32>)],
-    freq_hz: f64,
-    call: &str,
-    post: &CallPosterior,
-) -> PostClip {
-    let mut readings = Vec::new();
-    let mut variants: Vec<String> = Vec::new();
-    for (start, rows) in txs {
-        readings.extend(readings_of_rows(
-            rows,
-            freq_hz,
-            out_time(*start),
-            post.config().margin_frames,
-        ));
-        for v in beam_variants(rows, 16, 10) {
-            if !variants.contains(&v) {
-                variants.push(v);
-            }
-        }
-    }
-    let groups = post.analyze(&readings, &variants, &PriorHints::default());
-    let Some(best) = groups.first() else {
-        return PostClip {
-            groups: 0,
-            ..PostClip::default()
-        };
-    };
-    let top = best.candidates.first();
-    PostClip {
-        top: top.map(|c| c.text.clone()),
-        p: top.map_or(0.0, |c| c.p),
-        p_raw: top.map_or(0.0, |c| c.p_raw),
-        state: top.map(|c| c.state),
-        in_book: top.is_some_and(|c| c.in_book),
-        correct: top.is_some_and(|c| c.text == call),
-        rank: best.candidates.iter().position(|c| c.text == call),
-        groups: groups.len(),
-        readings: best.readings,
-        listed: best.candidates.len(),
-        heard_as: top.map(|c| c.heard_as.clone()).unwrap_or_default(),
-    }
 }
 
 pub(super) fn run_clip(
@@ -354,13 +266,7 @@ pub(super) fn run_clip(
     let freq = sc.primary.tx.freq_hz;
     let call = sc.callsigns[0].clone();
     let want_ceiling = clip - s.clip_start < s.ceiling_clips;
-    let a = run_engine(
-        &audio,
-        freq,
-        s.decoder,
-        want_ceiling || s.post.is_some(),
-        None,
-    )?;
+    let a = run_engine(&audio, freq, s.decoder, want_ceiling, None)?;
     let t_first = labels.chars.first().map_or(sc.lead_in_s, |c| c.t_start);
     let m: ClipMeasure = measure_clip(
         &a.obs,
@@ -416,34 +322,28 @@ pub(super) fn run_clip(
         res.ctx_any = Some(word_hits(&call, &revised).0);
         res.ctx_swap = book_swap(&call, &revised, book);
         res.rolling = b.rolling;
+        res.second = b.second;
     }
-    if want_ceiling || s.post.is_some() {
+    if want_ceiling {
         let t0 = Instant::now();
-        let txs_at = transmission_rows_at(s.model, &a.frames)?;
-        if want_ceiling {
-            let txs: Vec<&Vec<f32>> = txs_at.iter().map(|(_, r)| r).collect();
-            res.ceil_measured = true;
-            res.transmissions = txs.len();
-            let replica: Vec<u8> = txs
-                .iter()
-                .flat_map(|r| greedy_tokens(r))
-                .filter(|&t| t != SPACE)
-                .collect();
-            let engine: Vec<u8> = a
-                .obs
-                .iter()
-                .map(|o| o.ch.token)
-                .filter(|&t| t != SPACE)
-                .collect();
-            res.replica_mismatch = replica != engine;
-            for (bi, &beam) in BEAMS.iter().enumerate() {
-                let per_tx: Vec<Vec<String>> = txs.iter().map(|r| hypotheses(r, beam)).collect();
-                res.ceil[bi] = ceiling_hits(&call, &per_tx);
-            }
-        }
-        if let Some((book_cw, cfg)) = &s.post {
-            let post = CallPosterior::new(book_cw, cfg.clone());
-            res.post = Some(posterior_clip(&txs_at, freq, &call, &post));
+        let txs = transmission_rows(s.model, &a.frames)?;
+        res.ceil_measured = true;
+        res.transmissions = txs.len();
+        let replica: Vec<u8> = txs
+            .iter()
+            .flat_map(|r| greedy_tokens(r))
+            .filter(|&t| t != SPACE)
+            .collect();
+        let engine: Vec<u8> = a
+            .obs
+            .iter()
+            .map(|o| o.ch.token)
+            .filter(|&t| t != SPACE)
+            .collect();
+        res.replica_mismatch = replica != engine;
+        for (bi, &beam) in BEAMS.iter().enumerate() {
+            let per_tx: Vec<Vec<String>> = txs.iter().map(|r| hypotheses(r, beam)).collect();
+            res.ceil[bi] = ceiling_hits(&call, &per_tx);
         }
         decode_s += t0.elapsed().as_secs_f64();
     }
@@ -479,38 +379,9 @@ pub(crate) fn run(
     let model = Arc::new(
         Model::load(model_dir).map_err(|e| anyhow!("loading {}: {e}", model_dir.display()))?,
     );
-    let context = if a.context {
-        let lm_path = a.lm.clone().context("--context needs --lm FILE")?;
-        let profile =
-            ContextProfile::from_options(&a.profile, a.exchange.as_deref(), a.dx_call.as_deref())
-                .map_err(|e| anyhow!("{e}"))?;
-        // `--rolling` acts in the general profile only (a warning otherwise, the run as without)
-        let rolling = a.rolling && crate::engine_args::rolling_applies(&profile);
-        let mut c = ContextConfig {
-            cty_path: None,
-            lm_path,
-            scp_path: Some(scp.clone()),
-            lm_weight: a.lm_weight,
-            call_bonus: a.call_bonus,
-            profile,
-            length_bonus: a.length_bonus,
-            beam: a.beam,
-            n_best: a.n_best,
-            lm_mode: a.lm_mode,
-            memory: a.memory,
-            rolling,
-            words_path: None,
-            abbrev_path: None,
-            word_bonus: 0.0,
-            word_letter_bonus: 0.0,
-        };
-        // the word scorer (T48.7) acts in the general profile only (a warning otherwise, the run
-        // as without)
-        a.words.apply(&mut c);
-        c.validate().map_err(|e| anyhow!("{e}"))?;
-        Some(c)
-    } else {
-        None
+    let context = match a.context {
+        true => Some(crate::bench_ctx::context_config(a)?),
+        false => None,
     };
     if clips < CALLREP_CLIPS {
         eprintln!(
@@ -518,28 +389,6 @@ pub(crate) fn run(
         );
     }
     let ceiling_clips = a.callrep.callrep_ceiling_clips.unwrap_or(clips).min(clips);
-    let post = if a.callrep.posterior {
-        let calibration = match &a.callrep.post_calibration {
-            Some(f) => Some(
-                serde_json::from_slice::<Calibration>(
-                    &std::fs::read(f).with_context(|| format!("reading {}", f.display()))?,
-                )
-                .with_context(|| format!("parsing {}", f.display()))?,
-            ),
-            None => None,
-        };
-        let cfg = PosteriorConfig {
-            beta: a.callrep.post_beta,
-            gamma: a.callrep.post_gamma,
-            delta: a.callrep.post_delta,
-            margin_frames: a.callrep.post_margin,
-            calibration,
-            ..PosteriorConfig::default()
-        };
-        Some((CallBook::from_calls(calls.iter().cloned()), cfg))
-    } else {
-        None
-    };
     let setup = Setup {
         decoder: kind,
         model: &model,
@@ -548,7 +397,6 @@ pub(crate) fn run(
         ceiling_clips,
         clip_start: a.clip_start,
         dump: a.dump_clips.is_some(),
-        post,
     };
     let cells = callrep_cells();
     let wanted: Option<Vec<&str>> = a
@@ -570,9 +418,6 @@ pub(crate) fn run(
                 .is_none_or(|w| w.contains(&cells[ci].name.as_str()))
         })
         .flat_map(|ci| (0..clips).map(move |k| (ci, a.clip_start + k)))
-        .filter(|&(ci, clip)| {
-            !a.callrep.callrep_gate || gate_needs(&cells[ci], (clip % 3) as usize)
-        })
         .collect();
     let wall = Instant::now();
     let res = parallel(jobs.len(), threads, |i| {
@@ -727,7 +572,7 @@ mod tests {
             scp_path: Some(scp.clone()),
             lm_weight: 0.1,
             call_bonus: 4.0,
-            profile: ContextProfile::General,
+            profile: cw_engine::ContextProfile::General,
             length_bonus: 0.0,
             beam: cw_engine::DEFAULT_BEAM,
             n_best: cw_engine::DEFAULT_N_BEST,
@@ -738,6 +583,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let freq = sc.primary.tx.freq_hz;
         let plain = run_engine(&audio, freq, &decoder, false, Some(&cfg(false))).unwrap();
@@ -767,132 +613,13 @@ mod tests {
         let worded = run_engine(&audio, freq, &decoder, false, Some(&words)).unwrap();
         assert_eq!(chars(&worded), chars(&plain));
         assert!(worded.rolling.is_none());
-    }
-
-    #[test]
-    fn the_gate_needs_144_cell_groups_of_the_192() {
-        let cells = callrep_cells();
-        let per_group: Vec<usize> = (0..3)
-            .map(|g| cells.iter().filter(|c| gate_needs(c, g)).count())
-            .collect();
-        assert_eq!(per_group, vec![32, 64, 48]);
-        let find = |n: &str| cells.iter().find(|c| c.name == n).unwrap();
-        assert!(gate_needs(find("r2-9-machine-none"), 0));
-        assert!(!gate_needs(find("r1-9-machine-none"), 0));
-        assert!(gate_needs(find("r4-12-paddle-rayleigh"), 0));
-        assert!(!gate_needs(find("r4-12-paddle-rayleigh"), 2));
-        assert!(gate_needs(find("r1-3-paddle-none"), 2));
-    }
-
-    #[test]
-    fn ece_and_the_paired_difference_follow_their_definitions() {
-        assert_eq!(ece(&[]), 0.0);
-        // perfectly calibrated bin: p = 0.75, 3 of 4 right
-        assert!(ece(&[(0.75, true), (0.75, true), (0.75, true), (0.75, false)]).abs() < 1e-9);
-        // p = 0.95 always wrong: error 0.95
-        assert!((ece(&[(0.95, false), (0.95, false)]) - 0.95).abs() < 1e-6);
-        // p = 1.0 goes to the last bin
-        assert!((ece(&[(1.0, true)])).abs() < 1e-9);
-        let (d, se) = paired_diff(30, 10, 100);
-        assert!((d - 0.2).abs() < 1e-12);
-        assert!((se - ((40.0 - 400.0 / 100.0) / 10000.0f64).sqrt()).abs() < 1e-12);
-        assert_eq!(paired_diff(0, 0, 0), (0.0, 0.0));
-        assert_eq!(paired_diff(5, 5, 50).0, 0.0);
-    }
-
-    fn post_clip(group: usize, in_book: bool, correct: bool, state: CandState, p: f32) -> ClipRes {
-        ClipRes {
-            group,
-            post: Some(PostClip {
-                top: Some("X".into()),
-                p,
-                p_raw: p,
-                state: Some(state),
-                in_book,
-                correct,
-                ..PostClip::default()
-            }),
-            ..ClipRes::default()
-        }
-    }
-
-    #[test]
-    fn a_false_swap_is_a_trap_read_as_a_book_callsign_unless_it_is_a_low_p_suggestion() {
-        use CandState::*;
-        assert!(is_false_swap(&post_clip(2, true, false, Heard, 0.3)));
-        assert!(is_false_swap(&post_clip(2, true, false, Supported, 0.3)));
-        assert!(!is_false_swap(&post_clip(2, true, false, Suggested, 0.5)));
-        assert!(is_false_swap(&post_clip(2, true, false, Suggested, 0.95)));
-        assert!(!is_false_swap(&post_clip(2, false, false, Heard, 0.99)));
-        assert!(!is_false_swap(&post_clip(2, true, true, Heard, 0.99)));
-        assert!(!is_false_swap(&post_clip(0, true, false, Heard, 0.99)));
-        assert!(!is_false_swap(&ClipRes {
-            group: 2,
-            ..ClipRes::default()
-        }));
-    }
-
-    #[test]
-    fn the_gate_report_counts_items_and_decides_the_paired_rule() {
-        let cells = callrep_cells();
-        let ci = |n: &str| cells.iter().position(|c| c.name == n).unwrap();
-        let mut res = Vec::new();
-        // book, -9 dB, 2 repetitions: posterior right in 80 of 100 clips, context in 50
-        for k in 0..100 {
-            let mut r = post_clip(0, true, k < 80, CandState::Supported, 0.8);
-            r.cell = ci("r2-9-machine-none");
-            r.ctx_any = Some(k < 50);
-            res.push(r);
-        }
-        let (lines, json, passed) = gate_report(&res, &cells);
-        let text = lines.join("\n");
-        assert!(text.contains("posterior only 30, context only 0"), "{text}");
-        assert!(text.contains("not refuted"), "{text}");
-        assert_eq!(json["refuted"], false);
-        assert!(passed <= 5);
-        // the same clips with the context as good as the posterior: refuted
-        for r in &mut res {
-            r.ctx_any = Some(r.post.as_ref().unwrap().correct);
-        }
-        let (_, json, _) = gate_report(&res, &cells);
-        assert_eq!(json["refuted"], true);
-    }
-
-    #[test]
-    fn the_posterior_of_a_clip_reads_the_rows_of_its_transmissions() {
-        use cw_core::token::encode;
-        let tok = |c: char| encode(&c.to_string()).unwrap()[0];
-        let mut rows: Vec<f32> = Vec::new();
-        let blank = {
-            let mut r = vec![-30.0f32; VOCAB];
-            r[0] = -1e-6;
-            r
-        };
-        for _ in 0..4 {
-            rows.extend(&blank);
-        }
-        for c in "SP9ABC".chars() {
-            let mut r = vec![-30.0f32; VOCAB];
-            r[0] = (0.02f64).ln() as f32;
-            r[usize::from(tok(c))] = (0.98f64).ln() as f32;
-            rows.extend(&r);
-            rows.extend(&r);
-            rows.extend(&blank);
-        }
-        for _ in 0..4 {
-            rows.extend(&blank);
-        }
-        let book = CallBook::from_calls(["SP9ABC".to_string(), "SP9ABD".to_string()]);
-        let post = CallPosterior::new(&book, PosteriorConfig::default());
-        let txs = vec![(100u64, rows)];
-        let c = posterior_clip(&txs, 600.0, "SP9ABC", &post);
-        assert!(c.correct && c.rank == Some(0) && c.in_book);
-        assert_eq!((c.groups, c.readings), (1, 1));
-        assert_eq!(c.state, Some(CandState::Supported));
-        let w = posterior_clip(&txs, 600.0, "SP9ABX", &post);
-        assert!(!w.correct && w.rank.is_none() && w.top.as_deref() == Some("SP9ABC"));
-        let none = posterior_clip(&[], 600.0, "SP9ABC", &post);
-        assert_eq!(none, PostClip::default());
+        // the second opinion (T67.7) says how often it was asked, also when it never was
+        assert!(plain.second.is_none());
+        let mut second = cfg(false);
+        second.second = crate::engine_args::second_opinion(Some(&second.lm_path), false);
+        let asked = run_engine(&audio, freq, &decoder, false, Some(&second)).unwrap();
+        assert_eq!(chars(&asked), chars(&plain));
+        assert!(asked.second.is_some_and(|n| n <= asked.revs.len() as u64));
     }
 
     #[test]

@@ -137,6 +137,10 @@ impl SpotsFeed {
                     }
                 }
             }
+            // the spots wait for the second opinion (T67.16)
+            EngineEvent::FinalText {
+                channel, t, chars, ..
+            } => readings.extend(self.live.final_text(*channel, *t, chars)),
             EngineEvent::ChannelClosed { channel, .. } => {
                 readings.extend(self.live.close_channel(*channel));
                 self.known.remove(channel);

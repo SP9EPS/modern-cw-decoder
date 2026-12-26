@@ -137,6 +137,18 @@ impl CwApp {
             && !self.extra.rtty_enabled
     }
 
+    /// Whether the callers of the DX station are read: the switch is on and the area is DX (the page: `Session::sync_pileup`).
+    pub(crate) fn pileup_wanted(&self) -> bool {
+        self.extra.dx_listen && self.extra.workspace_kind() == crate::workspace::Workspace::Dx
+    }
+
+    /// Whether the callers can be read now: one CW station, the neural decoder (`cw_engine::pileup::reads_callers`; the page: `renderDxListen`).
+    pub(crate) fn pileup_possible(&self) -> bool {
+        self.mode == ModeChoice::Single
+            && !self.extra.rtty_enabled
+            && matches!(self.effective_decoder(), DecoderKind::Neural { .. })
+    }
+
     /// One engine event: to the TNC port (raw text), then to the window state.
     pub(crate) fn apply_event(&mut self, ev: EngineEvent) {
         self.feed_spots(&ev);
@@ -147,8 +159,9 @@ impl CwApp {
         }
         // the cards per channel exist in the multi mode only, and only when the switch is on
         let per = self.per_channel_wanted();
-        // the models of the channels are fed in the multi mode (not RTTY) whatever the switch says: it only chooses what is drawn
-        let collect = self.mode == crate::settings::ModeChoice::Multi && !self.extra.rtty_enabled;
+        // the models of the channels are fed with CW whatever the switch says: it only chooses what is drawn (with one signal the label at
+        // its tone reads its model)
+        let collect = !self.extra.rtty_enabled;
         if self.state.exch.collects_channels() != collect {
             self.state.exch.set_collect_channels(collect);
         }
@@ -164,24 +177,39 @@ impl CwApp {
         if self.state.exch.own_call() != Some(self.extra.my_call.trim().to_uppercase().as_str()) {
             self.state.exch.set_own_call(&self.extra.my_call);
         }
+        // so is the country table, which tells whose a zone is (T67.18; the page: `Cards::new`)
+        self.state.exch.set_zones(self.cty.as_ref());
         // the same for the notes and the DX watch: they know whose callsign it is whatever card is drawn, and Clear keeps the DX
         // callsign (L8-b11, as the page's settings do)
         let my = self.extra.my_call.trim().to_uppercase();
         self.state.notes.set_my_call((!my.is_empty()).then_some(my));
         let dx = self.extra.dx_call.trim().to_uppercase();
+        self.state.dx_listen.set_dx_call(Some(&dx));
         self.state.dx.set_dx_call((!dx.is_empty()).then_some(dx));
         // with an SDR a row of the picture is drawn only on the axis of its own dial (U1b)
         if !self.sdr_row_gate(&ev) {
             return;
         }
+        self.film_event(&ev);
+        let picture = matches!(ev, EngineEvent::Spectrum { .. });
         self.state.apply(ev);
+        if !picture {
+            // the cards take the callsigns of the labels at the traces, as on the page
+            let known = self.state.radar_on && !self.extra.rtty_enabled;
+            let calls = known.then(|| self.state.radar.tone_calls());
+            let one = self.mode == crate::settings::ModeChoice::Single;
+            self.state
+                .exch
+                .set_tone_calls(calls.unwrap_or_default(), one);
+        }
+        self.film_tick();
         for p in self.state.alert.take_pending() {
             if self
                 .state
                 .alert
                 .register(p, self.utc_anchor, self.ui_time_s)
             {
-                if let (Some(s), Some(a)) = (&mut self.session, self.state.alert.history().next()) {
+                if let (Some(s), Some(a)) = (&mut self.session, self.state.alert.latest()) {
                     s.mycall(a.kind.as_str(), &a.heard, a.channel, a.t_start, a.t_end);
                 }
             }
@@ -260,6 +288,10 @@ impl CwApp {
         // before the events of the frame: a new session, a changed area or setting is known to the state first (T48.5)
         self.sync_rolling_state();
         self.sync_radar();
+        self.sync_letters();
+        self.sync_films();
+        self.state
+            .set_dx_listen(self.pileup_wanted() && self.pileup_possible());
         let wanted = self.tnc_wanted();
         let e = self.tnc.sync(wanted.as_deref());
         self.tnc_report(e);
@@ -270,6 +302,7 @@ impl CwApp {
             }
             self.events = Some(rx);
         }
+        self.mark_dx_station();
         self.flush_recording_log();
         let max_chars = self.extra.history_chars;
         let over = self
@@ -282,12 +315,35 @@ impl CwApp {
         self.state.calls_limit = self.extra.chips_max;
     }
 
-    /// Hands the Radar (M50) what it reads with: it is fed in the Contest and DX areas (T50.10, P6: the pile-up wants the queue too), with the
+    /// Tells the state how the running decoder stamps its letters (FUNC6): their places on the waterfall follow from it.
+    fn sync_letters(&mut self) {
+        self.state.letter_stamp = self.letter_stamp_now();
+    }
+
+    /// How the decoder of the settings stamps its letters; `None` for RTTY.
+    pub(crate) fn letter_stamp_now(&self) -> Option<cw_lang::wf_letters::Stamp> {
+        use cw_lang::wf_letters::Stamp;
+        if self.effective_rtty().is_some() {
+            None
+        } else {
+            Some(match self.effective_decoder() {
+                cw_engine::DecoderKind::Neural { .. } => Stamp::AfterEnd,
+                cw_engine::DecoderKind::Classic => Stamp::Start,
+            })
+        }
+    }
+
+    /// Hands the Radar (M50) what it reads with: it is fed in the Contest area only (the DX area has no Radar card since 2026-12-21), with the
     /// format of the contest and the callsign of the operator, and with the RTTY receiver when one runs (a change starts the board over).
     fn sync_radar(&mut self) {
         let on = radar_area(self.extra.workspace_kind());
         self.state.radar_on = on;
         if !on {
+            // outside the Contest area nothing of the Radar stays on the waterfall: no stations of its labels, no queue (the page drops
+            // `lastRadar` the same way when the area changes)
+            self.wf_stations.clear();
+            let epoch = self.state.radar.epoch();
+            self.state.sap.update(self.state.stream_time_s, epoch, &[]);
             return;
         }
         self.state
@@ -302,15 +358,8 @@ impl CwApp {
     }
 }
 
-/// The area whose keys `N F K H B` act on the queue: the Contest area only (T50.11); the trimmed card of the DX area has the buttons.
-pub(crate) fn sap_keys_area(w: crate::workspace::Workspace) -> bool {
-    w == crate::workspace::Workspace::Contest
-}
-
-/// The areas that have the Radar card and the queue: the Contest and the DX area (T50.10, P6).
+/// The area that has the Radar card, the queue and its keys `N F K H B`: the Contest area only (a decision 2026-12-21: the DX area
+/// has no Radar card; before it had the trimmed card of T50.11).
 pub(crate) fn radar_area(w: crate::workspace::Workspace) -> bool {
-    matches!(
-        w,
-        crate::workspace::Workspace::Contest | crate::workspace::Workspace::Dx
-    )
+    w == crate::workspace::Workspace::Contest
 }

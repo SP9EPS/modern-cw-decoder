@@ -5,12 +5,15 @@
 //! fresh [`CallTracker`] without a callsign book, so a book or the language model never decides what
 //! a spot says. The input is engine-agnostic: the caller passes characters with the channel's
 //! frequency, SNR and speed at that moment. Memory is bounded.
+//!
+//! The text of a channel with a second opinion waits for it (T67.16): its raw characters only say what the frequency, the SNR and the speed were then,
+//! and the characters of the final text ([`LiveReadings::final_text`]) take that over.
 
 use crate::merge::{call_follows_cq, Reading};
 use cw_core::decoder::DecodedChar;
 use cw_core::token::{decode, SPACE};
 use cw_lang::calltracker::{CallTracker, TrackerConfig};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A gap longer than this many seconds between two characters ends the transmission (the same
 /// value as `ANN_GAP_S` in `cw-engine`; `cw-cli` checks that they stay equal).
@@ -19,13 +22,46 @@ pub const TX_GAP_S: f64 = 2.0;
 pub const TX_MIN_CHARS: usize = 3;
 /// Characters kept per channel before the transmission is closed early.
 pub const MAX_TX_CHARS: usize = 4_000;
-/// Channels tracked at once (the one idle longest is closed first).
+/// Channels tracked at once by default (the one idle longest is closed first).
 pub const MAX_CHANNELS: usize = 64;
 
 struct Char {
     ch: DecodedChar,
     rf_hz: f64,
     wpm: Option<f32>,
+}
+
+/// Slack of the times of the final text against those of the raw one, seconds: a character that was added before the first one stands a little before it.
+const SLACK_S: f64 = 1e-4;
+
+/// Slack of the time up to which a text is judged, seconds: a character right after it is not judged yet.
+const EDGE_S: f64 = 1e-6;
+
+/// Where and when a raw character was sent whose final text is still to come.
+#[derive(Clone, Copy)]
+struct Place {
+    t: f64,
+    /// It is a letter, no space.
+    letter: bool,
+    rf_hz: f64,
+    snr_db: Option<f32>,
+    wpm: Option<f32>,
+}
+
+/// The raw characters of a channel that wait for the second opinion, the oldest first.
+#[derive(Default)]
+struct Waiting {
+    /// The spaces too: a letter that the second opinion adds often stands in the place of one.
+    places: VecDeque<Place>,
+    /// That of the last character of the final text that counts, and whether that was a space: a space may have no other place.
+    last: Option<(Place, bool)>,
+}
+
+impl Waiting {
+    /// When the oldest letter that waits was sent.
+    fn letter_s(&self) -> Option<f64> {
+        self.places.iter().find(|p| p.letter).map(|p| p.t)
+    }
 }
 
 #[derive(Default)]
@@ -40,21 +76,32 @@ struct Chan {
 /// Turns characters into callsign readings, one transmission at a time.
 pub struct LiveReadings {
     start_unix: f64,
+    max_channels: usize,
     chans: BTreeMap<u32, Chan>,
+    /// The channels with a second opinion.
+    waiting: BTreeMap<u32, Waiting>,
 }
 
 impl LiveReadings {
     /// `start_unix` is the Unix time of stream time 0 (0 for a file without a clock).
     pub fn new(start_unix: f64) -> Self {
+        Self::with_max_channels(start_unix, MAX_CHANNELS)
+    }
+
+    /// Like [`LiveReadings::new`] for a source with more channels than [`MAX_CHANNELS`] (a skimmer: one channel per decoder).
+    /// A limit of 0 is taken as 1.
+    pub fn with_max_channels(start_unix: f64, max_channels: usize) -> Self {
         Self {
             start_unix,
+            max_channels: max_channels.max(1),
             chans: BTreeMap::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
     /// One decoded character of `channel` (`ch.time_s` is stream time) with the channel's
     /// radio frequency, track SNR and speed now. Returns the readings of a transmission this
-    /// character did not belong to (it came after a gap), if any.
+    /// character did not belong to (it came after a gap), if any. One of a channel with a second opinion waits for [`LiveReadings::final_text`].
     pub fn push_char(
         &mut self,
         channel: u32,
@@ -63,15 +110,56 @@ impl LiveReadings {
         snr_db: Option<f32>,
         wpm: Option<f32>,
     ) -> Vec<Reading> {
+        let place = Place {
+            t: ch.time_s,
+            letter: ch.token != SPACE,
+            rf_hz,
+            snr_db,
+            wpm,
+        };
+        let Some(w) = self.waiting.get_mut(&channel) else {
+            return self.take(channel, ch, &place);
+        };
+        w.places.push_back(place);
+        if w.places.len() > MAX_TX_CHARS {
+            w.places.pop_front();
+        }
+        Vec::new()
+    }
+
+    /// The second opinion has judged the text of `channel` up to `t`; `chars` is its final text since the last time. The first call, with no character, says
+    /// that the channel has one. A character of the final text has the frequency, the SNR and the speed of the raw one whose time it has; without one (the
+    /// operator was transmitting, the radio had no frequency) it does not count.
+    pub fn final_text(&mut self, channel: u32, t: f64, chars: &[DecodedChar]) -> Vec<Reading> {
+        let mut w = self.waiting.remove(&channel).unwrap_or_default();
         let mut out = Vec::new();
-        if !self.chans.contains_key(&channel) && self.chans.len() >= MAX_CHANNELS {
+        for ch in chars {
+            let near = |p: &&Place| (p.t - ch.time_s).abs() <= SLACK_S;
+            let own = w.places.iter().find(near).copied();
+            let space = ch.token == SPACE;
+            // a word that lost its last letter is over all the same
+            let last = w.last.filter(|(_, spaced)| space && !spaced);
+            if let Some(place) = own.or(last.map(|(place, _)| place)) {
+                w.last = Some((place, space));
+                out.extend(self.take(channel, ch, &place));
+            }
+        }
+        w.places.retain(|p| p.t > t + EDGE_S);
+        self.waiting.insert(channel, w);
+        out
+    }
+
+    /// A character of a transmission, with its place.
+    fn take(&mut self, channel: u32, ch: &DecodedChar, place: &Place) -> Vec<Reading> {
+        let mut out = Vec::new();
+        if !self.chans.contains_key(&channel) && self.chans.len() >= self.max_channels {
             let oldest = self
                 .chans
                 .iter()
                 .min_by(|a, b| a.1.last_mark_s.total_cmp(&b.1.last_mark_s))
                 .map(|(k, _)| *k);
             if let Some(k) = oldest {
-                out.extend(self.close_channel(k));
+                out.extend(self.end(k));
             }
         }
         let is_mark = ch.token != SPACE;
@@ -85,7 +173,7 @@ impl LiveReadings {
                 .get(&channel)
                 .is_some_and(|c| c.chars.len() >= MAX_TX_CHARS)
         {
-            out.extend(self.close_channel(channel));
+            out.extend(self.end(channel));
         }
         let c = self.chans.entry(channel).or_default();
         if !is_mark && c.chars.is_empty() {
@@ -95,13 +183,13 @@ impl LiveReadings {
             c.marks += 1;
             c.last_mark_s = ch.time_s;
         }
-        if snr_db.is_some() {
-            c.snr_db = snr_db;
+        if place.snr_db.is_some() {
+            c.snr_db = place.snr_db;
         }
         c.chars.push(Char {
             ch: ch.clone(),
-            rf_hz,
-            wpm,
+            rf_hz: place.rf_hz,
+            wpm: place.wpm,
         });
         out
     }
@@ -112,21 +200,31 @@ impl LiveReadings {
     }
 
     /// Closes the transmissions whose last character is more than [`TX_GAP_S`] before `now_s`
-    /// (stream time) and returns their readings.
+    /// (stream time) and returns their readings. What a channel has sent since then and the second opinion has not judged yet goes on with the transmission
+    /// when it began within that time.
     pub fn tick(&mut self, now_s: f64) -> Vec<Reading> {
+        let waiting = &self.waiting;
+        let next = |k: &u32| waiting.get(k).and_then(Waiting::letter_s);
         let due: Vec<u32> = self
             .chans
             .iter()
-            .filter(|(_, c)| c.marks > 0 && now_s - c.last_mark_s > TX_GAP_S)
+            .filter(|(k, c)| {
+                let heard_s = next(k).unwrap_or(now_s);
+                c.marks > 0 && heard_s - c.last_mark_s > TX_GAP_S
+            })
             .map(|(k, _)| *k)
             .collect();
-        due.into_iter()
-            .flat_map(|k| self.close_channel(k))
-            .collect()
+        due.into_iter().flat_map(|k| self.end(k)).collect()
     }
 
     /// Closes the transmission of `channel` (the channel was closed) and returns its readings.
     pub fn close_channel(&mut self, channel: u32) -> Vec<Reading> {
+        self.waiting.remove(&channel);
+        self.end(channel)
+    }
+
+    /// Ends the transmission of `channel` and returns its readings.
+    fn end(&mut self, channel: u32) -> Vec<Reading> {
         match self.chans.remove(&channel) {
             Some(c) => self.readings_of(channel, c),
             None => Vec::new(),
@@ -136,6 +234,9 @@ impl LiveReadings {
     /// Forgets every open transmission without making readings (the radio was retuned: what was heard before and after is not one signal).
     pub fn discard_all(&mut self) {
         self.chans.clear();
+        for w in self.waiting.values_mut() {
+            *w = Waiting::default();
+        }
     }
 
     /// Closes every transmission (end of the stream) in channel order.
@@ -184,5 +285,20 @@ impl LiveReadings {
             });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod channel_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_channel_limit_is_the_one_asked_for() {
+        let mut l = LiveReadings::with_max_channels(0.0, 2);
+        let ch = DecodedChar::new(2, 1.0, 1.0);
+        for channel in 0..5 {
+            l.push_char(channel, &ch, 7e6, None, None);
+        }
+        assert_eq!(l.chans.len(), 2);
     }
 }

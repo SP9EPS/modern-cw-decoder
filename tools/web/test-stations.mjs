@@ -73,7 +73,9 @@ try {
   check('unfolded again: the rows are back', (await page.isVisible('#stations-list')) && (await page.isVisible('#stations-level')) && !(await page.isVisible('#stations-summary')));
   await page.click('#stations-fold');
   const rowsAfter = await page.evaluate(() => document.getElementById('learn-rows').getBoundingClientRect().height);
-  check('the rows of text get the room', rowsAfter > rowsBefore + 20, `${rowsBefore} -> ${rowsAfter} px`);
+  // T66.12: since T66.8a the new look (the default) puts the Stations card in the side column beside the rows, so folding it gives the
+  // rows no height there (and must take none); the room the fold gives the rows is a rule of the old look and is checked at the end
+  check('new look: folding the card in the side column does not shrink the rows', rowsAfter >= rowsBefore - 1, `${rowsBefore} -> ${rowsAfter} px`);
   check('the fold is kept in the store', (await page.evaluate(() => localStorage.getItem('cw.learn_stations_collapsed'))) === '1');
   await page.evaluate((r) => window.__cwTest.workerMessage({ type: 'stations', json: JSON.stringify({ max_wpm: 18, min_snr_db: 11.7, border_snr_db: 10.8, rows: r.slice(0, 1) }) }), rows);
   check('a station that is not followed: the bar says so', (await page.textContent('#stations-summary')) === 'No station selected');
@@ -101,6 +103,19 @@ try {
   const words = text.split(/\s+/).filter((w) => w.length >= 4);
   check('the card shows no word of the decoded text', words.length > 0 && !words.some((w) => real.join(' ').includes(w)), JSON.stringify(real.slice(-3)));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
+  await page.context().close();
+  // a window narrower than the side column (1200 px, M66): the card is above the rows, and folding it gives them the room (T66.15: it was the old
+  // look at 1200 px; the look is one, the layout without the side column is the narrow window's)
+  const oldp = await t.open({ width: 1100, height: 800, lang: 'en' });
+  await oldp.evaluate(() => { localStorage.removeItem('cw.learn_stations_collapsed'); });
+  await oldp.reload();
+  await oldp.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  await oldp.click('#ws-learn-btn');
+  const h = () => oldp.evaluate(() => document.getElementById('learn-rows').getBoundingClientRect().height);
+  const oldBefore = await h();
+  await oldp.click('#stations-fold');
+  const oldAfter = await h();
+  check('1100 px: the rows of text get the room', oldAfter > oldBefore + 20, `${oldBefore} -> ${oldAfter} px`);
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }

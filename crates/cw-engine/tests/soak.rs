@@ -161,6 +161,7 @@ fn soak_two_hours() {
                 assert!(c.seen >= 1 && c.t_first <= c.t_last, "{c:?}");
                 assert!(c.text.chars().count() >= 3, "{c:?}");
             }
+            EngineEvent::FinalText { .. } => panic!("no second opinion here"),
             EngineEvent::Spectrum { .. }
             | EngineEvent::Status { .. }
             | EngineEvent::RecordingStarted { .. }
@@ -170,7 +171,11 @@ fn soak_two_hours() {
             | EngineEvent::Revision { .. }
             | EngineEvent::ZoneWarnings { .. }
             | EngineEvent::KeyRun { .. }
-            | EngineEvent::Error(_) => {}
+            | EngineEvent::PileupWord(_)
+            | EngineEvent::PileupReset
+            | EngineEvent::DialTurned { .. }
+            | EngineEvent::Error(_)
+            | EngineEvent::DecoderStopped(_) => {}
         }
     }
     assert_eq!(opened, closed, "every opened channel must be closed");

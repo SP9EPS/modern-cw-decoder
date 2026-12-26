@@ -1,5 +1,6 @@
 {
  "all": [
+  "ears_run",
   "card_rst",
   "iq_src_xattr",
   "wf_auto_label",
@@ -40,6 +41,7 @@
   "rig_status_qrg",
   "rig_status_tx",
   "rig_source_flrig",
+  "rig_source_n1mm",
   "tab_sdr",
   "sdr_status",
   "band_col_snr",
@@ -49,9 +51,11 @@
   "mg_sel",
   "learn_farns",
   "file_back",
-  "file_fwd"
+  "file_fwd",
+  "role_cq"
  ],
  "de": [
+  "sap_q_back",
   "start",
   "col_text",
   "alert_test",
@@ -76,7 +80,8 @@
   "learn_live",
   "learn_unit_blind",
   "radar_title",
-  "file_pause"
+  "file_pause",
+  "replay_btn"
  ],
  "es": [
   "ws_general",
@@ -90,7 +95,7 @@
   "tab_rig",
   "sdr_rec_state",
   "radar_title",
-  "sap_points"
+  "here_radio"
  ],
  "fr": [
   "zone_hint",
@@ -124,9 +129,8 @@
   "stations_title",
   "radar_title",
   "radar_guess",
-  "sap_points",
-  "sap_c_phase",
-  "file_pause"
+  "file_pause",
+  "replay_list"
  ],
  "it": [
   "alert_volume_label",
@@ -150,7 +154,9 @@
   "sdr_antenna",
   "sdr_rec_state",
   "learn_volume",
-  "radar_title"
+  "radar_title",
+  "here_radio",
+  "replay_btn"
  ],
  "pt-BR": [
   "alert_volume_label",
@@ -167,7 +173,8 @@
   "sdr_rec_state",
   "learn_volume",
   "radar_title",
-  "sap_points"
+  "replay_btn",
+  "quoted"
  ],
  "pt": [
   "alert_volume_label",
@@ -182,8 +189,7 @@
   "iq_listen_volume",
   "sdr_rec_state",
   "learn_volume",
-  "radar_title",
-  "sap_points"
+  "radar_title"
  ],
  "ru": [
   "sc_rtty",
@@ -257,7 +263,9 @@
   "learn_unit_blind",
   "radar_title",
   "radar_summary",
-  "mg_stop"
+  "mg_stop",
+  "here_radio",
+  "replay_btn"
  ],
  "sv": [
   "start",
@@ -281,7 +289,8 @@
   "spots_port",
   "sdr_rec_state",
   "learn_live",
-  "radar_title"
+  "radar_title",
+  "here_radio"
  ],
  "ja": [
   "sc_rtty",
@@ -292,12 +301,14 @@
  "zh": [
   "sc_rtty",
   "wf_look_viridis",
-  "wf_preset_crt"
+  "wf_preset_crt",
+  "quoted"
  ],
  "ko": [
   "sc_rtty",
   "wf_look_viridis",
   "wf_preset_crt",
-  "sdr_rec_state"
+  "sdr_rec_state",
+  "quoted"
  ]
 }

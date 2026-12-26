@@ -6,6 +6,7 @@ use crate::state::MAX_CALLS;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
 use cw_engine::{CallCandidate, CallStatus};
+pub use cw_lang::calltracker::display_worthy;
 use cw_lang::cty::CtyTable;
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -51,15 +52,6 @@ pub fn chip_alpha(age_s: f64, fade_end_s: f64) -> f32 {
     1.0 - t * (1.0 - FADE_MIN_ALPHA)
 }
 
-/// Whether a candidate is worth a chip or a card (T23.6, T39.49): at most two of its characters are unknown (`?`), and three
-/// times their count is at most its length, so `SP9?` and `52A?` show and `?5?A?` or `????L2A?` do not. Display only: the
-/// tracker keeps a hidden candidate, which may complete later.
-pub fn display_worthy(masked: &str) -> bool {
-    let len = masked.chars().count();
-    let unknown = masked.chars().filter(|&c| c == '?').count();
-    unknown <= 2 && 3 * unknown <= len
-}
-
 /// The order of two candidates for a sort `mode`: newest first (the last heard), or surest first (heard most often, then the
 /// highest lowest confidence).
 pub fn chip_order(mode: SortMode, a: &CallCandidate, b: &CallCandidate) -> Ordering {
@@ -93,6 +85,8 @@ pub struct CallPanel {
     area: Option<egui::Rect>,
     /// A chip had the keyboard focus at the last frame: the list stays frozen while it has it (UX38-11, as the page, UX38-4).
     focus_on_chip: bool,
+    /// When a button was last down or the wheel turned on the list: a movement too (as on the page).
+    touched_s: Option<f64>,
 }
 
 impl CallPanel {
@@ -101,7 +95,7 @@ impl CallPanel {
         self.slots.slots()
     }
 
-    /// One frame of the list: the places follow `incoming` (newest first) unless the list is frozen, which it is while `over`
+    /// One frame of the list: the places follow `incoming` (newest first) unless the list is frozen, which one with chips is while `over`
     /// (the pointer is on it) and for [`FREEZE_HOLD_S`] after. Returns whether the list is frozen.
     pub fn sync(
         &mut self,
@@ -112,7 +106,10 @@ impl CallPanel {
         remove_after: f64,
         capacity: usize,
     ) -> bool {
-        let frozen = self.freeze.frozen(over, wall_s);
+        // an empty list has nothing to hold under the pointer: the first callsign comes at once
+        // (so does a list that was cleared under it)
+        let shown = !incoming.is_empty() && self.slots().iter().any(|c| display_worthy(&c.text));
+        let frozen = self.freeze.frozen(over, wall_s) && shown;
         if !frozen {
             self.slots.update(incoming, now_s, remove_after, capacity);
         }
@@ -222,15 +219,22 @@ fn chip_job(
         );
     }
     let rest: String = label.chars().skip(c.text.chars().count()).collect();
-    job.append(
-        &rest,
-        0.0,
-        egui::TextFormat {
-            font_id: egui::FontId::monospace(13.0),
-            color: faded(theme.text_dim, alpha),
-            ..Default::default()
-        },
-    );
+    // the mark of a worked station stands last and in its own colour, as on the exchange card
+    let (rest, mark) = match rest.strip_suffix(crate::n1mm::WORKED_MARK) {
+        Some(r) => (r, crate::n1mm::WORKED_MARK),
+        None => (rest.as_str(), ""),
+    };
+    for (text, colour) in [(rest, theme.text_dim), (mark, theme.warn)] {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(13.0),
+                color: faded(colour, alpha),
+                ..Default::default()
+            },
+        );
+    }
     job
 }
 
@@ -273,8 +277,12 @@ pub struct PanelCtx<'a> {
     pub marks_note: Option<&'a str>,
     /// Age in seconds at which a chip has faded completely.
     pub fade_end_s: f64,
+    /// The stations of the chips worked on this band, with the time (Unix seconds, N1MM).
+    pub worked: &'a std::collections::BTreeMap<String, i64>,
     /// How many chips the panel keeps (the setting; 0 means [`MAX_CALLS`]).
     pub chips_max: usize,
+    /// The first reading has a callsign that waits for the second opinion ([`crate::state::AppState::calls_wait`]).
+    pub waits: bool,
 }
 
 /// The panel of the callsigns grows to this height (points) and scrolls beyond it: heading, the sort line and four rows of chips with
@@ -311,8 +319,19 @@ pub fn show_calls(
     calls: &[CallCandidate],
     cx: &PanelCtx,
 ) -> Option<String> {
-    // the list is frozen under the pointer and while a chip has the keyboard focus (UX38-11)
-    let over = panel.area.is_some_and(|r| ui.rect_contains_pointer(r)) || panel.focus_on_chip;
+    // the list is frozen under a pointer that moves or has just moved, and while a chip has the keyboard focus (UX38-11)
+    let pointer = panel.area.is_some_and(|r| ui.rect_contains_pointer(r));
+    let (now_s, still_s, down, wheel) = ui.input(|i| {
+        let p = &i.pointer;
+        let still_s = f64::from(p.time_since_last_movement());
+        let wheel = i.smooth_scroll_delta() != egui::Vec2::ZERO;
+        (i.time, still_s, p.any_down(), wheel)
+    });
+    if pointer && (down || wheel) {
+        panel.touched_s = Some(now_s);
+    }
+    let still_s = panel.touched_s.map_or(still_s, |t| still_s.min(now_s - t));
+    let over = pointer && FreezeHold::held_by(still_s, down) || panel.focus_on_chip;
     let capacity = if cx.chips_max == 0 {
         MAX_CALLS
     } else {
@@ -331,9 +350,10 @@ pub fn show_calls(
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(FREEZE_HOLD_S));
     }
-    panel.area = Some(ui.clip_rect());
     let mut copy = None;
     let mut chip_focus = false;
+    // the list has callsigns, also when it is folded, and one more may come
+    let waits = cx.waits && panel.slots().iter().any(|c| display_worthy(&c.text));
     // the heading of a card: 14 points (T51.4); the sort button stands at its right edge, not in a row of its own
     let head = egui::CollapsingHeader::new(
         egui::RichText::new(txt().calls_header).size(crate::theme::CARD_HEADING_PT),
@@ -343,8 +363,14 @@ pub fn show_calls(
         if let Some(note) = cx.marks_note {
             ui.weak(note);
         }
+        // nobody was heard, or the callsign of the first reading waits for the second opinion
+        let empty = if cx.waits {
+            txt().calls_wait
+        } else {
+            txt().none
+        };
         if calls.is_empty() {
-            ui.weak(txt().none);
+            ui.weak(empty);
             return;
         }
         // the chips are laid out in rows of the width of the panel, each chip whole: a group in a wrapping row does not wrap by
@@ -357,13 +383,17 @@ pub fn show_calls(
             .collect();
         if order.is_empty() {
             // every candidate is still too unknown to show: the same line as with none at all
-            ui.weak(txt().none);
+            ui.weak(empty);
             return;
         }
         let jobs: Vec<(egui::text::LayoutJob, f32, bool)> = order
             .iter()
             .map(|c| {
-                let label = chip_label(c, country_prefix(cx.cty, &c.text));
+                let mut label = chip_label(c, country_prefix(cx.cty, &c.text));
+                if cx.worked.contains_key(&c.text) {
+                    label.push_str(" · ");
+                    label.push_str(crate::n1mm::WORKED_MARK);
+                }
                 let alpha = chip_alpha(cx.now_s - c.t_last, cx.fade_end_s);
                 let own = !cx.my_call.is_empty() && c.text == cx.my_call;
                 (chip_job(c, &label, own, cx.theme, alpha), alpha, own)
@@ -402,8 +432,13 @@ pub fn show_calls(
                             if r.clicked() {
                                 copy = Some(c.text.clone());
                             }
+                            // (an empty row would take its height too, and the third row of chips would be out of sight)
+                            let alts = chip_alternatives(c);
+                            if alts.is_empty() {
+                                return;
+                            }
                             ui.horizontal_wrapped(|ui| {
-                                for alt in chip_alternatives(c) {
+                                for alt in alts {
                                     let a = ui
                                         .add(
                                             egui::Label::new(
@@ -454,7 +489,25 @@ pub fn show_calls(
             panel.set_sort(panel.sort.toggled());
         }
     }
+    if waits {
+        // painted after the heading: nothing moves when it comes and goes
+        let h = head.header_response.rect;
+        let font = egui::FontId::proportional(crate::theme::CARD_HEADING_PT);
+        let dots = ui
+            .painter()
+            .layout_no_wrap("…".into(), font, cx.theme.text_dim);
+        let size = egui::vec2(dots.size().x, h.height());
+        let at = egui::Rect::from_min_size(h.right_top(), size);
+        let r = ui.interact(at, ui.scope_id().with("calls-wait"), egui::Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, txt().calls_wait));
+        r.on_hover_text(txt().calls_wait);
+        let y = at.center().y - dots.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(at.left(), y), dots, cx.theme.text_dim);
+    }
     crate::theme::focus_ring(ui, &head.header_response);
+    // what is drawn, not the whole place for the list: below a short one is the text, where a pointer may rest for hours
+    panel.area = Some(ui.min_rect().intersect(ui.clip_rect()));
     copy
 }
 
@@ -482,6 +535,10 @@ pub fn chip_tooltip(c: &CallCandidate, cx: &PanelCtx) -> String {
             tip.push('\n');
             tip.push_str(&place);
         }
+    }
+    if let Some(t) = cx.worked.get(&c.text) {
+        tip.push('\n');
+        tip.push_str(&crate::app::CwApp::worked_tip(*t));
     }
     if !c.matches.is_empty() {
         tip.push('\n');
@@ -653,17 +710,6 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_with_too_many_unknown_characters_is_not_shown() {
-        // T23.6 examples: these show, these do not (T39.49 measured the masks of the synthetic scenes: `52A?`, `SP9?`, `?5?A?`)
-        for shown in ["SP9?", "DL1?BC", "S52AB??", "52A?", "DL?ABC", "SP9ABC"] {
-            assert!(display_worthy(shown), "{shown} shows");
-        }
-        for hidden in ["?52A?", "????L2A?", "?5?A?", "???"] {
-            assert!(!display_worthy(hidden), "{hidden} is hidden");
-        }
-    }
-
-    #[test]
     fn chips_are_put_in_rows_that_fit_the_panel() {
         assert_eq!(
             chip_rows(&[100.0, 100.0, 100.0], 250.0, 8.0),
@@ -703,6 +749,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let mut panel = CallPanel::default();
                 let cx = PanelCtx {
+                    worked: &Default::default(),
                     theme: &theme,
                     cty: None,
                     now_s: 20.0,
@@ -711,6 +758,7 @@ mod tests {
                     marks_note: None,
                     fade_end_s: 300.0,
                     chips_max: 0,
+                    waits: false,
                 };
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     show_calls(ui, &mut panel, &calls, &cx);
@@ -754,6 +802,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let mut panel = CallPanel::default();
             let cx = PanelCtx {
+                worked: &Default::default(),
                 theme: &theme,
                 cty: None,
                 now_s: 20.0,
@@ -762,6 +811,7 @@ mod tests {
                 marks_note: None,
                 fade_end_s: 300.0,
                 chips_max: 0,
+                waits: false,
             };
             let top = ui.min_rect().bottom();
             show_calls(ui, &mut panel, &calls, &cx);
@@ -774,6 +824,83 @@ mod tests {
             height <= CALLS_MAX_HEIGHT,
             "eight callsigns need {height} points, the panel has {CALLS_MAX_HEIGHT}"
         );
+    }
+
+    /// T67.16: while a callsign of the first reading waits for the second opinion, an empty list says so, and a list with callsigns has a pale ellipsis after
+    /// its heading, which moves nothing.
+    #[test]
+    fn a_list_that_waits_for_the_second_opinion_says_so_and_moves_nothing() {
+        let theme = Theme::dark();
+        let calls = [cand("DL1ABC", 3, CallStatus::Exact, 10.0, 0.9)];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
+        let draw_in = |ctx: &egui::Context, calls: &[CallCandidate], waits: bool, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let cx = PanelCtx {
+                    worked: &Default::default(),
+                    theme: &theme,
+                    cty: None,
+                    now_s: 20.0,
+                    my_call: "",
+                    anchor_unix_s: None,
+                    marks_note: None,
+                    fade_end_s: 300.0,
+                    chips_max: 0,
+                    waits,
+                };
+                show_calls(ui, &mut CallPanel::default(), calls, &cx);
+            });
+            out.textures_delta.clear();
+            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Text(t) => Some((t.pos, t.galley.text().to_string())),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect::<Vec<_>>()
+        };
+        let draw = |calls: &[CallCandidate], waits: bool| {
+            draw_in(&egui::Context::default(), calls, waits, Vec::new())
+        };
+        let has = |texts: &[(egui::Pos2, String)], t: &str| texts.iter().any(|x| x.1 == t);
+        let (nobody, waiting) = (draw(&[], false), draw(&[], true));
+        assert!(has(&nobody, txt().none) && !has(&nobody, txt().calls_wait));
+        assert!(has(&waiting, txt().calls_wait) && !has(&waiting, txt().none));
+        assert!(!has(&waiting, "…"));
+        // one that is too unknown to show is like none
+        let unknown = [cand("D???B", 1, CallStatus::Unknown, 10.0, 0.9)];
+        assert!(has(&draw(&unknown, true), txt().calls_wait));
+        let (plain, mut more) = (draw(&calls, false), draw(&calls, true));
+        let dots = more.iter().position(|t| t.1 == "…").unwrap();
+        let (at, _) = more.remove(dots);
+        assert_eq!(plain, more);
+        let heading = plain.iter().find(|t| t.1 == txt().calls_header).unwrap();
+        assert!(at.x > heading.0.x && (at.y - heading.0.y).abs() < 6.0);
+        // a folded list has it too
+        let ctx = egui::Context::default();
+        draw_in(&ctx, &calls, true, Vec::new());
+        let at = heading.0 + egui::vec2(4.0, 4.0);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw_in(
+                &ctx,
+                &calls,
+                true,
+                vec![egui::Event::PointerMoved(at), click],
+            );
+        }
+        // (it takes a moment to fold)
+        (0..40).for_each(|_| drop(draw_in(&ctx, &calls, true, Vec::new())));
+        let folded = draw_in(&ctx, &calls, true, Vec::new());
+        let chip = folded.iter().any(|t| t.1.contains("DL1ABC"));
+        assert!(!chip && has(&folded, "…"), "{folded:?}");
     }
 
     fn numbered(id: u32, text: &str, seen: u32, t_last: f64) -> CallCandidate {
@@ -793,7 +920,19 @@ mod tests {
         calls: &[CallCandidate],
         now_s: f64,
     ) {
+        run_panel_with(ctx, theme, panel, calls, now_s, Vec::new());
+    }
+
+    fn run_panel_with(
+        ctx: &egui::Context,
+        theme: &Theme,
+        panel: &mut CallPanel,
+        calls: &[CallCandidate],
+        now_s: f64,
+        events: Vec<egui::Event>,
+    ) {
         let input = egui::RawInput {
+            events,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(400.0, 600.0),
@@ -802,6 +941,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| {
             let cx = PanelCtx {
+                worked: &Default::default(),
                 theme,
                 cty: None,
                 now_s,
@@ -810,6 +950,7 @@ mod tests {
                 marks_note: None,
                 fade_end_s: 300.0,
                 chips_max: 0,
+                waits: false,
             };
             show_calls(ui, panel, calls, &cx);
         });
@@ -843,6 +984,113 @@ mod tests {
         );
         assert_eq!(names(&panel), ["BBB2B", "AAA1A", "CCC3C"]);
         assert_eq!(panel.slots()[0].seen, 5);
+    }
+
+    #[test]
+    fn a_pointer_at_rest_does_not_keep_an_empty_list_empty() {
+        // the pointer stood where the first chip came, or on the text below the list, and the list said "none" as long as it stayed there
+        let theme = Theme::dark();
+        let calls = |n: u32| -> Vec<CallCandidate> {
+            let text = ["AAA1A", "BBB2B"];
+            let one = |id: u32| numbered(id, text[id as usize - 1], 1, 10.0);
+            (1..=n).rev().map(one).collect()
+        };
+        let shown = |y: f32| -> [usize; 3] {
+            let ctx = egui::Context::default();
+            let mut panel = CallPanel::default();
+            [0, 1, 2].map(|n| {
+                for _ in 0..2 {
+                    let at = egui::pos2(60.0, y);
+                    let events = vec![egui::Event::PointerMoved(at)];
+                    run_panel_with(&ctx, &theme, &mut panel, &calls(n), 10.0, events);
+                }
+                panel.slots().len()
+            })
+        };
+        assert_eq!(
+            shown(30.0),
+            [0, 1, 1],
+            "on the list: the chip there is held"
+        );
+        assert_eq!(shown(400.0), [0, 1, 2], "on the text below the list");
+        // a Clear with the pointer on the list
+        let mut panel = CallPanel::default();
+        panel.sync(&calls(2), 10.0, true, 0.0, 300.0, 12);
+        assert!(!panel.sync(&[], 10.0, true, 0.1, 300.0, 12));
+        assert!(panel.slots().is_empty());
+    }
+
+    #[test]
+    fn a_row_of_chips_without_other_spellings_takes_one_line() {
+        // the heading and three rows fit into the third of a window of 700 points that the list has (about 140 points)
+        let theme = Theme::dark();
+        let height = |n: u32, alts: &[&str]| {
+            let ctx = egui::Context::default();
+            let mut panel = CallPanel::default();
+            let one = |id: u32| {
+                let mut c = numbered(id, &format!("SP{id}QTH"), 1, 10.0);
+                c.alts = alts.iter().map(|a| a.to_string()).collect();
+                c
+            };
+            let calls: Vec<CallCandidate> = (1..=n).rev().map(one).collect();
+            for _ in 0..2 {
+                run_panel_with(&ctx, &theme, &mut panel, &calls, 10.0, Vec::new());
+            }
+            panel.area.unwrap().height()
+        };
+        let one = height(1, &[]);
+        let nine = height(9, &[]);
+        assert!(nine >= one + 40.0, "three rows: {one} {nine}");
+        assert!(nine <= 130.0, "{one} {nine}");
+        assert!(
+            height(1, &["SP1QTE"]) > one + 10.0,
+            "the spellings have theirs"
+        );
+    }
+
+    #[test]
+    fn a_pointer_that_rests_on_the_list_lets_it_go_on() {
+        let theme = Theme::dark();
+        let calls = [numbered(2, "BBB2B", 1, 11.0), numbered(1, "AAA1A", 1, 10.0)];
+        let ctx = egui::Context::default();
+        let mut panel = CallPanel::default();
+        let at = |x: f32| vec![egui::Event::PointerMoved(egui::pos2(x, 30.0))];
+        run_panel_with(&ctx, &theme, &mut panel, &calls[1..], 10.0, at(60.0));
+        // the frames of a headless run are 1/60 s apart
+        let mut frames = |calls: &[CallCandidate], seconds: f64, moves: bool| {
+            for k in 0..(seconds * 60.0) as u32 {
+                let events = moves.then(|| at(60.0 + (k % 2) as f32));
+                let events = events.unwrap_or_default();
+                run_panel_with(&ctx, &theme, &mut panel, calls, 10.0, events);
+            }
+            panel.slots().len()
+        };
+        assert_eq!(frames(&calls, 5.0, true), 1, "it moves: held");
+        assert_eq!(frames(&calls, 2.8, false), 1, "at rest for a moment");
+        assert_eq!(frames(&calls, 0.4, false), 2, "at rest: the list goes on");
+        // a click counts as a movement
+        let click = |pressed| {
+            let (pos, button) = (egui::pos2(60.0, 30.0), egui::PointerButton::Primary);
+            let modifiers = egui::Modifiers::default();
+            vec![egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            }]
+        };
+        for pressed in [true, false] {
+            run_panel_with(&ctx, &theme, &mut panel, &calls, 10.0, click(pressed));
+        }
+        let mut more = calls.to_vec();
+        more.insert(0, numbered(3, "CCC3C", 1, 12.0));
+        for (frames, want) in [(160, 2), (30, 3)] {
+            for _ in 0..frames {
+                run_panel_with(&ctx, &theme, &mut panel, &more, 10.0, Vec::new());
+            }
+            assert_eq!(panel.slots().len(), want, "{frames} frames after a click");
+        }
+        assert!(FreezeHold::held_by(60.0, true), "a pressed button holds it");
     }
 
     #[test]

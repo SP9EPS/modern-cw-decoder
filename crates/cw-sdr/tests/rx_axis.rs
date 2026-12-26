@@ -48,6 +48,7 @@ fn one_tone(amp: f32) -> SimScene {
             amp,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         }],
         rates: Vec::new(),
     }

@@ -63,13 +63,18 @@ pub fn wide_params(shift_hz: f64) -> (f64, u64) {
 }
 
 /// How the two tones are combined.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Decision {
     /// ATC: each tone contributes its own Gaussian log-likelihood ratio (own threshold and weight), so
     /// a faded tone gets a small weight (SPEC §17.9).
     Atc,
     /// Both tones with the mean weight and no thresholds: `w̄ · (a_mark − a_space)` (optimal in AWGN).
     Plain,
+    /// [`Decision::Plain`] for finding the characters; their data bits by the level of each tone, which follows the fading and is taken as
+    /// uncertain (T69.6): the presence or the absence of the tone that is strong now decides, and one that has faded says little.
+    /// The rule of the programs.
+    #[default]
+    Level,
 }
 
 /// One demodulator output sample.
@@ -181,6 +186,136 @@ impl ToneStats {
     }
 }
 
+/// One way of following the levels of the tones ([`Decision::Level`]).
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    /// Bits over which the level is followed.
+    bits: f64,
+    /// Weight of the long-run mean level beside them, bits.
+    prior: f64,
+    /// The likelihood is the mean over levels this many nepers of power apart.
+    spread: f64,
+    /// Factor on the ratios found this way.
+    trust: f64,
+}
+
+/// The ways of [`Decision::Level`]: a steady level and a fading one; the one that explained the last characters better is used. *(tuned)*
+const PACES: [Pace; 2] = [
+    Pace {
+        bits: 1.0,
+        prior: 1e6,
+        spread: 0.3,
+        trust: 1.0,
+    },
+    Pace {
+        bits: 3.0,
+        prior: 0.5,
+        spread: 2.0,
+        trust: 0.7,
+    },
+];
+
+/// How much of the fit of a way is kept from one character to the next. *(tuned)*
+const FIT_KEEP: f64 = 0.9;
+/// Share of the powers of both tones that leaks into an absent one. *(tuned)*
+const LEAK: f64 = 0.003;
+
+/// `ln I0(x)` (Abramowitz and Stegun 9.8.1 and 9.8.2).
+fn ln_i0(x: f64) -> f64 {
+    let poly = |t: f64, c: &[f64]| c.iter().rev().fold(0.0, |s, c| s * t + c);
+    if x < 3.75 {
+        let c = [
+            1.0, 3.5156229, 3.0899424, 1.2067492, 0.2659732, 0.0360768, 0.0045813,
+        ];
+        poly((x / 3.75).powi(2), &c).ln()
+    } else {
+        let c = [
+            0.39894228,
+            0.01328592,
+            0.00225319,
+            -0.00157565,
+            0.00916281,
+            -0.02057706,
+            0.02635537,
+            -0.01647633,
+            0.00392377,
+        ];
+        x - 0.5 * x.ln() + poly(3.75 / x, &c).ln()
+    }
+}
+
+/// The powers of both tones as [`Decision::Level`] follows them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Levels {
+    /// Mean power of an absent tone.
+    noise: f64,
+    noise_n: f64,
+    /// Long-run mean power of a tone that is there.
+    mean: [f64; 2],
+    mean_n: [f64; 2],
+    /// The same over the last bits: sum and weight.
+    sum: [[f64; 2]; PACES.len()],
+    weight: [[f64; 2]; PACES.len()],
+    /// How well each way explained the last characters (`ln` likelihood), and the best one.
+    fit: [f64; PACES.len()],
+    best: usize,
+}
+
+impl Levels {
+    /// Learns one bit: the amplitudes and the probability of mark.
+    fn learn(&mut self, a: [f64; 2], mark: f64) {
+        for (k, there) in [mark, 1.0 - mark].into_iter().enumerate() {
+            let p = a[k] * a[k];
+            self.noise_n = (self.noise_n + 1.0 - there).min(ATC_VAR_BITS);
+            if self.noise_n > 0.0 {
+                self.noise += (1.0 - there) / self.noise_n * (p - self.noise);
+            }
+            self.mean_n[k] = (self.mean_n[k] + there).min(ATC_VAR_BITS);
+            if self.mean_n[k] > 0.0 {
+                self.mean[k] += there / self.mean_n[k] * (p - self.mean[k]);
+            }
+            for (w, pace) in PACES.iter().enumerate() {
+                let keep = (-1.0 / pace.bits).exp();
+                self.sum[w][k] = keep * self.sum[w][k] + there * p;
+                self.weight[w][k] = keep * self.weight[w][k] + there;
+            }
+        }
+    }
+
+    /// Mean power of tone `k` by the way `w`.
+    fn power(&self, w: usize, k: usize) -> f64 {
+        let prior = PACES[w].prior;
+        (self.sum[w][k] + prior * self.mean[k]) / (self.weight[w][k] + prior)
+    }
+
+    /// `ln` likelihood that a tone of the mean power `power` is there against that it is not.
+    fn present(&self, w: usize, power: f64, a: f64, noise: f64) -> f64 {
+        let spread = PACES[w].spread;
+        let l = (power - noise).max(0.02 * noise);
+        let at = |f: f64| ln_i0(2.0 * a * (l * f).sqrt() / noise) - l * f / noise;
+        let v = [at((-spread).exp()), at(1.0), at(spread.exp())];
+        let top = v.iter().copied().fold(f64::MIN, f64::max);
+        let sum: f64 = v
+            .iter()
+            .zip([0.25, 0.5, 0.25])
+            .map(|(v, w)| w * (v - top).exp())
+            .sum();
+        top + sum.ln()
+    }
+
+    /// Mean power of an absent tone beside tones of the powers `p`: the noise and what leaks from the other tone.
+    fn floor(&self, p: [f64; 2]) -> f64 {
+        (self.noise + LEAK * (p[0] + p[1])).max(1e-30)
+    }
+
+    fn llr(&self, a: [f64; 2]) -> f64 {
+        let w = self.best;
+        let p = [self.power(w, 0), self.power(w, 1)];
+        let n = self.floor(p);
+        self.present(w, p[0], a[0], n) - self.present(w, p[1], a[1], n)
+    }
+}
+
 /// Automatic threshold control: level statistics of both tones learned at bit centres.
 #[derive(Clone, Debug)]
 pub struct Atc {
@@ -189,6 +324,7 @@ pub struct Atc {
     var_count: u64,
     alpha: f64,
     alpha_var: f64,
+    levels: Levels,
 }
 
 impl Default for Atc {
@@ -199,6 +335,7 @@ impl Default for Atc {
             var_count: 0,
             alpha: 1.0 / ATC_BITS,
             alpha_var: 1.0 / ATC_VAR_BITS,
+            levels: Levels::default(),
         }
     }
 }
@@ -220,6 +357,70 @@ impl Atc {
         self.var += step * (0.5 * r - self.var);
     }
 
+    /// Learns the levels of [`Decision::Level`] from the seven bits of a character and returns their ratios with the levels around each bit: the
+    /// start bit is space, the stop bit is mark, and a data bit counts as probable as it is.
+    pub(crate) fn learn_char(&mut self, amp: &[[f64; 2]; 7]) -> [f64; 7] {
+        let before = self.levels;
+        let mut llr = amp.map(|a| {
+            if self.ready() {
+                self.levels.llr(a)
+            } else {
+                self.llr(a, Decision::Plain)
+            }
+        });
+        for _ in 0..2 {
+            let mark: [f64; 7] = std::array::from_fn(|i| match i {
+                0 => 0.0,
+                6 => 1.0,
+                _ => 1.0 / (1.0 + (-llr[i]).exp()),
+            });
+            self.levels = before;
+            for (a, m) in amp.iter().zip(mark) {
+                self.levels.learn(*a, m);
+            }
+            if !self.ready() {
+                return llr;
+            }
+            let mut ways = [[0.0; 7]; PACES.len()];
+            for (w, pace) in PACES.iter().enumerate() {
+                let mut fit = 0.0;
+                for i in 0..7 {
+                    // the level around bit `i`, from the bits before the character and the others of it
+                    let power = [0, 1].map(|k| {
+                        let old = (-(i as f64 + 1.0) / pace.bits).exp();
+                        let mut sum = old * before.sum[w][k] + pace.prior * self.levels.mean[k];
+                        let mut n = old * before.weight[w][k] + pace.prior;
+                        for (j, a) in amp.iter().enumerate().filter(|(j, _)| *j != i) {
+                            let p = if k == 0 { mark[j] } else { 1.0 - mark[j] };
+                            let p = p * (-(i.abs_diff(j) as f64) / pace.bits).exp();
+                            sum += p * a[k] * a[k];
+                            n += p;
+                        }
+                        sum / n
+                    });
+                    let noise = self.levels.floor(power);
+                    let there = [0, 1].map(|k| self.levels.present(w, power[k], amp[i][k], noise));
+                    fit -= 2.0 * noise.ln() + (amp[i][0].powi(2) + amp[i][1].powi(2)) / noise;
+                    ways[w][i] = there[0] - there[1];
+                    fit += match i {
+                        0 => there[1],
+                        6 => there[0],
+                        _ => {
+                            let top = there[0].max(there[1]);
+                            top + (0.5 * (1.0 + (-(there[0] - there[1]).abs()).exp())).ln()
+                        }
+                    };
+                }
+                self.levels.fit[w] = FIT_KEEP * before.fit[w] + fit;
+            }
+            let fit = self.levels.fit;
+            let best = (0..PACES.len()).fold(0, |b, w| if fit[w] > fit[b] { w } else { b });
+            self.levels.best = best;
+            llr = ways[best].map(|l| l * PACES[best].trust);
+        }
+        llr
+    }
+
     /// Log-likelihood ratio of mark for amplitudes `a`. Before [`Atc::ready`], a scale-free fallback:
     /// `4 · (a_m − a_s) / (a_m + a_s)`.
     pub fn llr(&self, a: [f64; 2], decision: Decision) -> f64 {
@@ -237,7 +438,7 @@ impl Atc {
             Decision::Atc => {
                 (m.gap() * (a[0] - m.threshold()) - s.gap() * (a[1] - s.threshold())) / var
             }
-            Decision::Plain => 0.5 * (m.gap() + s.gap()) * (a[0] - a[1]) / var,
+            Decision::Plain | Decision::Level => 0.5 * (m.gap() + s.gap()) * (a[0] - a[1]) / var,
         }
     }
 }
@@ -653,5 +854,53 @@ mod tests {
                 .collect();
             println!("{snr} {th:.2e} {} {bits}", r.join(" "));
         }
+    }
+
+    /// Amplitudes of a character with the data bits `code` at the levels `on`, with an absent tone at 0.1.
+    fn char_amps(code: u8, on: [f64; 2]) -> [[f64; 2]; 7] {
+        std::array::from_fn(|i| {
+            let mark = match i {
+                0 => false,
+                6 => true,
+                _ => (code >> (i - 1)) & 1 == 1,
+            };
+            if mark {
+                [on[0], 0.1]
+            } else {
+                [0.1, on[1]]
+            }
+        })
+    }
+
+    #[test]
+    fn ln_i0_matches_known_values() {
+        // I0(1) = 1.2660658778, I0(10) = 2815.716628
+        assert!((ln_i0(1.0) - 1.266_065_877_8f64.ln()).abs() < 1e-5);
+        assert!((ln_i0(10.0) - 2_815.716_628f64.ln()).abs() < 1e-5);
+        assert!(ln_i0(0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn level_reads_a_faded_tone_by_the_absence_of_the_other() {
+        let mut atc = Atc::default();
+        let code = 0b01101u8;
+        for _ in 0..12 {
+            let amp = char_amps(code, [1.0, 1.0]);
+            for a in amp {
+                atc.learn(a, a[0] > a[1]);
+            }
+            atc.learn_char(&amp);
+        }
+        // mark fades below the leak of the other tone in one data bit; space stays strong elsewhere
+        let mut amp = char_amps(code, [0.25, 1.0]);
+        amp[1] = [0.15, 0.17];
+        let plain = atc.llr(amp[1], Decision::Plain);
+        let level = atc.learn_char(&amp);
+        assert!(plain < 0.0, "plain reads space: {plain}");
+        assert!(level[1] > 0.0, "level reads mark: {}", level[1]);
+        for i in 0..5 {
+            assert_eq!(level[i + 1] > 0.0, (code >> i) & 1 == 1, "bit {i}");
+        }
+        assert!(level.iter().all(|l| l.is_finite()));
     }
 }

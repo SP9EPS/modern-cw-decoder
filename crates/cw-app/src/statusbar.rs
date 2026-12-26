@@ -154,8 +154,11 @@ pub fn model_label(kind: &DecoderKind) -> String {
 impl CwApp {
     /// Name of the current channel mode for the bar and the status bar.
     pub(crate) fn mode_label(&self) -> &'static str {
-        // an open IQ file has the many-signals view only (the single-signal and RTTY modes are inactive there)
-        if self.wide_view_shown() {
+        // an open IQ file and the band mode of the SDR have the many-signals view only (the single-signal and RTTY modes are inactive there)
+        if self.band.is_some() {
+            return txt().sdr_mode_band;
+        }
+        if self.mode_is_fixed() {
             return txt().mode_multi;
         }
         if self.extra.rtty_enabled {
@@ -178,9 +181,26 @@ impl CwApp {
         )
     }
 
-    /// "AFC on" or "AFC off" in CW; `None` in RTTY, whose receiver has no AFC.
+    /// The decoder in the status bar: its model, that of the band mode while the band is received (T67.19).
+    pub(crate) fn decoder_shown(&self) -> DecoderKind {
+        let of_the_band = self
+            .band
+            .as_ref()
+            .and_then(|_| self.model_path(crate::settings::DecoderChoice::NeuralSmall));
+        match of_the_band {
+            Some(model_dir) => DecoderKind::Neural { model_dir },
+            None => self.effective_decoder(),
+        }
+    }
+
+    /// Whether a neural decoder reads CW ([`CwApp::decoder_shown`]): the context works with no other one.
+    pub(crate) fn neural_shown(&self) -> bool {
+        matches!(self.decoder_shown(), DecoderKind::Neural { .. })
+    }
+
+    /// "AFC on" or "AFC off" in CW; `None` in RTTY, whose receiver has no AFC, and in the band mode, which follows every signal by itself.
     pub(crate) fn afc_status_text(&self) -> Option<&'static str> {
-        if self.extra.rtty_enabled {
+        if self.extra.rtty_enabled || self.band.is_some() {
             None
         } else if self.extra.afc {
             Some(txt().afc_on)
@@ -250,6 +270,12 @@ impl CwApp {
         }
     }
 
+    /// Whether the text goes to a TNC port: only that of one CW signal does; the band mode sends nothing there (T67.19).
+    pub(crate) fn tnc_shown(&self) -> bool {
+        let single = self.mode == ModeChoice::Single && !self.extra.rtty_enabled;
+        !self.extra.tnc_port.trim().is_empty() && single && self.band.is_none()
+    }
+
     /// The TNC port now: its label and colour (T39.46). A port the user disconnected is not an error.
     pub(crate) fn tnc_state_now(&self) -> (String, egui::Color32) {
         let port = self.extra.tnc_port.trim();
@@ -270,6 +296,8 @@ impl CwApp {
     pub(crate) fn time_status_text(&self) -> String {
         // an open IQ file: the place of its cursor (the file's time), not the time of the window's session
         let t = match self.wide.as_ref().filter(|_| self.wide_view_shown()) {
+            // the band mode decodes in a thread of its own: the time of its stream
+            _ if self.band.is_some() => self.band_ui.time_s,
             Some(w) => w.wf.cursor_s,
             // a file that was jumped in (a seek, or a start past its beginning): the place in the file; else the time of the session
             None if self.file_ctl.as_ref().is_some_and(FileControl::jumped) => {
@@ -340,6 +368,17 @@ impl CwApp {
             }
             // the note stands first, so that on a narrow window, where the right end of the bar is cut, it is not the part
             // that goes; it is on for six seconds only
+            // the same for what came of an action on the radio (FUNC2.7): the answer to a key must be seen
+            let rig_note = self.rig_note_text();
+            if let Some((note, tone)) = &rig_note {
+                crate::topbar::bar_gap(ui);
+                let colour = tone.colour(&self.theme);
+                ui.label(
+                    egui::RichText::new(note)
+                        .color(colour)
+                        .background_color(colour.gamma_multiply(0.18)),
+                );
+            }
             if let Some(note) = self.rtty_note_text() {
                 crate::topbar::bar_gap(ui);
                 // the note stands off the other segments of the bar: the warning colour on a tint of it, so that it is seen
@@ -351,7 +390,7 @@ impl CwApp {
                 );
                 ui.ctx().request_repaint_after(crate::app::RTTY_NOTE_SHOWN);
             }
-            if let (Some(open), true) = (&self.iq_file, self.worker.is_none()) {
+            if let (Some(open), false) = (&self.iq_file, self.receiving()) {
                 crate::topbar::bar_gap(ui);
                 ui.label(fill(
                     txt().iq_status,
@@ -388,12 +427,18 @@ impl CwApp {
                 }
             }
             crate::topbar::bar_gap(ui);
-            if self.extra.rtty_enabled {
+            // stays when the banner is closed: without it a stopped decoder looks like a quiet band
+            if let Some(e) = &self.state.decoder_failed {
+                ui.colored_label(self.theme.error, txt().state_decoder_failed)
+                    .on_hover_text(format!("{}\n{e}", txt().decoder_failed_note));
+                crate::topbar::bar_gap(ui);
+            }
+            if self.rtty_receives() {
                 ui.label(self.rtty_status());
             } else {
                 ui.label(fill(
                     txt().model_label,
-                    &[&model_label(&self.effective_decoder())],
+                    &[&model_label(&self.decoder_shown())],
                 ));
             }
             crate::topbar::bar_gap(ui);
@@ -403,9 +448,14 @@ impl CwApp {
                 crate::topbar::bar_gap(ui);
                 ui.label(afc);
             }
+            // the rules of the contest forbid decoders: early in the row, so that a narrow window does not cut it off
+            if self.decoder_forbidden() {
+                crate::topbar::bar_gap(ui);
+                ui.colored_label(self.theme.error, txt().rule_forbidden_status);
+            }
             // the radio's frequency (T40.5): in the warning colour when it is stale or the link is down
             let rig = self.rig_status_text();
-            if !rig.is_empty() {
+            if !rig.is_empty() && rig_note.is_none() {
                 crate::topbar::bar_gap(ui);
                 let bad = self.rig_reading().is_none_or(|r| r.stale());
                 let tx = self
@@ -418,8 +468,7 @@ impl CwApp {
                 };
                 ui.colored_label(colour, rig);
             }
-            let port = self.extra.tnc_port.trim();
-            if !port.is_empty() && self.mode == ModeChoice::Single && !self.extra.rtty_enabled {
+            if self.tnc_shown() {
                 crate::topbar::bar_gap(ui);
                 let (label, colour) = self.tnc_state_now();
                 let r = ui.colored_label(colour, label);
@@ -438,6 +487,28 @@ impl CwApp {
                     r.on_hover_text(tip);
                 }
             }
+            // the SDR in the background (FUNC2.12), only where its stations go to the card: the band it hears, or that it does not
+            let ears = self.ears_state().filter(|e| e.now && rig_note.is_none());
+            if let Some(e) = ears {
+                crate::topbar::bar_gap(ui);
+                let colour = if e.bad {
+                    self.theme.warn
+                } else {
+                    self.theme.text_dim
+                };
+                let r = ui.colored_label(colour, format!("{}: {}", txt().ears_title, e.short));
+                let clock = self.ears_clock_text().0;
+                r.on_hover_text(if self.ears_lost() {
+                    e.text
+                } else {
+                    format!("{}\n{clock}", e.text)
+                });
+            }
+            // the counters of the packets of N1MM (FUNC2.3), for a while after one was refused
+            if let Some(t) = self.n1mm_bar_text() {
+                crate::topbar::bar_gap(ui);
+                ui.label(t);
+            }
             // the spot server for a logger (M41): clients and spots sent, or why it is silent; short, after the warnings that matter more
             // (the level, the TNC); the whole sentence is the hover text
             if let (Some(t), Some(full)) = (self.spots_bar_text(), self.spots_status_text()) {
@@ -451,10 +522,13 @@ impl CwApp {
                 let n = c.overruns();
                 if n > 0 {
                     crate::topbar::bar_gap(ui);
-                    ui.colored_label(self.theme.warn, fill(txt().overruns, &[&n.to_string()]));
+                    let s = (n as f64 / f64::from(c.sample_rate().max(1))).max(0.1);
+                    let s = crate::settings_ui::decimal_text(s, 1);
+                    ui.colored_label(self.theme.warn, fill(txt().overruns, &[&s]));
                 }
             }
-            if let Some(note) = self.marks_note() {
+            // the marks are those of the text of one session; the table of the band has none
+            if let Some(note) = self.marks_note().filter(|_| self.band.is_none()) {
                 crate::topbar::bar_gap(ui);
                 ui.colored_label(self.theme.text_dim, self.marks_status_text())
                     .on_hover_text(note);

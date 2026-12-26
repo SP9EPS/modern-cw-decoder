@@ -77,8 +77,9 @@ impl Recorder {
 
     fn write_native(&mut self, samples: &[f32]) -> Result<(), EngineError> {
         for &x in samples {
+            // an infinite sample is written as silence, not as full scale (on purpose, before T34.22 too)
             let v = if x.is_finite() {
-                (f64::from(x).clamp(-1.0, 1.0) * 32767.0).round() as i16
+                cw_core::pcm::f32_to_i16(x)
             } else {
                 0
             };

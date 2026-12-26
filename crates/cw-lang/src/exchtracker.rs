@@ -2,14 +2,19 @@
 //! field of the chosen format, how many times the field was heard and the other readings. A
 //! view only: the tracker changes neither the text nor the log.
 
-use crate::exchange::{is_report, ExchangeFormat};
+use crate::cty::CtyTable;
+use crate::exchange::{cut_number, is_report, ExchangeFormat};
 use crate::over::OverTracker;
 use crate::profile::valid_call;
 use crate::roles::{Evidence, Role};
-use crate::sender::{is_operator_call, same_station, SenderRule};
+use crate::sender::{
+    is_operator_call, may_be_station, same_station, Attribution, SenderRule, CQ_CALL_MEMORY_S,
+};
+use crate::turns::FastTurns;
 use crate::wordfeed::{ChannelWords, Word};
 use crate::words::is_call_lookalike;
 use cw_core::decoder::DecodedChar;
+use std::sync::Arc;
 
 /// The gap constants live in [`crate::over`] (re-exported here for the users that always had them from this module).
 pub use crate::over::{OVER_GAP_S, PARAGRAPH_GAP_S};
@@ -36,6 +41,8 @@ pub struct ExchangeView {
     /// Stream time of the start of the transmission the exchange began in: the time the text shows for its paragraph (the
     /// list of previous exchanges uses it, so that a line is found in the text by its time).
     pub t_start: f64,
+    /// Stream time of the start of its first word. Fast stations make no pauses: the exchanges of many contacts are in one paragraph.
+    pub t_first: f64,
     /// `Some(false)` when the zone does not fit the sender's country and the evidence for the sender is strong
     /// ([`Evidence::is_strong`]): found by [`QsoModel::view`](crate::qso::QsoModel::view) with a country list.
     pub zone_ok: Option<bool>,
@@ -119,6 +126,7 @@ struct Current {
     last_was_field: bool,
     t_last: f64,
     t_start: f64,
+    t_first: f64,
     /// The sender of the exchange (as received), by the rule of [`crate::sender`].
     sender: Option<String>,
     /// The card is pinned to the CQ station and this is its exchange.
@@ -152,6 +160,7 @@ impl Current {
                 .collect(),
             t_last: self.t_last,
             t_start: self.t_start,
+            t_first: self.t_first,
             zone_ok: None,
             zone_note: None,
             call_is_sender: self.sender.is_some(),
@@ -201,9 +210,14 @@ pub(crate) struct ExchangeTracker {
     words: ChannelWords,
     cur: Option<Current>,
     call: Option<String>,
-    history: Vec<ExchangeView>,
+    /// Shared with the copies of the tracker: a card that reads its text again ([`crate::reread`]) is copied with each transmission.
+    history: Vec<Arc<ExchangeView>>,
     /// Who sent each report (shared with the zone check).
     rule: SenderRule,
+    /// The report that the rule needs the number of ([`SenderRule::needs_number`]), until the next word: it is not on the card yet.
+    waiting: Option<Waiting>,
+    /// The country table ([`ExchangeTracker::set_zones`]).
+    zones: Option<Arc<CtyTable>>,
     /// Where the transmission of the last word began (pauses and RTTY line breaks, `crate::over`).
     over: OverTracker,
     /// The own callsign of the operator: a run (the CQ station is the operator) pins nothing.
@@ -225,6 +239,10 @@ pub(crate) struct ExchangeTracker {
     /// Something was heard after the station was forgotten: only then the exchanges before it leave the areas (the end of a file
     /// or of a signal keeps the last exchange on the card until the next one comes).
     forgot_armed: bool,
+    /// The bound of the forgetting before that one, once it was in force: it holds until the new one does.
+    forgot_before: Option<f64>,
+    /// When the dial was turned fast: a word from then is of no known station ([`crate::turns`]).
+    turns: FastTurns,
     /// The run station at the moment the station was forgotten: the run area keeps it until something is heard after that.
     run_before_forget: Option<String>,
     /// The operator ran (the CQ station was the operator) and when last something was heard of that run: the run area keeps
@@ -245,6 +263,60 @@ pub(crate) struct ExchangeTracker {
     /// The stream times of the last [`QSO_STARTS_KEPT`] starts, oldest first; `qso_next_base` is the number of the first of them.
     qso_next_at: std::collections::VecDeque<f64>,
     qso_next_base: u64,
+    /// The callsigns that stood in front of a report as those of the stations that were called, the newest last (at most [`CALLED_KEPT`]).
+    called: std::collections::VecDeque<String>,
+    /// What the last word may begin or go on with, for `signed`.
+    signing: Signing,
+    /// The callsign that a station signed its transmission with last, the end of that, and whether it signed the one before with it too
+    /// ([`ExchangeTracker::signed`]).
+    signed: Option<(String, f64, bool)>,
+    /// What was heard since the callsign in `alone`.
+    calling: Calling,
+    /// The last callsign that was a transmission of its own, and its end.
+    alone: Option<(String, f64)>,
+    /// The one before it ([`ExchangeTracker::taken_since`]).
+    alone_before: Option<(String, f64)>,
+    /// The callsign in `alone` when its station sent the newest report, and the end of that report ([`ExchangeTracker::sent_alone`]).
+    reported: Option<(String, f64)>,
+}
+
+/// A report that waits for the word after it.
+#[derive(Clone, Debug)]
+struct Waiting {
+    word: Word,
+    /// It begins a paragraph.
+    new_paragraph: bool,
+    /// The pause before it.
+    gap: f64,
+}
+
+/// How many callsigns that were only called the tracker keeps ([`ExchangeTracker::only_called`]).
+const CALLED_KEPT: usize = 8;
+
+/// The words read of a transmission that a station signs with its callsign (`TU SP5QTH TEST`), each with the end of the last one.
+#[derive(Clone, Debug, Default)]
+enum Signing {
+    #[default]
+    No,
+    /// `TU`.
+    Tu(f64),
+    /// `TU` and the callsign, once or more.
+    Call(String, f64),
+}
+
+/// What was heard since a callsign that was a transmission of its own: with it a station calls another one, and its report comes in a later
+/// transmission (`DL5QSL`, a pause, `R 5NN 14`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Calling {
+    /// Something else.
+    #[default]
+    No,
+    /// Nothing: the callsign is all of its transmission so far.
+    Call,
+    /// `R`, `TU` or `QSL`, the first words of the transmission of the report.
+    Answer,
+    /// A report, and no other transmission after it but one more of the kind.
+    Report,
 }
 
 /// How many QSO start times the tracker keeps (the swap of the operator needs the times of the starts after its own).
@@ -342,6 +414,8 @@ impl ExchangeTracker {
             call: None,
             history: Vec::new(),
             rule: SenderRule::new(),
+            waiting: None,
+            zones: None,
             now_s: 0.0,
             over: OverTracker::new(),
             own_call: None,
@@ -351,6 +425,8 @@ impl ExchangeTracker {
             open: Vec::new(),
             forgot_at: None,
             forgot_armed: false,
+            forgot_before: None,
+            turns: FastTurns::default(),
             run_before_forget: None,
             own_run_t: None,
             cq_line_call: None,
@@ -360,6 +436,13 @@ impl ExchangeTracker {
             qso_nexts: 0,
             qso_next_at: std::collections::VecDeque::new(),
             qso_next_base: 0,
+            called: std::collections::VecDeque::new(),
+            signing: Signing::No,
+            signed: None,
+            calling: Calling::No,
+            alone: None,
+            alone_before: None,
+            reported: None,
         }
     }
 
@@ -419,12 +502,14 @@ impl ExchangeTracker {
     /// what was heard on another frequency or in another recording names nobody now (L8-a3). The exchange on the card stays
     /// on it until the next report, which is a new exchange; the finished ones stay.
     pub fn forget_station(&mut self) {
+        self.read_waiting(None);
         self.run_before_forget = self
             .rule
             .cq_station(self.now_s)
             .map(str::to_string)
             .or_else(|| self.run_before_forget.take().filter(|_| !self.forgot_armed));
         self.rule.reset();
+        self.forgot_before = self.forgot_at();
         self.forgot_at = Some(self.now_s);
         self.forgot_armed = false;
         self.own_run_t = None;
@@ -437,6 +522,39 @@ impl ExchangeTracker {
         self.on_side = false;
         self.skip_own = false;
         self.over.reset();
+    }
+
+    /// The dial of the radio brought another station to the tone (T39.36): nothing of the one before is on the card from now on, not only from the
+    /// next word on as after [`ExchangeTracker::forget_station`]. Its exchange is a finished one.
+    pub fn next_station(&mut self) {
+        self.forget_station();
+        if let Some(c) = self.cur.take() {
+            self.finish(c.view());
+        }
+        // not the time of now: the first words of the new station can be older
+        let last = self.history.iter().map(|v| v.t_last);
+        self.forgot_at = last.chain(self.forgot_before).reduce(f64::max);
+        self.forgot_armed = true;
+        self.run_before_forget = None;
+        self.call = None;
+        (self.signing, self.signed) = (Signing::No, None);
+        (self.calling, self.reported) = (Calling::No, None);
+        (self.alone, self.alone_before) = (None, None);
+    }
+
+    /// The dial of the radio moved the tones by `delta_hz`, read at `at_s`.
+    pub fn note_turn(&mut self, delta_hz: f64, at_s: f64) {
+        self.turns.note(delta_hz, at_s);
+    }
+
+    /// When the dial was turned fast, as told until now.
+    pub(crate) fn turns(&self) -> &FastTurns {
+        &self.turns
+    }
+
+    /// The same turns as another tracker knows of (this one begins in the middle of one).
+    pub(crate) fn set_turns(&mut self, turns: FastTurns) {
+        self.turns = turns;
     }
 
     /// The role of `call` at stream time `now_s`: the operator himself, the station that runs, or unknown (a caller is known
@@ -460,6 +578,12 @@ impl ExchangeTracker {
         self.rule.cq_station(self.now_s)
     }
 
+    /// Whether [`ExchangeTracker::run_station`] is known only from `TU <CALL>` in two transmissions. Two callers on one tone that thank the station
+    /// they worked look the same (`TU ZL7DX`).
+    pub fn run_by_tu(&self) -> bool {
+        self.rule.cq_station_by_tu(self.now_s)
+    }
+
     fn is_own(&self, call: &str) -> bool {
         self.own_call
             .as_deref()
@@ -480,12 +604,30 @@ impl ExchangeTracker {
         self.own_call.as_deref()
     }
 
-    /// Starts over with another format (the finished exchanges are forgotten); the same format
+    /// The country table: in a contest with CQ zones it tells whose a zone is that both stations of a contact may have sent ([`SenderRule::set_zones`]).
+    pub fn set_zones(&mut self, zones: Option<&Arc<CtyTable>>) {
+        self.zones = zones.cloned();
+        let cq_zones = matches!(self.format, ExchangeFormat::RstZone);
+        self.rule.set_zones(zones.filter(|_| cq_zones).cloned());
+    }
+
+    /// The country table the tracker was given.
+    pub fn zones(&self) -> Option<&Arc<CtyTable>> {
+        self.zones.as_ref()
+    }
+
+    /// Starts over with another format (the finished exchanges are forgotten, not who was only called); the same format
     /// changes nothing.
     pub fn set_format(&mut self, format: ExchangeFormat) {
         if format != self.format {
             let own = self.own_call.take();
+            let called = std::mem::take(&mut self.called);
+            let turns = std::mem::take(&mut self.turns);
+            let zones = self.zones.take();
             *self = ExchangeTracker::new(format);
+            self.set_zones(zones.as_ref());
+            self.called = called;
+            self.turns = turns;
             self.own_call = own;
             self.rule.set_own_call(self.own_call.as_deref());
         }
@@ -609,12 +751,9 @@ impl ExchangeTracker {
 
     /// A channel closed.
     pub fn end_channel(&mut self, channel: u32) {
-        if let Some(w) = self.words.end_channel(channel) {
-            self.word(&w);
-        }
+        self.flush_channel(channel);
         // the last channel closed: a retune (or the end of a signal in a mode with one channel); what the rule remembers of
         // the station on it names nobody on the next frequency (L8-a3, as the engine's zone check does per channel)
-        self.open.retain(|c| *c != channel);
         if self.open.is_empty() {
             self.forget_station();
         }
@@ -630,6 +769,152 @@ impl ExchangeTracker {
                     .as_deref()
                     .filter(|_| !self.forgot_armed)
             })
+    }
+
+    /// The callsign of the station that sent the newest report, when the transmission before was nothing but that callsign (`DL1ABC`, a pause,
+    /// `5NN 14`, `R 5NN 14` or `TU 5NN 14`). In the same transmission (`DL1ABC 5NN 14`) it is that of the station the sender called:
+    /// [`ExchangeTracker::only_called`]. `None` after [`CQ_CALL_MEMORY_S`] and when another station called here since.
+    pub fn sent_alone(&self) -> Option<&str> {
+        let (call, t) = self.reported.as_ref()?;
+        let old = self.now_s - t > CQ_CALL_MEMORY_S || self.forgot_at().is_some_and(|f| *t <= f);
+        (!old && !self.taken_since(call, *t)).then_some(call.as_str())
+    }
+
+    /// Another station than `call` called here after `t` with nothing but its callsign: the tone is not that of `call` any more. It takes a pause
+    /// after that callsign to know: `SP5QTH DE DL1ABC` begins with one too.
+    pub fn taken_since(&self, call: &str, t: f64) -> bool {
+        let known = |a: &&(String, f64)| self.now_s - a.1 > OVER_GAP_S;
+        let last = self.alone.as_ref().filter(known);
+        last.into_iter()
+            .chain(self.alone_before.as_ref())
+            .any(|(c, end)| *end > t && !same_station(c, call))
+    }
+
+    /// Reads one word for [`ExchangeTracker::sent_alone`]. `first`: it begins a transmission; `gap`: the pause before it; `report`: what the rule
+    /// says of it when it is one.
+    fn note_alone(&mut self, w: &Word, first: bool, gap: f64, report: Option<&Attribution>) {
+        use Calling::{Answer, Call, No, Report};
+        let text = w.text.as_str();
+        // the callsign is all of the transmission this word belongs to
+        let bare = self.calling == Call && !first;
+        if let Some(att) = report {
+            let known = match self.calling {
+                Call | Answer if !bare => &self.alone,
+                // the same station again, but not after a callsign: the one it called, or the one that a caller before it thanked
+                Report if att.lead.is_none() => &self.reported,
+                _ => &None,
+            };
+            self.reported = known
+                .clone()
+                .filter(|(_, t)| w.t_start - t <= EXCHANGE_WINDOW_S)
+                .map(|(c, _)| (c, w.t_end));
+            if let Some((own, _)) = &self.reported {
+                self.called.retain(|c| !same_station(c, own));
+            }
+            self.calling = Report;
+        } else if valid_call(text)
+            && is_call_shaped(text)
+            && !self.is_own(text)
+            && (first
+                || bare
+                // after a report the next station may call sooner than a transmission ends; `TU ZL7DX` thanks the station that was called
+                || self.calling == Report
+                    && gap > OVER_GAP_S
+                    && !matches!(self.signing, Signing::Call(..)))
+        {
+            if self.calling != Call || gap > OVER_GAP_S {
+                self.alone_before = self.alone.take().or(self.alone_before.take());
+            }
+            self.alone = Some((text.to_string(), w.t_end));
+            self.calling = Call;
+            return;
+        } else {
+            let answers = matches!(text, "R" | "TU" | "QSL");
+            self.calling = match self.calling {
+                Report if answers || !first => Report,
+                Call | Answer if answers && !bare => Answer,
+                _ => No,
+            };
+        }
+        // `DL5QSL 5NN 14`, `SP5QTH DE DL5QSL`: a station that was called
+        if bare {
+            self.alone = None;
+        }
+    }
+
+    /// `call` is a callsign that the stations heard here only called: it does not name the station at the tone, whoever that is. For a tracker of
+    /// one channel; the last [`CALLED_KEPT`] are known, also after the station was forgotten. A reading with doubtful letters (`DL5??L`) counts.
+    pub fn only_called(&self, call: &str) -> bool {
+        self.called.iter().any(|c| may_be_station(c, call))
+    }
+
+    /// The callsign that a station heard here signed its transmission with last: it stood between `TU` and `TEST`, `CQ`, `QRZ`, `UP`, `DN` or `QSX`
+    /// (`TU SP5QTH TEST`), so its own station sent it. It names the station at the tone before the card knows who runs: that takes a `CQ` or a second
+    /// transmission with `TU` and the callsign, and with callers that answer at once, on the same tone, there is no pause between transmissions.
+    /// `None`: nobody did in the last [`CQ_CALL_MEMORY_S`], or the station was forgotten and something was heard since.
+    pub fn signed(&self) -> Option<&str> {
+        let (call, t, _) = self.signed.as_ref()?;
+        let forgotten = self.forgot_at().is_some_and(|f| *t <= f);
+        (!forgotten && self.now_s - t <= CQ_CALL_MEMORY_S).then_some(call.as_str())
+    }
+
+    /// The callsign of [`ExchangeTracker::signed`] was read once: the next transmission that is signed may say another one.
+    pub fn signed_once(&self) -> bool {
+        self.signed.as_ref().is_some_and(|(_, _, again)| !again)
+    }
+
+    /// Reads one word for [`ExchangeTracker::signed`]. Not a callsign that was only called (`TU DL5QSL TEST` thanks the station worked by its name),
+    /// nor the operator's own.
+    fn note_signed(&mut self, w: &Word) {
+        let text = w.text.as_str();
+        let call = valid_call(text) && is_call_shaped(text);
+        let follows = |end: f64| w.t_start - end <= PARAGRAPH_GAP_S;
+        self.signing = match (std::mem::take(&mut self.signing), text) {
+            (_, "TU") => Signing::Tu(w.t_end),
+            (Signing::Tu(end), _) if call && follows(end) => {
+                Signing::Call(text.to_string(), w.t_end)
+            }
+            (Signing::Call(c, end), _) if call && follows(end) && same_station(&c, text) => {
+                Signing::Call(text.to_string(), w.t_end)
+            }
+            (Signing::Call(c, end), "TEST" | "CQ" | "QRZ" | "UP" | "DN" | "QSX")
+                if follows(end) && !self.only_called(&c) && !self.is_own(&c) =>
+            {
+                let again = self.signed() == Some(&c);
+                self.signed = Some((c, w.t_end, again));
+                Signing::No
+            }
+            _ => Signing::No,
+        };
+    }
+
+    /// Notes whose is the callsign in front of a report: of the station that was called, unless its own station sent it. A callsign sent twice
+    /// ([`Evidence::Doubled`]) is no proof of that: a caller and the station that answers it on the same tone give `DL1ABC DL1ABC 5NN 14` as well. Nor is one in
+    /// front of a second report ([`Evidence::Addressee`]): in `DL1ABC 5NN 14 DL1ABC 5NN 15` both stations are at the tone.
+    fn note_called(&mut self, att: &Attribution) {
+        // a station that named itself here (`DE`, `CQ`, `TU <CALL>`) was not only called
+        if let Some(sender) = att.sender.as_deref().filter(|_| att.evidence.is_strong()) {
+            self.called.retain(|c| !same_station(c, sender));
+        }
+        let Some(lead) = att.lead.as_deref() else {
+            return;
+        };
+        self.called.retain(|c| !same_station(c, lead));
+        let own = match att.sender.as_deref() {
+            Some(s) => {
+                let weak = matches!(att.evidence, Evidence::Doubled | Evidence::Addressee);
+                same_station(s, lead) && (!weak || att.lead_apart)
+            }
+            None => att.lead_apart,
+        };
+        if !own {
+            if self.called.len() == CALLED_KEPT {
+                self.called.pop_front();
+            }
+            self.called.push_back(lead.to_string());
+            // it was a caller between the `TU` and the `TEST` of the station it called
+            self.signed.take_if(|(c, _, _)| same_station(c, lead));
+        }
     }
 
     /// The latest stream time the tracker knows (the newest tick or the end of the newest word).
@@ -648,7 +933,11 @@ impl ExchangeTracker {
     /// When the station was forgotten last (stream time), once something was heard after it: exchanges that ended before it are
     /// not on the areas of the card.
     pub fn forgot_at(&self) -> Option<f64> {
-        self.forgot_at.filter(|_| self.forgot_armed)
+        if self.forgot_armed {
+            self.forgot_at
+        } else {
+            self.forgot_before
+        }
     }
 
     /// The newest `n` views of the exchanges (finished, side, current), oldest first, unchecked.
@@ -671,6 +960,7 @@ impl ExchangeTracker {
         if let Some(w) = self.words.end_channel(channel) {
             self.word(&w);
         }
+        self.read_waiting(None);
         self.open.retain(|c| *c != channel);
     }
 
@@ -681,7 +971,7 @@ impl ExchangeTracker {
 
     /// The finished exchanges, oldest first.
     #[cfg(test)]
-    pub fn history(&self) -> &[ExchangeView] {
+    pub fn history(&self) -> &[Arc<ExchangeView>] {
         &self.history
     }
 
@@ -696,7 +986,8 @@ impl ExchangeTracker {
     /// last `n` of it are copied (L7-6): a long contest does not cost a copy of every exchange on each repaint.
     pub fn previous_last(&self, n: usize) -> Vec<ExchangeView> {
         let skip = self.history.len().saturating_sub(n);
-        let mut all: Vec<ExchangeView> = self.history[skip..].to_vec();
+        let newest = self.history[skip..].iter();
+        let mut all: Vec<ExchangeView> = newest.map(|h| ExchangeView::clone(h)).collect();
         if let Some(s) = &self.side {
             let v = s.view();
             let at = all.partition_point(|h| (h.t_start, h.t_last) <= (v.t_start, v.t_last));
@@ -724,11 +1015,17 @@ impl ExchangeTracker {
         let at = self
             .history
             .partition_point(|h| (h.t_start, h.t_last) <= (view.t_start, view.t_last));
-        self.history.insert(at, view);
+        self.history.insert(at, Arc::new(view));
     }
 
-    /// A new exchange of `from` (the sender the rule found, if any): the callsign in the reading the tracker has of it.
-    fn new_current(&mut self, from: Option<String>, role: Role, evidence: Evidence) -> Current {
+    /// A new exchange of `from` (the sender the rule found, if any), whose first word begins at `t_first`: the callsign in the reading the tracker has of it.
+    fn new_current(
+        &mut self,
+        t_first: f64,
+        from: Option<String>,
+        role: Role,
+        evidence: Evidence,
+    ) -> Current {
         let run = self.run_station().map(str::to_string);
         let call = match &from {
             Some(f) => Some(
@@ -747,11 +1044,44 @@ impl ExchangeTracker {
             role,
             evidence,
             t_start: self.over.paragraph_start().unwrap_or(0.0),
+            t_first,
             ..Current::default()
         }
     }
 
+    /// Whether `text` is a number that an exchange may have after its report: a field of the format. Without a format only what is written as a number,
+    /// not the `K`, `BK` or `TU` that comes after a report too.
+    fn is_number(&self, text: &str) -> bool {
+        // (`5NN` can be read as a serial number)
+        !is_report(text)
+            && match self.format {
+                ExchangeFormat::RstAny => cut_number(text).is_some(),
+                _ => self.format.field_matches(text),
+            }
+    }
+
+    /// Reads the report that waits, if there is one, with the `number` after it.
+    fn read_waiting(&mut self, number: Option<&str>) {
+        if let Some(r) = self.waiting.take() {
+            self.read(&r.word, r.new_paragraph, r.gap, number);
+        }
+    }
+
     fn word(&mut self, w: &Word) {
+        if self.waiting.is_some() {
+            // the number of a report is the word after it in the same transmission
+            let after = !self.over.begins_over(w.t_start) && !self.turns.hides(w.t_start, w.t_end);
+            let number = Some(w.text.as_str()).filter(|n| after && self.is_number(n));
+            self.read_waiting(number);
+        }
+        // read while the band went by: it names nobody and is no field of an exchange
+        if self.turns.hides(w.t_start, w.t_end) {
+            self.now_s = self.now_s.max(w.t_end);
+            if let Some(c) = self.active_mut() {
+                (c.awaiting_field, c.last_was_field) = (false, false);
+            }
+            return;
+        }
         // the end of a QSO: `TU` (the QSO is closed) and `CQ` (a new one starts) (D-5)
         // a `CQ` also starts the QSO of the card at once (the first transmission of the next QSO); a `TU` does not: the swap of the
         // operator holds until the next QSO is transmitted (UX38c-1)
@@ -820,19 +1150,40 @@ impl ExchangeTracker {
         {
             self.own_run_t = Some(w.t_end);
         }
+        self.note_signed(w);
         if w.prosign {
             self.rule.prosign();
             return;
         }
+        let new_paragraph = boundary.new_paragraph;
+        if is_report(&w.text) && self.rule.needs_number(w.t_start) {
+            let word = w.clone();
+            self.waiting = Some(Waiting {
+                word,
+                new_paragraph,
+                gap,
+            });
+        } else {
+            let number = Some(w.text.as_str()).filter(|n| self.is_number(n));
+            self.read(w, new_paragraph, gap, number);
+        }
+    }
+
+    /// The word on the card, once it is known who sent it. `number`: that of the report, when it waited for it, or the word itself, when it is one.
+    fn read(&mut self, w: &Word, new_paragraph: bool, gap: f64, number: Option<&str>) {
         let text = w.text.as_str();
         // a report glued to its field (`5NN14`)
         let glued = (text.len() > 3 && text.is_char_boundary(3))
             .then(|| text.split_at(3))
             .filter(|(r, f)| is_report(r) && self.format.field_matches(f));
-        let attribution =
-            self.rule
-                .feed(text, w.t_start, w.t_end, is_report(text) || glued.is_some());
+        let report = is_report(text) || glued.is_some();
+        let number = glued.map(|(_, f)| f).or(number);
+        let attribution = self
+            .rule
+            .feed_with(text, w.t_start, w.t_end, report, number);
+        self.note_alone(w, new_paragraph, gap, attribution.as_ref());
         if let Some(att) = attribution {
+            self.note_called(&att);
             // who sent it: the one rule of `crate::sender`, the same the zone check applies
             let answers = att.answers;
             let from = att.sender;
@@ -850,7 +1201,7 @@ impl ExchangeTracker {
                         self.finish(old.view());
                     }
                     self.on_side = false;
-                    let mut c = self.new_current(None, Role::Unknown, Evidence::None);
+                    let mut c = self.new_current(w.t_start, None, Role::Unknown, Evidence::None);
                     c.call = Some(a.clone());
                     c.lead = Some(a);
                     c.t_last = w.t_end;
@@ -890,7 +1241,7 @@ impl ExchangeTracker {
                     }
                     // a new exchange on the side counts too (T38.19): a swap made for the CQ station's exchange does not hold for it
                     self.count_exchange(w.t_start);
-                    self.side = Some(self.new_current(from, role, evidence));
+                    self.side = Some(self.new_current(w.t_start, from, role, evidence));
                 }
                 self.on_side = true;
             } else {
@@ -915,7 +1266,7 @@ impl ExchangeTracker {
                     if let Some(old) = self.cur.take() {
                         self.finish(old.view());
                     }
-                    let c = self.new_current(from, role, evidence);
+                    let c = self.new_current(w.t_start, from, role, evidence);
                     self.start_exchange(c);
                 }
                 if let Some(c) = self.cur.as_mut() {
@@ -1039,6 +1390,282 @@ mod tests {
             }
         }
         t
+    }
+
+    #[test]
+    fn the_callsign_before_a_report_is_the_senders_own_or_was_only_called() {
+        // the texts, the callsign that was sent alone, and those of DL5QSL, OK1QRV and SP5QTH that were only called
+        type Case = (Vec<(f64, &'static str)>, Option<&'static str>, &'static str);
+        let cases: Vec<Case> = vec![
+            // called in the same transmission, or sent alone and the report later
+            (vec![(1.0, "DL5QSL 5NN 14 ")], None, "DL"),
+            (vec![(1.0, "DL5QSL "), (8.0, "5NN 14 ")], Some("DL5QSL"), ""),
+            // 12 WPM: 1.6 s from the stamp of `L` to that of `5`, one transmission
+            (vec![(1.0, "DL5QSL "), (3.1, "5NN 14 ")], None, "DL"),
+            // the newest report counts for the sender, every one for the others
+            (
+                vec![(1.0, "DL5QSL "), (8.0, "5NN 14 "), (20.0, "OK1QRV 5NN 14 ")],
+                None,
+                "OK",
+            ),
+            (
+                vec![(1.0, "DL5QSL 5NN 14 "), (20.0, "OK1QRV 5NN 14 ")],
+                None,
+                "DL OK",
+            ),
+            (
+                vec![
+                    (1.0, "DL5QSL 5NN 14 "),
+                    (20.0, "DL5QSL "),
+                    (28.0, "5NN 15 "),
+                ],
+                Some("DL5QSL"),
+                "",
+            ),
+            // no report, no callsign in front of it, or the sender is known
+            (vec![(1.0, "DL5QSL ")], None, ""),
+            (vec![(1.0, "5NN 14 ")], None, ""),
+            (vec![(1.0, "SP5QTH DE DL5QSL 5NN 14 ")], None, ""),
+            (
+                vec![(1.0, "CQ TEST SP5QTH "), (8.0, "DL5QSL 5NN 14 ")],
+                None,
+                "DL",
+            ),
+            (
+                vec![
+                    (1.0, "CQ TEST SP5QTH "),
+                    (8.0, "DL5QSL 5NN 14 DL5QSL 5NN 15 "),
+                ],
+                None,
+                "DL",
+            ),
+            // sent twice: a caller, or a caller and the station that answers it on the same tone; a pause before the report says which
+            (vec![(1.0, "DL5QSL DL5QSL 5NN 14 ")], None, "DL"),
+            (
+                vec![(1.0, "DL5QSL DL5QSL "), (8.0, "5NN 14 ")],
+                Some("DL5QSL"),
+                "",
+            ),
+            // the report may begin with an acknowledgement, and come again; not after other words or half a minute later
+            (
+                vec![(1.0, "DL5QSL "), (8.0, "R 5NN TU ZL7DX ")],
+                Some("DL5QSL"),
+                "",
+            ),
+            (
+                vec![
+                    (1.0, "DL5QSL 5NN "),
+                    (20.0, "DL5QSL "),
+                    (28.0, "QSL TU 5NN14 "),
+                    (38.0, "R 5NN 14 "),
+                ],
+                Some("DL5QSL"),
+                "",
+            ),
+            (vec![(1.0, "DL5QSL "), (8.0, "AGN 5NN 14 ")], None, ""),
+            (
+                vec![(1.0, "DL5QSL "), (8.0, "AGN "), (15.0, "5NN 14 ")],
+                None,
+                "",
+            ),
+            (vec![(1.0, "DL5QSL "), (40.0, "5NN 14 ")], None, ""),
+            // the report after a call that was not read is nobody's; `TU ZL7DX` is no call
+            (
+                vec![
+                    (1.0, "DL5QSL "),
+                    (8.0, "5NN TU ZL7DX "),
+                    (20.0, "OK?QRV "),
+                    (28.0, "5NN TU ZL7DX "),
+                ],
+                None,
+                "",
+            ),
+            (
+                vec![(1.0, "R 5NN TU ZL7DX "), (15.0, "5NN TU ZL7DX ")],
+                None,
+                "",
+            ),
+            // the run station answers the next caller without a pause, and a report after the thanks is not the same station's
+            (
+                vec![
+                    (1.0, "DL5QSL "),
+                    (8.0, "5NN 15 TU SP5QTH TEST OK1QRV OK1QRV 5NN 14 "),
+                ],
+                None,
+                "OK",
+            ),
+            (
+                vec![
+                    (1.0, "DL5QSL "),
+                    (8.0, "5NN TU ZL7DX "),
+                    (20.0, "5NN TU ZL7DX "),
+                ],
+                None,
+                "",
+            ),
+            // the next station calls 2 s after the thanks
+            (
+                vec![
+                    (1.0, "DL5QSL "),
+                    (8.0, "5NN TU ZL7DX "),
+                    (11.3, "OK1QRV "),
+                    (18.0, "TU 5NN "),
+                ],
+                Some("OK1QRV"),
+                "",
+            ),
+            // a pause within the thanks
+            (
+                vec![
+                    (1.0, "DL5QSL "),
+                    (8.0, "5NN TU "),
+                    (10.7, "ZL7DX "),
+                    (18.0, "5NN "),
+                ],
+                None,
+                "",
+            ),
+            // a station that was called and then names itself on the tone
+            (
+                vec![
+                    (1.0, "DL5QSL 5NN 14 "),
+                    (20.0, "CQ TEST DL5QSL "),
+                    (30.0, "OK1QRV 5NN 14 "),
+                ],
+                None,
+                "OK",
+            ),
+        ];
+        for (parts, alone, called) in cases {
+            let mut t = run(ExchangeFormat::RstZone, &parts);
+            assert_eq!(t.sent_alone(), alone, "{parts:?}");
+            // also when the station is forgotten and when the format changes
+            for _ in 0..2 {
+                let of = ["DL5QSL", "OK1QRV", "SP5QTH"].map(|c| (t.only_called(c), &c[..2]));
+                let of: Vec<&str> = of.iter().filter(|x| x.0).map(|x| x.1).collect();
+                assert_eq!(of.join(" "), called, "{parts:?}");
+                t.forget_station();
+                t.set_format(ExchangeFormat::RstSerial);
+            }
+        }
+        // a callsign that was sent alone stands over a retune until something is heard
+        let parts = [(1.0, "DL5QSL "), (8.0, "5NN 14 ")];
+        let mut t = run(ExchangeFormat::RstZone, &parts);
+        t.forget_station();
+        assert_eq!(t.sent_alone(), Some("DL5QSL"));
+        for w in feed_chars(&mut ChannelWords::new(), 0, 20.0, "TEST ") {
+            t.word(&w);
+        }
+        assert_eq!(t.sent_alone(), None);
+    }
+
+    #[test]
+    fn a_callsign_between_tu_and_test_is_the_senders_own() {
+        let own = "SP9XYZ";
+        for (parts, want) in [
+            (vec![(1.0, "TU SP5QTH TEST ")], Some("SP5QTH")),
+            (vec![(1.0, "5NN 15 TU SP5QTH SP5QTH TEST ")], Some("SP5QTH")),
+            (vec![(1.0, "TU ZL7DX UP ")], Some("ZL7DX")),
+            (vec![(1.0, "TU SP5QTH CQ TEST ")], Some("SP5QTH")),
+            (vec![(1.0, "TU SP5QTH QRZ ")], Some("SP5QTH")),
+            // in one transmission of words that follow each other
+            (vec![(1.0, "TU "), (3.5, "SP5QTH ")], None),
+            (vec![(1.0, "TU "), (3.5, "SP5QTH TEST ")], Some("SP5QTH")),
+            (vec![(1.0, "TU "), (5.0, "SP5QTH TEST ")], None),
+            (vec![(1.0, "TU SP5QTH "), (6.0, "TEST ")], None),
+            // a caller may thank the station it works, and call between two words of it
+            (vec![(1.0, "TU SP5QTH ")], None),
+            (vec![(1.0, "OK1QRV TEST SP5QTH ")], None),
+            (vec![(1.0, "TU SP5QTH OK1QRV TEST ")], None),
+            (vec![(1.0, "TU TEST SP5QTH ")], None),
+            (vec![(1.0, "TU <AR> SP5QTH TEST ")], None),
+            // the station that was worked, before or after
+            (vec![(1.0, "DL5QSL 5NN 14 TU DL5QSL TEST ")], None),
+            (vec![(1.0, "TU OK1QRV TEST SP5QTH OK1QRV 5NN 14 ")], None),
+            (vec![(1.0, "TU SP5QTH TEST OK1QRV 5NN 14 ")], Some("SP5QTH")),
+            (vec![(1.0, "TU SP9XYZ TEST ")], None),
+            // the newest one
+            (
+                vec![(1.0, "TU SP5QTH TEST "), (60.0, "TU OK1QRV TEST ")],
+                Some("OK1QRV"),
+            ),
+        ] {
+            let mut t = ExchangeTracker::new(ExchangeFormat::RstZone);
+            t.set_own_call(own);
+            let mut words = ChannelWords::new();
+            for (t0, text) in &parts {
+                for w in feed_chars(&mut words, 0, *t0, text) {
+                    t.word(&w);
+                }
+            }
+            assert_eq!(t.signed(), want, "{parts:?}");
+        }
+        // one reading may be wrong, two in a row are not doubted
+        let texts = [
+            "TU SP5QTH TEST ",
+            "TU SP5QTH TEST ",
+            "TU SP5QTA TEST ",
+            "TU SP5QTH TEST ",
+        ];
+        for (n, once) in [(1, true), (2, false), (3, true), (4, true)] {
+            let parts: Vec<_> = (0..n).map(|i| (1.0 + 20.0 * i as f64, texts[i])).collect();
+            let t = run(ExchangeFormat::RstZone, &parts);
+            assert_eq!(t.signed_once(), once, "{parts:?}");
+        }
+        let apart = [(1.0, texts[0]), (125.0, texts[1])];
+        assert!(run(ExchangeFormat::RstZone, &apart).signed_once());
+        assert!(!run(ExchangeFormat::RstZone, &[(1.0, "CQ SP5QTH ")]).signed_once());
+        // it stands as long as the run station does, and after a retune until something is heard
+        let mut t = run(ExchangeFormat::RstZone, &[(1.0, "TU SP5QTH TEST ")]);
+        t.tick(100.0);
+        assert_eq!(t.signed(), Some("SP5QTH"));
+        let mut old = t.clone();
+        old.tick(125.0);
+        assert_eq!(old.signed(), None);
+        t.forget_station();
+        assert_eq!(t.signed(), Some("SP5QTH"));
+        for w in feed_chars(&mut ChannelWords::new(), 0, 101.0, "TEST ") {
+            t.word(&w);
+        }
+        assert_eq!(t.signed(), None);
+    }
+
+    #[test]
+    fn a_station_thanked_twice_is_known_by_that_until_its_cq() {
+        let thanks = [(1.0, "TU ZL7DX "), (30.0, "TU ZL7DX ")];
+        assert!(!run(ExchangeFormat::RstAny, &thanks[..1]).run_by_tu());
+        let mut t = run(ExchangeFormat::RstAny, &thanks);
+        assert_eq!(t.run_station(), Some("ZL7DX"));
+        assert!(t.run_by_tu());
+        for w in feed_chars(&mut ChannelWords::new(), 0, 50.0, "CQ ZL7DX ") {
+            t.word(&w);
+        }
+        assert_eq!(t.run_station(), Some("ZL7DX"));
+        assert!(!t.run_by_tu());
+    }
+
+    #[test]
+    fn the_stations_that_were_only_called_are_bounded_and_a_doubtful_reading_counts() {
+        let call = |i: u8| {
+            let suffix = char::from(b'A' + i).to_string().repeat(3);
+            format!("DL{}{suffix}", i % 10)
+        };
+        let calls: Vec<String> = (0..20).map(call).collect();
+        let texts: Vec<String> = calls.iter().map(|c| format!("{c} 5NN 14 ")).collect();
+        let parts = texts
+            .iter()
+            .zip(0..)
+            .map(|(text, i)| (10.0 * f64::from(i), text.as_str()));
+        let mut t = run(ExchangeFormat::RstZone, &parts.collect::<Vec<_>>());
+        assert_eq!(t.called.len(), CALLED_KEPT);
+        assert!(t.only_called(&calls[19]));
+        t.called = ["DL5QSL".to_string()].into();
+        for reading in ["DL5QSL", "DL5QSV", "DL5QL", "DL5??L", "DL5?L", "?L5QS?"] {
+            assert!(t.only_called(reading), "{reading}");
+        }
+        for reading in ["OK1QRV", "OK1?RV", "DL5QTH", "DL5QS/P"] {
+            assert!(!t.only_called(reading), "{reading}");
+        }
     }
 
     #[test]
@@ -2515,5 +3142,315 @@ mod tests {
         assert!(t.history().is_empty());
         assert_eq!(t.area_run_call().map(str::to_string), run);
         assert_eq!(t.view().and_then(|v| v.field).as_deref(), Some("16"));
+    }
+
+    /// Zone 14 (DL1ABC, DK5AB) and zone 15 (S52AB, SP9XYZ).
+    fn countries() -> Arc<CtyTable> {
+        let table = "Fed. Rep. of Germany: 14: 28: EU: 51: -10: -1.0: DL:\n    DL,DK;\nSlovenia: 15: 28: EU: 46: -14: -1.0: S5:\n    S5;\nPoland: 15: 28: EU: 52: -18: -1.0: SP:\n    SP,SQ;\n";
+        Arc::new(CtyTable::parse(table).expect("a table"))
+    }
+
+    /// The card of the operator `own` in a contest with CQ zones, with the countries.
+    fn zone_card(own: &str) -> ExchangeTracker {
+        let mut t = ExchangeTracker::new(ExchangeFormat::RstZone);
+        t.set_own_call(own);
+        t.set_zones(Some(&countries()));
+        t
+    }
+
+    /// Every exchange the tracker holds, the one that began first in front, as its sender and its number: `S52AB 15` (`?`: the sender is not known, `-`: no
+    /// number).
+    fn numbers(t: &ExchangeTracker) -> String {
+        let mut all = t.recent(usize::MAX);
+        all.sort_by(|a, b| a.t_first.total_cmp(&b.t_first));
+        let of = |v: &ExchangeView| {
+            let sender = v.sender_text().unwrap_or("?".into());
+            format!("{sender} {}", v.field.as_deref().unwrap_or("-"))
+        };
+        all.iter().map(of).collect::<Vec<_>>().join(", ")
+    }
+
+    /// What the card `t` holds after `CQ TEST DL1ABC TEST` and then `parts`.
+    fn after_cq(mut t: ExchangeTracker, parts: &[(f64, &str)]) -> ExchangeTracker {
+        feed_parts(&mut t, &[(1.0, "CQ TEST DL1ABC TEST ")]);
+        feed_parts(&mut t, parts);
+        t
+    }
+
+    #[test]
+    fn each_number_stands_beside_the_station_that_sent_it_at_any_tempo() {
+        // T67.18: DL1ABC (zone 14) runs, S52AB (zone 15) or DK5AB (zone 14) calls it
+        type Scene = (&'static [(f64, &'static str)], &'static str);
+        let both = "DL1ABC 14, S52AB 15";
+        let scenes: [Scene; 14] = [
+            // the caller answers before the pause that ends a transmission
+            (&[(8.0, "S52AB S52AB 5NN 14 5NN 15 TU ")], both),
+            (&[(8.0, "S52AB 5NN 14 5NN 15 TU ")], both),
+            (&[(8.0, "S52AB 5NN 14 TU 5NN 15 TU ")], both),
+            (&[(8.0, "S52AB 5NN 14 S52AB 5NN 15 TU ")], both),
+            (&[(8.0, "S52AB 5NN 14 "), (11.0, "5NN 15 TU ")], both),
+            // and after it
+            (&[(8.0, "S52AB S52AB 5NN 14 "), (15.0, "TU 5NN 15 ")], both),
+            (&[(8.0, "S52AB 5NN 14 "), (15.0, "5NN 15 ")], both),
+            // the CQ station repeats its report, and the caller is not lost
+            (&[(8.0, "S52AB 5NN 14 5NN 14 TU 5NN 15 ")], both),
+            (&[(8.0, "S52AB 5NN 14 5NN 14 "), (15.0, "TU 5NN 15 ")], both),
+            // two stations of one zone
+            (
+                &[(8.0, "DK5AB DK5AB 5NN 14 5NN 14 TU ")],
+                "DL1ABC 14, DK5AB 14",
+            ),
+            (
+                &[(8.0, "DK5AB 5NN 14 "), (15.0, "TU 5NN 14 ")],
+                "DL1ABC 14, DK5AB 14",
+            ),
+            // the report of the CQ station was not read
+            (&[(8.0, "S52AB S52AB 5NN 15 TU ")], "S52AB 15"),
+            // a number was not read
+            (&[(8.0, "S52AB 5NN 14 5NN TU ")], "DL1ABC 14, S52AB -"),
+            (&[(8.0, "S52AB 5NN 5NN TU ")], "DL1ABC -, ? -"),
+        ];
+        for (parts, want) in scenes {
+            // the operator is not known, or listens
+            for own in ["", "SP9XYZ"] {
+                let t = after_cq(zone_card(own), parts);
+                assert_eq!(numbers(&t), want, "{parts:?}");
+                let now = t.view_checked(&countries());
+                let all = t
+                    .previous_last_checked(9, &countries())
+                    .into_iter()
+                    .chain(now);
+                let notes: Vec<_> = all.filter_map(|v| v.zone_note).collect();
+                assert!(notes.is_empty(), "{parts:?}: {notes:?}");
+            }
+        }
+        // a number that was sent twice was heard twice, and a wrong one is the station's too, with a quiet note
+        let t = after_cq(zone_card(""), &[(8.0, "S52AB 5NN 14 5NN 14 TU 5NN 16 ")]);
+        assert_eq!(numbers(&t), "DL1ABC 14, S52AB 16");
+        assert_eq!(t.view().map(|v| v.field_seen), Some(2));
+        let side = t.previous_last_checked(1, &countries()).remove(0);
+        assert_eq!(
+            (side.zone_ok, side.zone_hint().map(|n| n.zone)),
+            (None, Some(16))
+        );
+    }
+
+    #[test]
+    fn the_operator_who_runs_has_the_number_of_the_caller_at_once() {
+        // his own report is not on the card, and the number of the caller is not asked: it may be the same as his
+        for (text, want) in [
+            ("S52AB S52AB 5NN 14 5NN 14 TU ", "S52AB 14"),
+            ("S52AB 5NN 14 5NN 15 TU ", "S52AB 15"),
+        ] {
+            let t = after_cq(zone_card("DL1ABC"), &[(8.0, text)]);
+            assert_eq!(numbers(&t), want, "{text}");
+        }
+        let t = after_cq(zone_card("DL1ABC"), &[(8.0, "S52AB 5NN 14 5NN ")]);
+        assert_eq!(numbers(&t), "S52AB -", "without the number yet");
+        let t = after_cq(zone_card(""), &[(8.0, "S52AB 5NN 14 5NN ")]);
+        assert_eq!(numbers(&t), "DL1ABC 14", "another one waits for it");
+    }
+
+    #[test]
+    fn the_operator_who_calls_a_station_is_told_by_the_pause_as_before() {
+        for (parts, want) in [
+            (
+                vec![(8.0, "SP9XYZ 5NN 14 "), (15.0, "TU 5NN 15 ")],
+                "DL1ABC 14",
+            ),
+            (vec![(8.0, "SP9XYZ 5NN 14 TU 5NN 15 ")], "DL1ABC 14"),
+            // the number is read wrong and right: the right one stays on the card
+            (vec![(8.0, "SP9XYZ 5NN 4 5NN 14 ")], "DL1ABC 4, ? 14"),
+            // the CQ station answers another station
+            (vec![(8.0, "S52AB 5NN 14 5NN 15 ")], "DL1ABC 14, S52AB 15"),
+        ] {
+            assert_eq!(
+                numbers(&after_cq(zone_card("SP9XYZ"), &parts)),
+                want,
+                "{parts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_on_the_card_moves_after_it_was_shown() {
+        // letter by letter, as the text arrives: a report that waits for its number is not on the card yet
+        for (own, parts, want) in [
+            (
+                "",
+                vec![(8.0, "S52AB S52AB 5NN 14 5NN 15 TU ")],
+                "DL1ABC 14, S52AB 15",
+            ),
+            (
+                "SP9XYZ",
+                vec![(8.0, "S52AB 5NN 14 5NN 14 TU 5NN 15 TU ")],
+                "DL1ABC 14, S52AB 15",
+            ),
+            (
+                "",
+                vec![(8.0, "S52AB 5NN 14 "), (15.0, "TU 5NN 15 ")],
+                "DL1ABC 14, S52AB 15",
+            ),
+            ("", vec![(8.0, "S52AB S52AB 5NN 15 TU ")], "S52AB 15"),
+            (
+                "",
+                vec![(8.0, "S52AB 5NN 14 5NN "), (15.0, "15 TU ")],
+                "DL1ABC 14, S52AB 15",
+            ),
+            ("", vec![(8.0, "S52AB 5NN 14 5NN")], "DL1ABC 14, S52AB -"),
+        ] {
+            let mut t = after_cq(zone_card(own), &[]);
+            let mut shown: Vec<ExchangeView> = Vec::new();
+            let mut look = |t: &ExchangeTracker| {
+                let now = t.recent(usize::MAX);
+                for old in shown.drain(..) {
+                    let still = now.iter().find(|v| (v.t_first - old.t_first).abs() < 1e-9);
+                    let still = still.expect("it stays on the card");
+                    assert_eq!(still.sender_text(), old.sender_text(), "{parts:?}");
+                    assert!(old.field.is_none() || still.field == old.field, "{parts:?}");
+                }
+                shown = now;
+            };
+            for (t0, text) in &parts {
+                let letters = cw_core::token::encode(text.trim_end()).expect("tokens");
+                let space = text.ends_with(' ').then_some(cw_core::token::SPACE);
+                for (i, letter) in letters.into_iter().chain(space).enumerate() {
+                    let at = t0 + 0.1 * i as f64;
+                    t.push(0, &DecodedChar::new(letter, at, 0.9));
+                    t.tick(at);
+                    look(&t);
+                }
+            }
+            t.end_channel(0);
+            look(&t);
+            assert_eq!(numbers(&t), want, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn a_report_that_waits_is_on_the_card_when_the_text_ends() {
+        for end in 0..4 {
+            let mut t = after_cq(zone_card(""), &[]);
+            push_letters(&mut t, 8.0, "S52AB 5NN 14 5NN ");
+            t.push(0, &DecodedChar::new(cw_core::token::SPACE, 9.7, 0.9));
+            assert_eq!(numbers(&t), "DL1ABC 14");
+            match end {
+                0 => t.end_channel(0),
+                1 => t.flush_channel(0),
+                2 => t.forget_station(),
+                _ => t.next_station(),
+            }
+            assert_eq!(numbers(&t), "DL1ABC 14, S52AB -", "{end}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_ends_the_transmission_in_rtty_also_before_the_number() {
+        let read = |lines: &[&str]| {
+            let mut t = zone_card("");
+            let mut at = 1.0;
+            for line in ["CQ TEST DL1ABC DL1ABC CQ", "S52AB S52AB"]
+                .iter()
+                .chain(lines)
+            {
+                push_letters(&mut t, at, line);
+                at += 0.1 * line.len() as f64;
+                t.push(0, &DecodedChar::line_break(at, 0.9));
+                at += 0.2;
+            }
+            t.end_channel(0);
+            numbers(&t)
+        };
+        let both = "DL1ABC 14, S52AB 15";
+        assert_eq!(read(&["S52AB 599 14 14", "DL1ABC 599 15 15 TU"]), both);
+        assert_eq!(read(&["S52AB S52AB 599 14 14 599 15 15 TU"]), both);
+        assert_eq!(read(&["S52AB 599 14 14 599 14 14", "599 15 15 TU"]), both);
+        // on another line the first report is that of the station that was called, whatever the number
+        assert_eq!(
+            read(&["S52AB 599 14 14", "599 14 14"]),
+            "DL1ABC 14, S52AB 14"
+        );
+        // the number comes on the next line: the report has none
+        assert_eq!(read(&["S52AB 599 14 599", "15 15 TU"]), both);
+        assert_eq!(
+            read(&["S52AB 599 14 599", "14 14 TU"]),
+            "DL1ABC 14, S52AB 14"
+        );
+    }
+
+    #[test]
+    fn in_the_other_contests_the_same_number_is_a_repeat_only_in_the_same_transmission() {
+        let read = |format: ExchangeFormat, parts: &[(f64, &str)]| {
+            let mut t = ExchangeTracker::new(format);
+            t.set_zones(Some(&countries()));
+            numbers(&after_cq(t, parts))
+        };
+        // serial numbers: the first contacts of two stations
+        let serial = || ExchangeFormat::RstSerial;
+        let text = "S52AB S52AB 5NN 001 5NN 002 TU ";
+        assert_eq!(read(serial(), &[(8.0, text)]), "DL1ABC 001, S52AB 002");
+        let two = [(8.0, "S52AB 5NN 001 "), (15.0, "TU 5NN 001 ")];
+        assert_eq!(read(serial(), &two), "DL1ABC 001, S52AB 001");
+        assert_eq!(
+            read(serial(), &[(8.0, "S52AB 5NN 001 5NN TT1 ")]),
+            "DL1ABC TT1"
+        );
+        // the ITU zones of the IARU contest: both stations are in zone 28, and the CQ zones of the countries say nothing
+        let itu = || ExchangeFormat::RstItuZone;
+        let two = [(8.0, "S52AB 5NN 28 "), (15.0, "TU 5NN 28 ")];
+        assert_eq!(read(itu(), &two), "DL1ABC 28, S52AB 28");
+        assert_eq!(read(itu(), &[(8.0, "S52AB 5NN 28 5NN 28 ")]), "DL1ABC 28");
+        assert_eq!(read(itu(), &[(8.0, "S52AB S52AB 5NN 15 ")]), "DL1ABC 15");
+        // a contest that is not known: only what reads as a number is one, not the words that end a transmission
+        let any = || ExchangeFormat::RstAny;
+        let text = "S52AB 5NN 14 5NN 15 TU ";
+        assert_eq!(read(any(), &[(8.0, text)]), "DL1ABC 14, S52AB 15");
+        for k in ["K", "BK", "TU"] {
+            let text = format!("S52AB 5NN {k} 5NN {k} ");
+            let want = format!("DL1ABC {k}, ? {k}");
+            assert_eq!(read(any(), &[(8.0, text.as_str())]), want);
+        }
+    }
+
+    #[test]
+    fn without_the_countries_the_numbers_still_tell() {
+        let read = |parts: &[(f64, &str)]| {
+            numbers(&after_cq(
+                ExchangeTracker::new(ExchangeFormat::RstZone),
+                parts,
+            ))
+        };
+        let text = "S52AB S52AB 5NN 14 5NN 15 TU ";
+        assert_eq!(read(&[(8.0, text)]), "DL1ABC 14, S52AB 15");
+        // the zone of the called station's country, and the report of the CQ station that was not read: both are not known
+        assert_eq!(read(&[(8.0, "DK5AB 5NN 14 5NN 14 ")]), "DL1ABC 14");
+        assert_eq!(read(&[(8.0, "S52AB S52AB 5NN 15 ")]), "DL1ABC 15");
+        let two = [(8.0, "DK5AB 5NN 14 "), (15.0, "TU 5NN 14 ")];
+        assert_eq!(read(&two), "DL1ABC 14, DK5AB 14");
+    }
+
+    #[test]
+    fn another_format_keeps_the_countries_and_only_the_cq_zones_use_them() {
+        let text = [(8.0, "S52AB S52AB 5NN 15 ")];
+        let mut t = zone_card("");
+        assert_eq!(numbers(&after_cq(t.clone(), &text)), "S52AB 15");
+        t.set_format(ExchangeFormat::RstSerial);
+        assert!(t.zones().is_some());
+        assert_eq!(numbers(&after_cq(t.clone(), &text)), "DL1ABC 15");
+        t.set_format(ExchangeFormat::RstZone);
+        assert_eq!(numbers(&after_cq(t.clone(), &text)), "S52AB 15");
+        t.set_zones(None);
+        assert!(t.zones().is_none());
+        assert_eq!(numbers(&after_cq(t, &text)), "DL1ABC 15");
+    }
+
+    #[test]
+    fn a_word_that_was_read_while_the_band_went_by_is_not_the_number_of_a_report() {
+        // (the dial is read at 11 s: what was read from 10 s on is of no known station)
+        let parts = [(8.0, "S52AB 5NN 14 5NN "), (10.3, "15 ")];
+        let mut t = zone_card("");
+        assert_eq!(numbers(&after_cq(t.clone(), &parts)), "DL1ABC 14, S52AB 15");
+        t.note_turn(-50.0, 11.0);
+        assert_eq!(numbers(&after_cq(t, &parts)), "DL1ABC 14, S52AB -");
     }
 }

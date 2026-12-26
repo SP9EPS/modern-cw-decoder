@@ -4,6 +4,108 @@
 
 /// Texts of the user interface.
 pub struct Strings {
+    /// What to do when the browser did not open.
+    pub replay_file_hint: &'static str,
+    /// The button that copies the path.
+    pub replay_copy_path: &'static str,
+    /// Beside a contact of the list that has not ended.
+    pub replay_going_on: &'static str,
+    /// The shortcut of the films (the list of shortcuts).
+    pub sc_replay: &'static str,
+    /// "A place for CQ" (FUNC4.3): A place for CQ
+    pub cq_title: &'static str,
+    /// "A place for CQ" (FUNC4.3): Is it quiet where you want to call CQ (Q)
+    pub cq_tip: &'static str,
+    /// "A place for CQ" (FUNC4.3): quiet for {}
+    pub cq_quiet: &'static str,
+    /// "A place for CQ" (FUNC4.3): Nearest signal: {} up, {}
+    pub cq_up: &'static str,
+    /// "A place for CQ" (FUNC4.3): Nearest signal: {} down, {}
+    pub cq_down: &'static str,
+    /// "A place for CQ" (FUNC4.3): Nearest signal: {} away, {}
+    pub cq_beside: &'static str,
+    /// "A place for CQ" (FUNC4.3): No signals heard nearby
+    pub cq_no_near: &'static str,
+    /// "A place for CQ" (FUNC4.3): weak
+    pub cq_weak: &'static str,
+    /// "A place for CQ" (FUNC4.3): strong
+    pub cq_strong: &'static str,
+    /// "A place for CQ" (FUNC4.3): “Quiet” means that nothing is heard here. Before a CQ listen and ask QRL?
+    pub cq_ask: &'static str,
+    /// "A place for CQ" (FUNC4.3): Listening to the band: {} of {}
+    pub cq_early: &'static str,
+    /// "A place for CQ" (FUNC4.3): A shorter time does not tell a quiet place from a station that pauses.
+    pub cq_early_why: &'static str,
+    /// "A place for CQ" (FUNC4.3): No quiet place in sight
+    pub cq_crowd: &'static str,
+    /// "A place for CQ" (FUNC4.3): The list appears by itself when a place falls quiet. Listening to {}–{} kHz.
+    pub cq_crowd_why: &'static str,
+    /// "A place for CQ" (FUNC4.3): The SDR hears {}–{} kHz, where there is no CW segment. Tune the SDR elsewhere.
+    pub cq_no_segment: &'static str,
+    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: quiet for {}
+    pub cq_here: &'static str,
+    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: a signal is heard
+    pub cq_here_busy: &'static str,
+    /// "A place for CQ" (FUNC4.3): An SDR shows the quiet places of the whole band: Settings, SDR.
+    pub cq_here_sdr: &'static str,
+    /// "A place for CQ" (FUNC4.3): tuned
+    pub cq_tuned: &'static str,
+    /// "A place for CQ" (FUNC4.3): Listen and ask QRL? before you call CQ.
+    pub cq_tuned_ask: &'static str,
+    /// "A place for CQ" (FUNC4.3): Back to {}
+    pub cq_back: &'static str,
+    /// "A place for CQ" (FUNC4.3): Show other places
+    pub cq_more: &'static str,
+    /// "A place for CQ" (FUNC4.3): Start live reception: a file cannot tell whether a place is quiet.
+    pub cq_live: &'static str,
+    /// "A place for CQ" (FUNC4.3): ≈ the SDR clock is not checked, the frequency may be off.
+    pub cq_unsure: &'static str,
+    /// "A place for CQ" (FUNC4.3): The place has just changed: press again
+    pub cq_changed: &'static str,
+    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: listening…
+    pub cq_here_none: &'static str,
+    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: quiet so far, for {}
+    pub cq_here_early: &'static str,
+    /// "A place for CQ" (FUNC4.3): The radio transmits: not listening
+    pub cq_here_tx: &'static str,
+    /// "A place for CQ" (FUNC4.3): No other signals in the filter of the radio
+    pub cq_here_no_near: &'static str,
+    /// "A place for CQ" (FUNC4.3): A narrow filter of the radio hides the neighbours: widen it for a moment.
+    pub cq_filter: &'static str,
+    /// "A place for CQ" (FUNC4.3): “Quiet” means that nothing is heard here. Before a CQ listen and ask whether the frequency is in use.
+    pub cq_ask_rtty: &'static str,
+    /// "A place for CQ" (FUNC4.3): A signal is heard: listen before you call
+    pub cq_tuned_busy: &'static str,
+    /// "A place for CQ" (FUNC4.3): quiet for at least {}
+    pub cq_quiet_least: &'static str,
+    /// "A place for CQ" (FUNC4.3): This place is outside of the CW segment: not tuning
+    pub cq_refuse_segment: &'static str,
+    /// "A place for CQ" (FUNC4.3): The SDR listens to another band than the radio: not tuning
+    pub cq_refuse_band: &'static str,
+    /// "A place for CQ" (FUNC4.3): Q A place for CQ: the arrows choose, Enter tunes the radio, Esc closes
+    pub sc_cq: &'static str,
+    /// "Replay of the DX" (FUNC5.5): the button on the banner of the alarm and in the cards.
+    pub replay_btn: &'static str,
+    /// Its hover text.
+    pub replay_tip: &'static str,
+    /// The title of its window.
+    pub replay_title: &'static str,
+    /// The heading of the list of contacts.
+    pub replay_list: &'static str,
+    /// The contact is still going on.
+    pub replay_live: &'static str,
+    /// There is no film of this contact.
+    pub replay_none: &'static str,
+    /// Nothing is sent anywhere.
+    pub replay_local: &'static str,
+    /// The button that writes the file and opens it.
+    pub replay_open: &'static str,
+    /// What the browser is for.
+    pub replay_open_hint: &'static str,
+    /// Template: the path of the file, always shown (`{}` = the path).
+    pub replay_file: &'static str,
+    /// Template: the file could not be written (`{}` = the reason).
+    pub replay_write_failed: &'static str,
     /// Contest rules: nothing known about decoders.
     pub rule_unknown: &'static str,
     /// Template: when the rules were read (`{}` = date).
@@ -38,6 +140,10 @@ pub struct Strings {
     pub card_swap: &'static str,
     pub card_swap_tip: &'static str,
     pub card_swapped: &'static str,
+    /// The mark of the exchange card with a value that only the first reading has.
+    pub card_first: &'static str,
+    /// Tooltip of that mark.
+    pub card_first_tip: &'static str,
     /// Heading of the previous exchanges.
     pub card_previous: &'static str,
     /// Tooltip of a card field (click copies).
@@ -120,8 +226,6 @@ pub struct Strings {
     pub dec_classic: &'static str,
     /// Decoder choice: small neural model.
     pub dec_small: &'static str,
-    /// Decoder choice: large neural model.
-    pub dec_large: &'static str,
     /// Label of the language choice.
     pub language_label: &'static str,
     /// Input device: the system default.
@@ -154,14 +258,30 @@ pub struct Strings {
     pub context_rolling_inactive: &'static str,
     /// Reason when it is greyed out because an IQ file is being decoded.
     pub context_rolling_iq: &'static str,
+    /// It does nothing in the band mode of the SDR (T67.19).
+    pub context_rolling_band: &'static str,
     /// The standing line under the switch while it is in force: the dimmed end of the text may still change.
     pub context_rolling_hint: &'static str,
-    /// Tooltip of the language model weight while "revise as it goes" is in force: the weight is fixed (T48.10).
-    pub context_rolling_weight_fixed: &'static str,
-    /// Template under the switch: the ragchew language model is missing (`{}` = file name); the standard one is used.
+    /// Under the language model weight and the bonus for a known callsign, and in their tooltips, while "revise as it goes" is in
+    /// force: both are fixed (T48.10, T48.13); the greyed fields show the values in force.
+    pub context_rolling_fixed: &'static str,
+    /// Template under the switch: the ragchew language model is missing (`{}` = folder and file name); the standard one is used.
     pub context_rolling_no_lm: &'static str,
-    /// Template under the switch: the word list is missing (`{}` = file name); no word bonus.
+    /// Template under the switch: the word list is missing (`{}` = folder and file name); no word bonus.
     pub context_rolling_no_words: &'static str,
+    /// Label of the switch of the second opinion (T67.7).
+    pub second_opinion: &'static str,
+    /// Tooltip of that switch.
+    pub second_opinion_tip: &'static str,
+    /// Under the greyed out switches of what is for CW with the neural decoder only: the second opinion (RTTY, or the classic decoder) and
+    /// "revise as it goes" (RTTY).
+    pub second_opinion_cw: &'static str,
+    /// Under the switch while the option is in force: what waits for the second opinion, what starts with the first reading and what keeps it.
+    pub second_opinion_hint: &'static str,
+    /// Template under the switch: the character model of the second opinion is missing (`{}` = folder and file name).
+    pub second_opinion_no_lm: &'static str,
+    /// Under the switch of the second opinion while the band mode runs with the setting of its start.
+    pub second_opinion_band: &'static str,
     /// Template: the language model file is missing (`{}` = path).
     pub context_missing_file: &'static str,
     /// Label of the TNC port field.
@@ -192,6 +312,7 @@ pub struct Strings {
     pub tut_marks_grey: &'static str,
     pub tut_marks_q: &'static str,
     pub tut_marks_orange: &'static str,
+    pub tut_marks_noise: &'static str,
     pub tut_marks_purple: &'static str,
     pub tut_next: &'static str,
     pub tut_back: &'static str,
@@ -224,15 +345,17 @@ pub struct Strings {
     pub dx_call_hint: &'static str,
     /// Template: profile reminder (`{}` = profile name).
     pub profile_reminder: &'static str,
-    /// Template: the settings file was unreadable (`{}` error, `{}` backup note).
+    /// Template: the settings file was unreadable (`{}` backup note; the error itself is the hover text).
     pub settings_unreadable: &'static str,
+    /// The settings file can be neither read nor set aside: nothing is saved.
+    pub settings_held: &'static str,
     /// Backup note appended to the above.
     pub settings_backup_note: &'static str,
     /// Template: saving settings failed (`{}` = error).
     pub settings_save_error: &'static str,
     /// Template, status bar: stream time (`{}` = seconds).
     pub time: &'static str,
-    /// Template, status bar: input overruns (`{}` = count).
+    /// Template, status bar: sound lost at the input (`{}` = seconds).
     pub overruns: &'static str,
     /// Button: clear the text.
     pub clear: &'static str,
@@ -274,6 +397,8 @@ pub struct Strings {
     pub on_top_bar_tip: &'static str,
     /// Header of the callsign panel.
     pub calls_header: &'static str,
+    /// The list of callsigns while the second opinion has not judged those of the first reading.
+    pub calls_wait: &'static str,
     /// Placeholder of an empty list.
     pub none: &'static str,
     /// Template: tooltip line with book matches (`{}` = list).
@@ -369,6 +494,98 @@ pub struct Strings {
     pub rig_refuse_tx: &'static str,
     pub rig_refuse_ptt: &'static str,
     pub rig_refuse_range: &'static str,
+    /// The line of the shortcut list for the key that tunes the radio to the next station (FUNC2.7).
+    pub sc_tune_next: &'static str,
+    /// The line of the shortcut list for the key that takes the radio back (FUNC2.13).
+    pub sc_tune_back: &'static str,
+    /// Note: the radio has no place to come back to.
+    pub rig_refuse_home: &'static str,
+    /// Note: that place is on another band.
+    pub rig_refuse_home_band: &'static str,
+    /// Note: that place is not on the screen.
+    pub rig_refuse_home_hidden: &'static str,
+    /// Note: there is no station to tune to.
+    pub rig_refuse_target: &'static str,
+    /// Refusal: the station is not heard now, or the dial has moved away from it.
+    pub rig_refuse_heard: &'static str,
+    /// Refusal: the queue is not on the screen.
+    pub rig_refuse_hidden: &'static str,
+    /// Refusal: a file is played.
+    pub rig_refuse_file: &'static str,
+    /// Refusal: the next station has just changed.
+    pub rig_refuse_changed: &'static str,
+    /// The source of the frequency: N1MM (FUNC2.3).
+    pub rig_source_n1mm: &'static str,
+    /// A tuning through N1MM that was not confirmed.
+    pub rig_tune_n1mm: &'static str,
+    /// Refusal: N1MM has no link to the radio.
+    pub rig_refuse_n1mm_radio: &'static str,
+    /// Another radio became the active one of N1MM while a tuning waited.
+    pub rig_n1mm_changed: &'static str,
+    /// Under the switch of the tuning, with N1MM as the source: what the program cannot know, and where the keys work.
+    pub rig_tune_n1mm_note: &'static str,
+    /// The switch of the data from N1MM.
+    pub n1mm_enable: &'static str,
+    /// Its tip.
+    pub n1mm_tip: &'static str,
+    /// The label of the port.
+    pub n1mm_port: &'static str,
+    /// What to set in N1MM. One place: the port.
+    pub n1mm_howto: &'static str,
+    /// What N1MM does not report.
+    pub n1mm_key_note: &'static str,
+    /// Nothing has come from N1MM lately. One place: the port.
+    pub n1mm_waiting: &'static str,
+    /// Packets come, but none of them says the frequency.
+    pub n1mm_no_radio: &'static str,
+    /// Every packet is refused. One place: how many.
+    pub n1mm_unreadable: &'static str,
+    /// What to do about a taken port.
+    pub n1mm_busy_help: &'static str,
+    /// The button that takes the frequency from N1MM.
+    pub n1mm_use: &'static str,
+    /// Packets come. Two places: read, refused.
+    pub n1mm_ok: &'static str,
+    /// The port is taken. One place: the port.
+    pub n1mm_busy: &'static str,
+    /// The port cannot be opened. Two places: the port, the reason.
+    pub n1mm_failed: &'static str,
+    /// Set my callsign and the contest from N1MM
+    pub n1mm_follow: &'static str,
+    /// Only when N1MM reports a new value; what you change here later stays. The contest is known after the first logged contact.
+    pub n1mm_follow_tip: &'static str,
+    /// Close the exchange card when the contact is logged
+    pub n1mm_close: &'static str,
+    /// Off: the station is only marked B4 (worked before).
+    pub n1mm_close_tip: &'static str,
+    /// N1MM has no link to the radio: the frequency is the one typed in N1MM.
+    pub n1mm_no_rig: &'static str,
+    /// N1MM log: {}, contacts since the program started: {}
+    pub n1mm_log: &'static str,
+    /// Worked on this band at {} UTC (N1MM log)
+    pub worked_tip: &'static str,
+    /// Beside the callsign of a contact in the log: the second opinion reads {} instead (T67.22).
+    pub logged_second: &'static str,
+    /// The log has {}, the second opinion reads {}.
+    pub logged_second_tip: &'static str,
+    /// The next stations: every station read was worked already.
+    pub next_worked: &'static str,
+    /// The contest of the log of N1MM is not in the catalogue.
+    pub n1mm_contest_unknown: &'static str,
+    /// The check after a tuning (FUNC2.8): it is the station. One place: its callsign.
+    pub check_target: &'static str,
+    /// Another station is there. Places: its callsign, the one expected.
+    pub check_other: &'static str,
+    /// Nobody is read there. One place: the callsign expected.
+    pub check_silence: &'static str,
+    /// There is text without evidence. One place: the callsign expected.
+    pub check_unknown: &'static str,
+    /// Note: the station is outside the amateur bands.
+    pub rig_refuse_band: &'static str,
+    /// Note: the station is on another band than the radio.
+    pub rig_refuse_other_band: &'static str,
+    /// Note: the radio was tuned less than a second ago.
+    pub rig_refuse_soon: &'static str,
     pub rig_tune_failed: &'static str,
     /// Spots for the logger (T41.4c): spots_title.
     pub spots_title: &'static str,
@@ -424,6 +641,10 @@ pub struct Strings {
     pub rtty_usos: &'static str,
     /// Tooltip of USOS.
     pub rtty_usos_tip: &'static str,
+    /// The switch of the context after an RTTY transmission (T69.2).
+    pub rtty_context: &'static str,
+    /// Its tooltip.
+    pub rtty_context_tip: &'static str,
     /// Status bar: RTTY symbol rate, `{}` is the number.
     pub status_rtty_baud: &'static str,
     /// Checkbox: automatic frequency control.
@@ -508,6 +729,8 @@ pub struct Strings {
     pub tnc_button_tip: &'static str,
     /// Short description of the N1MM link (three sentences).
     pub tnc_help: &'static str,
+    /// What N1MM gets while the second opinion is on, under the help of the TNC port.
+    pub tnc_second: &'static str,
     /// Template, status bar: the input (`{}` name, `{}` rate).
     pub input_label: &'static str,
     /// Status bar: the source is a file.
@@ -522,6 +745,12 @@ pub struct Strings {
     pub interface_error: &'static str,
     /// Prefix of an engine error.
     pub engine_error: &'static str,
+    /// Banner: the decoder stopped because its model failed.
+    pub decoder_failed_note: &'static str,
+    /// The same in the place of the state.
+    pub state_decoder_failed: &'static str,
+    /// Banner: the output of the alarm was lost.
+    pub sound_lost_note: &'static str,
     /// Placeholder of the speed.
     pub no_wpm: &'static str,
     /// Unit of the speed.
@@ -536,8 +765,12 @@ pub struct Strings {
     pub alert_partial: &'static str,
     /// Banner button.
     pub alert_dismiss: &'static str,
+    /// Button of the banner of an alarm of the second opinion: shows its place in the text.
+    pub alert_show: &'static str,
     /// Template: banner line (`{}` heard, `{}` time, `{}` Hz).
     pub alert_line: &'static str,
+    /// Template: received text in the quotation marks of the language (the Radar).
+    pub quoted: &'static str,
     /// Header of the alarm history.
     pub alerts_header: &'static str,
     /// Tooltip of an alarm history row.
@@ -698,6 +931,10 @@ pub struct Strings {
     pub stations_why_strength: &'static str,
     /// Learn on Air: the reason of a green light.
     pub stations_why_ok: &'static str,
+    pub stations_reach_ok: &'static str,
+    pub stations_reach_fast: &'static str,
+    pub stations_reach_weak: &'static str,
+    pub stations_reach_both: &'static str,
     /// Learn on Air: the reason of a grey light (no reading yet).
     pub stations_why_unknown: &'static str,
     /// Learn on Air: the card has no station.
@@ -706,7 +943,15 @@ pub struct Strings {
     pub radar_tip: &'static str,
     pub radar_collapse: &'static str,
     pub radar_expand: &'static str,
+    /// The tooltip and the name of the fold button of the exchange card while it is open (review T66.12).
+    pub exchange_collapse: &'static str,
+    /// The same while the card is folded.
+    pub exchange_expand: &'static str,
     pub radar_summary: &'static str,
+    /// The name of the map of the Radar for a screen reader, with its keys (T66.11).
+    pub radar_map_label: &'static str,
+    /// The name of the list of the waterfall labels for a screen reader (T66.11).
+    pub wf_labels_sr: &'static str,
     pub radar_live: &'static str,
     pub radar_recent: &'static str,
     pub radar_old: &'static str,
@@ -736,17 +981,6 @@ pub struct Strings {
     pub sap_group_window: &'static str,
     pub sap_group_prepare: &'static str,
     pub sap_group_watch: &'static str,
-    pub sap_points: &'static str,
-    pub sap_no_points: &'static str,
-    pub sap_why: &'static str,
-    pub sap_care: &'static str,
-    pub sap_note: &'static str,
-    pub sap_parts: &'static str,
-    pub sap_c_phase: &'static str,
-    pub sap_c_tempo: &'static str,
-    pub sap_c_quality: &'static str,
-    pub sap_c_cq: &'static str,
-    pub sap_c_call: &'static str,
     pub sap_r_cq_ended: &'static str,
     pub sap_r_cq_going: &'static str,
     pub sap_r_ending: &'static str,
@@ -764,8 +998,6 @@ pub struct Strings {
     pub sap_r_call_none: &'static str,
     pub sap_r_doubt: &'static str,
     pub sap_r_no_data: &'static str,
-    pub sap_q_title: &'static str,
-    pub sap_q_empty: &'static str,
     /// Time left of the window to call, `{}` seconds (T50.10, P1).
     pub sap_window_left: &'static str,
     /// Heading of the folded scoring settings of the Radar card (T50.10, P2).
@@ -774,7 +1006,6 @@ pub struct Strings {
     pub bar_next: &'static str,
     /// The hint of the exchange card of RTTY while no contest is chosen (T50.10, P7).
     pub card_exchange_contest_hint: &'static str,
-    pub sap_q_pinned: &'static str,
     pub sap_q_lost: &'static str,
     pub sap_q_next: &'static str,
     pub sap_q_pin: &'static str,
@@ -782,6 +1013,102 @@ pub struct Strings {
     pub sap_q_skip: &'static str,
     pub sap_q_listen: &'static str,
     pub sap_q_back: &'static str,
+    /// The title of the card of the next stations (FUNC2.9).
+    pub next_title: &'static str,
+    /// The card while there is no proposal.
+    pub next_none: &'static str,
+    /// The level of a station.
+    pub next_heard: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_waiting: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_cq: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_repeats: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_ending: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_busy: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_free_unknown: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub bar_free: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub bar_busy: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_away: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_away_cq: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub next_away_tip: &'static str,
+    /// The button that tunes the radio; the callsign.
+    pub next_tune: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_radio: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_checking: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_target: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_other: &'static str,
+    /// Who is on the frequency instead.
+    pub here_other_who: &'static str,
+    /// How many other stations the station answered since the tuning.
+    pub here_busy: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_silence: &'static str,
+    /// Title of the section of the SDR in the background (FUNC2.12).
+    pub ears_title: &'static str,
+    /// Its switch.
+    pub ears_enable: &'static str,
+    /// Its tooltip.
+    pub ears_tip: &'static str,
+    /// The SDR is the main source, so there is none in the background.
+    pub ears_main: &'static str,
+    /// No receiver is chosen.
+    pub ears_pick: &'static str,
+    /// No fresh frequency of the radio.
+    pub ears_wait: &'static str,
+    /// Nothing is received yet that the SDR could add to.
+    pub ears_wait_rx: &'static str,
+    /// Template of its state (from kHz, to kHz, signals).
+    pub ears_run: &'static str,
+    /// Template of the correction of its clock (`{}` = ppm).
+    pub ears_clock: &'static str,
+    /// The clock was not compared with the radio yet.
+    pub ears_clock_new: &'static str,
+    /// The button that removes the correction.
+    pub ears_clock_forget: &'static str,
+    /// Its tooltip.
+    pub ears_clock_forget_tip: &'static str,
+    /// The button "Listen" for a station only the SDR hears.
+    pub ears_listen: &'static str,
+    /// Bar: the SDR in the background does not work.
+    pub ears_off: &'static str,
+    /// The same with the reason (settings and tooltip).
+    pub ears_fail: &'static str,
+    /// Card and compact bar: the SDR does not work.
+    pub ears_card_off: &'static str,
+    /// Its tooltip.
+    pub ears_card_off_tip: &'static str,
+    /// Bar: the clock of the SDR has not been compared with the radio.
+    pub ears_unchecked: &'static str,
+    /// Card: nothing was read after a tuning by an SDR whose clock is not checked.
+    pub ears_quiet: &'static str,
+    /// The category of a contest, beside the switch.
+    pub ears_category: &'static str,
+    /// The SDR in the background needs a radio that is connected.
+    pub ears_rig: &'static str,
+    /// Tooltip of a station only the SDR hears.
+    pub ears_row_tip: &'static str,
+    /// The stations with a decoder.
+    pub ears_signals: &'static str,
+    /// The input of the SDR is overdriven.
+    pub ears_over: &'static str,
+    /// Why the receiver cannot be changed now.
+    pub ears_locked: &'static str,
+    /// A text of the card of the next stations or of the compact bar (FUNC2.9).
+    pub here_unknown: &'static str,
     pub sap_q_tip: &'static str,
     pub sc_sap_next: &'static str,
     pub sc_sap_pin: &'static str,
@@ -984,6 +1311,8 @@ pub struct Strings {
     pub call_place: &'static str,
     /// Template: status bar after a click on a callsign (`{}` = call).
     pub copied_call: &'static str,
+    /// A copied value that only the first reading has.
+    pub first_reading: &'static str,
     /// Tooltip of a callsign: what a click does.
     pub call_click_tip: &'static str,
     /// Tooltip of that button.
@@ -1196,6 +1525,21 @@ pub struct Strings {
     pub wf_edge_label: &'static str,
     /// Waterfall look and animation text (T39.22).
     pub wf_labels_label: &'static str,
+    pub wf_labels_off: &'static str,
+    pub wf_labels_call: &'static str,
+    pub wf_labels_full: &'static str,
+    /// The decoded letters on the traces of the horizontal waterfall (FUNC6.3).
+    pub wf_letters_label: &'static str,
+    pub wf_letters_tip: &'static str,
+    pub qso_steps_label: &'static str,
+    pub qso_step_call: &'static str,
+    pub role_cq: &'static str,
+    pub role_caller: &'static str,
+    pub field_sure: &'static str,
+    pub field_unsure: &'static str,
+    pub field_missing: &'static str,
+    pub prev_complete: &'static str,
+    pub prev_partial: &'static str,
     /// Waterfall look and animation text (T39.22).
     pub wf_preset_label: &'static str,
     /// Waterfall look and animation text (T39.22).
@@ -1496,6 +1840,10 @@ pub struct Strings {
     pub rule_allowed_all: &'static str,
     /// The rules of a contest: assistance is allowed except in the Classic overlay.
     pub rule_allowed_no_classic: &'static str,
+    /// The rules of a contest: every decoder is forbidden.
+    pub rule_forbidden: &'static str,
+    /// The same, short, in the status bar.
+    pub rule_forbidden_status: &'static str,
     /// The line about the rules of the contest while the RTTY receiver is on: they were checked for CW decoders only (L7-U6).
     pub rule_rtty: &'static str,
     /// Quiet note under the exchange card when the zone does not fit the sender's country but the sender is not sure: callsign, zones of its country.
@@ -1508,6 +1856,12 @@ pub struct Strings {
     pub per_channel_cards: &'static str,
     /// Tooltip of the per-channel cards switch.
     pub per_channel_cards_tip: &'static str,
+    /// Switch: the callers of the DX station are read too (FUNC3.3).
+    pub dx_listen_label: &'static str,
+    /// Its tooltip.
+    pub dx_listen_tip: &'static str,
+    /// The line under it when it is on in the DX area and cannot work (many signals, the classic decoder).
+    pub dx_listen_off: &'static str,
     /// Heading of the list of the channel cards.
     pub card_channels: &'static str,
     /// The toggle of the list of channel cards: the card follows the channel that spoke last.
@@ -1518,6 +1872,14 @@ pub struct Strings {
     pub rev_raw: &'static str,
     /// Tooltip of a revised fragment: the other hypotheses of the context.
     pub rev_other: &'static str,
+    /// First line of the tooltip of a fragment that the second opinion read.
+    pub rev_second: &'static str,
+    /// First line of the tooltip of the sign that stands where the second opinion took the whole text away.
+    pub rev_nobody: &'static str,
+    /// The small word that stands alone in the row of a paragraph whose whole text the second opinion took away.
+    pub rev_noise: &'static str,
+    /// Tooltip of a revised fragment, in the place of the raw text: nothing stood there.
+    pub rev_nothing: &'static str,
     /// The tick in the callsign settings for a listener without a callsign: the bar and the card stop asking for one.
     pub listen_only: &'static str,
     /// Tooltip of that tick.
@@ -1577,6 +1939,22 @@ pub struct Strings {
     pub sc_copy_call: &'static str,
     pub sc_swap: &'static str,
     pub card_dx_listen_caption: &'static str,
+    /// The switch of the reader of the callers on the DX card (the same setting as `dx_listen_label`).
+    pub card_dx_read: &'static str,
+    /// Caption of the measured listening place.
+    pub card_dx_measured: &'static str,
+    /// The place is not known.
+    pub card_dx_unknown: &'static str,
+    /// `{}` of the last `{}` answers have a place.
+    pub card_dx_count: &'static str,
+    /// The listening place moves to higher frequencies.
+    pub card_dx_up: &'static str,
+    /// ... to lower ones.
+    pub card_dx_down: &'static str,
+    /// ... stays.
+    pub card_dx_steady: &'static str,
+    /// Tooltip of the measured place.
+    pub card_dx_measured_tip: &'static str,
     pub tab_sdr: &'static str,
     pub sdr_source: &'static str,
     pub sdr_src_card: &'static str,
@@ -1623,6 +2001,8 @@ pub struct Strings {
     pub sdr_rec_tip: &'static str,
     pub sdr_status: &'static str,
     pub sdr_overload_tip: &'static str,
+    /// A change the receiver refused (also said by the page when the bridge refuses); the reason is the driver's text.
+    pub sdr_page_failed: &'static str,
     pub sdr_mode: &'static str,
     pub sdr_mode_receiver: &'static str,
     pub sdr_mode_band: &'static str,
@@ -1982,6 +2362,8 @@ impl Strings {
             ("card_swap".to_string(), self.card_swap),
             ("card_swap_tip".to_string(), self.card_swap_tip),
             ("card_swapped".to_string(), self.card_swapped),
+            ("card_first".to_string(), self.card_first),
+            ("card_first_tip".to_string(), self.card_first_tip),
             ("card_previous".to_string(), self.card_previous),
             ("card_copy_tip".to_string(), self.card_copy_tip),
             ("card_zone_warn".to_string(), self.card_zone_warn),
@@ -2025,7 +2407,6 @@ impl Strings {
             ("exch_any".to_string(), self.exch_any),
             ("dec_classic".to_string(), self.dec_classic),
             ("dec_small".to_string(), self.dec_small),
-            ("dec_large".to_string(), self.dec_large),
             ("language_label".to_string(), self.language_label),
             ("device_default".to_string(), self.device_default),
             ("refresh".to_string(), self.refresh),
@@ -2055,12 +2436,16 @@ impl Strings {
             ),
             ("context_rolling_iq".to_string(), self.context_rolling_iq),
             (
+                "context_rolling_band".to_string(),
+                self.context_rolling_band,
+            ),
+            (
                 "context_rolling_hint".to_string(),
                 self.context_rolling_hint,
             ),
             (
-                "context_rolling_weight_fixed".to_string(),
-                self.context_rolling_weight_fixed,
+                "context_rolling_fixed".to_string(),
+                self.context_rolling_fixed,
             ),
             (
                 "context_rolling_no_lm".to_string(),
@@ -2070,6 +2455,15 @@ impl Strings {
                 "context_rolling_no_words".to_string(),
                 self.context_rolling_no_words,
             ),
+            ("second_opinion".to_string(), self.second_opinion),
+            ("second_opinion_tip".to_string(), self.second_opinion_tip),
+            ("second_opinion_cw".to_string(), self.second_opinion_cw),
+            ("second_opinion_hint".to_string(), self.second_opinion_hint),
+            (
+                "second_opinion_no_lm".to_string(),
+                self.second_opinion_no_lm,
+            ),
+            ("second_opinion_band".to_string(), self.second_opinion_band),
             (
                 "context_missing_file".to_string(),
                 self.context_missing_file,
@@ -2099,6 +2493,7 @@ impl Strings {
             ("tut_marks_grey".to_string(), self.tut_marks_grey),
             ("tut_marks_q".to_string(), self.tut_marks_q),
             ("tut_marks_orange".to_string(), self.tut_marks_orange),
+            ("tut_marks_noise".to_string(), self.tut_marks_noise),
             ("tut_marks_purple".to_string(), self.tut_marks_purple),
             ("tut_next".to_string(), self.tut_next),
             ("tut_back".to_string(), self.tut_back),
@@ -2121,6 +2516,7 @@ impl Strings {
             ("dx_call_hint".to_string(), self.dx_call_hint),
             ("profile_reminder".to_string(), self.profile_reminder),
             ("settings_unreadable".to_string(), self.settings_unreadable),
+            ("settings_held".to_string(), self.settings_held),
             (
                 "settings_backup_note".to_string(),
                 self.settings_backup_note,
@@ -2151,6 +2547,7 @@ impl Strings {
             ("on_top_tip".to_string(), self.on_top_tip),
             ("on_top_bar_tip".to_string(), self.on_top_bar_tip),
             ("calls_header".to_string(), self.calls_header),
+            ("calls_wait".to_string(), self.calls_wait),
             ("none".to_string(), self.none),
             ("call_matches".to_string(), self.call_matches),
             ("col_hz".to_string(), self.col_hz),
@@ -2214,6 +2611,67 @@ impl Strings {
             ("rig_refuse_tx".to_string(), self.rig_refuse_tx),
             ("rig_refuse_ptt".to_string(), self.rig_refuse_ptt),
             ("rig_refuse_range".to_string(), self.rig_refuse_range),
+            ("sc_tune_next".to_string(), self.sc_tune_next),
+            ("sc_tune_back".to_string(), self.sc_tune_back),
+            ("rig_refuse_home".to_string(), self.rig_refuse_home),
+            (
+                "rig_refuse_home_band".to_string(),
+                self.rig_refuse_home_band,
+            ),
+            (
+                "rig_refuse_home_hidden".to_string(),
+                self.rig_refuse_home_hidden,
+            ),
+            ("rig_refuse_target".to_string(), self.rig_refuse_target),
+            ("rig_refuse_heard".to_string(), self.rig_refuse_heard),
+            ("rig_refuse_hidden".to_string(), self.rig_refuse_hidden),
+            ("rig_refuse_file".to_string(), self.rig_refuse_file),
+            ("rig_refuse_changed".to_string(), self.rig_refuse_changed),
+            ("rig_source_n1mm".to_string(), self.rig_source_n1mm),
+            ("rig_tune_n1mm".to_string(), self.rig_tune_n1mm),
+            (
+                "rig_refuse_n1mm_radio".to_string(),
+                self.rig_refuse_n1mm_radio,
+            ),
+            ("rig_n1mm_changed".to_string(), self.rig_n1mm_changed),
+            ("rig_tune_n1mm_note".to_string(), self.rig_tune_n1mm_note),
+            ("n1mm_enable".to_string(), self.n1mm_enable),
+            ("n1mm_tip".to_string(), self.n1mm_tip),
+            ("n1mm_port".to_string(), self.n1mm_port),
+            ("n1mm_howto".to_string(), self.n1mm_howto),
+            ("n1mm_key_note".to_string(), self.n1mm_key_note),
+            ("n1mm_waiting".to_string(), self.n1mm_waiting),
+            ("n1mm_no_radio".to_string(), self.n1mm_no_radio),
+            ("n1mm_unreadable".to_string(), self.n1mm_unreadable),
+            ("n1mm_busy_help".to_string(), self.n1mm_busy_help),
+            ("n1mm_use".to_string(), self.n1mm_use),
+            ("n1mm_ok".to_string(), self.n1mm_ok),
+            ("n1mm_busy".to_string(), self.n1mm_busy),
+            ("n1mm_failed".to_string(), self.n1mm_failed),
+            ("n1mm_follow".to_string(), self.n1mm_follow),
+            ("n1mm_follow_tip".to_string(), self.n1mm_follow_tip),
+            ("n1mm_close".to_string(), self.n1mm_close),
+            ("n1mm_close_tip".to_string(), self.n1mm_close_tip),
+            ("n1mm_no_rig".to_string(), self.n1mm_no_rig),
+            ("n1mm_log".to_string(), self.n1mm_log),
+            ("worked_tip".to_string(), self.worked_tip),
+            ("logged_second".to_string(), self.logged_second),
+            ("logged_second_tip".to_string(), self.logged_second_tip),
+            ("next_worked".to_string(), self.next_worked),
+            (
+                "n1mm_contest_unknown".to_string(),
+                self.n1mm_contest_unknown,
+            ),
+            ("check_target".to_string(), self.check_target),
+            ("check_other".to_string(), self.check_other),
+            ("check_silence".to_string(), self.check_silence),
+            ("check_unknown".to_string(), self.check_unknown),
+            ("rig_refuse_band".to_string(), self.rig_refuse_band),
+            (
+                "rig_refuse_other_band".to_string(),
+                self.rig_refuse_other_band,
+            ),
+            ("rig_refuse_soon".to_string(), self.rig_refuse_soon),
             ("rig_tune_failed".to_string(), self.rig_tune_failed),
             ("spots_title".to_string(), self.spots_title),
             ("spots_enable".to_string(), self.spots_enable),
@@ -2242,6 +2700,8 @@ impl Strings {
             ("rtty_reverse".to_string(), self.rtty_reverse),
             ("rtty_usos".to_string(), self.rtty_usos),
             ("rtty_usos_tip".to_string(), self.rtty_usos_tip),
+            ("rtty_context".to_string(), self.rtty_context),
+            ("rtty_context_tip".to_string(), self.rtty_context_tip),
             ("status_rtty_baud".to_string(), self.status_rtty_baud),
             ("afc".to_string(), self.afc),
             ("capture_range".to_string(), self.capture_range),
@@ -2299,6 +2759,7 @@ impl Strings {
             ("tnc_disconnect".to_string(), self.tnc_disconnect),
             ("tnc_button_tip".to_string(), self.tnc_button_tip),
             ("tnc_help".to_string(), self.tnc_help),
+            ("tnc_second".to_string(), self.tnc_second),
             ("input_label".to_string(), self.input_label),
             ("input_file".to_string(), self.input_file),
             ("model_label".to_string(), self.model_label),
@@ -2306,14 +2767,73 @@ impl Strings {
             ("tnc_status".to_string(), self.tnc_status),
             ("interface_error".to_string(), self.interface_error),
             ("engine_error".to_string(), self.engine_error),
+            ("decoder_failed_note".to_string(), self.decoder_failed_note),
+            (
+                "state_decoder_failed".to_string(),
+                self.state_decoder_failed,
+            ),
+            ("sound_lost_note".to_string(), self.sound_lost_note),
             ("no_wpm".to_string(), self.no_wpm),
             ("wpm_unit".to_string(), self.wpm_unit),
             ("profile_tip".to_string(), self.profile_tip),
+            ("replay_btn".to_string(), self.replay_btn),
+            ("replay_tip".to_string(), self.replay_tip),
+            ("replay_title".to_string(), self.replay_title),
+            ("replay_list".to_string(), self.replay_list),
+            ("replay_live".to_string(), self.replay_live),
+            ("replay_none".to_string(), self.replay_none),
+            ("replay_local".to_string(), self.replay_local),
+            ("replay_open".to_string(), self.replay_open),
+            ("replay_open_hint".to_string(), self.replay_open_hint),
+            ("replay_file".to_string(), self.replay_file),
+            ("replay_write_failed".to_string(), self.replay_write_failed),
+            ("replay_file_hint".to_string(), self.replay_file_hint),
+            ("replay_copy_path".to_string(), self.replay_copy_path),
+            ("replay_going_on".to_string(), self.replay_going_on),
+            ("sc_replay".to_string(), self.sc_replay),
+            ("cq_title".to_string(), self.cq_title),
+            ("cq_tip".to_string(), self.cq_tip),
+            ("cq_quiet".to_string(), self.cq_quiet),
+            ("cq_up".to_string(), self.cq_up),
+            ("cq_down".to_string(), self.cq_down),
+            ("cq_beside".to_string(), self.cq_beside),
+            ("cq_no_near".to_string(), self.cq_no_near),
+            ("cq_weak".to_string(), self.cq_weak),
+            ("cq_strong".to_string(), self.cq_strong),
+            ("cq_ask".to_string(), self.cq_ask),
+            ("cq_early".to_string(), self.cq_early),
+            ("cq_early_why".to_string(), self.cq_early_why),
+            ("cq_crowd".to_string(), self.cq_crowd),
+            ("cq_crowd_why".to_string(), self.cq_crowd_why),
+            ("cq_no_segment".to_string(), self.cq_no_segment),
+            ("cq_here".to_string(), self.cq_here),
+            ("cq_here_busy".to_string(), self.cq_here_busy),
+            ("cq_here_sdr".to_string(), self.cq_here_sdr),
+            ("cq_tuned".to_string(), self.cq_tuned),
+            ("cq_tuned_ask".to_string(), self.cq_tuned_ask),
+            ("cq_back".to_string(), self.cq_back),
+            ("cq_more".to_string(), self.cq_more),
+            ("cq_live".to_string(), self.cq_live),
+            ("cq_unsure".to_string(), self.cq_unsure),
+            ("cq_changed".to_string(), self.cq_changed),
+            ("cq_here_none".to_string(), self.cq_here_none),
+            ("cq_here_early".to_string(), self.cq_here_early),
+            ("cq_here_tx".to_string(), self.cq_here_tx),
+            ("cq_here_no_near".to_string(), self.cq_here_no_near),
+            ("cq_filter".to_string(), self.cq_filter),
+            ("cq_ask_rtty".to_string(), self.cq_ask_rtty),
+            ("cq_tuned_busy".to_string(), self.cq_tuned_busy),
+            ("cq_quiet_least".to_string(), self.cq_quiet_least),
+            ("cq_refuse_segment".to_string(), self.cq_refuse_segment),
+            ("cq_refuse_band".to_string(), self.cq_refuse_band),
+            ("sc_cq".to_string(), self.sc_cq),
             ("alert_exact".to_string(), self.alert_exact),
             ("alert_near".to_string(), self.alert_near),
             ("alert_partial".to_string(), self.alert_partial),
             ("alert_dismiss".to_string(), self.alert_dismiss),
+            ("alert_show".to_string(), self.alert_show),
             ("alert_line".to_string(), self.alert_line),
+            ("quoted".to_string(), self.quoted),
             ("alerts_header".to_string(), self.alerts_header),
             ("alert_hist_tip".to_string(), self.alert_hist_tip),
             ("tab_mycall".to_string(), self.tab_mycall),
@@ -2412,6 +2932,10 @@ impl Strings {
                 self.stations_why_strength,
             ),
             ("stations_why_ok".to_string(), self.stations_why_ok),
+            ("stations_reach_ok".to_string(), self.stations_reach_ok),
+            ("stations_reach_fast".to_string(), self.stations_reach_fast),
+            ("stations_reach_weak".to_string(), self.stations_reach_weak),
+            ("stations_reach_both".to_string(), self.stations_reach_both),
             (
                 "stations_why_unknown".to_string(),
                 self.stations_why_unknown,
@@ -2421,7 +2945,11 @@ impl Strings {
             ("radar_tip".to_string(), self.radar_tip),
             ("radar_collapse".to_string(), self.radar_collapse),
             ("radar_expand".to_string(), self.radar_expand),
+            ("exchange_collapse".to_string(), self.exchange_collapse),
+            ("exchange_expand".to_string(), self.exchange_expand),
             ("radar_summary".to_string(), self.radar_summary),
+            ("radar_map_label".to_string(), self.radar_map_label),
+            ("wf_labels_sr".to_string(), self.wf_labels_sr),
             ("radar_live".to_string(), self.radar_live),
             ("radar_recent".to_string(), self.radar_recent),
             ("radar_old".to_string(), self.radar_old),
@@ -2454,17 +2982,6 @@ impl Strings {
             ("sap_group_window".to_string(), self.sap_group_window),
             ("sap_group_prepare".to_string(), self.sap_group_prepare),
             ("sap_group_watch".to_string(), self.sap_group_watch),
-            ("sap_points".to_string(), self.sap_points),
-            ("sap_no_points".to_string(), self.sap_no_points),
-            ("sap_why".to_string(), self.sap_why),
-            ("sap_care".to_string(), self.sap_care),
-            ("sap_note".to_string(), self.sap_note),
-            ("sap_parts".to_string(), self.sap_parts),
-            ("sap_c_phase".to_string(), self.sap_c_phase),
-            ("sap_c_tempo".to_string(), self.sap_c_tempo),
-            ("sap_c_quality".to_string(), self.sap_c_quality),
-            ("sap_c_cq".to_string(), self.sap_c_cq),
-            ("sap_c_call".to_string(), self.sap_c_call),
             ("sap_r_cq_ended".to_string(), self.sap_r_cq_ended),
             ("sap_r_cq_going".to_string(), self.sap_r_cq_going),
             ("sap_r_ending".to_string(), self.sap_r_ending),
@@ -2482,8 +2999,6 @@ impl Strings {
             ("sap_r_call_none".to_string(), self.sap_r_call_none),
             ("sap_r_doubt".to_string(), self.sap_r_doubt),
             ("sap_r_no_data".to_string(), self.sap_r_no_data),
-            ("sap_q_title".to_string(), self.sap_q_title),
-            ("sap_q_empty".to_string(), self.sap_q_empty),
             ("sap_window_left".to_string(), self.sap_window_left),
             ("sap_settings".to_string(), self.sap_settings),
             ("bar_next".to_string(), self.bar_next),
@@ -2491,7 +3006,6 @@ impl Strings {
                 "card_exchange_contest_hint".to_string(),
                 self.card_exchange_contest_hint,
             ),
-            ("sap_q_pinned".to_string(), self.sap_q_pinned),
             ("sap_q_lost".to_string(), self.sap_q_lost),
             ("sap_q_next".to_string(), self.sap_q_next),
             ("sap_q_pin".to_string(), self.sap_q_pin),
@@ -2499,6 +3013,57 @@ impl Strings {
             ("sap_q_skip".to_string(), self.sap_q_skip),
             ("sap_q_listen".to_string(), self.sap_q_listen),
             ("sap_q_back".to_string(), self.sap_q_back),
+            ("next_title".to_string(), self.next_title),
+            ("next_none".to_string(), self.next_none),
+            ("next_heard".to_string(), self.next_heard),
+            ("next_free_waiting".to_string(), self.next_free_waiting),
+            ("next_free_cq".to_string(), self.next_free_cq),
+            ("next_free_repeats".to_string(), self.next_free_repeats),
+            ("next_free_ending".to_string(), self.next_free_ending),
+            ("next_free_busy".to_string(), self.next_free_busy),
+            ("next_free_unknown".to_string(), self.next_free_unknown),
+            ("bar_free".to_string(), self.bar_free),
+            ("bar_busy".to_string(), self.bar_busy),
+            ("next_away".to_string(), self.next_away),
+            ("next_away_cq".to_string(), self.next_away_cq),
+            ("next_away_tip".to_string(), self.next_away_tip),
+            ("next_tune".to_string(), self.next_tune),
+            ("here_radio".to_string(), self.here_radio),
+            ("here_checking".to_string(), self.here_checking),
+            ("here_target".to_string(), self.here_target),
+            ("here_other".to_string(), self.here_other),
+            ("here_other_who".to_string(), self.here_other_who),
+            ("here_busy".to_string(), self.here_busy),
+            ("here_silence".to_string(), self.here_silence),
+            ("ears_title".to_string(), self.ears_title),
+            ("ears_enable".to_string(), self.ears_enable),
+            ("ears_tip".to_string(), self.ears_tip),
+            ("ears_main".to_string(), self.ears_main),
+            ("ears_pick".to_string(), self.ears_pick),
+            ("ears_wait".to_string(), self.ears_wait),
+            ("ears_wait_rx".to_string(), self.ears_wait_rx),
+            ("ears_run".to_string(), self.ears_run),
+            ("ears_clock".to_string(), self.ears_clock),
+            ("ears_clock_new".to_string(), self.ears_clock_new),
+            ("ears_clock_forget".to_string(), self.ears_clock_forget),
+            (
+                "ears_clock_forget_tip".to_string(),
+                self.ears_clock_forget_tip,
+            ),
+            ("ears_listen".to_string(), self.ears_listen),
+            ("ears_off".to_string(), self.ears_off),
+            ("ears_fail".to_string(), self.ears_fail),
+            ("ears_card_off".to_string(), self.ears_card_off),
+            ("ears_card_off_tip".to_string(), self.ears_card_off_tip),
+            ("ears_unchecked".to_string(), self.ears_unchecked),
+            ("ears_quiet".to_string(), self.ears_quiet),
+            ("ears_category".to_string(), self.ears_category),
+            ("ears_rig".to_string(), self.ears_rig),
+            ("ears_row_tip".to_string(), self.ears_row_tip),
+            ("ears_signals".to_string(), self.ears_signals),
+            ("ears_over".to_string(), self.ears_over),
+            ("ears_locked".to_string(), self.ears_locked),
+            ("here_unknown".to_string(), self.here_unknown),
             ("sap_q_tip".to_string(), self.sap_q_tip),
             ("sc_sap_next".to_string(), self.sc_sap_next),
             ("sc_sap_pin".to_string(), self.sc_sap_pin),
@@ -2630,6 +3195,7 @@ impl Strings {
             ("new_paragraphs".to_string(), self.new_paragraphs),
             ("call_place".to_string(), self.call_place),
             ("copied_call".to_string(), self.copied_call),
+            ("first_reading".to_string(), self.first_reading),
             ("call_click_tip".to_string(), self.call_click_tip),
             ("new_paragraphs_tip".to_string(), self.new_paragraphs_tip),
             ("copy_all".to_string(), self.copy_all),
@@ -2639,6 +3205,17 @@ impl Strings {
             (
                 "card_dx_listen_caption".to_string(),
                 self.card_dx_listen_caption,
+            ),
+            ("card_dx_read".to_string(), self.card_dx_read),
+            ("card_dx_measured".to_string(), self.card_dx_measured),
+            ("card_dx_unknown".to_string(), self.card_dx_unknown),
+            ("card_dx_count".to_string(), self.card_dx_count),
+            ("card_dx_up".to_string(), self.card_dx_up),
+            ("card_dx_down".to_string(), self.card_dx_down),
+            ("card_dx_steady".to_string(), self.card_dx_steady),
+            (
+                "card_dx_measured_tip".to_string(),
+                self.card_dx_measured_tip,
             ),
             ("tab_sdr".to_string(), self.tab_sdr),
             ("sdr_source".to_string(), self.sdr_source),
@@ -2683,6 +3260,7 @@ impl Strings {
             ("sdr_rec_tip".to_string(), self.sdr_rec_tip),
             ("sdr_status".to_string(), self.sdr_status),
             ("sdr_overload_tip".to_string(), self.sdr_overload_tip),
+            ("sdr_page_failed".to_string(), self.sdr_page_failed),
             ("sdr_mode".to_string(), self.sdr_mode),
             ("sdr_mode_receiver".to_string(), self.sdr_mode_receiver),
             ("sdr_mode_band".to_string(), self.sdr_mode_band),
@@ -2745,6 +3323,10 @@ impl Strings {
             ("sc_swap".to_string(), self.sc_swap),
             ("rev_other".to_string(), self.rev_other),
             ("rev_raw".to_string(), self.rev_raw),
+            ("rev_second".to_string(), self.rev_second),
+            ("rev_nobody".to_string(), self.rev_nobody),
+            ("rev_noise".to_string(), self.rev_noise),
+            ("rev_nothing".to_string(), self.rev_nothing),
             ("card_follow_tip".to_string(), self.card_follow_tip),
             ("card_follow".to_string(), self.card_follow),
             ("card_channels".to_string(), self.card_channels),
@@ -2753,6 +3335,9 @@ impl Strings {
                 self.per_channel_cards_tip,
             ),
             ("per_channel_cards".to_string(), self.per_channel_cards),
+            ("dx_listen_label".to_string(), self.dx_listen_label),
+            ("dx_listen_tip".to_string(), self.dx_listen_tip),
+            ("dx_listen_off".to_string(), self.dx_listen_off),
             ("area_caller".to_string(), self.area_caller),
             ("area_run".to_string(), self.area_run),
             ("zone_hint".to_string(), self.zone_hint),
@@ -2760,6 +3345,11 @@ impl Strings {
             (
                 "rule_allowed_no_classic".to_string(),
                 self.rule_allowed_no_classic,
+            ),
+            ("rule_forbidden".to_string(), self.rule_forbidden),
+            (
+                "rule_forbidden_status".to_string(),
+                self.rule_forbidden_status,
             ),
             ("rule_allowed_all".to_string(), self.rule_allowed_all),
             (
@@ -2994,6 +3584,20 @@ impl Strings {
             ("wf_bloom_label".to_string(), self.wf_bloom_label),
             ("wf_edge_label".to_string(), self.wf_edge_label),
             ("wf_labels_label".to_string(), self.wf_labels_label),
+            ("wf_labels_off".to_string(), self.wf_labels_off),
+            ("wf_labels_call".to_string(), self.wf_labels_call),
+            ("wf_labels_full".to_string(), self.wf_labels_full),
+            ("wf_letters_label".to_string(), self.wf_letters_label),
+            ("wf_letters_tip".to_string(), self.wf_letters_tip),
+            ("qso_steps_label".to_string(), self.qso_steps_label),
+            ("qso_step_call".to_string(), self.qso_step_call),
+            ("role_cq".to_string(), self.role_cq),
+            ("role_caller".to_string(), self.role_caller),
+            ("field_sure".to_string(), self.field_sure),
+            ("field_unsure".to_string(), self.field_unsure),
+            ("field_missing".to_string(), self.field_missing),
+            ("prev_complete".to_string(), self.prev_complete),
+            ("prev_partial".to_string(), self.prev_partial),
             ("wf_preset_label".to_string(), self.wf_preset_label),
             ("wf_preset_calm".to_string(), self.wf_preset_calm),
             ("wf_preset_live".to_string(), self.wf_preset_live),
@@ -3262,7 +3866,8 @@ mod tests {
 
     /// The fields whose text is a name, a unit, a symbol or a ham term and so is the same in the languages (the key list of
     /// the shortcut dialog, `sc_*`, is exempt).
-    pub(crate) const SAME_IN_EVERY_LANGUAGE: [&str; 55] = [
+    pub(crate) const SAME_IN_EVERY_LANGUAGE: [&str; 59] = [
+        "here_radio",
         "file_back",
         "file_fwd",
         "learn_quiz",
@@ -3288,6 +3893,7 @@ mod tests {
         "spots_port",
         "rig_source_rigctld",
         "rig_source_flrig",
+        "rig_source_n1mm",
         "rig_status_qrg",
         "mode_rtty",
         "rtty_heading",
@@ -3304,6 +3910,7 @@ mod tests {
         "ws_dx",
         "ws_divider",
         "rtty_tones",
+        "ears_run",
         "rtty_mark",
         "note_labels[2]",
         "note_labels[3]",
@@ -3315,6 +3922,7 @@ mod tests {
         "wf_snap_to",
         "radar_title",
         "radar_phase_cq",
+        "role_cq",
         "mg_sel",
         "mg_stop",
         "learn_farns",
@@ -3541,13 +4149,14 @@ mod parity_tests {
     }
 
     /// Keys shared by the program and the page whose texts differ on purpose, with the reason (T23.16, T39.56). Each one is a
-    /// difference of the window and the page (the platform), not wording that is simply older in one of them. Six at most.
+    /// difference of the window and the page (the platform), not wording that is simply older in one of them. Seven at most.
     const EXCEPTIONS: &[(&str, &str)] = &[
         ("tut_where", "the tutorial's map names the parts of each edition: the program's window and the page's"),
         ("drop_hint", "the program takes a WAV file dropped on the window, the page one dropped on the page"),
         ("compact_tip", "the bar is a window of its own in the program and a folded part of the page on the web"),
         ("tnc_help", "the page only writes to the port and reads nothing from it; the program's hint names N1MM's CW Reader"),
         ("ws_tip", "the browser keeps Ctrl+1/2/3/4 for its own tabs, so the page takes Alt+1/2/3/4 only"),
+        ("cq_here_sdr", "only the program can listen to a whole band: the page names the program"),
         ("tnc_connect", "the page's button asks the browser for a port (its picker); the program connects to the port in its field"),
     ];
 

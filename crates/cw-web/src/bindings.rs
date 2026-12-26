@@ -33,6 +33,11 @@ impl WebAssets {
         self.inner.lm_json = Some(json.to_string());
     }
 
+    /// The character model of the second opinion (`lm-v1.json` whatever `set_lm` got, T67.7), for a context with `second`.
+    pub fn set_second_lm(&mut self, json: &str) {
+        self.inner.second_lm_json = Some(json.to_string());
+    }
+
     /// A `MASTER.SCP` callsign book.
     pub fn set_scp(&mut self, bytes: &[u8]) {
         self.inner.scp = Some(bytes.to_vec());
@@ -62,6 +67,44 @@ impl WebAssets {
 impl Default for WebAssets {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The letters of the waterfall between two sessions (see [`crate::letters::Letters`]).
+#[wasm_bindgen]
+pub struct WebLetters {
+    inner: crate::letters::Letters,
+}
+
+#[wasm_bindgen]
+impl WebLetters {
+    /// The picture changed: JSON as `WebSession::set_letters`.
+    pub fn set_letters(&mut self, json: &str) -> Result<(), JsError> {
+        Ok(self.inner.set(json)?)
+    }
+
+    /// The words as JSON when they changed since the last call, else an empty string.
+    pub fn take_letters(&mut self) -> String {
+        self.inner.take().unwrap_or_default()
+    }
+}
+
+/// A film of a contact (see [`crate::replay::Film`]).
+#[wasm_bindgen]
+pub struct WebFilm {
+    inner: crate::replay::Film,
+}
+
+#[wasm_bindgen]
+impl WebFilm {
+    /// The script as JSON.
+    pub fn json(&self) -> String {
+        self.inner.json.clone()
+    }
+
+    /// The sound at 8 kHz.
+    pub fn sound(&self) -> Vec<i16> {
+        self.inner.sound.clone()
     }
 }
 
@@ -118,6 +161,43 @@ impl WebSession {
         self.inner.take_spectrum_db()
     }
 
+    /// The times of the rows of `take_spectrum_db`, the middle of each in seconds on the clock of the picture (FUNC6.2).
+    pub fn take_spectrum_times(&mut self) -> Vec<f64> {
+        self.inner.take_spectrum_times()
+    }
+
+    /// Tells the speed of the picture and asks for the letters of the waterfall (FUNC6.2), JSON as `Session::set_letters`.
+    pub fn set_letters(&mut self, json: &str) -> Result<(), JsError> {
+        Ok(self.inner.set_letters(json)?)
+    }
+
+    /// The words of the waterfall as JSON when they changed since the last call, else an empty string.
+    pub fn take_letters(&mut self) -> String {
+        self.inner.take_letters().unwrap_or_default()
+    }
+
+    /// The next film of a contact that is over (FUNC5.4), or nothing.
+    pub fn take_film(&mut self) -> Option<WebFilm> {
+        self.inner.take_film().map(|inner| WebFilm { inner })
+    }
+
+    /// The film of the latest contact as it is now.
+    pub fn film_now(&self) -> Option<WebFilm> {
+        self.inner.film_now().map(|inner| WebFilm { inner })
+    }
+
+    /// The letters of a session that ended: the picture stays on the screen.
+    pub fn release_letters(&mut self) -> WebLetters {
+        WebLetters {
+            inner: self.inner.release_letters(),
+        }
+    }
+
+    /// The letters of the session before this one go on in it; call it before the first audio.
+    pub fn adopt_letters(&mut self, letters: WebLetters) {
+        self.inner.adopt_letters(letters.inner);
+    }
+
     /// Frequencies (Hz) of the confirmed tracks seen in the spectrum rows, ascending (T39.67).
     pub fn track_freqs(&self) -> Vec<f64> {
         self.inner.track_freqs()
@@ -143,9 +223,25 @@ impl WebSession {
         self.inner.set_transmitting(transmitting);
     }
 
+    /// How long nothing has been heard at the tone, JSON (`Session::quiet_here`), or nothing before the first sound.
+    pub fn quiet_here(&self, tone_hz: f64) -> Option<String> {
+        self.inner.quiet_here(tone_hz)
+    }
+
+    /// The radio went to another frequency (`Session::quiet_reset`).
+    pub fn quiet_reset(&mut self) {
+        self.inner.quiet_reset();
+    }
+
     /// The whole audio spectrum was shifted by this many Hz (the radio was retuned): the channels follow, nothing is closed.
     pub fn shift_tracks(&mut self, delta_hz: f64) {
         self.inner.shift_tracks(delta_hz);
+    }
+
+    /// A new reading of the radio the sound comes from (`{"freq_hz","mode","ptt","display","pitch_hz"}`, `null` = none), taken at `at_s` seconds of
+    /// the page's clock: the channels and the callsigns follow a dial turned by hand. Returns the events as a JSON array.
+    pub fn read_dial(&mut self, json: &str, at_s: f64) -> Result<String, JsError> {
+        Ok(self.inner.read_dial(json, at_s)?)
     }
 
     /// Changes the watched callsigns of the alarm: a JSON array of callsigns.

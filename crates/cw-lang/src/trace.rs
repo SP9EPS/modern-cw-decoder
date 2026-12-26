@@ -18,8 +18,8 @@ pub const WINDOW_S: f64 = 120.0;
 pub const STEP_S: f64 = 0.5;
 /// The most readings of a channel (330 s at 0,5 s is 660).
 pub const MAX_POINTS: usize = 700;
-/// The most channels kept.
-pub const MAX_CHANNELS: usize = 8;
+/// The most channels kept: as many as the engine can have open, else the open ones would push each other out at every status.
+pub const MAX_CHANNELS: usize = 32;
 
 /// One reading: the stream time, the speed and the strength of the channel (each can be missing).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -52,6 +52,25 @@ pub struct Trace {
     pub t1: f64,
     /// The points, oldest first, each the median of three readings.
     pub points: Vec<TracePoint>,
+}
+
+/// The ticks of the time axis of the trace (M66, T66.8b): how many seconds before the right edge each stands, newest first, at a round step
+/// (5, 10, 20, 30 or 60 s) chosen so that at most six fit in `span_s`; the right edge itself (0) is not in the list.
+pub fn axis_ticks(span_s: f64) -> Vec<f64> {
+    if !span_s.is_finite() || span_s < 5.0 {
+        return Vec::new();
+    }
+    let step = [5.0, 10.0, 20.0, 30.0, 60.0]
+        .into_iter()
+        .find(|st| span_s / st <= 6.0)
+        .unwrap_or(60.0);
+    let mut v = Vec::new();
+    let mut k = 1.0;
+    while k * step < span_s - step * 0.25 {
+        v.push(k * step);
+        k += 1.0;
+    }
+    v
 }
 
 impl Trace {
@@ -107,7 +126,7 @@ impl TraceBoard {
     }
 
     /// A status of the engine at stream time `t`: `(channel, speed, strength)` of the open channels. Readings older than [`HISTORY_S`] and
-    /// beyond [`MAX_POINTS`] are dropped; a ninth channel replaces the one that was heard longest ago.
+    /// beyond [`MAX_POINTS`] are dropped; one more than [`MAX_CHANNELS`] replaces the one that was heard longest ago.
     pub fn on_status(
         &mut self,
         t: f64,
@@ -274,19 +293,29 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_open_channels_all_keep_their_history() {
+        let mut b = TraceBoard::new();
+        for k in 0..20 {
+            let t = f64::from(k) * STEP_S;
+            b.on_status(t, (0..16).map(|ch| (ch, Some(20.0), Some(10.0))));
+        }
+        assert!((0..16).all(|ch| b.len(ch) == 20));
+    }
+
+    #[test]
     fn the_memory_is_bounded() {
         let mut b = TraceBoard::new();
         feed(&mut b, 3000, |_| 18.0, |_| 12.0);
         assert!(b.len(0) <= MAX_POINTS);
         assert!(b.len(0) as f64 * STEP_S <= HISTORY_S + 1.0);
-        for ch in 1..20 {
+        for ch in 1..50 {
             b.on_status(2000.0, [(ch, Some(10.0), Some(10.0))]);
         }
         assert!(b.chans.len() <= MAX_CHANNELS);
         // time going back does not add readings
-        let n = b.len(19);
-        b.on_status(1.0, [(19, Some(10.0), Some(10.0))]);
-        assert_eq!(b.len(19), n);
+        let n = b.len(49);
+        b.on_status(1.0, [(49, Some(10.0), Some(10.0))]);
+        assert_eq!(b.len(49), n);
         b.clear();
         assert!(b.is_empty());
     }
@@ -302,5 +331,16 @@ mod tests {
         assert!(hi - lo >= 4.0);
         assert!(t.range(|_| None, 1.0).is_none());
         assert_eq!(b.latest(0), Some(4.5));
+    }
+
+    #[test]
+    fn the_axis_has_round_ticks_and_never_more_than_six() {
+        assert!(axis_ticks(2.0).is_empty());
+        assert_eq!(axis_ticks(30.0), vec![5.0, 10.0, 15.0, 20.0, 25.0]);
+        assert_eq!(axis_ticks(120.0), vec![20.0, 40.0, 60.0, 80.0, 100.0]);
+        assert!(axis_ticks(f64::NAN).is_empty());
+        for span in [8.0, 45.0, 120.0, 330.0] {
+            assert!(axis_ticks(span).len() <= 6, "{span}");
+        }
     }
 }

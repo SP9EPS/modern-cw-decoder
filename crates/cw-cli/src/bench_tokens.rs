@@ -4,9 +4,10 @@
 //! are aligned by a minimal edit alignment (`matched_tokens`); the sensitivity of a token is the
 //! share of its occurrences in the reference that the alignment pairs with the same token. The
 //! measures are computed from strings (`measure_tokens`), so they are deterministic and testable
-//! on hand-made text.
+//! on hand-made text. With `--context` the decoded text is the one the display shows in the end ([`crate::bench_shown`]).
 
 use crate::bench_pileup::{decode_observed, Observed, PRIMARY_TOL_HZ};
+use crate::bench_shown::Shown;
 use crate::cmd_bench::{git_commit, parallel, pct, BenchArgs};
 use anyhow::{bail, Context, Result};
 use cw_core::decoder::{chars_to_string, DecodedChar};
@@ -123,14 +124,28 @@ pub(crate) fn measure_tokens(reference: &str, decoded: &str) -> TokensMeasure {
 }
 
 /// (measure, reference, decoded text, audio seconds, decode seconds) of one clip.
+type ClipResult = (TokensMeasure, String, String, f64, f64);
+
+/// Runs one clip; the number is that of its second readings.
 fn run_clip(
     cell: &TokensCell,
     clip: u32,
     decoder: &DecoderKind,
-) -> Result<(TokensMeasure, String, String, f64, f64)> {
+    shown: Option<&Shown>,
+) -> Result<(ClipResult, u64)> {
     let (sc, audio, labels) = tokens_clip(cell, clip);
     let freq = sc.primary.tx.freq_hz;
-    let (obs, dt) = decode_observed(&audio, Mode::Fixed { freq_hz: freq }, decoder, None)?;
+    let mode = Mode::Fixed { freq_hz: freq };
+    let (obs, dt, second) = match shown {
+        Some(s) => {
+            let c = s.decode(&audio, mode, decoder)?;
+            (c.obs, c.seconds, c.second)
+        }
+        None => {
+            let (obs, dt) = decode_observed(&audio, mode, decoder, None)?;
+            (obs, dt, 0)
+        }
+    };
     let mut prim: Vec<&Observed> = obs
         .iter()
         .filter(|o| (o.freq_hz - freq).abs() <= PRIMARY_TOL_HZ)
@@ -139,11 +154,12 @@ fn run_clip(
     let chars: Vec<DecodedChar> = prim.iter().map(|o| o.ch.clone()).collect();
     let text = chars_to_string(&chars);
     let m = measure_tokens(&sc.primary.text, &text);
-    Ok((m, sc.primary.text.clone(), text, labels.duration_s, dt))
+    let clip = (m, sc.primary.text.clone(), text, labels.duration_s, dt);
+    Ok((clip, second))
 }
 
 /// Per-token counters and bootstrap interval (resampling clips) of a group of clip results.
-fn group_json(rs: &[&(TokensMeasure, String, String, f64, f64)], salt: u64) -> serde_json::Value {
+fn group_json(rs: &[&ClipResult], salt: u64) -> serde_json::Value {
     let mut sum = TokensMeasure::default();
     for r in rs {
         sum.add(&r.0);
@@ -170,8 +186,8 @@ pub(crate) fn run(
     clips: u32,
     threads: usize,
 ) -> Result<()> {
-    if a.context || a.tune || a.auto_tune || a.conds.is_some() {
-        bail!("--context, --tune, --auto-tune and --conds do not apply to tokens-v1");
+    if a.tune || a.auto_tune || a.conds.is_some() {
+        bail!("--tune, --auto-tune and --conds do not apply to tokens-v1");
     }
     if a.capture_override().is_some() {
         bail!("--afc-capture/--no-afc-capture do not apply to tokens-v1 (mode defaults)");
@@ -186,11 +202,14 @@ pub(crate) fn run(
         .flat_map(|ci| (0..clips).map(move |k| (ci, k)))
         .collect();
     let wall = Instant::now();
+    let shown = Shown::new(a, kind)?;
     let results = parallel(jobs.len(), threads, |i| {
         let (ci, k) = jobs[i];
-        run_clip(&cells[ci], a.clip_start + k, kind)
+        run_clip(&cells[ci], a.clip_start + k, kind, shown.as_ref())
     })?;
-    let cell_results = |ci: usize| -> Vec<&(TokensMeasure, String, String, f64, f64)> {
+    let second: u64 = results.iter().map(|r| r.1).sum();
+    let results: Vec<_> = results.into_iter().map(|r| r.0).collect();
+    let cell_results = |ci: usize| -> Vec<&ClipResult> {
         results[ci * clips as usize..(ci + 1) * clips as usize]
             .iter()
             .collect()
@@ -223,7 +242,7 @@ pub(crate) fn run(
     let audio_total: f64 = results.iter().map(|r| r.3).sum();
     let decode_total: f64 = results.iter().map(|r| r.4).sum();
     let realtime = audio_total / decode_total.max(1e-9);
-    let result = json!({
+    let mut result = json!({
         "suite": a.suite, "decoder": decoder_name, "clips_per_cell": clips,
         "occurrences_per_token_per_clip": TOKENS_PER_CLIP,
         "clip_start": a.clip_start, "seed": TOKENS_SEED, "mode": "fixed",
@@ -232,6 +251,9 @@ pub(crate) fn run(
         "total": total, "by_snr": by_snr, "cells": out_cells,
         "realtime_factor": realtime, "wall_s": wall.elapsed().as_secs_f64(),
     });
+    if let Some(s) = &shown {
+        result["context"] = s.json(second);
+    }
     if let Some(p) = &a.out {
         std::fs::write(p, serde_json::to_string_pretty(&result)?)
             .with_context(|| format!("writing {}", p.display()))?;
@@ -354,8 +376,9 @@ mod tests {
             .iter()
             .find(|c| c.name == "machine-28wpm+10")
             .expect("cell");
-        let a = run_clip(c, 0, &DecoderKind::Classic).expect("clip");
-        let b = run_clip(c, 0, &DecoderKind::Classic).expect("clip");
+        let (a, again) = run_clip(c, 0, &DecoderKind::Classic, None).expect("clip");
+        let (b, _) = run_clip(c, 0, &DecoderKind::Classic, None).expect("clip");
+        assert_eq!(again, 0);
         assert_eq!((&a.0, &a.2), (&b.0, &b.2));
         assert_eq!(a.0.occ.iter().sum::<u64>(), (NT * TOKENS_PER_CLIP) as u64);
         assert!(a.3 > 30.0);

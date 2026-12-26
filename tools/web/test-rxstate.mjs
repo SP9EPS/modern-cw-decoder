@@ -86,12 +86,24 @@ try {
   // in the four themes
   for (const theme of ['dark', 'light', 'contrast', 'night']) {
     const tp = await t.open({ width: 1200, height: 700, lang: 'en', theme, scale: 2 });
+    // the page draws this chip itself (its own "○ Stopped" when the loading ends): the symbols are drawn after the loading, and a picture taken
+    // after the page wrote its chip back over the symbol is taken again. Without this the check measured "○" instead of "◐" or "●" in about
+    // half of the runs (the chip was rewritten between the symbol and the screenshot)
+    await tp.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
     const SYMBOLS = { file: '▶', overload: '▲', waiting: '◐', receiving: '●', stopped: '○' };
     const boxes = {};
     for (const state of Object.keys(SYMBOLS)) {
-      await tp.evaluate(([st, sy]) => { const chip = document.getElementById('status-rx'); chip.dataset.state = st; const sym = document.createElement('span'); sym.className = 'rx-sym'; sym.textContent = sy; chip.replaceChildren(sym); }, [state, SYMBOLS[state]]);
-      const r = await tp.evaluate(() => { const b = document.querySelector('#status-rx .rx-sym').getBoundingClientRect(); return { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 }; });
-      const png = await tp.screenshot({ clip: r });
+      const ours = () => tp.evaluate(([st, sy]) => { const c = document.getElementById('status-rx'); return c.dataset.state === st && c.textContent === sy; }, [state, SYMBOLS[state]]);
+      let png = null;
+      for (let attempt = 0; attempt < 10 && png === null; attempt++) {
+        await tp.evaluate(([st, sy]) => { const chip = document.getElementById('status-rx'); chip.dataset.state = st; const sym = document.createElement('span'); sym.className = 'rx-sym'; sym.textContent = sy; chip.replaceChildren(sym); }, [state, SYMBOLS[state]]);
+        const r = await tp.evaluate(() => { const b = document.querySelector('#status-rx .rx-sym').getBoundingClientRect(); return { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 }; });
+        const shot = await tp.screenshot({ clip: r });
+        if (await ours()) png = shot;
+        else await tp.waitForTimeout(200);
+      }
+      check(`${theme}: the chip held the symbol of "${state}" for its picture`, png !== null);
+      if (png === null) continue;
       boxes[state] = await tp.evaluate(async ([b64]) => {
         const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
         const c = new OffscreenCanvas(bmp.width, bmp.height);
@@ -126,6 +138,8 @@ try {
   const badLang = Object.entries(words).filter(([, v]) => !v.w || new Set(v.w).size !== 5 || new Set(v.tip).size !== 5 || [...v.w, ...v.tip].some((x) => !x || x.startsWith('rx_'))).map(([k]) => k);
   check('16 languages: five different words and five different hover texts', Object.keys(words).length === 16 && badLang.length === 0, badLang.join() || JSON.stringify(words).slice(0, 200));
   check('no page error', page.errors.length === 0, page.errors.join('|'));
+} catch (e) {
+  check('test ran to the end', false, String(e.stack || e));
 } finally {
   await t.finish();
 }

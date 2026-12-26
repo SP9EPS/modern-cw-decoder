@@ -5,16 +5,19 @@
 //! characters at most), so trimming old text can never leave stale ranges behind.
 
 use crate::alert::{highlight_for, Highlight};
-use crate::revision::{display_chars_settled, DChar};
+use crate::revision::{display_chars_settled, DChar, SecondMark};
 use crate::state::ChannelView;
 use crate::strings::{fill, s as txt};
 use crate::textpanel::{
-    boundary_segment, call_place, classified_spans, display_spans, layout_job, segments_marked,
-    Policy, Segment, Span,
+    boundary_segment, call_place, classified_spans, display_spans, gone_span, hover_lines,
+    layout_job, segments_marked, Policy, Segment, Span,
 };
 use crate::theme::Theme;
+use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
 use cw_lang::cty::CtyTable;
+use cw_lang::revised::stretch;
+use cw_lang::turns::FastTurns;
 use std::ops::Range;
 
 pub use cw_engine::paragraph::utc_hms;
@@ -95,12 +98,14 @@ pub fn clock_text(p: &Paragraph) -> String {
 
 /// The characters to draw for each paragraph of one channel (`paras` are that channel's
 /// paragraphs in order). A revised transmission goes whole into the paragraph of its first raw
-/// character, so a revision that spans a pause is never split or lost; zone markers go by time.
+/// character, so a revision that spans a pause is never split or lost; zone markers go by time. The signs of texts that a second opinion
+/// took away, one after another with no text between them, are one sign (T67.7), and no word of the alarm.
 pub fn paragraph_chars(
     ch: &ChannelView,
     paras: &[&Paragraph],
     revised: bool,
     highlights: &[Highlight],
+    turns: &FastTurns,
 ) -> Vec<Vec<DChar>> {
     let mut out: Vec<Vec<DChar>> = vec![Vec::new(); paras.len()];
     if paras.is_empty() {
@@ -114,17 +119,14 @@ pub fn paragraph_chars(
             // the first LETTER of the revision: a space the decoder stamped with the time of the next transmission's first
             // character belongs to the earlier paragraph, and a revision found there put a whole transmission after the
             // previous one (PR-1)
-            let first = ch.chars.iter().position(|c| {
-                c.token != SPACE && c.time_s >= r.t_start - EPS && c.time_s <= r.t_end + EPS
-            });
-            match first {
-                Some(i) => paras.iter().position(|p| p.range.contains(&i)).unwrap_or(0),
-                None => {
-                    // no raw character left: by the revision's start time
-                    let k = paras.partition_point(|p| p.t_start_s <= r.t_start);
-                    k.saturating_sub(1)
-                }
-            }
+            let first =
+                stretch(&ch.chars, r.t_start, r.t_end).find(|&i| ch.chars[i].token != SPACE);
+            let k = match first {
+                Some(i) => paras.partition_point(|p| p.range.start <= i),
+                // no raw character left: by the revision's start time
+                None => paras.partition_point(|p| p.t_start_s <= r.t_start),
+            };
+            k.saturating_sub(1)
         })
         .collect();
     for (t, mut c) in display_chars_settled(
@@ -134,12 +136,9 @@ pub fn paragraph_chars(
         &ch.zone_marks,
         ch.settled_t,
     ) {
-        // the alarm highlight stays when the context changed the characters
-        let span = c
-            .rev
-            .and_then(|r| ch.revisions.get(r))
-            .map(|r| (r.t_start, r.t_end));
-        c.alarm = highlight_for(highlights, ch.id, t, span);
+        // both by the time the character was heard at, also one of a revision: the highlight stays when the context changed the characters
+        c.alarm = highlight_for(highlights, ch.id, t).filter(|_| c.gone().is_none());
+        c.turned = turns.hides(t, t);
         let k = match c.rev {
             Some(r) => rev_para.get(r).copied().unwrap_or(0),
             None => paras
@@ -148,15 +147,158 @@ pub fn paragraph_chars(
         };
         out[k].push(c);
     }
-    // a space belongs between words: none at the start of a paragraph
+    // a space belongs between words: none at the start of a paragraph, also not after the sign that it starts with
     for p in &mut out {
-        let lead = p
-            .iter()
-            .take_while(|c| c.text == " " && c.mark.is_none())
-            .count();
-        p.drain(..lead);
+        let blank = |c: &DChar| c.text == " " && c.mark.is_none();
+        let first = p.iter().position(|c| !blank(c) && c.gone().is_none());
+        let mut lead = p.drain(..first.unwrap_or(p.len())).collect::<Vec<_>>();
+        lead.retain(|c| !blank(c));
+        p.splice(..0, lead);
+        join_signs(p);
     }
     out
+}
+
+/// Makes one sign of the signs of gone texts ([`SecondMark::Gone`]) that have no character of the text but spaces between them.
+fn join_signs(chars: &mut Vec<DChar>) {
+    if !chars.iter().any(|c| c.gone().is_some()) {
+        return;
+    }
+    let mut out: Vec<DChar> = Vec::with_capacity(chars.len());
+    let mut sign: Option<usize> = None;
+    for c in chars.drain(..) {
+        if let (Some(raw), Some(at)) = (c.gone(), sign) {
+            if let Some(SecondMark::Gone(all)) = &mut out[at].second {
+                all.push('\n');
+                all.push_str(raw);
+                continue;
+            }
+        }
+        if c.gone().is_some() {
+            sign = Some(out.len());
+        } else if c.text != " " && c.mark.is_none() {
+            sign = None;
+        }
+        out.push(c);
+    }
+    *chars = out;
+}
+
+/// For the screen: at most one space on each side of the sign of a gone text. Each of the texts that it stands for left its own, and the copy has
+/// them all.
+fn one_space_beside_signs(chars: &mut Vec<DChar>) {
+    if !chars.iter().any(|c| c.gone().is_some()) {
+        return;
+    }
+    for _ in 0..2 {
+        let mut after_sign = None; // whether a space was there, `None` after a letter
+        chars.retain(|c| {
+            let blank = c.text == " " && c.mark.is_none();
+            let keep = !blank || after_sign != Some(true);
+            after_sign = match after_sign {
+                _ if c.gone().is_some() => Some(false),
+                Some(_) if blank => Some(true),
+                _ => None,
+            };
+            keep
+        });
+        // the other side in the second turn, which also puts them in order again
+        chars.reverse();
+    }
+}
+
+/// Whether there is anything to read among the characters to draw: a letter or the mark of a zone (a space and the sign of a gone text are nothing).
+fn has_text(chars: &[DChar]) -> bool {
+    let read = |c: &DChar| c.gone().is_none() && (c.text != " " || c.mark.is_some());
+    chars.iter().any(read)
+}
+
+/// How a paragraph is drawn when a second opinion may have taken its whole text away (T67.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// As a row with its text.
+    Text,
+    /// Only a sign is left: a row with the sign of what stood in it, `raw`, a line for each text, also those of the paragraphs after it that this
+    /// row stands for, up to the one of the number `last`.
+    Sign {
+        /// The raw texts, a line for each.
+        raw: String,
+        /// The number of the last paragraph that the row stands for (its own when it stands for no other).
+        last: usize,
+    },
+    /// Not at all: the row of the paragraph of this number stands for it.
+    Told(usize),
+}
+
+/// How each paragraph is drawn: those of which a second opinion left only the sign, several of a channel one after another, are one row (T67.7).
+/// `texts` are the characters to draw for each paragraph of each channel.
+pub fn paragraph_rows(paras: &[Paragraph], texts: &[Vec<Vec<DChar>>]) -> Vec<Row> {
+    let mut next = vec![0usize; texts.len()];
+    let mut out: Vec<Row> = Vec::with_capacity(paras.len());
+    let mut row: Option<usize> = None;
+    for (i, p) in paras.iter().enumerate() {
+        let k = next[p.view];
+        next[p.view] += 1;
+        let chars = &texts[p.view][k];
+        let sign = chars.iter().find_map(DChar::gone);
+        let Some(more) = sign.filter(|_| !has_text(chars)) else {
+            row = None;
+            out.push(Row::Text);
+            continue;
+        };
+        match row.filter(|&r| paras[r].view == p.view) {
+            Some(r) => {
+                if let Row::Sign { raw, last } = &mut out[r] {
+                    raw.push('\n');
+                    raw.push_str(more);
+                    *last = i;
+                }
+                out.push(Row::Told(r));
+            }
+            None => {
+                row = Some(i);
+                out.push(Row::Sign {
+                    raw: more.to_string(),
+                    last: i,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The newest paragraph with a text: the index of its channel, whether its last word is complete, and its characters to draw. One whose text a
+/// revision took away is passed over (T67.7: the bar has no room to tell of it, its line would be empty); when there is no
+/// other, it is the newest one. `None` before the first character.
+pub fn newest_text(
+    channels: &[ChannelView],
+    anchor_unix_s: Option<f64>,
+    revised: bool,
+    highlights: &[Highlight],
+    turns: &FastTurns,
+) -> Option<(usize, bool, Vec<DChar>)> {
+    let paras = paragraphs(channels, anchor_unix_s);
+    let mut left: Vec<Option<Vec<Vec<DChar>>>> = vec![None; channels.len()];
+    let mut newest = None;
+    for p in paras.iter().rev() {
+        let ch = &channels[p.view];
+        // only the last paragraph of a channel can have a word that is still being sent
+        let complete = left[p.view].is_some() || ch.closed || !ch.word_open;
+        let chars = left[p.view]
+            .get_or_insert_with(|| {
+                let mine: Vec<&Paragraph> = paras.iter().filter(|q| q.view == p.view).collect();
+                paragraph_chars(ch, &mine, revised, highlights, turns)
+            })
+            .pop()
+            .unwrap_or_default();
+        let text = has_text(&chars);
+        let found = (p.view, complete, chars);
+        if text {
+            return Some(found);
+        }
+        newest.get_or_insert(found);
+    }
+    newest
 }
 
 /// All text for the clipboard: one paragraph per line, with its time stamp.
@@ -171,7 +313,13 @@ pub fn copy_text(
     let mut texts: Vec<Vec<Vec<DChar>>> = Vec::new();
     for (view, ch) in channels.iter().enumerate() {
         let mine: Vec<&Paragraph> = paras.iter().filter(|p| p.view == view).collect();
-        texts.push(paragraph_chars(ch, &mine, revised, &[]));
+        texts.push(paragraph_chars(
+            ch,
+            &mine,
+            revised,
+            &[],
+            &FastTurns::default(),
+        ));
     }
     let mut next = vec![0usize; channels.len()];
     let mut out = String::new();
@@ -182,10 +330,10 @@ pub fn copy_text(
         next[p.view] += 1;
         let chars = &texts[p.view][k];
         let spans = display_spans(chars, &channels[p.view].revisions, policy);
-        // the runner-up readings are not part of the text
+        // the runner-up readings and the signs of gone texts are not part of the text
         let text: String = spans
             .iter()
-            .filter(|s| !s.sup)
+            .filter(|s| !s.sup && !s.gone)
             .map(|s| s.text.as_str())
             .collect();
         if text.trim().is_empty() {
@@ -255,8 +403,8 @@ pub fn follow_state(count: usize, at_bottom: bool, added: usize) -> usize {
 }
 
 /// Which paragraphs intersect the viewport, given the heights of all of them (as drawn last
-/// frame) and the spacing between them; an empty `heights` is "unknown": draw everything.
-pub fn visible_range(heights: &[f32], spacing: f32, top: f32, bottom: f32) -> Range<usize> {
+/// frame, each with the spacing after it; 0 for one that nothing was drawn for); an empty `heights` is "unknown": draw everything.
+pub fn visible_range(heights: &[f32], top: f32, bottom: f32) -> Range<usize> {
     let mut y = 0.0;
     let (mut first, mut last) = (heights.len(), 0);
     for (i, h) in heights.iter().enumerate() {
@@ -265,7 +413,7 @@ pub fn visible_range(heights: &[f32], spacing: f32, top: f32, bottom: f32) -> Ra
             first = first.min(i);
             last = i + 1;
         }
-        y = end + spacing;
+        y = end;
     }
     if first >= last {
         0..0
@@ -281,7 +429,7 @@ pub struct TranscriptView {
     pub new_count: usize,
     /// Number of paragraphs last frame.
     pub last_len: usize,
-    /// Heights of the paragraphs as drawn last frame.
+    /// Heights of the paragraphs as drawn last frame, each with the spacing after it; 0 for one that nothing was drawn for.
     pub heights: Vec<f32>,
     /// Width the heights were measured at.
     pub width: f32,
@@ -292,9 +440,9 @@ pub struct TranscriptView {
     /// Scroll to the paragraph holding this stream time of this channel (a click in the alarm
     /// history), once.
     pub goto: Option<(u32, f64)>,
-    /// Whether the text has a sender label to show, with the key it was computed for (paragraphs, characters): the
+    /// Whether the text has a sender label to show, with the key it was computed for (paragraphs, characters, revisions): the
     /// label column is kept only then (an RTTY text has no `DE <call>`, and an empty column would indent every line).
-    pub labels: Option<((usize, usize), bool)>,
+    pub labels: Option<([usize; 3], bool)>,
     /// Whether the rows had the slot of the dimming sign when the heights were measured (it narrows the text).
     pub dim_slot: bool,
 }
@@ -325,6 +473,8 @@ pub struct TranscriptCtx<'a> {
     pub cty: Option<&'a CtyTable>,
     /// The "my callsign" highlights.
     pub highlights: &'a [Highlight],
+    /// When the dial of the radio was turned fast ([`DChar::turned`]).
+    pub turns: &'a FastTurns,
     /// Work-area switch lines.
     pub dividers: &'a [crate::state::Divider],
     /// Show the time of each transmission.
@@ -383,20 +533,33 @@ impl DimScope {
 /// The mean RAW confidence of paragraph `p` of `ch` when it is to be drawn dimmed (B2), else `None`. `has_successor` is whether
 /// another paragraph of the channel follows; `drawn` are the characters drawn for it (an alarm on any of them keeps it plain).
 /// The mean is of the decoder's characters, not of the context's revision (which sets a confidence of 1.0), and the rule is
-/// `cw_engine::paragraph::is_dimmed`, the one the page's JS repeats on `testdata/ui/dim-vectors.json`.
+/// `cw_engine::paragraph::is_dimmed`, the one the page's JS repeats on `testdata/ui/dim-vectors.json`. Characters that a second opinion took
+/// the place of count 1.0 while its text is shown (`revised`): two decoders read them, and the text in their place is certain (T67.7). A paragraph
+/// of which nothing to read is left is never dimmed: nobody was sending, so there is no transmission to doubt.
 pub fn dim_mean(
     ch: &ChannelView,
     p: &Paragraph,
     has_successor: bool,
     drawn: &[DChar],
     now_s: f64,
+    revised: bool,
 ) -> Option<f32> {
-    let letters: Vec<&cw_core::decoder::DecodedChar> = ch.chars[p.range.clone()]
-        .iter()
-        .filter(|c| c.token != SPACE)
-        .collect();
-    let t_last = letters.last()?.time_s;
-    let confs: Vec<f32> = letters.iter().map(|c| c.confidence).collect();
+    if !drawn.is_empty() && !has_text(drawn) {
+        return None;
+    }
+    let mut sure = vec![false; p.range.len()];
+    for r in ch.revisions.iter().filter(|r| revised && r.second) {
+        let of_rev = stretch(&ch.chars, r.t_start, r.t_end);
+        let (from, to) = (of_rev.start.max(p.range.start), of_rev.end.min(p.range.end));
+        if from < to {
+            sure[from - p.range.start..to - p.range.start].fill(true);
+        }
+    }
+    let letters = ch.chars[p.range.clone()].iter().zip(&sure);
+    let letters: Vec<_> = letters.filter(|(c, _)| c.token != SPACE).collect();
+    let t_last = letters.last()?.0.time_s;
+    let conf = |(c, sure): &(&DecodedChar, &bool)| if **sure { 1.0 } else { c.confidence };
+    let confs: Vec<f32> = letters.iter().map(conf).collect();
     let closed = cw_engine::paragraph::is_closed(has_successor, ch.closed, t_last, now_s);
     let alarm = drawn.iter().any(|c| c.alarm.is_some());
     cw_engine::paragraph::is_dimmed(&confs, closed, alarm)
@@ -424,9 +587,10 @@ pub const NOISE_MAX_CHARS: usize = 2;
 pub const NOISE_CONF: f32 = 0.7;
 
 /// Whether a paragraph is nothing but the receiver's noise: it has characters and every one is `?` (or a space), or it is one or
-/// two characters of low confidence (RTTY noise that decoded to a `U` or a `V`, RU5-17).
+/// two characters of low confidence (RTTY noise that decoded to a `U` or a `V`, RU5-17). The sign of a gone text is no character.
 pub fn is_noise(chars: &[DChar]) -> bool {
-    let signs: Vec<&DChar> = chars.iter().filter(|c| c.text != " ").collect();
+    let read = |c: &&DChar| c.text != " " && c.gone().is_none();
+    let signs: Vec<&DChar> = chars.iter().filter(read).collect();
     !signs.is_empty()
         && (signs.iter().all(|c| c.text == "?")
             || (signs.len() <= NOISE_MAX_CHARS
@@ -485,9 +649,12 @@ pub const SENDER_COLUMN_W: f32 = SENDER_CHARS as f32 * 7.4;
 /// measured, not the 0.8 of the font's metrics; checked against the real galley in the tests). The exchange card uses the same value to put its smaller values on the baseline of the zone.
 pub const BASELINE_RATIO: f32 = 0.95;
 
-/// Space above a 12 point caption (time, sender) so that its baseline meets the baseline of a line of `size` points (U4).
+/// The size of the captions of a row (time, sender), points; the word that stands for a gone text (T67.7) has it too.
+pub const CAPTION_PT: f32 = 12.0;
+
+/// Space above a caption (time, sender) so that its baseline meets the baseline of a line of `size` points (U4).
 pub fn caption_drop(size: f32) -> f32 {
-    ((size - 12.0) * BASELINE_RATIO).max(0.0)
+    ((size - CAPTION_PT) * BASELINE_RATIO).max(0.0)
 }
 
 /// How many characters of a sender label fit its column.
@@ -505,7 +672,8 @@ pub fn truncate_label(label: &str, max: usize) -> String {
 
 /// The sender of a transmission from its text (`None` when the text does not say).
 pub fn sender_of(spans: &[Span]) -> Option<String> {
-    let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let text = spans.iter().filter(|s| !s.gone);
+    let text: String = text.map(|s| s.text.as_str()).collect();
     let words: Vec<&str> = text.split_whitespace().collect();
     cw_lang::qsonotes::paragraph_sender(&words)
 }
@@ -519,10 +687,6 @@ pub fn any_sender_label(texts: &[Vec<Vec<DChar>>]) -> bool {
         cw_lang::qsonotes::paragraph_sender(&words).is_some()
     })
 }
-
-/// A word at the end of the newest paragraph counts as finished after this many seconds of
-/// silence (or when its channel is closed).
-pub const WORD_DONE_AFTER_S: f64 = 1.5;
 
 /// True when the End key takes the transcript to the newest text: it was pressed and no text field is being edited (a focused
 /// button does not keep the key, a text field does; L8-e1).
@@ -560,8 +724,11 @@ pub fn show_transcript(
     let mut texts: Vec<Vec<Vec<DChar>>> = Vec::new();
     for (i, ch) in shown.iter().enumerate() {
         let mine: Vec<&Paragraph> = paras.iter().filter(|p| p.view == i).collect();
-        texts.push(paragraph_chars(ch, &mine, revised, cx.highlights));
+        let mut chars = paragraph_chars(ch, &mine, revised, cx.highlights, cx.turns);
+        chars.iter_mut().for_each(one_space_beside_signs);
+        texts.push(chars);
     }
+    let rows = paragraph_rows(&paras, &texts);
     // where the settled text of each channel ends (T48.5): the paragraph that holds its first dimmed character gets a thin line before it
     let boundary: Vec<Option<usize>> = texts
         .iter()
@@ -575,10 +742,16 @@ pub fn show_transcript(
     }
     // the sender label column exists only when some paragraph has a label (L6-B3)
     let label_column = cx.sender_labels && {
-        let key = (
+        let key = [
             paras.len(),
             texts.iter().flatten().map(Vec::len).sum::<usize>(),
-        );
+            // (a revision may put a callsign in the place of as many other letters)
+            shown
+                .iter()
+                .filter(|_| revised)
+                .map(|c| c.revisions.len())
+                .sum::<usize>(),
+        ];
         let by_text = match view.labels {
             Some((k, any)) if k == key => any,
             _ => {
@@ -600,13 +773,17 @@ pub fn show_transcript(
         view.width = width;
         view.dim_slot = cx.dim_low_confidence;
     }
-    let spacing = ui.spacing().item_spacing.y;
     let mut heights = vec![0.0f32; paras.len()];
     let jump = std::mem::take(&mut view.jump);
     let goto = view
         .goto
         .take()
-        .and_then(|(c, t)| goto_paragraph(&paras, c, t));
+        .and_then(|(c, t)| goto_paragraph(&paras, c, t))
+        // a paragraph without a row of its own (the alarm was for what nobody sent): the row that stands for it
+        .map(|i| match rows[i] {
+            Row::Told(row) => row,
+            _ => i,
+        });
     let known = view.heights.len() == paras.len();
     let old_heights = view.heights.clone();
     let mut clicked = None;
@@ -615,12 +792,7 @@ pub fn show_transcript(
         .stick_to_bottom(true)
         .show_viewport(ui, |ui, viewport| {
             let visible = if known {
-                visible_range(
-                    &old_heights,
-                    spacing,
-                    viewport.min.y - 40.0,
-                    viewport.max.y + 40.0,
-                )
+                visible_range(&old_heights, viewport.min.y - 40.0, viewport.max.y + 40.0)
             } else {
                 0..paras.len()
             };
@@ -630,7 +802,7 @@ pub fn show_transcript(
                 let k = next[p.view];
                 next[p.view] += 1;
                 if known && !visible.contains(&i) && goto != Some(i) {
-                    ui.add_space(old_heights[i] + spacing);
+                    ui.add_space(old_heights[i]);
                     heights[i] = old_heights[i];
                     // the divider lines before this paragraph are part of its measured height
                     while div < cx.dividers.len() && cx.dividers[div].t_s <= p.t_start_s {
@@ -644,13 +816,17 @@ pub fn show_transcript(
                     div += 1;
                 }
                 let ch = &shown[p.view];
-                let last_complete = newest[p.view] != Some(i)
-                    || ch.closed
-                    || cx.now_s - p.t_end_s >= WORD_DONE_AFTER_S;
-                let spans =
-                    classified_spans(&texts[p.view][k], &ch.revisions, policy, last_complete);
+                // the last word of the channel is finished by its pause (T34.31, `ChannelView::word_open`)
+                let last_complete = newest[p.view] != Some(i) || ch.closed || !ch.word_open;
+                let spans = match &rows[i] {
+                    Row::Told(_) => Vec::new(),
+                    Row::Sign { raw, .. } => vec![gone_span(raw, true)],
+                    Row::Text => {
+                        classified_spans(&texts[p.view][k], &ch.revisions, policy, last_complete)
+                    }
+                };
                 if spans.is_empty() || (cx.hide_noise && is_noise(&texts[p.view][k])) {
-                    heights[i] = (ui.cursor().top() - y0 - spacing).max(0.0);
+                    heights[i] = ui.cursor().top() - y0;
                     continue;
                 }
                 // the receiver of the paragraph when it began decides, not the receiver of now
@@ -661,16 +837,32 @@ pub fn show_transcript(
                         newest[p.view] != Some(i),
                         &texts[p.view][k],
                         cx.now_s,
+                        revised,
                     )
                 } else {
                     None
                 };
-                let at_boundary = boundary[p.view] == Some(k);
-                let (r, c) = draw_paragraph(ui, p, &spans, cx, label_column, dim, at_boundary);
+                let marked = |p: &Paragraph| {
+                    let covers = |m: &f64| crate::session::mark_covers(*m, p.t_start_s, p.t_end_s);
+                    cx.marks.iter().any(covers)
+                };
+                let told = |j: usize| rows[j] == Row::Told(i) && marked(&paras[j]);
+                let last_told = match &rows[i] {
+                    Row::Sign { last, .. } => Some(*last),
+                    _ => None,
+                };
+                let look = RowLook {
+                    label_column,
+                    quiet: last_told.is_some(),
+                    dim,
+                    at_boundary: boundary[p.view] == Some(k),
+                    marked: marked(p) || (i + 1..=last_told.unwrap_or(i)).any(told),
+                };
+                let (r, c) = draw_paragraph(ui, p, &spans, cx, look);
                 if c.is_some() {
                     clicked = c;
                 }
-                heights[i] = (ui.cursor().top() - y0 - spacing).max(0.0);
+                heights[i] = ui.cursor().top() - y0;
                 if goto == Some(i) {
                     r.scroll_to_me(Some(egui::Align::Center));
                 }
@@ -739,17 +931,38 @@ fn draw_divider(ui: &mut egui::Ui, text: &str, theme: &Theme) {
     });
 }
 
+/// What the row of a paragraph has besides its text.
+#[derive(Clone, Copy, Debug, Default)]
+struct RowLook {
+    /// The column of the sender labels is there.
+    label_column: bool,
+    /// Only the word of a gone text is left in it (T67.7): it is as small as the time, so that the row takes little room.
+    quiet: bool,
+    /// The mean confidence of a dimmed transmission.
+    dim: Option<f32>,
+    /// The settled text ends in it (T48.5).
+    at_boundary: bool,
+    /// The operator marked it, or one that the row stands for, as decoded wrongly.
+    marked: bool,
+}
+
 /// Draws one paragraph; returns its response and the callsign clicked in it.
 fn draw_paragraph(
     ui: &mut egui::Ui,
     p: &Paragraph,
     spans: &[Span],
     cx: &TranscriptCtx,
-    label_column: bool,
-    dim: Option<f32>,
-    at_boundary: bool,
+    look: RowLook,
 ) -> (egui::Response, Option<String>) {
-    let (theme, size) = (cx.theme, cx.size);
+    let RowLook {
+        label_column,
+        quiet,
+        dim,
+        at_boundary,
+        marked,
+    } = look;
+    let theme = cx.theme;
+    let size = if quiet { CAPTION_PT } else { cx.size };
     // the text of a dimmed paragraph has the faint colours; the time column and the label keep the theme's
     let dimmed = dim.map(|_| dimmed_theme(theme));
     let text_theme = dimmed.as_ref().unwrap_or(theme);
@@ -789,17 +1002,15 @@ fn draw_paragraph(
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(clock_text(p))
-                                    .size(12.0)
+                                    .size(CAPTION_PT)
                                     .monospace()
                                     .color(theme.text_faint),
                             );
-                            if cx
-                                .marks
-                                .iter()
-                                .any(|m| crate::session::mark_covers(*m, p.t_start_s, p.t_end_s))
-                            {
-                                ui.label(egui::RichText::new("✎").size(12.0).color(theme.warn))
-                                    .on_hover_text(txt().mark_margin_tip);
+                            if marked {
+                                ui.label(
+                                    egui::RichText::new("✎").size(CAPTION_PT).color(theme.warn),
+                                )
+                                .on_hover_text(txt().mark_margin_tip);
                             }
                         });
                     });
@@ -827,7 +1038,7 @@ fn draw_paragraph(
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(truncate_label(&label, SENDER_CHARS))
-                                        .size(12.0)
+                                        .size(CAPTION_PT)
                                         .monospace()
                                         .color(color),
                                 )
@@ -848,6 +1059,8 @@ fn draw_paragraph(
                     .max(60.0);
             ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
                 ui.set_width(w);
+                // a line of pieces is at least as high as a button and its letters stand at the bottom: they would be below the time
+                ui.spacing_mut().interact_size.y = 0.0;
                 let segs =
                     crate::textpanel::without_row_start_spaces(segments_marked(spans, at_boundary));
                 // the thin line before the first dimmed word, drawn at the left edge of the label that holds that word and nothing else
@@ -866,6 +1079,8 @@ fn draw_paragraph(
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    let mono = egui::FontId::monospace(size);
+                    let space = ui.fonts_mut(|f| f.glyph_width(&mono, ' '));
                     for (si, seg) in segs.iter().enumerate() {
                         if crate::textpanel::gap_has_no_room(ui, seg, size, text_theme) {
                             continue;
@@ -881,14 +1096,21 @@ fn draw_paragraph(
                                 }
                             }
                             Segment::Hovered(s) => {
+                                // the sign of a gone text has the room of one space on each side, that of the text or its own, and is not selected
+                                let beside = |i: usize, start: bool| {
+                                    segs.get(i).is_some_and(|x| !x.has_space(start))
+                                };
+                                let room = |none: bool| if s.gone && none { space } else { 0.0 };
+                                ui.add_space(room(si > 0 && beside(si - 1, false)));
                                 let r = ui.add(
                                     egui::Label::new(layout_job(
                                         std::slice::from_ref(s),
                                         size,
                                         text_theme,
                                     ))
-                                    .selectable(true),
+                                    .selectable(!s.gone),
                                 );
+                                ui.add_space(room(beside(si + 1, true)));
                                 if mark == Some(si) {
                                     paint_boundary(ui, r.rect, size, text_theme);
                                 }
@@ -897,8 +1119,7 @@ fn draw_paragraph(
                                 }
                             }
                             Segment::Call(call, v) => {
-                                let alts: Vec<&str> =
-                                    v.iter().filter_map(|s| s.hover.as_deref()).collect();
+                                let alts = hover_lines(v);
                                 let r = ui
                                     .add(
                                         egui::Label::new(layout_job(v, size, text_theme))
@@ -966,6 +1187,26 @@ mod tests {
     use cw_core::decoder::DecodedChar;
     use cw_core::token::encode;
 
+    /// Adds the revision of the characters `raw` between the two times to the channel.
+    fn revise(v: &mut ChannelView, (from, to): (f64, f64), raw: &str, ctx: &str, second: bool) {
+        // (with the spaces at the ends, as the engine writes them; `encode` drops them)
+        let tokens = |s: &str| -> Vec<u8> {
+            let of = |c: char| tok(&c.to_string()).first().copied().unwrap_or(SPACE);
+            s.chars().map(of).collect()
+        };
+        let mut r = AppliedRevision {
+            t_start: from,
+            t_end: to,
+            raw: raw.into(),
+            raw_tokens: tokens(raw),
+            ctx_tokens: tokens(ctx),
+            second,
+            ..Default::default()
+        };
+        assert!(r.place(&v.chars), "the raw text is there");
+        v.revisions.push(r);
+    }
+
     fn view(id: u32, times: &[f64]) -> ChannelView {
         ChannelView {
             id,
@@ -980,6 +1221,9 @@ mod tests {
             settled_t: None,
             closed: false,
             closed_at_s: None,
+            moved_hz: 0.0,
+            tuned_out: false,
+            word_open: false,
         }
     }
 
@@ -998,7 +1242,9 @@ mod tests {
             mark: None,
             alarm: None,
             unsettled,
+            turned: false,
             alt: None,
+            second: None,
         };
         let settled = vec![d("C", false), d("Q", false)];
         let tail = vec![d("C", false), d(" ", true), d("K", true)];
@@ -1125,25 +1371,18 @@ mod tests {
     #[test]
     fn a_revision_across_a_paragraph_boundary_is_kept_whole() {
         let mut v = view(0, &[1.0, 1.5, 10.0, 10.5]);
-        v.revisions.push(AppliedRevision {
-            t_start: 0.9,
-            t_end: 10.6,
-            raw: "EEEE".into(),
-            alternatives: vec![],
-            raw_tokens: tok("EEEE"),
-            ctx_tokens: tok("TTTT"),
-        });
+        revise(&mut v, (0.9, 10.6), "EEEE", "TTTT", false);
         let paras = paragraphs(std::slice::from_ref(&v), None);
         assert_eq!(paras.len(), 2);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let texts = paragraph_chars(&v, &refs, true, &[]);
+        let texts = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
         let joined: Vec<String> = texts
             .iter()
             .map(|t| t.iter().map(|c| c.text.as_str()).collect::<String>())
             .collect();
         assert_eq!(joined, vec!["TTTT".to_string(), String::new()]);
         // without the context the raw text is split as the pause says
-        let raw = paragraph_chars(&v, &refs, false, &[]);
+        let raw = paragraph_chars(&v, &refs, false, &[], &FastTurns::default());
         assert_eq!(raw[0].len() + raw[1].len(), 4);
         assert_eq!(raw[0].len(), 2);
     }
@@ -1158,7 +1397,9 @@ mod tests {
             mark: None,
             alarm: None,
             unsettled: false,
+            turned: false,
             alt: None,
+            second: None,
         };
         assert!(is_noise(&[d("?"), d("?"), d(" "), d("?")]));
         assert!(!is_noise(&[d("G"), d("?"), d("?")]), "a letter is a signal");
@@ -1180,6 +1421,12 @@ mod tests {
             "three characters are never noise by this rule"
         );
         assert!(!is_noise(&[d(" ")]));
+        // the sign of a gone text is no character that would make the one beside it sure (T67.7)
+        let mut sign = d("");
+        sign.confidence = 1.0;
+        sign.second = Some(SecondMark::Gone("T".into()));
+        assert!(!is_noise(std::slice::from_ref(&sign)));
+        assert!(is_noise(&[d("E"), sign]));
     }
 
     #[test]
@@ -1188,38 +1435,174 @@ mod tests {
         // with the time of the first letter of the new transmission, and the revision of that transmission starts there
         let mut v = view(0, &[1.0, 1.5, 15.5, 15.5, 16.0, 16.5]);
         v.chars[2].token = SPACE;
-        v.revisions.push(AppliedRevision {
-            t_start: 15.5,
-            t_end: 16.6,
-            raw: "EEE".into(),
-            alternatives: vec![],
-            raw_tokens: tok("EEE"),
-            ctx_tokens: tok("TTT"),
-        });
+        revise(&mut v, (15.5, 16.6), "EEE", "TTT", false);
         let paras = paragraphs(std::slice::from_ref(&v), None);
         assert_eq!(paras.len(), 2, "the pause is a paragraph boundary");
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let t = paragraph_chars(&v, &refs, true, &[]);
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
         let text = |k: usize| t[k].iter().map(|c| c.text.as_str()).collect::<String>();
         assert_eq!(text(0), "EE", "the earlier transmission is whole and alone");
         assert_eq!(text(1), "TTT", "the revised one starts its own paragraph");
+    }
+
+    /// T67.7: a second opinion of nothing leaves its paragraph with one sign, the only thing drawn in it; the copied text has no line for it.
+    /// The paragraphs before and after keep their text.
+    #[test]
+    fn a_paragraph_that_an_empty_second_opinion_took_the_text_of_shows_a_sign_and_is_not_copied() {
+        let mut v = view(0, &[1.0, 1.5, 10.0, 10.5, 20.0, 20.5]);
+        revise(&mut v, (10.0, 10.5), "EE", "", true);
+        let paras = paragraphs(std::slice::from_ref(&v), None);
+        assert_eq!(paras.len(), 3, "the raw characters make three paragraphs");
+        let refs: Vec<&Paragraph> = paras.iter().collect();
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
+        let lens: Vec<usize> = t.iter().map(Vec::len).collect();
+        assert_eq!(lens, [2, 1, 2]);
+        assert_eq!(t[1][0].gone(), Some("EE"));
+        let texts = vec![t];
+        let sign = Row::Sign {
+            raw: "EE".into(),
+            last: 1,
+        };
+        assert_eq!(paragraph_rows(&paras, &texts), [Row::Text, sign, Row::Text]);
+        let drawn = classified_spans(&texts[0][1], &v.revisions, &Policy::default(), true);
+        assert_eq!(
+            drawn,
+            [gone_span("EE", false)],
+            "the sign is all there is to draw"
+        );
+        assert_eq!(sender_of(&drawn), None);
+        let text = copy_text(&[v.clone()], None, &Policy::default(), true, &[]);
+        assert_eq!(text, "00:01  EE\n00:20  EE\n");
+        // the raw text is still the text of the transmission when the revised one is not shown
+        let raw = copy_text(&[v], None, &Policy::default(), false, &[]);
+        assert_eq!(raw.lines().count(), 3, "{raw:?}");
+    }
+
+    /// T67.7: inside a paragraph the sign stands where the text was, several with nothing between them are one, and the copied text has none.
+    #[test]
+    fn the_signs_of_gone_texts_in_a_paragraph_stand_where_the_texts_were() {
+        let mut v = view(0, &[1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]);
+        revise(&mut v, (1.5, 1.5), "E", "", true);
+        revise(&mut v, (2.0, 2.5), "EE", "", true);
+        revise(&mut v, (3.5, 3.5), "E", "", true);
+        let paras = paragraphs(std::slice::from_ref(&v), None);
+        let refs: Vec<&Paragraph> = paras.iter().collect();
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
+        assert_eq!(t.len(), 1);
+        let shown: Vec<_> = t[0].iter().map(|c| (c.text.as_str(), c.gone())).collect();
+        let sign = |raw: &'static str| ("", Some(raw));
+        let (e, space) = (("E", None), (" ", None));
+        assert_eq!(
+            shown,
+            [e, sign("E\nEE"), space, e, sign("E"), space, e],
+            "and a word ends there"
+        );
+        assert_eq!(paragraph_rows(&paras, &[t]), [Row::Text]);
+        let text = copy_text(&[v.clone()], None, &Policy::default(), true, &[]);
+        assert_eq!(text, "00:01  E E E\n");
+        // the mark of a zone between two signs is no text between them, and no space comes before the first letter of a paragraph
+        revise(&mut v, (1.0, 1.0), "E", "", true);
+        v.zone_marks.push((1.6, "zone".into()));
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
+        let shown: Vec<_> = t[0].iter().map(|c| (c.text.as_str(), c.gone())).collect();
+        let mark = (crate::revision::ZONE_MARK, None);
+        assert_eq!(shown, [sign("E\nE\nEE"), mark, e, sign("E"), space, e]);
+    }
+
+    /// T67.7: emptied paragraphs of a channel one after another are one row; a text between them, or another channel, starts a new one.
+    #[test]
+    fn emptied_paragraphs_in_a_row_are_one_row() {
+        let mut v = view(0, &[1.0, 10.0, 20.0, 30.0, 40.0]);
+        for t in [1.0, 10.0, 30.0, 40.0] {
+            revise(&mut v, (t, t), "E", "", true);
+        }
+        let rows = |views: &[ChannelView]| {
+            let paras = paragraphs(views, None);
+            let texts: Vec<_> = views
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let mine: Vec<&Paragraph> = paras.iter().filter(|p| p.view == i).collect();
+                    paragraph_chars(v, &mine, true, &[], &FastTurns::default())
+                })
+                .collect();
+            paragraph_rows(&paras, &texts)
+        };
+        let sign = |raw: &str, last: usize| Row::Sign {
+            raw: raw.into(),
+            last,
+        };
+        let (text, told) = (Row::Text, Row::Told);
+        let alone = rows(std::slice::from_ref(&v));
+        assert_eq!(
+            alone,
+            [
+                sign("E\nE", 1),
+                told(0),
+                text.clone(),
+                sign("E\nE", 4),
+                told(3)
+            ]
+        );
+        // a paragraph of another channel at 35 s stands between the last two
+        let two = rows(&[v, view(1, &[35.0])]);
+        assert_eq!(
+            two,
+            [
+                sign("E\nE", 1),
+                told(0),
+                text.clone(),
+                sign("E", 3),
+                text,
+                sign("E", 5)
+            ]
+        );
+    }
+
+    /// T67.7: the bar shows the newest paragraph that has a text, of whichever channel; an emptied one only when there is no other.
+    #[test]
+    fn the_newest_text_passes_over_the_paragraphs_a_second_opinion_emptied() {
+        let newest = |views: &[ChannelView], revised: bool| {
+            newest_text(views, None, revised, &[], &FastTurns::default()).map(
+                |(view, complete, t)| {
+                    let text: String = t.iter().map(|c| c.text.as_str()).collect();
+                    (view, complete, text)
+                },
+            )
+        };
+        let some = |view: usize, complete: bool, text: &str| Some((view, complete, text.into()));
+        assert_eq!(newest(&[], true), None, "no channel");
+        assert_eq!(newest(&[view(0, &[])], true), None, "no character");
+        let mut a = view(0, &[1.0, 1.5, 20.0, 30.0]);
+        a.word_open = true;
+        let mut b = view(1, &[10.0, 10.5, 10.8]);
+        assert_eq!(newest(&[a.clone(), b.clone()], true), some(0, false, "E"));
+        // the last transmission of the first channel was nothing: the one before it is whole
+        revise(&mut a, (30.0, 30.0), "E", "", true);
+        assert_eq!(newest(&[a.clone(), b.clone()], true), some(0, true, "E"));
+        // so was the one before it: the text of the other channel is the newest one
+        revise(&mut a, (20.0, 20.0), "E", "", true);
+        assert_eq!(newest(&[a.clone(), b.clone()], true), some(1, true, "EEE"));
+        revise(&mut b, (10.0, 10.8), "EEE", "", true);
+        assert_eq!(newest(&[a.clone(), b.clone()], true), some(0, true, "EE"));
+        assert_eq!(newest(&[a.clone(), b.clone()], false), some(0, false, "E"));
+        // nothing has a text: the newest paragraph with its sign alone
+        revise(&mut a, (1.0, 1.5), "EE", "", true);
+        assert_eq!(newest(&[a, b], true), some(0, false, ""));
+        // the context may empty a paragraph as well, without a sign
+        let mut v = view(0, &[1.0, 10.0]);
+        revise(&mut v, (10.0, 10.0), "E", "", false);
+        assert_eq!(newest(&[v], true), some(0, true, "E"));
     }
 
     #[test]
     fn a_revision_that_starts_before_its_first_character_stays_with_it() {
         // the revision starts 0.2 s before the second paragraph's first character
         let mut v = view(0, &[1.0, 1.5, 10.0, 10.5]);
-        v.revisions.push(AppliedRevision {
-            t_start: 9.8,
-            t_end: 10.6,
-            raw: "EE".into(),
-            alternatives: vec![],
-            raw_tokens: tok("EE"),
-            ctx_tokens: tok("TT"),
-        });
+        revise(&mut v, (9.8, 10.6), "EE", "TT", false);
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let t = paragraph_chars(&v, &refs, true, &[]);
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
         assert_eq!(
             t[0].iter().map(|c| c.text.as_str()).collect::<String>(),
             "EE"
@@ -1236,7 +1619,7 @@ mod tests {
         v.chars[1].token = SPACE; // a space stamped with the time of the next character
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let t = paragraph_chars(&v, &refs, false, &[]);
+        let t = paragraph_chars(&v, &refs, false, &[], &FastTurns::default());
         assert!(
             t.iter().all(|p| p.first().is_none_or(|c| c.text != " ")),
             "{t:?}"
@@ -1262,7 +1645,7 @@ mod tests {
         // the paragraph as drawn has the raised character...
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let chars = paragraph_chars(&v, &refs, false, &[]);
+        let chars = paragraph_chars(&v, &refs, false, &[], &FastTurns::default());
         let drawn = classified_spans(&chars[0], &[], &policy, false);
         assert!(drawn.iter().any(|s| s.sup));
         // ... and the text for the clipboard does not
@@ -1330,20 +1713,19 @@ mod tests {
         }];
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let t = paragraph_chars(&v, &refs, false, &h);
+        let t = paragraph_chars(&v, &refs, false, &h, &FastTurns::default());
         let marks: Vec<bool> = t[0].iter().map(|c| c.alarm.is_some()).collect();
         assert_eq!(marks, vec![false, true, true]);
-        // a revision over the whole text: its characters keep the highlight
-        v.revisions.push(AppliedRevision {
-            t_start: 0.9,
-            t_end: 2.1,
-            raw: "EEE".into(),
-            alternatives: vec![],
-            raw_tokens: tok("EEE"),
-            ctx_tokens: tok("TTT"),
-        });
-        let t = paragraph_chars(&v, &refs, true, &h);
-        assert!(t[0].iter().all(|c| c.alarm == Some(OwnCallKind::Exact)));
+        // a revision over the whole text: the highlight stays on the characters it was on, not on the whole transmission
+        revise(&mut v, (0.9, 2.1), "EEE", "TTT", false);
+        let t = paragraph_chars(&v, &refs, true, &h, &FastTurns::default());
+        let marks: Vec<bool> = t[0].iter().map(|c| c.alarm.is_some()).collect();
+        assert_eq!(marks, vec![false, true, true]);
+        // T67.7: the network read the callsign out of a noise: the sign that is left of it is no word of the alarm
+        let mut v = view(0, &[1.0, 1.5, 2.0]);
+        revise(&mut v, (1.0, 2.0), "EEE", "", true);
+        let t = paragraph_chars(&v, &refs, true, &h, &FastTurns::default());
+        assert!(t[0].len() == 1 && t[0][0].alarm.is_none(), "{t:?}");
     }
 
     #[test]
@@ -1367,6 +1749,42 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_word_says_its_tooltip_once() {
+        let span = |text: &str, hover: Option<&str>| Span {
+            text: text.to_string(),
+            low_confidence: false,
+            changed: false,
+            hover: hover.map(str::to_string),
+            warning: false,
+            kind: cw_lang::words::WordKind::Plain,
+            call: None,
+            alarm: None,
+            alt_mark: None,
+            sup: false,
+            gone: false,
+            unsettled: false,
+        };
+        let word = [
+            span("SP", Some("raw")),
+            span("3", Some("raw")),
+            span("KE", None),
+            span("Y", Some("8 37%")),
+            span("P", Some("raw")),
+        ];
+        assert_eq!(hover_lines(&word), ["raw", "8 37%"]);
+        assert!(hover_lines(&[]).is_empty());
+        // two words of a second opinion: what they are is told once (T67.7)
+        let word = [
+            span("SP3K", Some("second opinion\nraw: SP3")),
+            span("EY", Some("second opinion\nraw: EY E")),
+        ];
+        assert_eq!(
+            hover_lines(&word),
+            ["second opinion", "raw: SP3", "raw: EY E"]
+        );
+    }
+
+    #[test]
     fn the_sender_comes_from_the_text_only() {
         let sp = |t: &str| crate::textpanel::Span {
             text: t.to_string(),
@@ -1379,6 +1797,7 @@ mod tests {
             alarm: None,
             alt_mark: None,
             sup: false,
+            gone: false,
             unsettled: false,
         };
         assert_eq!(
@@ -1395,11 +1814,11 @@ mod tests {
 
     #[test]
     fn only_paragraphs_in_the_viewport_are_chosen() {
-        let heights = vec![20.0; 10]; // spacing 5: item i spans 25*i .. 25*i+20
-        assert_eq!(visible_range(&heights, 5.0, 0.0, 30.0), 0..2);
-        assert_eq!(visible_range(&heights, 5.0, 100.0, 130.0), 4..6);
-        assert_eq!(visible_range(&heights, 5.0, 1000.0, 1100.0), 0..0);
-        assert_eq!(visible_range(&[], 5.0, 0.0, 10.0), 0..0);
+        let heights = vec![25.0; 10]; // 20 of the text and a spacing of 5
+        assert_eq!(visible_range(&heights, 0.0, 30.0), 0..2);
+        assert_eq!(visible_range(&heights, 101.0, 130.0), 4..6);
+        assert_eq!(visible_range(&heights, 1000.0, 1100.0), 0..0);
+        assert_eq!(visible_range(&[], 0.0, 10.0), 0..0);
     }
 
     #[test]
@@ -1414,7 +1833,9 @@ mod tests {
                     mark: None,
                     alarm: None,
                     unsettled: false,
+                    turned: false,
                     alt: None,
+                    second: None,
                 })
                 .collect()
         };
@@ -1444,8 +1865,43 @@ mod tests {
     fn dim_of(v: &ChannelView, has_successor: bool, now_s: f64) -> Option<f32> {
         let paras = paragraphs(std::slice::from_ref(v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let drawn = paragraph_chars(v, &refs, false, &[]);
-        dim_mean(v, &paras[0], has_successor, &drawn[0], now_s)
+        let drawn = paragraph_chars(v, &refs, false, &[], &FastTurns::default());
+        dim_mean(v, &paras[0], has_successor, &drawn[0], now_s, true)
+    }
+
+    #[test]
+    fn a_callsign_of_a_fast_turn_of_the_dial_has_the_look_of_any_word() {
+        let tokens = |s: &str| encode(s).unwrap();
+        let text = tokens("SP9ABC LZ3GT DL5QSL");
+        let mut v = view_conf(&vec![0.9; text.len()]);
+        for (c, t) in v.chars.iter_mut().zip(&text) {
+            c.token = *t;
+        }
+        let calls = |v: &ChannelView, turns: &FastTurns| -> Vec<String> {
+            let paras = paragraphs(std::slice::from_ref(v), None);
+            let refs: Vec<&Paragraph> = paras.iter().collect();
+            let drawn = paragraph_chars(v, &refs, true, &[], turns);
+            let look = |p: &Vec<DChar>| classified_spans(p, &v.revisions, &Policy::default(), true);
+            let mut calls: Vec<String> =
+                drawn.iter().flat_map(look).filter_map(|s| s.call).collect();
+            calls.dedup();
+            calls
+        };
+        let mut turns = cw_lang::turns::TextTurns::default();
+        assert_eq!(calls(&v, &turns), ["SP9ABC", "LZ3GT", "DL5QSL"]);
+        // the second word was heard from 4.5 to 6.5 s
+        turns.note(-50.0, 5.0);
+        assert_eq!(calls(&v, &turns), ["SP9ABC", "DL5QSL"]);
+        // the same in the context's reading of the whole transmission
+        revise(
+            &mut v,
+            (1.0, 20.0),
+            "SP9ABC LZ3GT DL5QSL",
+            "SP9ABC LZ3GR DL5QSL",
+            false,
+        );
+        assert_eq!(calls(&v, &turns), ["SP9ABC", "DL5QSL"]);
+        assert_eq!(calls(&v, &FastTurns::default())[1], "LZ3GR");
     }
 
     #[test]
@@ -1461,6 +1917,49 @@ mod tests {
         // one and two characters follow the same rule
         assert!(dim_of(&view_conf(&[0.3]), true, 2.0).is_some());
         assert!(dim_of(&view_conf(&[0.5, 0.8]), true, 2.0).is_some());
+    }
+
+    /// T67.7: the characters a second opinion took the place of count 1.0 while its text is shown, so a badly heard transmission that two
+    /// decoders read is not drawn dimmed. The context alone leaves the dimming as it is.
+    #[test]
+    fn a_second_opinion_takes_the_dimming_away_and_the_context_does_not() {
+        let low = |confs: &[f32], second: Option<bool>, revised: bool| {
+            let mut v = view_conf(confs);
+            if let Some(second) = second {
+                revise(&mut v, (1.0, 1.5), "EE", "TT", second);
+            }
+            let paras = paragraphs(std::slice::from_ref(&v), None);
+            dim_mean(&v, &paras[0], true, &[], 9.0, revised)
+        };
+        let two = [0.5, 0.5];
+        assert!(low(&two, None, true).is_some());
+        assert!(low(&two, Some(false), true).is_some(), "the context");
+        assert!(low(&two, Some(true), true).is_none());
+        assert!(
+            low(&two, Some(true), false).is_some(),
+            "the raw text is shown"
+        );
+        // a paragraph in parts: only the part that was read again counts as sure, (1 + 1 + 0.3 + 0.3) / 4 = 0.65
+        let mean = low(&[0.3; 4], Some(true), true).expect("still low");
+        assert!((mean - 0.65).abs() < 1e-6);
+        assert!(low(&[0.3, 0.3, 0.6, 0.6], Some(true), true).is_none());
+    }
+
+    /// T67.7: the context had taken one doubtful letter away and the second opinion the other: nothing is left to read, and the row has no sign of a
+    /// doubtful transmission (nobody was sending). With a letter left it is a transmission as any other.
+    #[test]
+    fn a_paragraph_that_nobody_sent_is_not_dimmed() {
+        let mut v = view_conf(&[0.1, 0.4]);
+        revise(&mut v, (1.0, 1.0), "E", "", false);
+        let dim = |v: &ChannelView| {
+            let paras = paragraphs(std::slice::from_ref(v), None);
+            let refs: Vec<&Paragraph> = paras.iter().collect();
+            let drawn = paragraph_chars(v, &refs, true, &[], &FastTurns::default());
+            dim_mean(v, &paras[0], true, &drawn[0], 9.0, true)
+        };
+        assert!(dim(&v).is_some());
+        revise(&mut v, (1.5, 1.5), "E", "", true);
+        assert!(dim(&v).is_none());
     }
 
     #[test]
@@ -1489,13 +1988,13 @@ mod tests {
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
         // the characters as drawn after a revision all have 1.0 and no alarm: the raw ones decide
-        let mut drawn = paragraph_chars(&v, &refs, false, &[]).remove(0);
+        let mut drawn = paragraph_chars(&v, &refs, false, &[], &FastTurns::default()).remove(0);
         for c in &mut drawn {
             c.confidence = 1.0;
         }
-        assert!(dim_mean(&v, &paras[0], true, &drawn, 9.0).is_some());
+        assert!(dim_mean(&v, &paras[0], true, &drawn, 9.0, true).is_some());
         drawn[1].alarm = Some(cw_lang::owncall::OwnCallKind::Exact);
-        assert!(dim_mean(&v, &paras[0], true, &drawn, 9.0).is_none());
+        assert!(dim_mean(&v, &paras[0], true, &drawn, 9.0, true).is_none());
         // spaces (and their confidence) are not characters of the mean
         let mut w = view_conf(&[0.4, 1.0, 0.4]);
         w.chars[1].token = SPACE;
@@ -1612,6 +2111,86 @@ mod tests {
         assert!(contrast_ratio(n.text_dimmed, n.bg_panel) >= 3.5);
     }
 
+    /// What a transcript is drawn with: the revised text of a file at 24 points, with the times and nothing else.
+    struct Plain {
+        policy: Policy,
+        theme: Theme,
+        turns: FastTurns,
+        scope: DimScope,
+        tx: cw_lang::txgate::TxGate,
+    }
+
+    impl Default for Plain {
+        fn default() -> Self {
+            Plain {
+                policy: Policy::default(),
+                theme: Theme::dark(),
+                turns: FastTurns::default(),
+                scope: DimScope::default(),
+                tx: cw_lang::txgate::TxGate::new(),
+            }
+        }
+    }
+
+    impl Plain {
+        fn cx(&self) -> TranscriptCtx<'_> {
+            TranscriptCtx {
+                policy: &self.policy,
+                revised: true,
+                theme: &self.theme,
+                size: 24.0,
+                anchor_unix_s: None,
+                now_s: 1000.0,
+                cty: None,
+                highlights: &[],
+                turns: &self.turns,
+                dividers: &[],
+                show_time: true,
+                sender_labels: false,
+                my_call: "",
+                tx: &self.tx,
+                marks: &[],
+                hide_noise: false,
+                dim_low_confidence: false,
+                dim_scope: &self.scope,
+            }
+        }
+    }
+
+    /// Draws a frame of the transcript of `v` at the time `at_s` in a window of 700 by 300 points, headless; returns the texts that are seen, each
+    /// with the height of the line that its letters stand on.
+    fn frame(
+        ctx: &egui::Context,
+        view: &mut TranscriptView,
+        v: &ChannelView,
+        cx: &TranscriptCtx,
+        at_s: f64,
+    ) -> Vec<(String, f32)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 300.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(at_s),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_transcript(ui, view, std::slice::from_ref(v), None, cx);
+            });
+        });
+        out.textures_delta.clear();
+        let of = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => {
+                // the line the letters stand on: a line of a galley may be higher than its letters
+                let row = t.galley.rows.first()?;
+                let line = row.pos.y + row.glyphs.first()?.pos.y;
+                Some((t.galley.text().to_string(), t.pos.y + line))
+            }
+            _ => None,
+        };
+        let seen = |x: &(String, f32)| (0.0..300.0).contains(&x.1);
+        out.shapes.iter().filter_map(of).filter(seen).collect()
+    }
+
     /// The rectangle of one drawn row (a paragraph of 40 letters), headless, `avail` points wide.
     fn drawn_row(
         dim: Option<f32>,
@@ -1623,28 +2202,19 @@ mod tests {
         let v = view_conf(&[0.9; 40]);
         let paras = paragraphs(std::slice::from_ref(&v), None);
         let refs: Vec<&Paragraph> = paras.iter().collect();
-        let drawn = paragraph_chars(&v, &refs, false, &[]);
+        let drawn = paragraph_chars(&v, &refs, false, &[], &FastTurns::default());
         let spans = classified_spans(&drawn[0], &[], &Policy::default(), true);
-        let theme = Theme::dark();
-        let scope = DimScope::default();
+        let plain = Plain::default();
         let cx = TranscriptCtx {
-            policy: &Policy::default(),
             revised: false,
-            theme: &theme,
-            size: 24.0,
             anchor_unix_s: utc.then_some(1.7e9),
-            now_s: 100.0,
-            cty: None,
-            highlights: &[],
-            dividers: &[],
-            show_time: true,
-            sender_labels: false,
-            my_call: "",
-            tx: &cw_lang::txgate::TxGate::new(),
-            marks: if marked { &[5.0] } else { &[] },
-            hide_noise: false,
             dim_low_confidence: with_slot,
-            dim_scope: &scope,
+            ..plain.cx()
+        };
+        let look = RowLook {
+            dim,
+            marked,
+            ..RowLook::default()
         };
         let ctx = egui::Context::default();
         let mut rect = egui::Rect::NOTHING;
@@ -1660,14 +2230,274 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        rect = draw_paragraph(ui, &paras[0], &spans, &cx, false, dim, false)
-                            .0
-                            .rect;
+                        rect = draw_paragraph(ui, &paras[0], &spans, &cx, look).0.rect;
                     });
             });
             out.textures_delta.clear();
         }
         rect
+    }
+
+    /// T67.7: of the emptied paragraphs in a row the first one is a row with the sign and the others take no room, whether they are on the screen or
+    /// not (each took the 8 points of a spacing off the screen, so the text jumped when it was scrolled).
+    #[test]
+    fn the_emptied_paragraphs_told_by_another_row_take_no_room_off_the_screen_either() {
+        // sixty transmissions, the last two of every three of nobody
+        let times: Vec<f64> = (0..60).map(|i| 1.0 + 10.0 * f64::from(i)).collect();
+        let mut v = view(0, &times);
+        for (_, t) in times.iter().enumerate().filter(|(i, _)| i % 3 > 0) {
+            revise(&mut v, (*t, *t), "E", "", true);
+        }
+        let plain = Plain::default();
+        let (cx, ctx) = (plain.cx(), egui::Context::default());
+        let mut view = TranscriptView::default();
+        // the times that are seen, with their heights
+        let frame = |view: &mut TranscriptView, at_s: f64| {
+            let mut seen = frame(&ctx, view, &v, &cx, at_s);
+            seen.retain(|x| x.0.contains(':'));
+            seen
+        };
+        // to a transmission in the middle, with emptied ones above it and below
+        frame(&mut view, 0.0);
+        view.goto = Some((0, 301.0));
+        for i in 1..200 {
+            frame(&mut view, f64::from(i) * 0.05);
+        }
+        let settled = frame(&mut view, 11.0);
+        assert!(settled.iter().any(|x| x.0 == "05:01"), "{settled:?}");
+        let heights = |from: usize| view.heights.iter().skip(from).step_by(3);
+        assert!(
+            heights(1).all(|h| *h > 10.0 && *h < 30.0),
+            "the rows with the word, as small as the time: {:?}",
+            view.heights
+        );
+        assert!(heights(0).all(|h| *h > 30.0), "the ones with a text");
+        assert!(heights(2).all(|h| h.abs() < 1e-3), "the ones they tell");
+        // once with all of them drawn, once with what is off the screen skipped: the same place
+        view.heights.clear();
+        let all = frame(&mut view, 11.05);
+        let skipped = frame(&mut view, 11.1);
+        assert_eq!(all, settled);
+        assert_eq!(skipped, settled);
+        // an alarm of the one at 51 s, which has no row (nobody sent what raised it): the click goes to the row of 41 s that tells of it
+        view.goto = Some((0, 51.0));
+        for i in 0..200 {
+            frame(&mut view, 12.0 + f64::from(i) * 0.05);
+        }
+        let seen = frame(&mut view, 23.0);
+        assert!(seen.iter().any(|x| x.0 == "00:41"), "{seen:?}");
+    }
+
+    /// T67.7: the operator marked a transmission as decoded wrongly, and a second opinion took its text away: the row that tells of it has the mark.
+    #[test]
+    fn the_row_that_stands_for_a_marked_paragraph_has_its_mark() {
+        let mut v = view(0, &[1.0, 40.0, 80.0]);
+        revise(&mut v, (1.0, 1.0), "E", "", true);
+        revise(&mut v, (40.0, 40.0), "E", "", true);
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        let drawn = |marks: &[f64]| {
+            let cx = TranscriptCtx {
+                marks,
+                ..plain.cx()
+            };
+            let seen = frame(&ctx, &mut TranscriptView::default(), &v, &cx, 0.0);
+            let marks = seen.iter().filter(|x| x.0 == "✎").count();
+            (seen.iter().filter(|x| x.0.contains(':')).count(), marks)
+        };
+        assert_eq!(drawn(&[]), (2, 0), "a row with the sign and one with text");
+        assert_eq!(drawn(&[42.0]), (2, 1), "the second, told by the first");
+        assert_eq!(drawn(&[60.0]), (2, 0), "none in the 15 s before it");
+    }
+
+    /// T67.7: a row has its time and its text on one line, whatever the size of the text: the word that stands for a gone text, a text with a tip, a plain one.
+    #[test]
+    fn the_time_of_a_row_is_on_the_line_of_its_text() {
+        let mut v = view(0, &[1.0, 40.0, 80.0]);
+        revise(&mut v, (1.0, 1.0), "E", "", true);
+        revise(&mut v, (40.0, 40.0), "E", "T", true);
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        Theme::apply(&ctx, crate::theme::ThemeChoice::Dark);
+        let word = gone_span("E", true).text;
+        for size in [16.0, 20.0, 24.0, 32.0] {
+            let cx = TranscriptCtx { size, ..plain.cx() };
+            let seen = frame(&ctx, &mut TranscriptView::default(), &v, &cx, 0.0);
+            let y = |text: &str| seen.iter().find(|x| x.0 == text).map(|x| x.1);
+            for (time, text) in [("00:01", word.as_str()), ("00:40", "T"), ("01:20", "E")] {
+                let apart = y(time).zip(y(text)).map(|(time, text)| text - time);
+                assert!(
+                    apart.is_some_and(|d| d.abs() < 1.5),
+                    "{size} {text}: {seen:?}"
+                );
+            }
+        }
+    }
+
+    /// T67.7: the sign inside a line has the room of one space on each side, whether the text that is gone had a space of its own or not (right after
+    /// a word it would read as a part of it: a callsign whose end is missing); at the start of a row there is none before it.
+    #[test]
+    fn the_sign_of_a_gone_text_has_a_space_on_each_side() {
+        let plain = Plain::default();
+        let ctx = egui::Context::default();
+        let cx = plain.cx();
+        let drawn = |text: &str, gone: &[(usize, usize)], stays: &str| -> (Option<f32>, f32) {
+            let mut v = view(0, &[]);
+            let at = |i: usize| 1.0 + 0.2 * i as f64;
+            let of = |(i, &k): (usize, &u8)| DecodedChar::new(k, at(i), 0.9);
+            v.chars = tok(text).iter().enumerate().map(of).collect();
+            for &(a, b) in gone {
+                revise(&mut v, (at(a), at(b)), &text[a..=b], stays, true);
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 300.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut view = TranscriptView::default();
+                    show_transcript(ui, &mut view, std::slice::from_ref(&v), None, &cx);
+                });
+            });
+            out.textures_delta.clear();
+            // the letters of the row (as large as its text) with the left and the right edge of each
+            let mut all: Vec<(char, f32, f32)> = Vec::new();
+            for s in &out.shapes {
+                let egui::Shape::Text(t) = &s.shape else {
+                    continue;
+                };
+                let large =
+                    |s: &egui::text::LayoutSection| (s.format.font_id.size - cx.size).abs() < 0.1;
+                if !t.galley.job.sections.iter().all(large) {
+                    continue;
+                }
+                for row in &t.galley.rows {
+                    let left = t.pos.x + row.pos.x;
+                    let edges =
+                        |g: &egui::epaint::text::Glyph| (g.chr, left + g.pos.x, left + g.max_x());
+                    all.extend(row.glyphs.iter().map(edges).filter(|g| g.0 != ' '));
+                }
+            }
+            all.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let signs = all.iter().filter(|g| g.0 == '…').count();
+            assert_eq!(signs, 1, "{text}: {all:?}");
+            let i = all.iter().position(|g| g.0 == '…').expect("the sign");
+            let width = all[i].2 - all[i].1;
+            let before = (i > 0).then(|| (all[i].1 - all[i - 1].2) / width);
+            (before, (all[i + 1].1 - all[i].2) / width)
+        };
+        let one = |x: f32| (x - 1.0).abs() < 0.1;
+        let two = [(2, 3), (4, 5)];
+        for (text, gone, stays) in [
+            ("K8 5 DL1", &[(2, 3)][..], " "),
+            ("K85 DL1", &[(2, 2)], ""),
+            ("K85DL1", &[(2, 2)], ""),
+            // each of several texts has a space of its own
+            ("K8 5 E DL1", &two, " "),
+            ("K8 5  DL1", &[(2, 3)], " "),
+        ] {
+            let (before, after) = drawn(text, gone, stays);
+            assert!(
+                before.is_some_and(one) && one(after),
+                "{text}: {before:?} {after}"
+            );
+        }
+        let (before, after) = drawn("5 DL1", &[(0, 0)], "");
+        assert!(before.is_none() && one(after), "{before:?} {after}");
+    }
+
+    /// T67.7: the line under a corrected letter is seen also when a callsign stands right under it, on the next line of the paragraph: the ground of
+    /// that callsign, painted later, does not cover it.
+    #[test]
+    fn the_ground_of_a_callsign_does_not_cover_the_line_under_a_letter_above_it() {
+        let text = "SP9ABD ".repeat(24);
+        let at = |i: usize| 1.0 + 0.1 * i as f64;
+        let mut v = view(0, &[]);
+        let of = |(i, &k): (usize, &u8)| DecodedChar::new(k, at(i), 0.9);
+        v.chars = tok(text.trim_end()).iter().enumerate().map(of).collect();
+        revise(&mut v, (at(0), at(5)), "SP9ABD", "SP9ABC", true);
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        Theme::apply(&ctx, crate::theme::ThemeChoice::Light);
+        // every size that can be set: the base line is rounded to whole pixels, so each size has its own place of the line
+        for size in (12..=48).map(|s| s as f32) {
+            let cx = TranscriptCtx { size, ..plain.cx() };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 900.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut view = TranscriptView::default();
+                    show_transcript(ui, &mut view, std::slice::from_ref(&v), None, &cx);
+                });
+            });
+            out.textures_delta.clear();
+            // the lines and the grounds in the order in which they are painted: the vertices after and before those of the letters
+            let mut lines: Vec<(usize, egui::Rect)> = Vec::new();
+            let mut grounds: Vec<(usize, egui::Rect)> = Vec::new();
+            let mut nth = 0;
+            for s in &out.shapes {
+                let egui::Shape::Text(t) = &s.shape else {
+                    continue;
+                };
+                for row in &t.galley.rows {
+                    nth += 1;
+                    let seen = |v: &egui::epaint::Vertex| v.color.a() > 0;
+                    let place =
+                        |v: &egui::epaint::Vertex| t.pos + row.pos.to_vec2() + v.pos.to_vec2();
+                    let (all, letters) =
+                        (&row.visuals.mesh.vertices, &row.visuals.glyph_vertex_range);
+                    let (before, after) = (&all[..letters.start], &all[letters.end..]);
+                    let rect = |of: &[egui::epaint::Vertex]| {
+                        let points: Vec<egui::Pos2> =
+                            of.iter().filter(|v| seen(v)).map(place).collect();
+                        egui::Rect::from_points(&points)
+                    };
+                    grounds.extend(before.chunks(4).map(|c| (nth, rect(c))));
+                    if !after.is_empty() {
+                        lines.push((nth, rect(after)));
+                    }
+                }
+            }
+            let [(row, line)] = lines[..] else {
+                panic!("{size}: one corrected letter has one line, not {lines:?}");
+            };
+            let under: Vec<egui::Rect> = grounds
+                .iter()
+                .filter(|(n, g)| *n > row && g.center().y > line.center().y)
+                .map(|(_, g)| *g)
+                .filter(|g| g.x_range().contains(line.center().x) && g.top() < line.bottom() + size)
+                .collect();
+            assert_eq!(under.len(), 1, "{size}: a callsign under it: {grounds:?}");
+            assert!(
+                under[0].top() >= line.bottom(),
+                "{size}: the ground {:?} covers the line {line:?}",
+                under[0]
+            );
+        }
+    }
+
+    /// T67.7: the first callsign of a sender that a revision puts in the place of as many other letters opens the column of the labels at once.
+    #[test]
+    fn a_callsign_that_a_revision_put_in_opens_the_column_of_the_labels() {
+        let text = "CQ DE 5P9ABC 5P9ABC K";
+        let mut v = view(0, &vec![1.0; text.len()]);
+        for (c, token) in v.chars.iter_mut().zip(tok(text)) {
+            c.token = token;
+        }
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        let cx = TranscriptCtx {
+            sender_labels: true,
+            ..plain.cx()
+        };
+        let mut view = TranscriptView::default();
+        let label = |view: &mut TranscriptView, v: &ChannelView| {
+            let seen = frame(&ctx, view, v, &cx, 0.0);
+            seen.iter().any(|x| x.0 == "SP9ABC")
+        };
+        assert!(!label(&mut view, &v));
+        revise(&mut v, (1.0, 1.0), text, "CQ DE SP9ABC SP9ABC K", true);
+        assert!(label(&mut view, &v));
     }
 
     #[test]

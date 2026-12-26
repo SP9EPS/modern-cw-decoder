@@ -1,0 +1,22 @@
+# Hungarian DX Contest: counties sent by Hungarian stations.
+# Source: https://ha-dx.com/en/contest-rules, read 2026-12-23.
+BN
+BA
+BE
+BO
+CS
+FE
+GY
+HB
+HE
+SZ
+KO
+NG
+PE
+SO
+SA
+TO
+VA
+VE
+ZA
+BP

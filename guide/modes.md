@@ -25,7 +25,7 @@ N1MM (one text stream per port).
 ### All
 
 The program finds every CW signal in the audio passband and gives each its own channel, with its frequency, speed
-and text. By default it shows up to 8 signals at once; you can set 1 to 16 in Settings, Decoder. Click a channel to
+and text. By default it shows up to 16 signals at once; you can set 1 to 32 in Settings, Decoder. Click a channel to
 listen to that signal only.
 
 All is a helper mode. On a busy band you can see duplicate or junk channels. In many contests decoding several
@@ -36,7 +36,9 @@ so, and you should check the rules.
 
 The program also receives RTTY (ITA2 / Baudot): 45.45, 50 or 75 baud, shifts of 85, 170, 200, 425 or 850 Hz,
 normal or reversed mark and space, and "unshift on space" (USOS) on or off. You set the mark tone; clicking the
-waterfall retunes it. The RTTY decoder is a classic demodulator, not the neural network.
+waterfall retunes it. The RTTY decoder is a classic demodulator, not the neural network. It follows the level of each of the
+two tones, so it reads better when one of them fades. **Correct the text after a transmission (trial)** in Settings, Decoder, has it
+read a finished transmission once more; it is off by default.
 
 RTTY has the same assistants as CW where they apply: callsign chips with the Super Check Partial marks (from the
 callsign list alone), the exchange card, the own-call alarm, and the Contest Radar with the phase of each
@@ -52,46 +54,57 @@ side card holds **QSO notes**: callsign, name, QTH, RST, rig, power, antenna, we
 text automatically. Check them: any field can be corrected by hand, and a correction is never overwritten. **Copy
 note** copies the card, **New QSO** starts a new one, and earlier QSOs stay in a list.
 
-The context uses the general language model and the callsign database.
+The context uses a language model of conversation and the callsign database. **Revise as it goes** (on by default)
+corrects the text while the station is still sending. **Second opinion** (on by default, in every area) has a second decoder
+read again, from the sound, a transmission the neural network was not sure of, and its text takes the place of the first one.
+While **Revise as it goes** is on, it also rereads text from straight keys and bugs of which the first decoder was sure, because
+the spaces in it are often wrong.
 
 ### Contest
 
 For contest exchanges. Pick a contest from the catalogue, or a manual exchange format: zone, serial number, any,
-or a list from a file. The catalogue has nine contests: CQ World Wide DX (CW), CQ WW WPX (CW), ARRL International
-DX (CW), IARU HF World Championship, SP DX Contest, JARL All Asian DX (CW) and three RTTY contests: ARRL RTTY
-Roundup, CQ World Wide DX (RTTY) and CQ WW WPX (RTTY). The contest list in Settings shows the entries of the mode
+or a list from a file. The catalogue has 83 contests, 69 in CW and 14 in RTTY, from CQ World Wide DX and the ARRL contests
+to state and country QSO parties. The contest list in Settings shows the entries of the mode
 you are receiving (RTTY or CW); a contest you already picked stays picked after you switch, marked `[CW]` or
 `[RTTY]`. For CQ WW RTTY the exchange card has a fourth column, the second field (state or province), read after
-the zone in either order.
+the zone in either order. The web version offers the CW contests only.
 
 The side card is the **exchange**: CALL, RST and the contest field (zone, serial number, or another field), for the
 run station (the one calling CQ) and for the caller it worked. Repeated parts are counted, so a callsign heard
-several times is more trustworthy. If the zone does not match the callsign's country (from `cty.dat`), the card
-warns you. **Swap** (key X) swaps the run station and the caller when the program got the roles wrong. The context
-favours the exchange fields.
+several times is more trustworthy. Before you copy a number from it into your log, read in the manual
+[which of the two you can copy](features.md#work-areas-ragchew-contest-and-dx). If the zone does not match the
+callsign's country (from `cty.dat`), the card warns you. **Swap** (key X) swaps the run station and the caller when the
+program got the roles wrong. The context favours the exchange fields.
 
-For each catalogued contest the program shows a short note on what its rules say about CW decoders (for example
-"enter the Assisted category"), with the date it was checked. Rules change: always read the current rules.
+For 22 of the 69 CW contests the program shows what the rules say about decoders (for example "enter the Assisted
+category", or that decoders are forbidden), with the date they were read. For the other CW contests and in RTTY it asks you to
+check. Rules change: always read the current ones.
 
-#### Contest Radar and the queue of next stations
+#### Next stations
 
-Under the exchange card a **Radar** card lists the stations in the received slice (up to 40, lowest frequency first):
-frequency, callsign (`?` when unsure), speed (CW) or baud and shift (RTTY), level, age of the last reading (a
+The card **Next stations** names up to three stations to call, the best one first, with callsign, frequency, strength and what each one is
+doing: `CQ ended, waiting`, `calling CQ`, `in a contact`. Keys, active in the Contest area only: `N` next, `F` pin or unpin, `K` skip until
+its next CQ, `H` listen (moves the program's tone to that station, like a click on the waterfall), `B` undo. In the desktop app, with
+the radio connected and **A click may tune the radio** ticked, **Ctrl+Enter** takes the radio to the station and **Ctrl+R** takes it back; the radio
+moves only when you press such a key or button. The compact **Bar** window shows a line with the next station for your logger's side. More:
+[Next stations](features.md#next-stations) in the manual.
+
+#### Contest Radar and Smart S&P
+
+The **Radar** card shows the stations in the received slice (up to 40) as pins on a frequency
+axis, with a details card for the chosen station and a one-line list of all of them: frequency, callsign (`?` when unsure), speed (CW) or baud and shift (RTTY), level, age of the last reading (a
 shape as well as a colour: live, recent, old, stopped, gone) and the **phase** of the latest transmission: CQ,
 exchange, request to repeat (`AGN`, `?`, `QRZ?`) or probably finished (`TU`, `73`, `SK`). Each phase is labelled as a
 fact (read from the words) or a guess; probably finished is always a guess. With weak evidence the Radar says "no
 phase recognised". It shows observations only and does not decide who answered whom.
 
-At the top of the card is the **Next stations** queue: up to three proposals and one pinned station. Keys, active
-in the Contest area only: `N` next, `F` pin or unpin, `K` skip until its next CQ, `H` listen (moves the program's
-tone to that station, like a click on the waterfall; **nothing is sent to the radio**), `B` back. The compact
-**Bar** window shows a line with the next station for your logger's side. In the **DX** area the queue appears
-under the DX card, with buttons only and no keys.
+The **DX** area has no Radar.
 
 **Smart S&P.** The collapsed **Scoring settings** row sets your own speed and a strategy (*easy contact*, *fast
-contact*, *low competition*). Each rated station gets a group (possible window just after its CQ, get ready,
-watch), points from 0 to 100 and the reasons. The points are your preference under the chosen strategy, **not the
-chance of a contact**; with too few measurements there are no points. The **end-of-QSO forecast** (experimental,
+contact*, *little competition*). Each rated station gets a group (window to call: just after its CQ; get ready;
+watch) and the reasons, and the proposals follow the score; the number of points itself is not shown. Their order is
+your preference under the chosen strategy, **not the chance of a contact**; with too few measurements a station is
+not rated. The **End forecast** (an experiment,
 off by default, CW only) adds a rough "closing ends in about A to B s" for a station that repeated the same cycle
 at least three times in this session; with weak evidence there is no forecast.
 
@@ -99,8 +112,7 @@ at least three times in this session; with weak evidence there is no forecast.
 frequency, listen to it filtered (optionally in your own tone and slower) and read it again. The second reading is
 shown next to the original and never goes into the main text. It needs a live input (the last 5 minutes are kept).
 
-Everything here is a hint for reading: the Radar and the queue change neither the decoding nor anything that
-leaves the program.
+Everything here is a hint for reading: the Radar and the proposals do not change the decoding.
 
 ### DX
 
@@ -108,8 +120,11 @@ For a DXpedition or any DX station with a pile-up. Enter the DX callsign (option
 The context then favours that callsign, the usual fixed phrases and `UP n`.
 
 The **DX card** follows the DX station's own signal: the stations it has worked, its rate in QSOs per hour, and where
-it says it listens (`UP 2`, and how long ago it said so). It does not decode the pile-up itself, and it does not
-know on which frequency the station really listens.
+it says it listens (`UP 2`, and how long ago it said so).
+
+Where does it really listen? With **Read the callers** (off by default; only in **One**, with a wide receiver filter) the program reads up to
+32 callers, too, finds the one the DX has answered and shows where that station was calling, for example `+0.9 kHz`, and whether the DX is
+moving up or down. More: [Where the DX really listens](features.md#where-the-dx-really-listens).
 
 The DX callsign is also watched like your own callsign, so you get an alarm when it is heard.
 
@@ -133,8 +148,8 @@ and written to the session log is complete.
   level (beginner 10, intermediate 18, advanced 28 WPM). It never shows the stations' text.
 - **Helpers** under the text, each on its own switch: dots and dashes, explanations on hover, where a station is
   from, repeats, speed and strength trace, a note on the hand ("regular" or "hand-keyed", from the regularity of the
-  dots, not the type of key), and the **quiz** (off by default; asks for the callsign after an exchange, answers
-  `1` to `4`).
+  dots, not the type of key), and the **quiz** (off by default; asks for the callsign after an exchange, with three or
+  four answers, keys `1` to `4`).
 
 Needs a live source (a sound-card input); WAV and IQ files have no monitor. Use headphones. The answer key is the
 decoder's reading and can be wrong, also where there is no `?`. The traffic-light thresholds were measured on
@@ -145,28 +160,35 @@ not been checked on real hardware or on Windows.
 
 - **Own-call alarm.** Enter your callsign in the top bar. A banner appears when it is heard, in three kinds: your
   callsign, possibly your callsign (one character away), and part of your callsign (e.g. `SP9?`). Optional sound
-  on a separate output device, and a taskbar flash when the window is in the background. Esc dismisses it; past
+  on a separate output device, and a taskbar flash when the window is in the background. It rings with the first reading, and once more
+  when only the second opinion has your exact callsign. Esc dismisses it; past
   alarms are listed and clicking one scrolls the transcript there.
+- **Replay of the DX** (`V`). A short film of a contact in which your callsign was read: sound, waterfall and letters. It is made on your
+  computer and sent nowhere.
+- **A place for CQ** (`Q`; not in Learn). How long it has been quiet where your radio stands, and with an SDR in the desktop app up to three quiet places
+  on the band. Quiet does not mean free: listen and ask `QRL?`.
 - **Watched callsigns.** The same alarm for any list of callsigns (e.g. `3Y0J, ZL7DX`).
 - **Callsign chips.** Callsigns heard recently, with the country, a mark when the callsign is in the Super Check
-  Partial database, and how many times it was heard. Click to copy (Ctrl+Shift+C copies the newest).
-- **Context.** After a transmission ends, a language model and the callsign database can correct it. Corrected
-  characters have an orange underline; hover to see the first reading. The raw text is never replaced silently.
-  Context needs the neural decoder.
+  Partial database, and how many times it was heard. Click to copy (Ctrl+Shift+C copies the newest). The list stands still while your
+  pointer moves over it. With the second opinion on, a callsign joins it when that has judged the transmission.
+- **Context.** After a transmission ends, a language model and the callsign database can correct it. Changed
+  letters and digits have an orange underline; hover to see the first reading. A space that was only moved has no mark. A small, faint `noise`
+  (or `…` inside a line) stands where the second opinion took a text away because nobody was sending. Context needs the neural decoder.
 - **Uncertain characters.** Grey below a confidence threshold, `?` when unreadable, and optionally the decoder's
   second choice shown as a small raised character or in the tooltip. Transmissions with a low overall confidence
   can be dimmed.
 - **Bar mode.** Ctrl+. shrinks the program to a narrow always-on-top bar with the latest text, so it fits next to
   your logger.
-- **Session log and archive.** Optionally write a session log (text, UTC time, marks, alarms) and record the audio
-  in the background. Ctrl+B marks the last 15 seconds as decoded wrongly (Ctrl+Shift+B lets you type what was
+- **Session log and archive.** The desktop app writes a session log (text, UTC time, marks, alarms) unless you switch it off, and can record the
+  audio in the background. In the web version you download the log yourself. Ctrl+B marks the last 15 seconds as decoded wrongly (Ctrl+Shift+B lets you type what was
   really sent). The **Record** button records the input on demand.
 - **Waterfall.** Ten looks (from Classic to Paper for daylight), contrast and brightness, automatic range,
-  horizontal or vertical direction, span (whole band, wide CW, narrow CW), and optional animation.
+  horizontal or vertical direction, span (whole band, wide CW, narrow CW), and optional animation. The decoded letters stand on the
+  picture, at the signal they came from (not in Learn and not in RTTY).
 - **Reception state.** The first item in the status bar is one symbol and one word: `○` stopped, `●` receiving,
   `◐` waiting for a signal (no character decoded for 10 seconds), `▲` overload (peak above −1 dBFS in the last 2
   seconds), `▶` playing a file; a recording in progress is shown next to it. Shapes differ, so colour is not the only
-  cue. The compact bar has no such indicator.
+  cue. The small bar says it in words when reception is stopped or the input is silent.
 - **Interface.** 16 languages; dark, light, night and high-contrast themes; a palette readable with colour vision
   deficiency; keyboard shortcuts for everything important (listed in Settings). The default **calm look** has one set
   of spacing and type sizes in both versions, with text and borders checked against WCAG 2.2 AA contrast in all four

@@ -46,8 +46,8 @@ pub struct PerfArgs {
     /// The options of `--context` (T48.1): measure with the revision of finished transmissions
     /// (general profile; needs `--decoder neural`). `--lm` defaults to `models/lm-v1.json` and
     /// `--scp` to `databases/MASTER.SCP` here. Off by default: without it nothing changes. With
-    /// `--rolling` (T48.4) the result JSON also has `"rolling": true`, and `perf-compare` refuses to
-    /// compare it with a result without the option.
+    /// `--rolling` (T48.4) the result JSON also has `"rolling": true`, with `--second-lm` (T67.7) `"second": true`, and
+    /// `perf-compare` refuses to compare it with a result without the option.
     #[command(flatten)]
     ctx: ContextArgs,
 }
@@ -121,7 +121,14 @@ pub fn compare_perf(
         errors.push("both files need a finite `core_percent_per_channel`".to_string());
         return (warnings, errors);
     };
-    for key in ["decoder", "model_name", "channels", "context", "rolling"] {
+    for key in [
+        "decoder",
+        "model_name",
+        "channels",
+        "context",
+        "rolling",
+        "second",
+    ] {
         if current[key] != baseline[key] {
             errors.push(format!(
                 "{key} differs: {} vs {}",
@@ -365,6 +372,9 @@ pub fn run(a: &PerfArgs) -> Result<()> {
             if rolling {
                 o.insert("rolling".to_string(), serde_json::json!(true));
             }
+            if a.ctx.second_lm.is_some() {
+                o.insert("second".to_string(), serde_json::json!(true));
+            }
             if a.ctx.context || a.mode.is_some() {
                 o.insert("mode".to_string(), serde_json::json!(mode.name()));
             }
@@ -429,6 +439,11 @@ mod tests {
         rolled["rolling"] = json!(true);
         assert_eq!(compare_perf(&rolled, &ctx, None).1.len(), 1);
         assert_eq!(compare_perf(&rolled, &rolled, None), (vec![], vec![]));
+        // nor one with the second opinion (T67.7)
+        let mut second = ctx.clone();
+        second["second"] = json!(true);
+        assert_eq!(compare_perf(&second, &ctx, None).1.len(), 1);
+        assert_eq!(compare_perf(&second, &second, None), (vec![], vec![]));
     }
 
     #[test]

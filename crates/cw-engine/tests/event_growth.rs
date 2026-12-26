@@ -98,12 +98,17 @@ fn name(e: &EngineEvent) -> &'static str {
         EngineEvent::RecordingStarted { .. } => "RecordingStarted",
         EngineEvent::RecordingStopped => "RecordingStopped",
         EngineEvent::Error(_) => "Error",
+        EngineEvent::DecoderStopped(_) => "DecoderStopped",
         EngineEvent::Revision { .. } => "Revision",
         EngineEvent::Settled { .. } => "Settled",
+        EngineEvent::FinalText { .. } => "FinalText",
         EngineEvent::ZoneWarnings { .. } => "ZoneWarnings",
         EngineEvent::CallCandidate(_) => "CallCandidate",
         EngineEvent::Char { .. } => "Char",
         EngineEvent::KeyRun { .. } => "KeyRun",
+        EngineEvent::PileupWord(_) => "PileupWord",
+        EngineEvent::PileupReset => "PileupReset",
+        EngineEvent::DialTurned { .. } => "DialTurned",
     }
 }
 
@@ -112,7 +117,7 @@ fn bytes(e: &EngineEvent) -> usize {
     let heap = match e {
         EngineEvent::Spectrum { power, .. } => power.capacity() * size_of::<f32>(),
         EngineEvent::Status { channels, .. } => channels.capacity() * size_of::<ChannelInfo>(),
-        EngineEvent::Error(s) => s.capacity(),
+        EngineEvent::Error(s) | EngineEvent::DecoderStopped(s) => s.capacity(),
         EngineEvent::Revision {
             raw,
             ctx,
@@ -127,6 +132,7 @@ fn bytes(e: &EngineEvent) -> usize {
                 + raw_tokens.capacity()
                 + ctx_tokens.capacity()
         }
+        EngineEvent::PileupWord(w) => w.word.text.capacity() + w.word.masked.capacity(),
         _ => 0,
     };
     size_of::<EngineEvent>() + heap

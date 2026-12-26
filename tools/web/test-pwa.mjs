@@ -94,8 +94,7 @@ try {
   await withSettings(page, 'text', () => choose(page, '#lang-select', 'en'));
   check('the page says it is ready for offline use', (await page.textContent('#status-offline')).includes('offline'));
 
-  // ---- offline: the server is gone, the network is off ----
-  await page.reload();
+  // ---- offline: the server is gone, the network is off; straight after the first visit, without a second one that would fill the cache (FUNC7.9) ----
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await server.close();
   await context.setOffline(true);

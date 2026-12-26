@@ -1,0 +1,16 @@
+# Vermont QSO Party: counties sent by Vermont stations.
+# Source: https://www.ranv.org/vtqso.html, read 2026-12-23.
+ADD
+BEN
+CAL
+CHI
+ESS
+FRA
+GRA
+LAM
+ORA
+ORL
+RUT
+WAS
+WNH
+WNS

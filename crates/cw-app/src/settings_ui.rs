@@ -11,9 +11,9 @@ use crate::settings::{
 use crate::strings::{fill, s as txt};
 use crate::theme::ThemeChoice;
 use cw_engine::valid_call;
-use cw_engine::DecoderKind;
 use cw_lang::contest::ContestMode;
 use cw_lang::owncall::OwnCallKind;
+use cw_lang::wf_label::LabelLevel;
 
 /// A number with the decimal mark of the language: a comma in Polish, a point in English (the page
 /// writes its slider values the same way).
@@ -166,6 +166,10 @@ pub enum Setting {
     Context(bool),
     /// "Revise as it goes" on or off (T48.5).
     ContextRolling(bool),
+    /// Correct the RTTY text after a transmission on or off (T69.2).
+    RttyContext(bool),
+    /// The second opinion (T67.7).
+    SecondOpinion(bool),
     /// Language model path.
     LmPath(String),
     /// Callsign book path.
@@ -206,8 +210,10 @@ pub enum Setting {
     WfBloom(bool),
     /// A flash at the edge where a station keys (T39.22).
     WfEdgeFlash(bool),
-    /// The callsign labels at the tones (T39.22).
-    WfLabels(bool),
+    /// The level of the labels (M66, T66.4).
+    WfLabelLevel(String),
+    /// The decoded letters on the waterfall (FUNC6.3, FUNC6.4).
+    WfLetters(bool),
     /// The settings panel of the waterfall is open (T39.23).
     WfPanelOpen(bool),
     /// One of the ready sets of the animation options (T39.22).
@@ -224,7 +230,7 @@ pub enum Setting {
     SafeColors(bool),
     /// TNC port name.
     TncPort(String),
-    /// Where the frequency of the radio comes from (`off`, `manual`, `rigctld`).
+    /// Where the frequency of the radio comes from (`off`, `manual`, `rigctld`, `flrig`, `n1mm`).
     RigSource(String),
     /// Address of `rigctld`.
     RigAddr(String),
@@ -240,6 +246,14 @@ pub enum Setting {
     RigTune(bool),
     /// The waterfall's axis shows radio frequencies.
     RigAxisRf(bool),
+    /// The data from N1MM (UDP) are on or off (FUNC2.3).
+    N1mmEnabled(bool),
+    /// The own callsign and the contest from N1MM.
+    N1mmFollow(bool),
+    /// A logged contact closes its exchange card.
+    N1mmClose(bool),
+    /// The UDP port N1MM sends to.
+    N1mmPort(u16),
     /// The spot server for a logger is on or off (M41).
     SpotsEnabled(bool),
     /// The port of the spot server.
@@ -267,6 +281,8 @@ pub enum Setting {
     ShowQsoNotes(bool),
     /// A card for every channel of the many-signals mode on or off.
     PerChannelCards(bool),
+    /// The callers of the DX station are read too, or not (FUNC3.3).
+    DxListen(bool),
     /// A listener without a callsign: the bar and the card stop asking for one.
     ListenOnly(bool),
     /// The time of each paragraph in the text.
@@ -302,6 +318,8 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         Setting::ModelsDir(v) => settings.models_dir = v,
         Setting::Context(v) => settings.context = v,
         Setting::ContextRolling(v) => settings.context_rolling = v,
+        Setting::RttyContext(v) => settings.rtty_context = v,
+        Setting::SecondOpinion(v) => settings.second_opinion = v,
         Setting::LmPath(v) => settings.lm_path = v,
         Setting::ScpPath(v) => settings.scp_path = v,
         Setting::CtyPath(v) => settings.cty_path = v,
@@ -337,7 +355,8 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         }
         Setting::WfBloom(v) => settings.wf_bloom = v,
         Setting::WfEdgeFlash(v) => settings.wf_edge_flash = v,
-        Setting::WfLabels(v) => settings.wf_labels = v,
+        Setting::WfLabelLevel(v) => settings.wf_label_level = v,
+        Setting::WfLetters(v) => settings.wf_letters = v,
         Setting::WfPanelOpen(v) => settings.wf_panel_open = v,
         Setting::WfPreset(p) => {
             let a = p.animation();
@@ -347,6 +366,8 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
             settings.wf_bloom = a.bloom;
             settings.wf_edge_flash = a.edge_flash;
             settings.wf_labels = a.labels;
+            // a preset has its own say about the labels: the stored level gives way to the migration
+            settings.wf_label_level = String::new();
         }
         Setting::Alternatives(v) => settings.alternatives = v,
         Setting::AltMinProb(v) => settings.alt_min_prob = v,
@@ -354,7 +375,10 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         Setting::Theme(v) => settings.theme = v,
         Setting::SafeColors(v) => settings.safe_colors = v,
         Setting::TncPort(v) => settings.tnc_port = v,
-        Setting::RigSource(v) => settings.rig_source = v,
+        Setting::RigSource(v) => {
+            settings.n1mm_enabled |= v == "n1mm";
+            settings.rig_source = v;
+        }
         Setting::RigAddr(v) => settings.rig_addr = v,
         Setting::RigFlrigAddr(v) => settings.rig_flrig_addr = v,
         Setting::RigManualHz(v) => settings.rig_manual_hz = v,
@@ -362,6 +386,19 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         Setting::RigPitch(v) => settings.rig_pitch_hz = v,
         Setting::RigTune(v) => settings.rig_tune = v,
         Setting::RigAxisRf(v) => settings.rig_axis_rf = v,
+        Setting::N1mmEnabled(v) => {
+            if !v && settings.rig_source == "n1mm" {
+                settings.rig_source = "off".into();
+            }
+            // turned on with no source of the frequency: take it from here; a source the operator chose stays
+            if v && !settings.n1mm_enabled && settings.rig_source == "off" {
+                settings.rig_source = "n1mm".into();
+            }
+            settings.n1mm_enabled = v;
+        }
+        Setting::N1mmPort(v) => settings.n1mm_port = v,
+        Setting::N1mmFollow(v) => settings.n1mm_follow = v,
+        Setting::N1mmClose(v) => settings.n1mm_close = v,
         Setting::SpotsEnabled(v) => settings.spots_enabled = v,
         Setting::SpotsPort(v) => settings.spots_port = v,
         Setting::MyCall(v) => settings.my_call = v,
@@ -376,6 +413,7 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         Setting::Language(v) => settings.language = v,
         Setting::ShowQsoNotes(v) => settings.show_qso_notes = v,
         Setting::PerChannelCards(v) => settings.per_channel_cards = v,
+        Setting::DxListen(v) => settings.dx_listen = v,
         Setting::ListenOnly(v) => settings.listen_only = v,
         Setting::ParagraphTimestamps(v) => settings.paragraph_timestamps = v,
         Setting::SessionLog(v) => settings.session_log = v,
@@ -566,6 +604,9 @@ impl CwApp {
 
     /// Applies a change and, if an engine is running, sends what it needs to know.
     pub(crate) fn change(&mut self, c: Setting) {
+        if matches!(c, Setting::MyCall(_)) {
+            self.n1mm_call_set_by_hand();
+        }
         // the picture takes the speed of its direction when the speed or the direction changes (T38.16, D-4)
         let speed = matches!(c, Setting::WfSpeed(_) | Setting::WfOrient(_));
         let engine_view = matches!(c, Setting::CaptureHz(_) | Setting::MaxChannels(_));
@@ -573,6 +614,8 @@ impl CwApp {
             c,
             Setting::Context(_)
                 | Setting::ContextRolling(_)
+                | Setting::RttyContext(_)
+                | Setting::SecondOpinion(_)
                 | Setting::LmPath(_)
                 | Setting::ScpPath(_)
                 | Setting::CtyPath(_)
@@ -604,6 +647,7 @@ impl CwApp {
             // a new device or a fresh start of the sound: open again (and forget an old error)
             self.sounder = None;
             self.sound_error = None;
+            self.sound_lost = false;
         }
         if self.worker.is_some() {
             if engine_view {
@@ -859,6 +903,23 @@ impl CwApp {
         ui.checkbox(&mut self.extra.rtty.reverse, txt().rtty_reverse);
         ui.checkbox(&mut self.extra.rtty.usos, txt().rtty_usos)
             .on_hover_text(txt().rtty_usos_tip);
+        let mut context = self.extra.rtty_context;
+        let r = ui.add_enabled(
+            self.lm_available,
+            egui::Checkbox::new(&mut context, txt().rtty_context),
+        );
+        let missing = fill(txt().context_missing_file, &[&self.extra.lm_path]);
+        let r = if self.lm_available {
+            r.on_hover_text(txt().rtty_context_tip)
+        } else {
+            r.on_disabled_hover_text(&missing)
+        };
+        if r.changed() {
+            self.change(Setting::RttyContext(context));
+        }
+        if !self.lm_available {
+            ui.add(egui::Label::new(egui::RichText::new(missing).small().weak()).wrap());
+        }
         self.advanced_section(ui, "adv-rtty", |app, ui| {
             egui::Grid::new("rtty_parameters").show(ui, |ui| {
                 ui.label(txt().rtty_shift);
@@ -893,15 +954,7 @@ impl CwApp {
     fn decoder_row(&mut self, ui: &mut egui::Ui, idx: usize, label: &str) {
         ui.horizontal(|ui| {
             field_label(ui, label);
-            // the large model is retired: no button without its directory
-            let shown: Vec<DecoderChoice> = [
-                DecoderChoice::Classic,
-                DecoderChoice::NeuralSmall,
-                DecoderChoice::NeuralLarge,
-            ]
-            .into_iter()
-            .filter(|c| *c != DecoderChoice::NeuralLarge || self.models[1].is_some())
-            .collect();
+            let shown = [DecoderChoice::Classic, DecoderChoice::NeuralSmall];
             let enabled: Vec<bool> = shown.iter().map(|c| self.available(*c)).collect();
             let mut g = crate::group::Group::new(
                 shown.iter().position(|c| *c == self.decoder_by_mode[idx]),
@@ -947,6 +1000,18 @@ impl CwApp {
         // the note about the many-signals mode is for the one who chose that mode
         if self.mode == ModeChoice::Multi {
             ui.weak(txt().mode_multi_help);
+        }
+        let mut callers = self.extra.dx_listen;
+        if ui
+            .checkbox(&mut callers, txt().dx_listen_label)
+            .on_hover_text(txt().dx_listen_tip)
+            .changed()
+        {
+            self.change(Setting::DxListen(callers));
+        }
+        // seen from the keyboard and without a pointer, unlike the tooltip
+        if self.pileup_wanted() && !self.pileup_possible() {
+            ui.weak(txt().dx_listen_off);
         }
         self.advanced_section(ui, "adv-decoder", |app, ui| {
             app.decoder_row(ui, 1, txt().decoder_multi_label);
@@ -994,12 +1059,16 @@ impl CwApp {
     }
 
     fn tab_context(&mut self, ui: &mut egui::Ui) {
-        let neural = matches!(self.effective_decoder(), DecoderKind::Neural { .. });
-        let usable = self.lm_available && neural;
+        // RTTY has a switch of its own in the Decoder tab: the three switches of this one are for CW (T67.19)
+        let rtty = self.rtty_receives();
+        let neural = self.neural_shown();
+        let usable = self.lm_available && neural && !rtty;
         let mut context = self.extra.context;
         let r = ui.add_enabled(usable, egui::Checkbox::new(&mut context, txt().context));
         let r = if usable {
             r.on_hover_text(txt().context_tip)
+        } else if rtty {
+            r.on_disabled_hover_text(txt().second_opinion_cw)
         } else if !neural {
             r.on_disabled_hover_text(txt().context_needs_neural)
         } else {
@@ -1032,29 +1101,64 @@ impl CwApp {
         if let Some(note) = note {
             ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
         }
-        // what is missing of the configuration of T48.8 (the segments work all the same, with what is there)
+        // what is missing of the configuration, and in which folder of the program it belongs (the segments work all the same, with
+        // what is there)
         if self.rolling_wanted_now() {
             let setup = self.extra.rolling_setup(self.exe_dir.as_deref(), &self.cwd);
             let missing = match setup {
                 crate::settings::RollingSetup::Full => None,
                 crate::settings::RollingSetup::NoWordList => Some(fill(
                     txt().context_rolling_no_words,
-                    &[cw_engine::ROLLING_WORDS_FILE],
+                    &[&format!("data/{}", cw_engine::ROLLING_WORDS_FILE)],
                 )),
                 crate::settings::RollingSetup::NoModel => Some(fill(
                     txt().context_rolling_no_lm,
-                    &[cw_engine::ROLLING_LM_FILE],
+                    &[&format!("models/{}", cw_engine::ROLLING_LM_FILE)],
                 )),
             };
             if let Some(m) = missing {
                 ui.add(egui::Label::new(egui::RichText::new(m).small().weak()).wrap());
             }
         }
-        // the profile follows the work area of the bar: only what depends on the area is here
-        let profile_enabled = self.extra.context && usable;
-        ui.add_enabled_ui(profile_enabled, |ui| {
-            ui.horizontal_wrapped(|ui| self.profile_controls(ui));
+        // the second opinion (T67.7): in force with the context active, in every area, also for an IQ file; else it is greyed out
+        // with the reason under it, as the switch above
+        let second_off = self.second_off_reason();
+        let mut second = self.extra.second_opinion;
+        let r = ui.add_enabled(
+            second_off.is_none(),
+            egui::Checkbox::new(&mut second, txt().second_opinion),
+        );
+        let r = match second_off {
+            None => r.on_hover_text(txt().second_opinion_tip),
+            Some(why) => r.on_disabled_hover_text(why),
+        };
+        if r.changed() {
+            self.change(Setting::SecondOpinion(second));
+        }
+        // the decoders of a running band keep what they were started with: that comes before the other lines, which are about the next start
+        let later = self
+            .band_second_is_old()
+            .then(|| txt().second_opinion_band.to_string());
+        let second_note = later.or(second_off.map(str::to_string)).or_else(|| {
+            let missing = self
+                .extra
+                .second_lm_file(self.exe_dir.as_deref(), &self.cwd)
+                .is_none();
+            // while it is in force the standing line says what waits for it and what does not
+            self.extra.second_opinion.then(|| match missing {
+                true => fill(
+                    txt().second_opinion_no_lm,
+                    &[&format!("models/{}", cw_engine::SECOND_LM_FILE)],
+                ),
+                false => txt().second_opinion_hint.to_string(),
+            })
         });
+        if let Some(note) = second_note {
+            ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
+        }
+        // the profile follows the work area of the bar: only what depends on the area is here. It can always be chosen, as on the page: the
+        // contest is also the one of the exchange card and of the rules, which need no context
+        ui.horizontal_wrapped(|ui| self.profile_controls(ui));
         if let (Some(short), Some(full)) = (self.marks_note_short(), self.marks_note()) {
             ui.weak(short).on_hover_text(full);
         }
@@ -1068,35 +1172,37 @@ impl CwApp {
             app.path_field(ui, txt().lm_path, lm, Setting::LmPath, PathField::Model);
             app.path_field(ui, txt().scp_path, scp, Setting::ScpPath, PathField::Scp);
             app.path_field(ui, txt().cty_path, cty, Setting::CtyPath, PathField::Cty);
+            let (mut w, mut b, fixed) = app.context_weights();
+            // the context of RTTY has weights of its own (T67.19)
+            let why = if rtty {
+                Some(txt().second_opinion_cw)
+            } else {
+                fixed.then_some(txt().context_rolling_fixed)
+            };
+            let (open, tip) = (why.is_none(), why.unwrap_or_default());
             ui.horizontal(|ui| {
                 field_label(ui, txt().lm_weight);
-                let mut w = app.extra.lm_weight;
-                // with "revise as it goes" the weight is fixed (T48.10): the slider says so and shows the value that is used
-                let fixed = app.rolling_wanted_now()
-                    && app.extra.rolling_setup(app.exe_dir.as_deref(), &app.cwd)
-                        != crate::settings::RollingSetup::NoModel;
-                if fixed {
-                    w = cw_engine::ROLLING_LM_WEIGHT;
-                }
-                let r =
-                    ui.add_enabled(!fixed, decimal_drag(&mut w, 2).range(0.0..=5.0).speed(0.01));
-                let r = if fixed {
-                    r.on_disabled_hover_text(txt().context_rolling_weight_fixed)
-                } else {
-                    r
-                };
+                let r = ui
+                    .add_enabled(open, decimal_drag(&mut w, 2).range(0.0..=5.0).speed(0.01))
+                    .on_disabled_hover_text(tip);
                 app.settings_editing |= r.dragged();
                 if r.changed() {
                     app.change(Setting::LmWeight(w));
                 }
                 ui.label(txt().call_bonus);
-                let mut b = app.extra.call_bonus;
-                let r = ui.add(decimal_drag(&mut b, 1).range(0.0..=20.0).speed(0.1));
+                let r = ui
+                    .add_enabled(open, decimal_drag(&mut b, 1).range(0.0..=20.0).speed(0.1))
+                    .on_disabled_hover_text(tip);
                 app.settings_editing |= r.dragged();
                 if r.changed() {
                     app.change(Setting::CallBonus(b));
                 }
             });
+            // the reason stands under the row as well (a tooltip is not seen from the keyboard)
+            if let Some(why) = why {
+                let why = egui::RichText::new(why);
+                ui.add(egui::Label::new(why.small().weak()).wrap());
+            }
         });
     }
 
@@ -1173,6 +1279,17 @@ impl CwApp {
                 .find(|v| *v == self.extra.wf_orient);
             if let Some(v) = crate::group::pick(ui, &items, now) {
                 self.change(Setting::WfOrient(v.into()));
+            }
+        });
+        // under the direction: it says where the letters stand (FUNC6.3, FUNC6.4)
+        self.wf_row_for_audio(ui, !iq, |this, ui| {
+            let mut letters = this.extra.wf_letters;
+            if ui
+                .checkbox(&mut letters, txt().wf_letters_label)
+                .on_hover_text(txt().wf_letters_tip)
+                .changed()
+            {
+                this.change(Setting::WfLetters(letters));
             }
         });
         self.wf_look_rows(ui);
@@ -1340,10 +1457,33 @@ impl CwApp {
                 this.change(Setting::WfEdgeFlash(edge));
             }
         });
-        let mut labels = self.extra.wf_labels;
-        if ui.checkbox(&mut labels, s.wf_labels_label).changed() {
-            self.change(Setting::WfLabels(labels));
-        }
+        // the labels: three levels (M66, T66.4; "callsign + points" is gone since the points are not shown, T66.12b); the old yes/no setting is read
+        // until one is chosen
+        let level = self.wf_label_level();
+        let name = |l: LabelLevel| match l {
+            LabelLevel::Off => s.wf_labels_off,
+            LabelLevel::Call => s.wf_labels_call,
+            LabelLevel::Full => s.wf_labels_full,
+        };
+        ui.horizontal(|ui| {
+            field_label(ui, s.wf_labels_label);
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("wf-labels")
+                .selected_text(name(level))
+                .show_ui(ui, |ui| {
+                    for l in [LabelLevel::Off, LabelLevel::Call, LabelLevel::Full] {
+                        if ui
+                            .add(egui::Button::selectable(level == l, name(l)))
+                            .clicked()
+                        {
+                            picked = Some(l);
+                        }
+                    }
+                });
+            if let Some(l) = picked {
+                self.change(Setting::WfLabelLevel(l.as_str().to_string()));
+            }
+        });
     }
 
     fn tab_text(&mut self, ui: &mut egui::Ui) {
@@ -1754,6 +1894,7 @@ impl CwApp {
                 ("manual", t.rig_source_manual),
                 ("rigctld", t.rig_source_rigctld),
                 ("flrig", t.rig_source_flrig),
+                ("n1mm", t.rig_source_n1mm),
             ] {
                 if ui
                     .selectable_label(self.extra.rig_source == v, label)
@@ -1800,6 +1941,9 @@ impl CwApp {
             if !is_local_addr(shown) {
                 ui.colored_label(self.theme.warn, t.rig_addr_remote);
             }
+        }
+        if self.extra.rig_source == "n1mm" {
+            self.n1mm_rows(ui);
         }
         if self.extra.rig_source == "manual" {
             ui.horizontal(|ui| {
@@ -1859,9 +2003,18 @@ impl CwApp {
             {
                 self.change(Setting::RigTune(tune));
             }
-            ui.separator();
-            ui.label(self.rig_status_text());
+            if tune && self.extra.rig_source == "n1mm" {
+                ui.colored_label(self.theme.text_dim, t.rig_tune_n1mm_note);
+            }
+            let status = self.rig_status_text();
+            // the rows of N1MM have said it already while there is no reading
+            let said = self.extra.rig_source == "n1mm" && self.rig_reading().is_none();
+            if !said {
+                ui.separator();
+                ui.label(status);
+            }
         }
+        self.ears_section(ui);
         self.spots_section(ui);
     }
 
@@ -1928,6 +2081,57 @@ impl CwApp {
             );
         }
         ui.label(t.spots_provisional);
+    }
+
+    /// The data from N1MM (FUNC2.3): the port, what to set in N1MM, what the program cannot learn this way, and what is coming.
+    fn n1mm_rows(&mut self, ui: &mut egui::Ui) {
+        let t = txt();
+        ui.horizontal(|ui| {
+            field_label(ui, t.n1mm_port);
+            let r =
+                ui.add(egui::TextEdit::singleline(&mut self.n1mm_port_edit).desired_width(60.0));
+            if r.lost_focus() {
+                let port = self.n1mm_port_edit.trim().parse::<u16>().ok();
+                let port = port.filter(|p| *p >= crate::settings::SPOTS_PORT_MIN);
+                self.change(Setting::N1mmPort(port.unwrap_or(self.extra.n1mm_port)));
+                self.n1mm_port_edit = self.extra.n1mm_port.to_string();
+            }
+        });
+        ui.label(fill(t.n1mm_howto, &[&self.extra.n1mm_port.to_string()]));
+        ui.colored_label(self.theme.text_dim, t.n1mm_key_note);
+        if let Some((text, bad)) = self.n1mm_status_text() {
+            let colour = if self.n1mm_error.is_some() {
+                self.theme.error
+            } else if bad {
+                self.theme.warn
+            } else {
+                self.theme.ok
+            };
+            ui.colored_label(colour, text);
+        }
+        if self.n1mm_error.as_ref().is_some_and(|(e, _)| e.in_use) {
+            ui.label(t.n1mm_busy_help);
+        }
+        let (log, no_rig) = self.n1mm_log_texts();
+        if let Some(w) = no_rig {
+            ui.colored_label(self.theme.warn, w);
+        }
+        if let Some(l) = log {
+            ui.label(l);
+        }
+        let mut follow = self.extra.n1mm_follow;
+        let r = ui.checkbox(&mut follow, t.n1mm_follow);
+        if r.on_hover_text(t.n1mm_follow_tip).changed() {
+            self.change(Setting::N1mmFollow(follow));
+        }
+        let mut close = self.extra.n1mm_close;
+        let r = ui.checkbox(&mut close, t.n1mm_close);
+        if r.on_hover_text(t.n1mm_close_tip).changed() {
+            self.change(Setting::N1mmClose(close));
+        }
+        if self.extra.rig_source != "n1mm" && ui.button(t.n1mm_use).clicked() {
+            self.change(Setting::RigSource("n1mm".into()));
+        }
     }
 
     fn tab_n1mm(&mut self, ui: &mut egui::Ui) {
@@ -2033,6 +2237,20 @@ impl CwApp {
         ui.label(txt().tnc_help);
         if self.mode != ModeChoice::Single {
             ui.colored_label(self.theme.warn, txt().tnc_single_only);
+        } else if self.extra.second_opinion && self.second_off_reason().is_none() {
+            ui.weak(txt().tnc_second);
+        }
+        ui.separator();
+        let mut on = self.extra.n1mm_enabled;
+        if ui
+            .checkbox(&mut on, txt().n1mm_enable)
+            .on_hover_text(txt().n1mm_tip)
+            .changed()
+        {
+            self.change(Setting::N1mmEnabled(on));
+        }
+        if self.extra.n1mm_enabled {
+            self.n1mm_rows(ui);
         }
     }
 }
@@ -2055,6 +2273,7 @@ impl CwApp {
                 let cur = self.extra.contest_id.clone();
                 let mut chosen = None;
                 let r = egui::ComboBox::from_id_salt("contest")
+                    .height(400.0)
                     .selected_text(self.contest_label(&cur))
                     .show_ui(ui, |ui| {
                         if ui.selectable_label(cur.is_empty(), txt().custom).clicked() {
@@ -2136,7 +2355,7 @@ impl CwApp {
 
     /// The mode of the receiver that is on, for the list of contests (T52.8).
     fn contest_receiver(&self) -> ContestMode {
-        ContestMode::of_receiver(self.extra.rtty_enabled)
+        ContestMode::of_receiver(self.rtty_receives())
     }
 
     /// The name of a contest as the list and the closed box show it: `Custom` for no id, the name with `unverified` and, for an entry of the
@@ -2158,13 +2377,18 @@ impl CwApp {
         }
     }
 
-    /// The contests the list shows (id and label): the entries of the receiver that is on, and the chosen one whatever its mode (T52.8).
+    /// The contests the list shows (id and label): the entries of the receiver that is on, and the chosen one whatever its mode (T52.8), by name.
     pub(crate) fn contest_list(&self) -> Vec<(String, String)> {
         let receiver = self.contest_receiver();
         let chosen = self.extra.contest_id.trim();
-        self.contest_entries
+        let mut listed: Vec<_> = self
+            .contest_entries
             .iter()
             .filter(|e| e.listed_for(receiver, chosen))
+            .collect();
+        listed.sort_by_key(|e| e.name.to_lowercase());
+        listed
+            .into_iter()
             .map(|e| (e.id.clone(), self.contest_label(&e.id)))
             .collect()
     }
@@ -2177,8 +2401,10 @@ impl CwApp {
         // every part on a row of its own (the sentence, the address, the date), as on the page: in the wrapped row of the
         // controls they would run into one text that breaks in the middle of a word or an address (L6-P4)
         ui.end_row();
-        if self.extra.rtty_enabled {
-            // the rule of the catalogue is about CW decoders: not shown as a rule of RTTY (L7-U6)
+        let of_rtty = e.mode == cw_lang::contest::ContestMode::Rtty
+            && e.decoder_rule != cw_lang::contest::DecoderRule::Unknown;
+        if self.rtty_receives() && !of_rtty {
+            // a rule about CW decoders is not shown as a rule of RTTY (L7-U6); some RTTY contests have one of their own
             ui.colored_label(self.theme.text_dim, txt().rule_rtty);
             return;
         }
@@ -2246,6 +2472,9 @@ mod tests {
         assert_eq!(app.contest_label("a"), "Alpha [CW]");
         assert_eq!(app.contest_label("b"), "Bravo");
         assert_eq!(app.extra.contest_id, "a", "the setting is not touched");
+        // the list goes by name, not by the order of the file
+        app.contest_entries.reverse();
+        assert_eq!(ids(&app), ["a", "b"]);
         // and back: the mark is gone
         app.extra.rtty_enabled = false;
         assert_eq!(app.contest_label("a"), "Alpha");
@@ -2276,16 +2505,16 @@ mod tests {
 
     #[test]
     fn the_waterfall_speed_is_stored_between_one_and_31_columns_a_second() {
-        // T38.16: the default is 4 columns a second; the setting takes 1 to 31 (T39.64; it was 1 to 8) and a file with a wrong value is clamped
+        // T38.16: the default is 8 columns a second (FUNC6.3; it was 4); the setting takes 1 to 31 (T39.64) and a file with a wrong value is clamped
         // the horizontal picture: the speed of its direction (D-4)
         let mut s = Settings {
             wf_orient: "horizontal".into(),
             ..Settings::default()
         };
         assert_eq!(s.wf_speed, crate::settings::WF_SPEED_DEFAULT);
-        assert_eq!(s.wf_speed, 4);
-        assert!(apply_setting(&mut s, Setting::WfSpeed(8)));
         assert_eq!(s.wf_speed, 8);
+        assert!(apply_setting(&mut s, Setting::WfSpeed(4)));
+        assert_eq!(s.wf_speed, 4);
         assert!(apply_setting(&mut s, Setting::WfSpeed(0)));
         assert_eq!(s.wf_speed, 1);
         assert!(apply_setting(&mut s, Setting::WfSpeed(24)));
@@ -2317,20 +2546,351 @@ mod tests {
         assert!(apply_setting(&mut s, Setting::WfSpeed(3)));
         assert_eq!(
             (s.wf_speed, s.wf_speed_v),
-            (4, 3),
+            (8, 3),
             "the vertical speed changed"
         );
         assert!(apply_setting(
             &mut s,
             Setting::WfOrient("horizontal".into())
         ));
-        assert_eq!(s.wf_speed_now(), 4, "the horizontal speed is the default");
+        assert_eq!(s.wf_speed_now(), 8, "the horizontal speed is the default");
         assert!(apply_setting(&mut s, Setting::WfSpeed(6)));
         assert_eq!((s.wf_speed, s.wf_speed_v), (6, 3));
         assert!(apply_setting(&mut s, Setting::WfOrient("vertical".into())));
         assert_eq!(s.wf_speed_now(), 3, "back to the vertical speed");
         s.wf_speed_v = 40;
         assert_eq!(s.sanitized().wf_speed_v, 31);
+    }
+
+    /// FUNC6.3: the letters on the waterfall are on until they are switched off, and the setting is one of the picture.
+    #[test]
+    fn the_letters_on_the_waterfall_are_a_setting_that_is_on() {
+        let mut s = Settings::default();
+        assert!(s.wf_letters);
+        assert!(apply_setting(&mut s, Setting::WfLetters(false)));
+        assert!(!s.wf_letters && !s.clone().sanitized().wf_letters);
+        assert!(
+            !apply_setting(&mut s, Setting::WfLetters(false)),
+            "no change"
+        );
+    }
+
+    /// T48.13: the Context tab shows the language model weight and the bonus for a known callsign that the engine gets. While "revise
+    /// as it goes" is in force and its model is there, both are fixed, whatever the settings hold.
+    #[test]
+    fn the_context_tab_shows_the_weight_and_the_bonus_that_the_engine_gets() {
+        let d = std::env::temp_dir().join(format!("cw-app-weights-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.exe_dir = None;
+        app.cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+        app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
+        app.lm_available = true;
+        app.extra.context = true;
+        app.extra.context_rolling = true;
+        app.extra.profile = ProfileChoice::General;
+        (app.extra.lm_weight, app.extra.call_bonus) = (0.45, 7.5);
+        let shown = |app: &CwApp| {
+            let engine = app.extra.context_config(None, &app.cwd).unwrap();
+            let (weight, bonus, fixed) = app.context_weights();
+            assert_eq!((weight, bonus), (engine.lm_weight, engine.call_bonus));
+            (weight, bonus, fixed)
+        };
+        let of_the_engine = (cw_engine::ROLLING_LM_WEIGHT, cw_engine::ROLLING_CALL_BONUS);
+        assert_eq!(shown(&app), (of_the_engine.0, of_the_engine.1, true));
+        let texts = context_tab_texts(&mut app);
+        let has = |texts: &[String], t: &str| texts.iter().any(|x| x == t);
+        assert!(has(&texts, txt().context_rolling_fixed), "{texts:?}");
+        let (weight, bonus) = (decimal_text(0.2, 2), decimal_text(4.0, 1));
+        assert!(has(&texts, &weight) && has(&texts, &bonus), "{texts:?}");
+        // the switch off, or a contest area: the values of the settings, open to changes
+        app.extra.context_rolling = false;
+        assert_eq!(shown(&app), (0.45, 7.5, false));
+        let texts = context_tab_texts(&mut app);
+        assert!(!has(&texts, txt().context_rolling_fixed), "{texts:?}");
+        let (weight, bonus) = (decimal_text(0.45, 2), decimal_text(7.5, 1));
+        assert!(has(&texts, &weight) && has(&texts, &bonus), "{texts:?}");
+        app.extra.context_rolling = true;
+        app.extra.profile = ProfileChoice::Contest;
+        assert_eq!(shown(&app), (0.45, 7.5, false));
+        // the ragchew model is missing: the standard model with the values of the settings, and the tab says where the file belongs
+        app.extra.profile = ProfileChoice::General;
+        std::fs::create_dir_all(d.join("models")).unwrap();
+        std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
+        app.cwd = d.clone();
+        assert_eq!(shown(&app), (0.45, 7.5, false));
+        let texts = context_tab_texts(&mut app);
+        let missing = format!("models/{}", cw_engine::ROLLING_LM_FILE);
+        assert!(texts.iter().any(|x| x.contains(&missing)), "{texts:?}");
+        // the model is there and the word list is not: the values of the engine, and the folder of the list
+        std::fs::write(d.join(&missing), "{}").unwrap();
+        assert_eq!(shown(&app), (of_the_engine.0, of_the_engine.1, true));
+        let texts = context_tab_texts(&mut app);
+        let missing = format!("data/{}", cw_engine::ROLLING_WORDS_FILE);
+        assert!(texts.iter().any(|x| x.contains(&missing)), "{texts:?}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// T67.7: the Context tab has the switch of the second opinion after "Revise as it goes"; greyed out it says why, and a missing character
+    /// model has its line under it; the change goes into the settings.
+    #[test]
+    fn the_context_tab_has_the_second_opinion_switch_with_its_reasons() {
+        let d = std::env::temp_dir().join(format!("cw-app-second-tab-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.exe_dir = None;
+        app.cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+        app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
+        app.lm_available = true;
+        app.extra.context = true;
+        let has = |texts: &[String], t: &str| texts.iter().any(|x| x == t);
+        let texts = context_tab_texts(&mut app);
+        assert!(has(&texts, txt().second_opinion), "{texts:?}");
+        let rolling = texts.iter().position(|x| x == txt().context_rolling);
+        let second = texts.iter().position(|x| x == txt().second_opinion);
+        assert!(rolling < second, "after Revise as it goes: {texts:?}");
+        // in force: no reason, no missing line, but what waits for it and what does not; switched off by the person: nothing of it
+        assert!(
+            !has(&texts, txt().context_rolling_needs_context),
+            "{texts:?}"
+        );
+        let missing = format!("models/{}", cw_engine::SECOND_LM_FILE);
+        let no_lm = fill(txt().second_opinion_no_lm, &[&missing]);
+        assert!(!has(&texts, &no_lm), "{texts:?}");
+        assert!(has(&texts, txt().second_opinion_hint), "{texts:?}");
+        app.extra.second_opinion = false;
+        let texts = context_tab_texts(&mut app);
+        assert!(!has(&texts, txt().second_opinion_hint), "{texts:?}");
+        app.extra.second_opinion = true;
+        // the context off: the reason of the context
+        app.extra.context = false;
+        let texts = context_tab_texts(&mut app);
+        assert!(
+            has(&texts, txt().context_rolling_needs_context),
+            "{texts:?}"
+        );
+        // the context on but not usable
+        app.extra.context = true;
+        app.lm_available = false;
+        let texts = context_tab_texts(&mut app);
+        assert!(has(&texts, txt().context_rolling_inactive), "{texts:?}");
+        app.lm_available = true;
+        // RTTY: a reason of its own in place of the standing line
+        app.extra.rtty_enabled = true;
+        let texts = context_tab_texts(&mut app);
+        assert!(has(&texts, txt().second_opinion_cw), "{texts:?}");
+        assert!(!has(&texts, txt().second_opinion_hint), "{texts:?}");
+        app.extra.rtty_enabled = false;
+        // the character model is missing: a weak line with the place of the file, the switch stays usable
+        std::fs::create_dir_all(d.join("models")).unwrap();
+        std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
+        app.cwd = d.clone();
+        let texts = context_tab_texts(&mut app);
+        assert!(!has(&texts, &no_lm), "{texts:?}");
+        std::fs::remove_file(d.join("models/lm-v1.json")).unwrap();
+        std::fs::write(d.join("models/other.json"), "{}").unwrap();
+        app.extra.lm_path = "models/other.json".into();
+        let texts = context_tab_texts(&mut app);
+        assert!(has(&texts, &no_lm), "{texts:?}");
+        assert!(!has(&texts, txt().second_opinion_hint), "{texts:?}");
+        assert!(!has(&texts, txt().second_opinion_band), "{texts:?}");
+        // the switch of the person is a setting of its own
+        let mut s = Settings::default();
+        assert!(apply_setting(&mut s, Setting::SecondOpinion(false)));
+        assert!(!s.second_opinion);
+        assert!(!apply_setting(&mut s, Setting::SecondOpinion(false)));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// T67.19: in RTTY the three switches of the Context tab are greyed out with the reason (RTTY has a switch of its own in the Decoder tab), and
+    /// the contest of the exchange card can be chosen whatever the context of CW is.
+    #[test]
+    fn in_rtty_the_context_tab_keeps_the_contest_and_greys_out_the_switches_of_cw() {
+        let d = std::env::temp_dir().join(format!("cw-app-rtty-tab-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.exe_dir = None;
+        app.cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+        app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
+        app.lm_available = true;
+        let switches = |app: &CwApp| {
+            (
+                app.extra.context,
+                app.extra.context_rolling,
+                app.extra.second_opinion,
+            )
+        };
+        let labels = [txt().context, txt().context_rolling, txt().second_opinion];
+        // the Ragchew area: every click works in CW and none in RTTY
+        app.extra.profile = ProfileChoice::General;
+        for (rtty, works) in [(false, true), (true, false)] {
+            app.extra.rtty_enabled = rtty;
+            for (i, label) in labels.into_iter().enumerate() {
+                app.extra.context = true;
+                app.extra.context_rolling = true;
+                app.extra.second_opinion = true;
+                click_text(&mut app, label);
+                let want: [bool; 3] = std::array::from_fn(|k| !(works && k == i));
+                assert_eq!(<[bool; 3]>::from(switches(&app)), want, "{rtty} {label}");
+            }
+        }
+        // the reason stands under the switches, in every area and whatever the context of CW is
+        for profile in [
+            ProfileChoice::General,
+            ProfileChoice::Contest,
+            ProfileChoice::Dx,
+        ] {
+            for context in [true, false] {
+                app.extra.profile = profile;
+                app.extra.context = context;
+                let texts = context_tab_texts(&mut app);
+                // (under the two switches, and under the weights of the context, which RTTY does not use)
+                let said = texts.iter().filter(|t| *t == txt().second_opinion_cw);
+                assert_eq!(said.count(), 3, "{texts:?}");
+                assert!(!texts
+                    .iter()
+                    .any(|t| t == txt().context_rolling_general_only));
+            }
+        }
+        // the contest is the one of the exchange card: its list opens in both, also with the context switched off and with the classic decoder
+        let entry = |id: &str, mode| cw_lang::contest::ContestEntry {
+            mode,
+            id: id.into(),
+            name: id.into(),
+            exchange: cw_lang::ExchangeFormat::RstAny,
+            source: "https://x".into(),
+            verified: Some("2026-12-26".into()),
+            notes: String::new(),
+            decoder_rule: cw_lang::contest::DecoderRule::Assisted,
+            decoder_rule_note: String::new(),
+            decoder_rule_source: String::new(),
+            decoder_rule_kind: None,
+            decoder_rule_date: None,
+        };
+        app.contest_entries = vec![
+            entry("Alpha", cw_lang::contest::ContestMode::Cw),
+            entry("Beta", cw_lang::contest::ContestMode::Cw),
+            entry("Gamma", cw_lang::contest::ContestMode::Rtty),
+            entry("Delta", cw_lang::contest::ContestMode::Rtty),
+        ];
+        app.extra.profile = ProfileChoice::Contest;
+        for decoder in [DecoderChoice::NeuralSmall, DecoderChoice::Classic] {
+            app.decoder_by_mode = [decoder; 2];
+            for (rtty, context, chosen, other) in [
+                (true, false, "Gamma", "Delta"),
+                (true, true, "Gamma", "Delta"),
+                (false, true, "Alpha", "Beta"),
+                (false, false, "Alpha", "Beta"),
+            ] {
+                app.extra.rtty_enabled = rtty;
+                app.extra.context = context;
+                app.extra.contest_id = chosen.into();
+                let after = click_text(&mut app, chosen);
+                let what = format!("{decoder:?}, rtty {rtty}, context {context}");
+                assert!(after.iter().any(|t| t == other), "{what}: {after:?}");
+            }
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// Clicks on `label` in the Context tab and returns the texts drawn after it.
+    fn click_text(app: &mut CwApp, label: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        let mut at = None;
+        // two frames to settle, the pointer over the text, pressed, released, and two frames for what opens
+        for step in 0..7 {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let events = match (step, at) {
+                (2, Some(p)) => vec![egui::Event::PointerMoved(p)],
+                (3, Some(p)) => vec![button(p, true)],
+                (4, Some(p)) => vec![button(p, false)],
+                _ => Vec::new(),
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.tab_context(ui));
+            out.textures_delta.clear();
+            texts = (out.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if step == 1 {
+                at = texts
+                    .iter()
+                    .find(|(t, _)| t == label)
+                    .map(|(_, r)| r.center());
+                assert!(at.is_some(), "{label} is not drawn: {texts:?}");
+            }
+        }
+        texts.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// T67.16: while the second opinion is in force the N1MM tab says that N1MM gets the first reading.
+    #[test]
+    fn the_n1mm_tab_says_which_reading_n1mm_gets() {
+        let d = std::env::temp_dir().join(format!("cw-app-n1mm-second-{}", std::process::id()));
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+        app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
+        app.lm_available = true;
+        app.extra.context = true;
+        let said = |app: &mut CwApp| {
+            let texts = tab_texts(app, |app, ui| app.tab_n1mm(ui));
+            assert!(texts.iter().any(|t| t == txt().tnc_help), "{texts:?}");
+            texts.iter().any(|t| t == txt().tnc_second)
+        };
+        assert!(said(&mut app));
+        app.mode = ModeChoice::Multi;
+        assert!(!said(&mut app), "it gets nothing");
+        app.mode = ModeChoice::Single;
+        app.extra.second_opinion = false;
+        assert!(!said(&mut app), "switched off");
+        app.extra.second_opinion = true;
+        app.extra.rtty_enabled = true;
+        assert!(!said(&mut app), "RTTY has none");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The texts of the Context tab with its "Advanced" section open, as drawn.
+    fn context_tab_texts(app: &mut CwApp) -> Vec<String> {
+        app.advanced_open = true;
+        tab_texts(app, |app, ui| app.tab_context(ui))
+    }
+
+    /// The texts that `tab` draws.
+    fn tab_texts(app: &mut CwApp, tab: impl Fn(&mut CwApp, &mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| tab(app, ui));
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
     }
 
     /// T62.3: a path row (label, field and "Browse") is two lines high, not the whole height that was left of the window.
@@ -2701,6 +3261,37 @@ mod tests {
         for refused in ["101", "-5", "1e5", "abc", "", "nan", "inf"] {
             assert_eq!(parse_threshold(refused), None, "{refused}");
         }
+    }
+
+    /// M66, T66.4: the level of the labels is a setting; an unset level is the old yes/no setting read by area, a preset gives the stored level
+    /// up, and it survives a save and a load. The look of the cards is no setting since T66.15 (one look): a file that still has the key loads.
+    #[test]
+    fn the_label_level_is_a_setting_that_survives_a_round_trip() {
+        use crate::waterfall_look::Preset;
+        let mut s = Settings::default();
+        assert!(s.wf_label_level.is_empty());
+        // T66.12b: the default is the callsign (it was "callsign + points" in Contest before the points left the screen)
+        assert_eq!(
+            LabelLevel::resolve(&s.wf_label_level, s.wf_labels),
+            LabelLevel::Call
+        );
+        assert!(apply_setting(&mut s, Setting::WfLabelLevel("full".into())));
+        let json = serde_json::to_string(&s).expect("settings serialise");
+        let back: Settings = serde_json::from_str(&json).expect("settings load");
+        assert_eq!(back.wf_label_level, "full");
+        assert!(apply_setting(&mut s, Setting::WfPreset(Preset::Calm)));
+        assert!(
+            s.wf_label_level.is_empty(),
+            "a preset gives the stored level up"
+        );
+        // an old file has neither key
+        let old: Settings = serde_json::from_str("{}").expect("old settings load");
+        assert!(old.wf_label_level.is_empty());
+        // T66.15: the key of the removed look of the cards is ignored
+        let with_look: Settings =
+            serde_json::from_str(r#"{"card_look":"old","wf_label_level":"full"}"#)
+                .expect("settings with the old key load");
+        assert_eq!(with_look.wf_label_level, "full");
     }
 
     /// T39.22: the look and the animation options are settings like the others: a change is stored, the presets set their

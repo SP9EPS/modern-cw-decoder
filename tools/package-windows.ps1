@@ -32,9 +32,11 @@ if (Test-Path "target/dist/cw-sdr-soapy.exe") {
 } elseif (-not $SkipSdr) {
   throw "target/dist/cw-sdr-soapy.exe is missing after the build"
 }
-# the models from the zip of the public repository (cw-v1-s-v7 and cw-v1-s-v6), when models/ lacks one of them;
-# only v7 goes into the package below
-if (((-not (Test-Path "models/cw-v1-s-v7")) -or (-not (Test-Path "models/cw-v1-s-v6"))) -and (Test-Path "models/v7/modern-cw-model-v7.zip")) {
+# the language model of "Revise as it goes", on by default (T48.10, T48.13); the word lists are copied with the data below
+$rollingLm = "models/lm-ragchew-open-v2.json"
+# the models from the zip of the public repository (cw-v1-s-v7, cw-v1-s-v6 and the language models), when models/ lacks one of them
+# (a copy unpacked from a zip of before T48.13 has no $rollingLm); only v7 goes into the package below
+if (((-not (Test-Path "models/cw-v1-s-v7")) -or (-not (Test-Path "models/cw-v1-s-v6")) -or (-not (Test-Path $rollingLm)) -or (-not (Test-Path "models/lm-v1.json"))) -and (Test-Path "models/v7/modern-cw-model-v7.zip")) {
   $zip = "models/v7/modern-cw-model-v7.zip"
   $sumsFile = "models/v7/SHA256SUMS.txt"
   $sumLines = @(Get-Content $sumsFile | Where-Object { $_ -match '^[0-9a-fA-F]{64}  modern-cw-model-v7\.zip$' })
@@ -108,21 +110,15 @@ foreach ($m in "cw-v1-s-v7") {
     Write-Host "models/$m not found, leaving it out"
   }
 }
-# context (the "Kontekst" switch): n-gram language model and the callsign book, in the
-# places the program looks for them (models\lm-v1.json, data\MASTER.SCP)
-if (Test-Path "models/lm-v1.json") {
-  New-Item -ItemType Directory -Path "$d/models" -Force | Out-Null
-  Copy-Item "models/lm-v1.json" "$d/models"
-} else {
-  Write-Host "models/lm-v1.json not found, leaving it out"
-}
-# the language model of "Revise as it goes" (T48.10; the word lists are copied with the data below)
-if (Test-Path "models/lm-ragchew-open-v1.json") {
-  New-Item -ItemType Directory -Path "$d/models" -Force | Out-Null
-  Copy-Item "models/lm-ragchew-open-v1.json" "$d/models"
-} else {
-  Write-Host "models/lm-ragchew-open-v1.json not found, leaving it out"
-}
+# context (the "Kontekst" switch) and the second opinion, on by default (T67.7): n-gram language model and the callsign
+# book, in the places the program looks for them (models\lm-v1.json, data\MASTER.SCP). Without the model neither works, and only the Context tab would say so
+if (-not (Test-Path "models/lm-v1.json")) { throw "models/lm-v1.json (the language model of the context and of the second opinion, both on by default) is missing: it is part of the repository and of the model zip" }
+New-Item -ItemType Directory -Path "$d/models" -Force | Out-Null
+Copy-Item "models/lm-v1.json" "$d/models"
+# without it the program would revise with the standard model, and only its Context tab would say so
+if (-not (Test-Path $rollingLm)) { throw "$rollingLm (the language model of 'Revise as it goes', on by default) is missing: it is part of the repository, or of the model zip since T48.13 (an older zip does not have it)" }
+New-Item -ItemType Directory -Path "$d/models" -Force | Out-Null
+Copy-Item $rollingLm "$d/models"
 # the callsign book: the pinned copy in databases/ (a private repository), else the copy of an earlier
 # download in data/scp/, else a download with tools/scp/update.py
 $scpBook = "data/scp/MASTER.SCP"

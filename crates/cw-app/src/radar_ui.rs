@@ -10,9 +10,7 @@ use crate::theme::Theme;
 use cw_lang::radar::{
     ForecastView, Freshness, PhaseKind, PhaseSource, RadarCall, RadarMode, RadarRow,
 };
-use cw_lang::sap::{
-    ActionKind, Component, Group, Profile, Reason, ReasonKind, SapView, Score, Strategy,
-};
+use cw_lang::sap::{ActionKind, Group, Profile, Reason, ReasonKind, SapView, Score, Strategy};
 
 /// The words of one row, as the page words them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +108,7 @@ pub fn level_text(r: &RadarRow) -> String {
     })
 }
 
-fn phase_word(k: PhaseKind) -> &'static str {
+pub(crate) fn phase_word(k: PhaseKind) -> &'static str {
     let t = txt();
     match k {
         PhaseKind::Cq => t.radar_phase_cq,
@@ -155,7 +153,7 @@ pub fn row_texts(r: &RadarRow) -> RowTexts {
                 if guess { t.radar_guess } else { t.radar_fact },
                 source_word(p.source)
             ),
-            quote: format!("„{}”", p.quote),
+            quote: fill(t.quoted, &[&p.quote]),
             guess,
         }
     });
@@ -195,23 +193,21 @@ pub fn summary_text(rows: usize, listening: bool) -> String {
     }
 }
 
-/// The words of Smart S&P for one row (T50.3): the group with the points, the reasons (each a fact or a supposition), what to keep in mind,
-/// and the components for the tooltip.
+/// The words of Smart S&P for one row (T50.3): the group, the reasons (each a fact or a supposition) and what to keep in mind. The points and their
+/// components order the queue and are not shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SapTexts {
-    /// The group (`window to call`, `get ready`, `watch`) and the points or "no score".
+    /// The word of the group (`window to call`, `get ready`, `watch`).
     pub head: String,
     /// The group, for the colour.
     pub group: Group,
     /// The time left of the window to call (`6 s left`), only in the window group (T50.10, P1); it stands apart from the head so that the
-    /// head keeps its points and the line may break before the time.
+    /// line may break before the time.
     pub left: Option<String>,
     /// The reasons with whether each is a fact.
     pub reasons: Vec<(String, bool)>,
     /// The notes: what speaks against the station or leaves it open.
     pub caveats: Vec<String>,
-    /// The components with weight and value, and the note that the points are a preference.
-    pub parts: String,
 }
 
 /// A number of a reason as a whole number (a dash when it is not there).
@@ -264,17 +260,6 @@ pub fn group_word(g: Group) -> &'static str {
     }
 }
 
-fn component_word(c: Component) -> &'static str {
-    let t = txt();
-    match c {
-        Component::Phase => t.sap_c_phase,
-        Component::Tempo => t.sap_c_tempo,
-        Component::Quality => t.sap_c_quality,
-        Component::CqRepeat => t.sap_c_cq,
-        Component::Call => t.sap_c_call,
-    }
-}
-
 /// The words of the time left of the window to call of a score (`None` outside the window group).
 pub fn left_text(s: &Score) -> Option<String> {
     s.window_left_s
@@ -286,30 +271,12 @@ pub fn sap_texts(s: &Score) -> Option<SapTexts> {
     if s.outside.is_some() {
         return None;
     }
-    let t = txt();
-    let points = s.points.map_or(t.sap_no_points.to_string(), |p| {
-        fill(t.sap_points, &[&p.to_string()])
-    });
-    let mut parts = format!("{}\n", t.sap_parts);
-    for p in &s.parts {
-        let v = p.value.map_or("—".to_string(), |v| {
-            crate::learn_ui::one_decimal(f64::from(v))
-        });
-        parts.push_str(&format!(
-            "{}: {} × {}\n",
-            component_word(p.component),
-            p.weight.round(),
-            v
-        ));
-    }
-    parts.push_str(t.sap_note);
     Some(SapTexts {
-        head: format!("{} · {}", group_word(s.group), points),
+        head: group_word(s.group).to_string(),
         group: s.group,
         left: left_text(s),
         reasons: s.reasons.iter().map(|r| (reason_text(r), r.fact)).collect(),
         caveats: s.caveats.iter().map(reason_text).collect(),
-        parts,
     })
 }
 
@@ -336,6 +303,8 @@ pub struct RadarOut {
     pub forecast: Option<bool>,
     /// The new state of the folded scoring settings (T50.10, P2) when their header was clicked.
     pub settings_open: Option<bool>,
+    /// The station outside the queue the card shows, with the choice of the queue it was clicked under (`None`: the map was not drawn).
+    pub focus: Option<(Option<u32>, Option<u32>)>,
 }
 
 /// Draws the card: a header that folds it (with the number of stations beside the title) and the rows.
@@ -349,34 +318,24 @@ pub fn show_radar(
     collapsed: bool,
     settings_open: bool,
     rtty_receiver: bool,
-    trimmed: bool,
     listening: bool,
     rows_max_h: Option<f32>,
+    map: &crate::radar_map_ui::MapOpts,
     theme: &Theme,
 ) -> RadarOut {
     let mut profile = sap.profile;
-    let mut act = None;
     let mut forecast_switch = forecast_on;
     let mut settings_click = None;
-    let title = if trimmed {
-        txt().radar_title.to_string()
-    } else {
-        format!(
-            "{}  ·  {}",
-            txt().radar_title,
-            summary_text(rows.len(), listening)
-        )
-    };
-    let head = egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-        .id_salt("radar-card")
-        .open(Some(!collapsed))
-        .show(ui, |ui| {
-            // the queue first (T50.10, P2): it is what the keys N F K H B act on; the settings are one folded line below it
-            act = show_queue(ui, rows, sap, !trimmed, theme);
-            if trimmed {
-                // the trimmed card of the DX area (T50.11): the queue and nothing else
-                return;
-            }
+    let mut map_out = RadarOut::default();
+    let mut body = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        // the new look (M66, the mock-up "A · Pas widma"): the map, the details card, the list, then the settings (the buttons of
+        // the queue stand over the exchange card: `cards::show_queue_strip`); the places of the queue are the pins and the lines that carry a mark
+        if !rows.is_empty() {
+            map_out = crate::radar_map_ui::show_map_look(
+                ui, rows, sap, forecasts, map, theme, rows_max_h,
+            );
+            ui.add_space(4.0);
             let own_tempo = cw_lang::sap::own_tempo_applies(rows, rtty_receiver);
             let settings = egui::CollapsingHeader::new(txt().sap_settings)
                 .id_salt("radar-settings")
@@ -390,47 +349,75 @@ pub fn show_radar(
             if settings.header_response.clicked() {
                 settings_click = Some(!settings_open);
             }
-            if rows.is_empty() {
-                ui.weak(none_text(listening));
-                return;
-            }
-            // a low window (T57.4): the rows scroll in their own area, the queue above stays in view
-            let draw_rows = |ui: &mut egui::Ui| {
-                for r in rows {
-                    let score = sap.scores.iter().find(|s| s.channel == r.channel);
-                    let fc = forecasts.iter().find(|f| f.channel == r.channel);
-                    show_row(ui, r, score, sap.queue.tag(r.channel), fc, theme);
-                    ui.add_space(2.0);
-                }
-            };
-            match rows_max_h {
-                Some(h) => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("radar-rows")
-                        .max_height(h)
-                        .auto_shrink([false, true])
-                        .show(ui, draw_rows);
-                }
-                None => draw_rows(ui),
-            }
-        });
-    crate::theme::focus_ring(ui, &head.header_response);
-    // the tooltip says what the card is (and is not), then what a click does
-    let head_resp = head.header_response.on_hover_text(format!(
-        "{}\n{}",
-        txt().radar_tip,
-        if collapsed {
-            txt().radar_expand
-        } else {
-            txt().radar_collapse
+            return;
         }
-    ));
+        // no station yet: the settings as one folded line, then "none" (the map comes with the first station)
+        let own_tempo = cw_lang::sap::own_tempo_applies(rows, rtty_receiver);
+        let settings = egui::CollapsingHeader::new(txt().sap_settings)
+            .id_salt("radar-settings")
+            .open(Some(settings_open))
+            .show(ui, |ui| {
+                show_profile(ui, &mut profile, own_tempo);
+                ui.checkbox(&mut forecast_switch, txt().fc_setting)
+                    .on_hover_text(txt().fc_setting_tip);
+            });
+        crate::theme::focus_ring(ui, &settings.header_response);
+        if settings.header_response.clicked() {
+            settings_click = Some(!settings_open);
+        }
+        ui.weak(none_text(listening));
+    };
+    let fold_clicked = {
+        // the heading of the page: the title in bold at the left, the number of
+        // stations and the fold button at the right edge
+        let mut clicked = false;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 0.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    egui::RichText::new(txt().radar_title)
+                        .strong()
+                        .size(crate::theme::CARD_HEADING_PT),
+                )
+                .on_hover_text(txt().radar_tip);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let what = if collapsed {
+                        txt().radar_expand
+                    } else {
+                        txt().radar_collapse
+                    };
+                    let b = ui.add(
+                        egui::Button::new(if collapsed { "\u{25b8}" } else { "\u{25be}" })
+                            .min_size(egui::vec2(28.0, 0.0)),
+                    );
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
+                    crate::theme::focus_ring(ui, &b);
+                    clicked = b.on_hover_text(what).clicked();
+                    ui.label(
+                        egui::RichText::new(summary_text(rows.len(), listening))
+                            .size(f32::from(theme.caption_pt))
+                            .color(theme.text_dim),
+                    );
+                });
+            },
+        );
+        // under the heading, so that a folded card shows it too
+        if sap.queue.lost.is_some() {
+            ui.label(egui::RichText::new(txt().sap_q_lost).color(theme.warn));
+        }
+        if !collapsed {
+            body(ui);
+        }
+        clicked
+    };
     RadarOut {
-        collapsed: head_resp.clicked().then_some(!collapsed),
+        collapsed: fold_clicked.then_some(!collapsed),
         profile: (profile != sap.profile).then_some(profile),
-        act,
+        act: map_out.act,
         forecast: (forecast_switch != forecast_on).then_some(forecast_switch),
         settings_open: settings_click,
+        focus: map_out.focus,
     }
 }
 
@@ -439,121 +426,222 @@ pub fn queue_mark(tag: &str) -> String {
     format!("[{tag}]")
 }
 
-/// The text of one place of the queue: the mark, the pitch, the callsign, the points and, in the window group, the time left of the window
-/// (T50.10, P1); `▶` in front of the chosen one. The line of the compact bar uses the same words (P5).
-pub fn queue_entry_text(tag: &str, r: &RadarRow, score: Option<&Score>, chosen: bool) -> String {
-    let x = row_texts(r);
-    let points = score
-        .and_then(|s| s.points)
-        .map(|p| fill(txt().sap_points, &[&p.to_string()]))
-        .unwrap_or_default();
-    let left = score.and_then(left_text).unwrap_or_default();
-    format!(
-        "{}{}  {}  {}  {}  {}",
-        if chosen { "\u{25b6}" } else { "" },
-        queue_mark(tag),
-        x.freq.replace(' ', "\u{a0}"),
-        x.call,
-        points,
-        left
-    )
-    .trim_end()
-    .to_string()
-}
-
-/// The line of the compact bar with the next station of the queue (T50.10, P5): `Next: [1]  612 Hz  DL1ABC  97 pts  6 s left`; `None`
-/// while the queue is empty. The words of the entry are the queue's own.
-pub fn next_line(rows: &[RadarRow], sap: &SapView) -> Option<String> {
-    let ch = sap.queue.next_station()?;
-    let row = rows.iter().find(|r| r.channel == ch)?;
-    let tag = sap.queue.tag(ch).unwrap_or_default();
-    let text = queue_entry_text(
-        &tag,
-        row,
-        sap.scores.iter().find(|s| s.channel == ch),
-        false,
-    );
-    Some(fill(txt().bar_next, &[&text]))
-}
-
 /// The queue "Next Best Station" (T50.4): up to three proposals and the pinned station, with the buttons. A click on an entry chooses it;
 /// the buttons act on the choice. Nothing of it reaches the radio or the log.
-fn show_queue(
+///
+/// Only the buttons, five in a row on targets of 44 points with the key under the word (the places of the queue are the pins and the lines of the
+/// map, M66); in a `low` window each is one line with the key after the word (FUNC2.9). The note of a lost station stands in the Radar card: here it pushed the cards down for the 10 s it stands.
+pub fn show_queue(
     ui: &mut egui::Ui,
-    rows: &[RadarRow],
     sap: &SapView,
-    keys: bool,
+    low: bool,
     theme: &Theme,
 ) -> Option<(ActionKind, Option<u32>)> {
     let q = &sap.queue;
     let mut act = None;
-    ui.label(egui::RichText::new(txt().sap_q_title).strong())
-        .on_hover_text(txt().sap_q_tip);
     let mut places: Vec<u32> = Vec::new();
     places.extend(q.pinned);
     places.extend(q.slots.iter().copied());
-    if places.is_empty() && q.lost.is_none() {
-        ui.weak(txt().sap_q_empty);
-    }
-    for ch in &places {
-        let Some(r) = rows.iter().find(|r| r.channel == *ch) else {
-            continue;
-        };
-        let tag = q.tag(*ch).unwrap_or_default();
-        let on = q.selected == Some(*ch);
-        let text = queue_entry_text(&tag, r, sap.scores.iter().find(|s| s.channel == *ch), on);
-        let mut t = egui::RichText::new(text).monospace();
-        if on {
-            t = t.strong().color(theme.ok);
-        }
-        let resp = ui.selectable_label(on, t);
-        if resp.clicked() {
-            act = Some((ActionKind::Select, Some(*ch)));
-        }
-        if q.pinned == Some(*ch) {
-            resp.on_hover_text(txt().sap_q_pinned);
-        }
-    }
-    if q.lost.is_some() {
-        ui.label(egui::RichText::new(txt().sap_q_lost).color(theme.warn));
-    }
-    ui.horizontal_wrapped(|ui| {
-        // the five buttons of the queue fit one row of the narrow panel (T50.9); when they do not, they wrap by whole buttons
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding.x = 4.0;
+    {
         let pinned_now = q.selected.is_some() && q.selected == q.pinned;
         let has = q.selected.is_some();
-        let mut button = |ui: &mut egui::Ui, on: bool, text: &str, key: &str, kind| {
-            let b = ui
-                .add_enabled(on, egui::Button::new(text))
-                .on_hover_text(if keys {
-                    format!("{key}  ·  {}", txt().sap_q_tip)
-                } else {
-                    txt().sap_q_tip.to_string()
-                });
-            if b.clicked() {
-                act = Some((kind, None));
-            }
-        };
-        button(
-            ui,
-            !places.is_empty(),
-            txt().sap_q_next,
-            "N",
-            ActionKind::Next,
-        );
+        // the sound of the radio has no such station (FUNC2.12)
+        let far = q.selected.is_some_and(crate::ears::is_far);
         let pin = if pinned_now {
             txt().sap_q_unpin
         } else {
             txt().sap_q_pin
         };
-        button(ui, has, pin, "F", ActionKind::TogglePin);
-        button(ui, has, txt().sap_q_skip, "K", ActionKind::Skip);
-        button(ui, has, txt().sap_q_listen, "H", ActionKind::Listen);
-        button(ui, q.can_back, txt().sap_q_back, "B", ActionKind::Back);
-    });
-    ui.separator();
+        let buttons = [
+            (!places.is_empty(), txt().sap_q_next, "N", ActionKind::Next),
+            (has, pin, "F", ActionKind::TogglePin),
+            (has, txt().sap_q_skip, "K", ActionKind::Skip),
+            (has && !far, txt().sap_q_listen, "H", ActionKind::Listen),
+            (q.can_back, txt().sap_q_back, "B", ActionKind::Back),
+        ];
+        // five buttons in one row where their words fit, else whole buttons go to the next row and each row fills the width: a word is
+        // never shrunk or cut (T66.10; the page: flex with `nowrap` words)
+        let gap = 3.0;
+        let line = |w: &str, key: &str| {
+            if low {
+                format!("{w} {key}")
+            } else {
+                w.to_string()
+            }
+        };
+        let word = |w: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    w.to_string(),
+                    egui::FontId::proportional(KEY_WORD_PT),
+                    theme.text,
+                )
+                .size()
+                .x
+        };
+        // the pin button is as wide as the wider of its two words: a pin or an unpin changed the number of rows in German
+        let natural: Vec<f32> = buttons
+            .iter()
+            .map(|b| match b.3 {
+                ActionKind::TogglePin => {
+                    word(&line(txt().sap_q_pin, b.2)).max(word(&line(txt().sap_q_unpin, b.2)))
+                        + KEY_PAD
+                }
+                _ => word(&line(b.1, b.2)) + KEY_PAD,
+            })
+            .collect();
+        let rows = flow_rows(&natural, ui.available_width(), gap);
+        let mut it = buttons.into_iter();
+        ui.spacing_mut().item_spacing.y = gap;
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for w in row {
+                    let Some((on, text, key, kind)) = it.next() else {
+                        break;
+                    };
+                    let size = egui::vec2(
+                        w,
+                        if low {
+                            LOW_KEY_H
+                        } else {
+                            crate::theme::TOUCH_MIN
+                        },
+                    );
+                    let under = (!low).then_some(key);
+                    let tip = if far && kind == ActionKind::Listen {
+                        format!("{key}  ·  {}", txt().ears_listen)
+                    } else {
+                        format!("{key}  ·  {text}  ·  {}", txt().sap_q_tip)
+                    };
+                    if key_button(ui, on, &line(text, key), under, size, theme)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        act = Some((kind, None));
+                    }
+                }
+            });
+        }
+    }
     act
+}
+
+/// The height of a button of the queue in a low window (points).
+pub const LOW_KEY_H: f32 = 28.0;
+/// The size of the word of a button of the queue in the new look (points; the page: 12 px).
+pub const KEY_WORD_PT: f32 = 12.0;
+/// The room around the word of a button of the queue (points): its natural width is the word and this.
+pub const KEY_PAD: f32 = 8.0;
+
+/// The rows of buttons of natural widths `widths` in the width `available` with `gap` between them: as many whole buttons in a row as fit, in
+/// order, and the room left in a row shared equally by its buttons (CSS `flex: 1 0 auto` with `flex-wrap: wrap`). A button wider than the
+/// row stands alone with the width of the row. A button alone in the last row of several keeps its own width: stretched over the row it looked
+/// like the main button, and it is the rarely used "Undo" (review T66.12; the page's `.sq-alone`). Gives the width of each button, row by row.
+pub fn flow_rows(widths: &[f32], available: f32, gap: f32) -> Vec<Vec<f32>> {
+    let mut rows: Vec<Vec<f32>> = Vec::new();
+    let mut row: Vec<f32> = Vec::new();
+    let mut used = 0.0;
+    for &w in widths {
+        let need = if row.is_empty() { w } else { used + gap + w };
+        if !row.is_empty() && need > available {
+            rows.push(std::mem::take(&mut row));
+            used = 0.0;
+        }
+        used = if row.is_empty() { w } else { used + gap + w };
+        row.push(w);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    let wrapped = rows.len() > 1;
+    let last = rows.len().saturating_sub(1);
+    for (i, row) in rows.iter_mut().enumerate() {
+        if wrapped && i == last && row.len() == 1 {
+            row[0] = row[0].min(available);
+            continue;
+        }
+        let sum: f32 = row.iter().sum::<f32>() + gap * (row.len() as f32 - 1.0);
+        let extra = (available - sum) / row.len() as f32;
+        for w in row.iter_mut() {
+            *w = (*w + extra).max(1.0);
+        }
+    }
+    rows
+}
+
+/// A button of the queue in the new look: the word over its key (`Next` / `N`), or in one line without `key`, the edge colour of the palette.
+fn key_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    text: &str,
+    key: Option<&str>,
+    size: egui::Vec2,
+    theme: &Theme,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let fill = if enabled && resp.hovered() {
+        crate::theme::mix(theme.bg_widget, theme.call, 0.15)
+    } else {
+        theme.bg_widget
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(8),
+        fill,
+        egui::Stroke::new(1.0, theme.edge),
+        egui::StrokeKind::Inside,
+    );
+    let colour = if enabled {
+        theme.text
+    } else {
+        theme.text_dim.gamma_multiply(0.7)
+    };
+    let painter = ui.painter_at(rect);
+    let word_y = if key.is_some() {
+        rect.center().y - 7.0
+    } else {
+        rect.center().y
+    };
+    // the word gets smaller (down to 9 points) to fit a narrow button, and is cut with "…" below that (long languages, a narrow panel)
+    let room = rect.width() - 6.0;
+    let mut size = KEY_WORD_PT;
+    let mut galley =
+        painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), colour);
+    while galley.size().x > room && size > 9.0 {
+        size -= 0.5;
+        galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), colour);
+    }
+    if galley.size().x > room {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat::simple(egui::FontId::proportional(size), colour),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        galley = painter.layout_job(job);
+    }
+    let at =
+        egui::Align2::CENTER_CENTER.anchor_size(egui::pos2(rect.center().x, word_y), galley.size());
+    painter.galley(at.min, galley, colour);
+    if let Some(k) = key {
+        painter.text(
+            egui::pos2(rect.center().x, rect.center().y + 8.0),
+            egui::Align2::CENTER_CENTER,
+            k,
+            egui::FontId::proportional(11.0),
+            theme.text_dim,
+        );
+    }
+    crate::theme::focus_ring(ui, &resp);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    resp
 }
 
 /// The preferences of Smart S&P (T50.3): the own speed (the three levels of the Learn area and a field) and the strategy.
@@ -605,132 +693,50 @@ fn show_profile(ui: &mut egui::Ui, profile: &mut Profile, own_tempo: bool) {
     });
 }
 
-fn show_row(
-    ui: &mut egui::Ui,
-    r: &RadarRow,
-    score: Option<&Score>,
-    tag: Option<String>,
-    forecast: Option<&ForecastView>,
-    theme: &Theme,
-) {
-    let mut x = row_texts(r);
-    // a measure and its unit are not broken over two lines in the narrow panel
-    for t in [&mut x.freq, &mut x.rate, &mut x.level, &mut x.age] {
-        *t = t.replace(' ', "\u{a0}");
-    }
-    let closed = r.closed_for_s.is_some();
-    let dim = closed || matches!(r.freshness, Freshness::Old | Freshness::Stopped);
-    let base = if dim { theme.text_dim } else { theme.text };
-    let mark_color = match (closed, r.freshness) {
-        (true, _) => theme.text_faint,
-        (_, Freshness::Live) => theme.ok,
-        (_, Freshness::Recent) => theme.text,
-        _ => theme.text_faint,
-    };
-    ui.horizontal_wrapped(|ui| {
-        if let Some(t) = &tag {
-            ui.label(egui::RichText::new(queue_mark(t)).strong().color(theme.ok));
-        }
-        ui.label(egui::RichText::new(x.mark).color(mark_color))
-            .on_hover_text(x.fresh_word);
-        ui.label(egui::RichText::new(&x.freq).monospace().color(base));
-        let call_color = if dim { theme.text_dim } else { theme.call };
-        let call = ui.label(egui::RichText::new(&x.call).strong().color(call_color));
-        if r.call.as_ref().is_some_and(|c| c.uncertain) {
-            call.on_hover_text(txt().radar_call_unsure);
-        }
-        ui.label(egui::RichText::new(&x.rate).color(base));
-        ui.label(egui::RichText::new(&x.level).color(base))
-            .on_hover_text(txt().radar_level_tip);
-        ui.label(egui::RichText::new(&x.age).color(theme.text_dim));
-    });
-    ui.horizontal_wrapped(|ui| {
-        match &x.phase {
-            Some(p) => {
-                let head_color = if p.guess { theme.warn } else { base };
-                ui.label(egui::RichText::new(&p.head).strong().color(head_color));
-                ui.label(egui::RichText::new(&p.how).color(theme.text_dim));
-                ui.label(egui::RichText::new(&p.quote).monospace().color(base));
-            }
-            None => {
-                ui.label(egui::RichText::new(txt().radar_phase_none).color(theme.text_dim));
-                if !x.tail.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("„{}”", x.tail))
-                            .monospace()
-                            .color(base),
-                    );
-                }
-            }
-        }
-        if let Some(d) = &x.doubt {
-            ui.label(egui::RichText::new(d).color(theme.warn));
-        }
-    });
-    // the forecast of the end of a QSO (T50.5): a supposition, named so, drawn from the earlier cycles of this station
-    if let Some(f) = forecast {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(forecast_text(f))
-                    .italics()
-                    .color(theme.warn),
-            )
-            .on_hover_text(fill(txt().fc_tip, &[&f.cycles.to_string()]));
-        });
-    }
-    // Smart S&P (T50.3): the group and the points, the reasons (a supposition in italics and named so), then what to keep in mind
-    if let Some(sx) = score.and_then(sap_texts) {
-        ui.horizontal_wrapped(|ui| {
-            let gc = match sx.group {
-                Group::Window => theme.ok,
-                Group::Prepare => theme.warn,
-                Group::Watch => theme.text_dim,
-            };
-            // the points stay with their group word (T50.9)
-            ui.label(
-                egui::RichText::new(sx.head.replace(' ', "\u{a0}"))
-                    .strong()
-                    .color(gc),
-            )
-            .on_hover_text(&sx.parts);
-            // the time left of the window (T50.10, P1): a measurement of the gap, a fact about the clock, not a promise
-            if let Some(left) = &sx.left {
-                ui.label(
-                    egui::RichText::new(left.replace(' ', "\u{a0}"))
-                        .strong()
-                        .color(gc),
-                );
-            }
-            if !sx.reasons.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("{}:", txt().sap_why)).color(theme.text_faint),
-                );
-            }
-            for (text, fact) in &sx.reasons {
-                let mut t = egui::RichText::new(text).color(base);
-                if !fact {
-                    t = t.italics();
-                    ui.label(t).on_hover_text(txt().radar_guess);
-                } else {
-                    ui.label(t);
-                }
-            }
-            if !sx.caveats.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("{}:", txt().sap_care)).color(theme.text_faint),
-                );
-            }
-            for c in &sx.caveats {
-                ui.label(egui::RichText::new(c).color(theme.text_dim));
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use cw_lang::radar::{Doubt, RadarPhase};
+
+    /// T66.10: the buttons of the queue wrap by whole buttons and every row fills the width.
+    #[test]
+    fn t6610_the_queue_buttons_flow_by_whole_buttons() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // five that fit: one row, the room shared equally
+        let one = flow_rows(&[40.0, 30.0, 60.0, 40.0, 50.0], 256.0, 4.0);
+        assert_eq!(one.len(), 1);
+        assert!(
+            close(one[0][0], 40.0 + 4.0) && close(one[0][2], 60.0 + 4.0),
+            "{one:?}"
+        );
+        assert!(close(one[0].iter().sum::<f32>() + 16.0, 256.0));
+        // too wide: the last button goes whole to the next row; changed in the review T66.12: alone there it keeps its own width (it filled the
+        // row before and looked like the main button)
+        let two = flow_rows(&[50.0, 70.0, 80.0, 50.0, 50.0], 266.0, 4.0);
+        assert_eq!(
+            two.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![4, 1],
+            "{two:?}"
+        );
+        assert!(close(two[1][0], 50.0), "{two:?}");
+        assert!(close(
+            two[0].iter().sum::<f32>() + 4.0 * (two[0].len() as f32 - 1.0),
+            266.0
+        ));
+        // two in the last row still share it
+        let three = flow_rows(&[100.0, 100.0, 60.0, 60.0], 210.0, 4.0);
+        assert_eq!(three.len(), 2);
+        assert!(
+            close(three[1].iter().sum::<f32>() + 4.0, 210.0),
+            "{three:?}"
+        );
+        // a button wider than the row stands alone with the width of the row
+        let alone = flow_rows(&[300.0, 20.0], 200.0, 4.0);
+        assert_eq!(alone.len(), 2);
+        assert!(close(alone[0][0], 200.0));
+        assert!(close(alone[1][0], 20.0));
+        assert!(flow_rows(&[], 200.0, 4.0).is_empty());
+    }
 
     fn row() -> RadarRow {
         RadarRow {
@@ -742,6 +748,7 @@ mod tests {
                 uncertain: false,
                 in_book: true,
             }),
+            first_call: false,
             last_read_s: Some(10.0),
             age_s: Some(12.7),
             freshness: Freshness::Recent,
@@ -760,6 +767,7 @@ mod tests {
                 quote: "CQ TEST".into(),
             }),
             cq_count: 1,
+            events: Vec::new(),
         }
     }
 
@@ -776,6 +784,17 @@ mod tests {
         assert!(!p.guess, "a CQ is a fact");
         assert_eq!(p.quote, "„CQ TEST”");
         assert!(x.doubt.is_some());
+    }
+
+    #[test]
+    fn the_words_of_a_phase_stand_in_the_quotation_marks_of_the_language() {
+        use crate::strings::{with_lang, Lang};
+        let quote = |l| with_lang(l, || row_texts(&row()).phase.expect("a phase").quote);
+        assert_eq!(quote(Lang::Pl), "„CQ TEST”");
+        assert_eq!(quote(Lang::En), "“CQ TEST”");
+        assert_eq!(quote(Lang::De), "„CQ TEST“");
+        assert_eq!(quote(Lang::Fr), "« CQ TEST »");
+        assert_eq!(quote(Lang::Ja), "「CQ TEST」");
     }
 
     #[test]
@@ -832,16 +851,16 @@ mod tests {
     }
 
     #[test]
-    fn a_score_is_worded_with_group_points_reasons_and_notes() {
+    fn a_score_is_worded_with_group_reasons_and_notes() {
         let mut r = row();
         r.phase.as_mut().unwrap().ongoing = false;
         r.age_s = Some(2.0);
         let sap = cw_lang::sap::score_row(&r, &Profile::default());
         let x = sap_texts(&sap).expect("a scored row");
-        assert!(x.head.starts_with(txt().sap_group_window), "{}", x.head);
-        assert!(x.head.contains(&sap.points.unwrap().to_string()));
+        // T66.12b: the points are computed (they order the queue) and not shown: the head is the group word alone
+        assert!(sap.points.is_some(), "the row is scored");
+        assert_eq!(x.head, txt().sap_group_window);
         assert!(!x.reasons.is_empty() && x.reasons.iter().all(|(_, fact)| *fact));
-        assert!(x.parts.contains(txt().sap_note) && x.parts.contains('×'));
         // a closed row is no part of the scoring
         r.closed_for_s = Some(3.0);
         assert!(sap_texts(&cw_lang::sap::score_row(&r, &Profile::default())).is_none());
@@ -861,6 +880,13 @@ mod tests {
         );
     }
 
+    /// The map of the card as the tests draw it: no window of the waterfall known, the pills on.
+    const MAP: crate::radar_map_ui::MapOpts = crate::radar_map_ui::MapOpts {
+        window_hz: None,
+        pills: true,
+        reveal: false,
+    };
+
     #[test]
     fn the_card_draws_in_both_states_and_reports_a_click_only_on_the_header() {
         let ctx = egui::Context::default();
@@ -877,7 +903,7 @@ mod tests {
                     cycles: 3,
                 }];
                 let o = show_radar(
-                    ui, &rows, &view, &fc, true, collapsed, false, false, false, true, None, &theme,
+                    ui, &rows, &view, &fc, true, collapsed, false, false, true, None, &MAP, &theme,
                 );
                 assert_eq!(o.collapsed, None, "no click, no change");
                 assert_eq!(o.profile, None, "no click, no change");
@@ -907,9 +933,9 @@ mod tests {
                     false,
                     open,
                     rtty,
-                    false,
                     true,
                     None,
+                    &MAP,
                     &theme,
                 );
                 assert_eq!(o.settings_open, None, "no click, no change");
@@ -958,9 +984,9 @@ mod tests {
                         false,
                         false,
                         false,
-                        false,
                         true,
                         limit,
+                        &MAP,
                         &theme,
                     );
                     h = ui.min_rect().max.y - top;
@@ -982,41 +1008,13 @@ mod tests {
     }
 
     #[test]
-    fn t5011_the_trimmed_card_draws_the_queue_only_and_the_keys_belong_to_the_contest() {
+    fn the_radar_runs_in_the_contest_area_only() {
         use crate::workspace::Workspace;
-        let ctx = egui::Context::default();
-        crate::glyphs::install(&ctx);
-        let theme = Theme::dark();
-        let rows = vec![row()];
-        for collapsed in [false, true] {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let view = cw_lang::sap::SapBoard::new().update(10.0, 0, &rows);
-                let o = show_radar(
-                    ui,
-                    &rows,
-                    &view,
-                    &[],
-                    true,
-                    collapsed,
-                    true,
-                    false,
-                    true,
-                    true,
-                    None,
-                    &theme,
-                );
-                assert_eq!(o.act, None, "no click, no action");
-                assert_eq!(o.settings_open, None);
-                assert_eq!(o.profile, None);
-                assert_eq!(o.forecast, None);
-            });
-            out.textures_delta.clear();
-        }
-        assert!(crate::run::sap_keys_area(Workspace::Contest));
-        assert!(!crate::run::sap_keys_area(Workspace::Dx));
-        assert!(!crate::run::sap_keys_area(Workspace::Ragchew));
-        // the Radar itself runs in both areas, so the trimmed card has its queue and the bar its line
-        assert!(crate::run::radar_area(Workspace::Dx));
+        // a decision (2026-12-21): the DX area has no Radar card; the keys N F K H B and the line of the bar are the Contest's
+        assert!(crate::run::radar_area(Workspace::Contest));
+        assert!(!crate::run::radar_area(Workspace::Dx));
+        assert!(!crate::run::radar_area(Workspace::Ragchew));
+        assert!(!crate::run::radar_area(Workspace::Learn));
     }
 
     #[test]
@@ -1030,40 +1028,55 @@ mod tests {
         assert_eq!(x.left, Some(fill(txt().sap_window_left, &["6"])));
         assert!(
             !x.head.contains(&fill(txt().sap_window_left, &["6"])),
-            "the head keeps its points"
+            "the time stands apart from the head"
         );
-        let entry = queue_entry_text("1", &r, Some(&sap), true);
+        let rows = vec![r.clone()];
+        let view = cw_lang::sap::SapBoard::new().update(10.0, 0, &rows);
+        let entry =
+            crate::next_ui::bar_lines(&rows, &view, &|_: &RadarRow| String::new(), false).remove(0);
         assert!(
-            entry.starts_with("\u{25b6}[1]")
-                && entry.ends_with(&fill(txt().sap_window_left, &["6"])),
+            entry.ends_with(&fill(txt().sap_window_left, &["6"])),
             "{entry}"
         );
+        // T66.12b: no points in the entry
+        let pts = sap.points.expect("scored").to_string();
+        assert!(!entry.split_whitespace().any(|w| w == pts), "{entry}");
         // a CQ that goes on is not a window: no time
         r.phase.as_mut().unwrap().ongoing = true;
         let s2 = cw_lang::sap::score_row(&r, &Profile::default());
         assert_eq!(sap_texts(&s2).unwrap().left, None);
-        assert!(!queue_entry_text("2", &r, Some(&s2), false)
-            .contains(&fill(txt().sap_window_left, &["6"])));
+        let rows = vec![r];
+        let view = cw_lang::sap::SapBoard::new().update(10.0, 0, &rows);
+        let lines = crate::next_ui::bar_lines(&rows, &view, &|_: &RadarRow| String::new(), false);
+        let left = fill(txt().sap_window_left, &["6"]);
+        assert!(!lines.is_empty() && lines.iter().all(|l| !l.contains(&left)));
     }
 
     #[test]
-    fn t5010_p5_the_next_line_names_the_first_place_of_the_queue_with_its_points_and_time() {
+    fn t5010_p5_the_next_line_names_the_first_place_of_the_queue_with_its_time() {
         let mut r = row();
         r.age_s = Some(2.0);
         r.freshness = Freshness::Live;
         r.phase.as_mut().unwrap().ongoing = false;
         let rows = vec![r];
         let view = cw_lang::sap::SapBoard::new().update(10.0, 0, &rows);
-        let line = next_line(&rows, &view).expect("a proposal");
+        let hz = |r: &RadarRow| format!("{:.0} Hz", r.freq_hz);
+        let lines = crate::next_ui::bar_lines(&rows, &view, &hz, true);
+        let line = &lines[0];
         let lead = txt().bar_next.split("{}").next().unwrap_or_default();
-        assert!(line.starts_with(&format!("{lead}[1]")), "{line}");
-        assert!(line.contains("612") && line.contains("DL1ABC"), "{line}");
+        assert!(line.starts_with(&format!("· {lead}DL1ABC")), "{line}");
+        assert!(line.contains("612 Hz"), "{line}");
+        assert!(line.contains(txt().bar_free), "{line}");
         assert!(
             line.contains(&fill(txt().sap_window_left, &["6"])),
             "{line}"
         );
-        assert!(!line.contains('\u{25b6}'), "the bar does not mark a choice");
-        assert_eq!(next_line(&[], &view), None, "an empty queue says nothing");
+        assert!(line.ends_with("Ctrl+Enter"), "{line}");
+        // the bar takes the first line it has room for: each is shorter, the last one is the callsign and the frequency
+        assert!(lines.windows(2).all(|w| w[0].len() > w[1].len()));
+        assert_eq!(lines.last().unwrap(), "\u{25b6} DL1ABC  612 Hz");
+        let none = crate::next_ui::bar_lines(&[], &view, &hz, true);
+        assert!(none.is_empty(), "an empty queue says nothing");
     }
 
     #[test]

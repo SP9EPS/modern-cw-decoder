@@ -64,7 +64,15 @@ cw-cli --help
 ```
 
 `cw-cli` uses the classic decoder unless you pass `--decoder neural` (the model folder defaults to
-`models/cw-v1-s-v7`).
+`models/cw-v1-s-v7`). It writes the first reading, letter by letter. For the text that the programs show at the end, with context and the
+[second opinion](features.md#second-opinion), add:
+
+```
+cw-cli decode recording.wav --decoder neural --context --lm models/lm-v1.json --scp data/scp/MASTER.SCP --second-lm models/lm-v1.json
+```
+
+(In the `ModernCwDecoder` folder the list of callsigns is `data/MASTER.SCP`.) After a contest `cw-cli log-check` compares your log with what was
+read: [Check your log after the contest](features.md#check-your-log-after-the-contest).
 
 ## Web version
 

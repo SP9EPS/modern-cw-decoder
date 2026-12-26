@@ -12,6 +12,7 @@
 
 use crate::calls::CallBook;
 use crate::exchtracker::ExchangeView;
+use crate::over::OVER_GAP_S;
 use crate::profile::valid_call;
 use crate::reveal::{LearnRow, RevealUnit};
 use cw_core::rng::{mix, Rng};
@@ -302,7 +303,7 @@ pub struct QuizModel {
     /// The end time of the newest exchange asked about (or noted at arming).
     seen_t: f64,
     /// The callsign and start time of that exchange: the exchange in progress grows (its end time moves), and it is still the same one.
-    seen_id: Option<(String, u64)>,
+    seen_id: Option<(String, f64)>,
     gate: Gate,
     current: Option<Quiz>,
     /// The stream time of the last update (the clock of the expiry).
@@ -342,6 +343,9 @@ impl QuizModel {
     /// report (see [`SESSION_SCAN`]); `book` is Super Check Partial when it is loaded. With [`Gate::Off`] the question is dropped; with
     /// [`Gate::Ready`] a question is made for an exchange newer than the last one asked about. `now_s` is the stream time: an open
     /// question goes after [`OPEN_S`] and an answered one after [`VERDICT_S`] (neither comes back; the exchange is not asked twice).
+    ///
+    /// The second opinion gives an exchange new times (T67.16): it stays the same one. When it reads another callsign in it, a question that waits for
+    /// its answer is made again about that one.
     pub fn update(
         &mut self,
         gate: Gate,
@@ -374,12 +378,7 @@ impl QuizModel {
             .iter()
             .filter(|v| askable(v).is_some())
             .max_by(|a, b| a.t_last.total_cmp(&b.t_last));
-        let id = |v: &ExchangeView| {
-            (
-                askable(v).unwrap_or_default().to_string(),
-                v.t_start.to_bits(),
-            )
-        };
+        let id = |v: &ExchangeView| (askable(v).unwrap_or_default().to_string(), v.t_start);
         if !self.armed {
             self.armed = true;
             self.seen_t = latest.map_or(f64::NEG_INFINITY, |v| v.t_last);
@@ -389,17 +388,27 @@ impl QuizModel {
         if gate != Gate::Ready {
             return;
         }
-        let Some(v) = latest.filter(|v| v.t_last > self.seen_t) else {
+        let Some(v) = latest else {
             return;
         };
-        self.seen_t = v.t_last;
-        let key = id(v);
-        if self.seen_id.as_ref() == Some(&key) {
+        let (call, start) = id(v);
+        // two transmissions of one channel start further apart than the pause between them
+        let seen = self
+            .seen_id
+            .as_ref()
+            .filter(|(_, s)| (start - s).abs() < OVER_GAP_S);
+        let same = seen.is_some_and(|(c, _)| *c == call);
+        let read_again = seen.is_some_and(|(_, s)| s.to_bits() != start.to_bits());
+        let corrected = read_again && !same && self.hold_call().is_some();
+        if v.t_last <= self.seen_t && !corrected {
+            return;
+        }
+        self.seen_t = self.seen_t.max(v.t_last);
+        self.seen_id = Some((call.clone(), start));
+        if same {
             // the same exchange, grown by a word: no new question (the open one and its answer stay)
             return;
         }
-        self.seen_id = Some(key);
-        let call = askable(v).unwrap_or_default().to_string();
         let mut session: Vec<String> = Vec::new();
         for e in exchanges {
             for c in [e.call.as_deref(), e.lead.as_deref()].into_iter().flatten() {
@@ -456,6 +465,15 @@ impl QuizModel {
     /// text is hidden again, in a replay or in a loop, and is not drawn).
     pub fn visible(&self) -> Option<&Quiz> {
         self.current.as_ref().filter(|_| self.gate == Gate::Ready)
+    }
+
+    /// A model with an open question that is shown now (tests of the places that draw it).
+    pub fn open_for_test(&mut self, question: Question) {
+        self.gate = Gate::Ready;
+        self.current = Some(Quiz {
+            question,
+            answer: None,
+        });
     }
 
     /// The learner chose answer `i` (the key `1` to `4` or a click): true when a question was open, not answered yet, and `i` is one of
@@ -773,6 +791,48 @@ mod tests {
         grown.t_start = 8.0;
         m.update(Gate::Ready, &[grown], None, 0.0);
         assert!(m.visible().is_none());
+    }
+
+    #[test]
+    fn the_second_opinion_does_not_ask_again_and_corrects_a_question_that_waits() {
+        let moved = |call: &str, start: f64, last: f64| ExchangeView {
+            t_start: start,
+            ..ex(call, last)
+        };
+        let ask = |m: &mut QuizModel, v: ExchangeView| m.update(Gate::Ready, &[v], None, 0.0);
+        let fresh = || {
+            let mut m = QuizModel::new();
+            m.update(Gate::Ready, &[], None, 0.0);
+            ask(&mut m, moved("DL1ABC", 8.0, 10.0));
+            m
+        };
+        // the same exchange with new times, later or earlier than the old ones
+        let mut m = fresh();
+        let first = m.visible().cloned().unwrap();
+        assert!(m.answer(0));
+        for (start, last) in [(8.13, 10.2), (7.9, 9.8)] {
+            ask(&mut m, moved("DL1ABC", start, last));
+            let now = m.visible().unwrap();
+            assert_eq!((&now.question, now.answer), (&first.question, Some(0)));
+        }
+        // the next transmission of the same station asks
+        ask(&mut m, moved("DL1ABC", 14.0, 16.0));
+        assert_eq!(m.visible().unwrap().answer, None);
+
+        // another callsign: the question that waits is made again, also when the exchange ends earlier now
+        let mut m = fresh();
+        ask(&mut m, moved("DL1ABD", 8.1, 9.8));
+        assert_eq!(m.visible().unwrap().question.correct_call(), "DL1ABD");
+        assert_eq!(m.hold_call(), Some("DL1ABD"));
+        // the answer that was given stays
+        let mut m = fresh();
+        assert!(m.answer(0));
+        ask(&mut m, moved("DL1ABD", 8.1, 9.8));
+        assert_eq!(m.visible().unwrap().question.correct_call(), "DL1ABC");
+        // without a second opinion a callsign that changes without a new word asks nothing, as before
+        let mut m = fresh();
+        ask(&mut m, moved("DL1ABD", 8.0, 10.0));
+        assert_eq!(m.visible().unwrap().question.correct_call(), "DL1ABC");
     }
 
     #[test]

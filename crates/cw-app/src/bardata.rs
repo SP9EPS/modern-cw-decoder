@@ -42,5 +42,11 @@ pub const MARK_LABEL_MIN: f32 = 900.0;
 /// The Assisted tag is drawn by the many-signals button. (points)
 pub const ASSISTED_TAG_MIN: f32 = 900.0;
 
+/// The button of 'A place for CQ' is in the bar from this window width; narrower it would push out the speed (the key Q and the menu of the waterfall stay). (points)
+pub const CQ_BUTTON_MIN: f32 = 1200.0;
+
+/// The button of 'A place for CQ' has its whole name from this window width; narrower it says CQ, so that the level meter stays in the bar of a 1366 px laptop. (points)
+pub const CQ_WORD_MIN: f32 = 1480.0;
+
 /// The number beside the level meter is drawn from this width, in both editions (narrower: the meter only, and the word of an overload hangs under it). The page sets the class level-narrow on the body from it; there is no media query for it. (points)
 pub const LEVEL_TEXT_MIN: f32 = 1280.0;

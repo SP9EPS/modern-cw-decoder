@@ -27,16 +27,5 @@ pub enum EngineError {
     Thread(String),
 }
 
-/// Errors from reading a WAV file.
-#[derive(Debug, Error)]
-pub enum WavError {
-    /// The file could not be opened or decoded.
-    #[error("wav error: {0}")]
-    Wav(#[from] hound::Error),
-    /// The sample format is not 16-bit PCM or 32-bit float.
-    #[error("unsupported wav format: {0}")]
-    Unsupported(String),
-    /// The header is not usable (sample rate 0) or the file is longer than the in-memory limit.
-    #[error("invalid wav file: {0}")]
-    Invalid(String),
-}
+/// Errors from reading a WAV file (the reader is `cw_dsp::wav` since T34.21; the old path stays).
+pub use cw_dsp::wav::WavError;

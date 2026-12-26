@@ -394,10 +394,14 @@ impl CwApp {
         }
     }
 
-    /// Start or stop capture, as the button and `Ctrl+Enter` do.
+    /// Start or stop capture, as the button and `Ctrl+Shift+Enter` do.
     pub(crate) fn toggle_run(&mut self) {
         self.ui_error = None;
+        if !self.settings_held {
+            self.settings_note = None;
+        }
         self.state.last_error = None;
+        self.state.decoder_failed = None;
         if self.worker.is_some() || self.band.is_some() {
             self.stop();
         } else if self.file_resume.as_ref().is_some_and(|r| !r.ended()) {
@@ -439,11 +443,11 @@ impl CwApp {
         }
     }
 
-    /// The Assisted tag by the many-signals button: Contest area, many signals, CW.
+    /// The Assisted tag by the many-signals button: Contest area, many signals, CW; not where the rules forbid decoders.
     pub(crate) fn assisted_tag_shown(&self) -> bool {
         self.extra.workspace_kind() == crate::workspace::Workspace::Contest
-            && !self.extra.rtty_enabled
-            && self.mode == ModeChoice::Multi
+            && self.every_signal()
+            && !self.decoder_forbidden()
     }
 
     /// The left group of the bar: Start/Stop, recording, areas, mode, frequency, and (when the
@@ -538,12 +542,18 @@ impl CwApp {
             } else {
                 egui::Button::new(rec_label)
             };
+            // the engine of one signal records what it hears; the band mode has no such engine
+            let records = self.worker.is_some();
             let r = ui
-                .add_enabled(running, rec_button)
+                .add_enabled(records, rec_button)
                 .on_hover_text(txt().record_tip)
-                .on_disabled_hover_text(txt().record_tip);
+                .on_disabled_hover_text(if self.band.is_some() {
+                    txt().context_rolling_band
+                } else {
+                    txt().record_tip
+                });
             // the screen reader has the word, whatever the button shows (L8-C3 in the page, the same here)
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, running, rec_words));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, records, rec_words));
             report(ui, "record", r.rect);
             let rec_w_now = r.rect.width();
             if r.clicked() {
@@ -581,9 +591,11 @@ impl CwApp {
             // one signal or every signal (T24.3)
             let mut chosen_mode = None;
             // the three buttons One, All and RTTY are one group (the Assisted tag stands between them)
-            // an IQ file works in the "All" mode only (T43.3c): the other two buttons are there, inactive, with the reason
-            let iq = self.wide_view_shown();
-            let mode_now = if iq {
+            // an IQ file works in the "All" mode only (T43.3c), and so does the band mode of the SDR (T67.19): the other two buttons are there,
+            // inactive, with the reason
+            let band = self.band.is_some();
+            let fixed = self.mode_is_fixed();
+            let mode_now = if fixed {
                 1
             } else if self.extra.rtty_enabled {
                 2
@@ -592,18 +604,29 @@ impl CwApp {
             } else {
                 1
             };
-            let iq_why = fill(txt().wide_mode_iq, &[txt().mode_multi]);
+            let why = if band {
+                // the reason, the place where the mode is chosen, and what the two modes are
+                format!(
+                    "{} ({}, {}). {}",
+                    txt().context_rolling_band,
+                    txt().settings_title,
+                    txt().tab_sdr,
+                    txt().sdr_mode_tip
+                )
+            } else {
+                fill(txt().wide_mode_iq, &[txt().mode_multi])
+            };
             let mut modes = crate::group::Group::new(Some(mode_now));
             for (m, name) in [
                 (ModeChoice::Single, txt().mode_single),
                 (ModeChoice::Multi, txt().mode_multi),
             ] {
-                let enabled = !iq || m == ModeChoice::Multi;
-                let mut r = modes
-                    .button(ui, enabled, name)
-                    .on_hover_text(txt().mode_tip);
+                let enabled = !fixed || m == ModeChoice::Multi;
+                // (the keys of the usual tooltip wait too)
+                let tip = if fixed { why.as_str() } else { txt().mode_tip };
+                let mut r = modes.button(ui, enabled, name).on_hover_text(tip);
                 if !enabled {
-                    r = r.on_disabled_hover_text(iq_why.clone());
+                    r = r.on_disabled_hover_text(why.clone());
                 }
                 report(ui, "mode", r.rect);
                 if r.clicked() {
@@ -625,16 +648,20 @@ impl CwApp {
                     report(ui, "assisted", r.rect);
                 }
             }
-            let mut r = modes.button(ui, !iq, txt().mode_rtty);
-            if iq {
-                r = r.on_disabled_hover_text(iq_why.clone());
+            let mut r = modes.button(ui, !fixed, txt().mode_rtty);
+            if fixed {
+                r = r.on_disabled_hover_text(why);
             }
             report(ui, "mode_rtty", r.rect);
             // the tutorial's step 7 marks this button (S-8)
             self.rtty_button_rect = r.rect;
             let mut go_rtty = r.clicked() && !self.extra.rtty_enabled;
             // an arrow key on the chosen button moves the choice along One, All, RTTY
-            let allowed = if iq { [false, true, false] } else { [true; 3] };
+            let allowed = if fixed {
+                [false, true, false]
+            } else {
+                [true; 3]
+            };
             match modes.arrow_choice(ui, &allowed) {
                 Some(0) => chosen_mode = Some(ModeChoice::Single),
                 Some(1) => chosen_mode = Some(ModeChoice::Multi),
@@ -644,12 +671,15 @@ impl CwApp {
             if go_rtty {
                 self.set_rtty(true);
             }
-            if let Some(m) = chosen_mode {
+            // (a click on the lit button of a fixed mode changes nothing of what comes back after it)
+            if let Some(m) = chosen_mode.filter(|_| !fixed) {
                 self.set_mode(m);
             }
             bar_gap(ui);
-            let single = self.mode == ModeChoice::Single;
-            if self.extra.rtty_enabled {
+            // the band mode hears the whole stream: the tone, the speed and the level of one signal say nothing there
+            let single = self.mode == ModeChoice::Single && !band;
+            let rtty = self.rtty_receives();
+            if rtty {
                 // the field is the mark tone, as in MMTTY; a value that puts a tone outside 100-3900 Hz is rejected. The word
                 // "Mark" stands before the box (not in it), which has the width of the frequency field drawn and typed (L8-b7)
                 let mut mark = self.extra.rtty.mark_hz();
@@ -690,7 +720,11 @@ impl CwApp {
             let tempo_box = text_w_sized(ui, "88", 22.0) + text_w(ui, txt().wpm_unit) + 2.0;
             let widths = TailWidths {
                 tempo: tempo_box,
-                meter: self.level_meter_width(ui),
+                meter: if band {
+                    0.0
+                } else {
+                    self.level_meter_width(ui)
+                },
                 whole: text_w(ui, txt().open_wav) + pad,
                 short: text_w(ui, "WAV…") + pad,
                 icon: FOLDER_BUTTON_WIDTH,
@@ -702,9 +736,9 @@ impl CwApp {
                 m.rec_dot = rec_dot_w;
                 m.tail = widths;
                 m.spacing = spacing;
-                m.has_tempo = !self.extra.rtty_enabled;
+                m.has_tempo = !rtty && !band;
             });
-            if !self.extra.rtty_enabled && tail_plan.tempo {
+            if !rtty && !band && tail_plan.tempo {
                 // the speed is also in the label over the waterfall; its box has the width of `88`, so the parts after it do
                 // not move with the value
                 let r = ui.allocate_ui_with_layout(
@@ -723,10 +757,11 @@ impl CwApp {
                 );
                 report(ui, "wpm", r.response.rect);
             }
-            if tail_plan.meter {
+            // (the strip of the band says when its receiver is overdriven)
+            if tail_plan.meter && !band {
                 let r = ui.scope(|ui| self.level_meter(ui));
                 report(ui, "level", r.response.rect);
-            } else if self.overload_now() {
+            } else if self.overload_now() && !band {
                 // the bar dropped the meter to make room: an overload is not dropped with it (RU-9); the word hangs under the
                 // place the meter had, as in the narrow bar
                 let at = ui.next_widget_position();
@@ -790,7 +825,7 @@ impl CwApp {
                 )
                 .size()
                 .x;
-            if !self.extra.rtty_enabled
+            if !self.rtty_receives()
                 && self.extra.profile != ProfileChoice::General
                 && room >= bardata::REMINDER_MIN
                 && !plan.two_rows
@@ -805,12 +840,7 @@ impl CwApp {
                     >= reminder_w + FIT_SLACK
             {
                 // grey, with the reason, when the area works without context (no model or no lm)
-                let works = self.extra.context
-                    && self.lm_available
-                    && matches!(
-                        self.effective_decoder(),
-                        cw_engine::DecoderKind::Neural { .. }
-                    );
+                let works = self.extra.context && self.lm_available && self.neural_shown();
                 // the plain text colour, not the warning colour: the reminder is a state at rest, and an orange text in the bar would
                 // weaken the meaning of the warnings (U24); the grey one is for the area that works without context
                 let colour = reminder_colour(&self.theme, works);
@@ -868,7 +898,9 @@ impl CwApp {
                             cw_engine::waterfall::TUNE_MAX_HZ,
                         );
                     }
-                    let stepped = (*value - before).abs() > 1e-9;
+                    // the steps are fine tuning, not the choice of another signal (T39.36)
+                    let stepped_hz = *value - before;
+                    self.stepped_hz += stepped_hz;
                     let mut r = cancel_on_escape(ui, value, |ui, v| {
                         ui.add(
                             egui::DragValue::new(v)
@@ -876,7 +908,7 @@ impl CwApp {
                                 .update_while_editing(false),
                         )
                     });
-                    if stepped {
+                    if stepped_hz.abs() > 1e-9 {
                         r.mark_changed();
                     }
                     r
@@ -964,6 +996,10 @@ impl CwApp {
                             let ctx = ui.ctx().clone();
                             self.toggle_always_on_top(&ctx);
                         }
+                    }
+                    let wide = ui.ctx().content_rect().width() >= crate::bardata::CQ_BUTTON_MIN;
+                    if self.cq_area() && wide {
+                        self.cq_button(ui);
                     }
                     let r = ui
                         .button(txt().compact_btn)
@@ -1552,6 +1588,19 @@ mod tests {
         })
     }
 
+    /// FUNC4.3: the button of "A place for CQ" comes at the width where it pushes nothing out of the bar.
+    #[test]
+    fn the_button_of_the_place_for_cq_pushes_no_speed_out_of_the_bar() {
+        let at = crate::bardata::CQ_BUTTON_MIN;
+        for lang in crate::strings::Lang::ALL {
+            for (width, on) in [(at - 1.0, false), (at, true)] {
+                let has = |name: &str| has_part(lang, "SP9XYZ/QRP", false, width, name);
+                assert_eq!(has("cq"), on, "{} {width}", lang.code());
+                assert!(has("wpm"), "{} {width}", lang.code());
+            }
+        }
+    }
+
     #[test]
     fn the_speed_is_in_the_bar_at_1000_points_in_every_language_with_and_without_a_callsign() {
         // decision 1 of review loop 7: no language is exempt (there is no list of exceptions)
@@ -1706,6 +1755,85 @@ mod tests {
                 laid.rects.iter().any(|(n, _)| *n == "mode_rtty"),
                 "@{w}: the RTTY button is missing"
             );
+        }
+    }
+
+    /// T67.19: while the band is received the speed, the level and the tone of one signal are not in the bar, or are greyed out, and the buttons
+    /// "One" and "RTTY" change nothing; the choice made for one signal is there again after it.
+    #[test]
+    fn the_band_mode_has_no_speed_and_no_level_and_only_the_button_all() {
+        for rtty in [false, true] {
+            let mut a = app(&format!("band-{rtty}"), Settings::default());
+            a.model = Some(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
+            );
+            a.extra.sdr.use_sdr = true;
+            a.extra.sdr.mode = crate::sdr::MODE_BAND.into();
+            a.set_rtty(rtty);
+            let ctx = fresh_ctx();
+            let named = |l: &Laid, n: &str| l.rects.iter().any(|(m, _)| *m == n);
+            let before = lay_out(&mut a, &ctx, 1400.0);
+            assert!(named(&before, "level") && named(&before, "wpm") != rtty);
+            a.start_band_with(true);
+            assert!(a.band.is_some(), "{:?}", a.ui_error);
+            for w in WIDTHS {
+                let laid = lay_out(&mut a, &ctx, w);
+                assert_clean(&laid, w, "band");
+                assert!(
+                    !named(&laid, "wpm") && !named(&laid, "level"),
+                    "@{w}: {:?}",
+                    laid.rects
+                );
+            }
+            // a click on every button of the group: nothing of what was chosen for one signal changes
+            let laid = lay_out(&mut a, &ctx, 1400.0);
+            let record = laid.rects.iter().find(|(n, _)| *n == "record");
+            let record = record.expect("the button").1.center();
+            click(&mut a, &ctx, 1400.0, record);
+            assert!(a.rec_path.is_none(), "nothing would be recorded");
+            let buttons = laid.rects.iter().filter(|(n, _)| n.starts_with("mode"));
+            let places: Vec<egui::Pos2> = buttons.map(|(_, r)| r.center()).collect();
+            assert_eq!(places.len(), 3, "{:?}", laid.rects);
+            for pos in &places {
+                click(&mut a, &ctx, 1400.0, *pos);
+                assert!(a.mode == ModeChoice::Single && a.extra.rtty_enabled == rtty);
+            }
+            a.stop_band();
+            let after = lay_out(&mut a, &ctx, 1400.0);
+            assert!(named(&after, "level") && named(&after, "wpm") != rtty);
+            // the same clicks work again
+            click(&mut a, &ctx, 1400.0, places[1]);
+            assert!(a.mode == ModeChoice::Multi && !a.extra.rtty_enabled);
+        }
+    }
+
+    /// Presses and releases the mouse at `pos` in the bar.
+    fn click(app: &mut CwApp, ctx: &egui::Context, width: f32, pos: egui::Pos2) {
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let h = bar_height(ui.ctx());
+                egui::Panel::top("top")
+                    .exact_size(h)
+                    .show(ui, |ui| app.top_bar(ui));
+            });
+            out.textures_delta.clear();
         }
     }
 
@@ -2147,6 +2275,46 @@ mod tests {
                 "rtty {rtty}: the field gave the focus back"
             );
         }
+    }
+
+    #[test]
+    fn the_arrows_in_the_frequency_field_are_steps_and_a_typed_value_is_a_choice() {
+        // the review of T39.36: after fine tuning the callsign stays at the tone, so the program tells the two apart
+        let ctx = fresh_ctx();
+        let mut a = app("freq-steps", Settings::default());
+        let w = 1100.0;
+        let laid = lay_out(&mut a, &ctx, w);
+        let field = laid.rects.iter().find(|(n, _)| *n == "freq");
+        let at = field.map(|(_, r)| r.center()).expect("the field");
+        let start = a.freq_hz;
+        frame_with(&mut a, &ctx, w, click_at(at));
+        for _ in 0..3 {
+            frame_with(&mut a, &ctx, w, vec![]);
+        }
+        let tuned = |a: &CwApp, moved: f64, stepped: f64| {
+            (a.freq_hz - start - moved).abs() < 1e-9 && (a.stepped_hz - stepped).abs() < 1e-9
+        };
+        for (key, hz) in [
+            (egui::Key::ArrowUp, 10.0),
+            (egui::Key::ArrowUp, 20.0),
+            (egui::Key::ArrowDown, 10.0),
+        ] {
+            frame_with(&mut a, &ctx, w, vec![key_event(key)]);
+            assert!(tuned(&a, hz, hz), "{} {}", a.freq_hz, a.stepped_hz);
+        }
+        // Enter: the receiver is tuned by the steps
+        frame_with(&mut a, &ctx, w, vec![key_event(egui::Key::Enter)]);
+        assert!(tuned(&a, 10.0, 10.0) && a.pending_mode_send);
+        // a value typed after a step: only the step is one
+        frame_with(&mut a, &ctx, w, click_at(at));
+        for _ in 0..3 {
+            frame_with(&mut a, &ctx, w, vec![]);
+        }
+        frame_with(&mut a, &ctx, w, vec![key_event(egui::Key::ArrowUp)]);
+        let typed = format!("{:.0}", start + 200.0);
+        frame_with(&mut a, &ctx, w, vec![egui::Event::Text(typed)]);
+        frame_with(&mut a, &ctx, w, vec![key_event(egui::Key::Enter)]);
+        assert!(tuned(&a, 200.0, 20.0), "{} {}", a.freq_hz, a.stepped_hz);
     }
 
     #[test]

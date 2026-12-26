@@ -46,6 +46,18 @@
       "web": true,
       "what": "Up to this width the Settings button is a gear (phones)."
     },
+    "cq_button_min_px": {
+      "px": 1200,
+      "app": true,
+      "web": true,
+      "what": "The button of 'A place for CQ' is in the bar from this window width; narrower it would push out the speed (the key Q and the menu of the waterfall stay)."
+    },
+    "cq_word_min_px": {
+      "px": 1480,
+      "app": true,
+      "web": true,
+      "what": "The button of 'A place for CQ' has its whole name from this window width; narrower it says CQ, so that the level meter stays in the bar of a 1366 px laptop."
+    },
     "level_text_min_px": {
       "px": 1280,
       "app": true,

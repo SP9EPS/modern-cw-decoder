@@ -1,0 +1,14 @@
+# PACC: province codes sent by Dutch stations.
+# Source: https://veron.nl/wp-content/uploads/2026/11/PACC_2027_rules_eng.pdf, read 2026-12-23.
+DR
+FL
+FR
+GD
+GR
+LB
+NB
+NH
+OV
+UT
+ZH
+ZL

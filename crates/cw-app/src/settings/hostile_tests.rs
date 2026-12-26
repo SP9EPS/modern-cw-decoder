@@ -58,7 +58,7 @@ fn numeric_fields_at_extremes_are_sanitised() {
 }
 
 #[test]
-fn a_settings_file_over_the_limit_gives_the_defaults() {
+fn a_settings_file_over_the_limit_gives_the_defaults_and_is_told() {
     let p = tmp("big.json");
     let big = format!(
         "{{\"notes\":\"{}\"}}",
@@ -68,5 +68,6 @@ fn a_settings_file_over_the_limit_gives_the_defaults() {
     let (s, note) = Settings::load_checked(&p);
     std::fs::remove_file(&p).ok();
     assert_eq!(s, Settings::default());
-    assert!(note.is_none());
+    // told since FUNC7.5: in silence the next save wrote over the file
+    assert!(note.is_some());
 }

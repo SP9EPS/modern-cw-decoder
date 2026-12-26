@@ -127,6 +127,11 @@ impl WordList {
             .is_ok()
     }
 
+    /// The words in alphabetical order.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(String::as_str)
+    }
+
     /// Number of words.
     pub fn len(&self) -> usize {
         self.words.len()
@@ -244,6 +249,8 @@ mod tests {
         );
         assert_eq!((s.abbrev_kept, s.abbrev_bad_chars, s.total), (3, 0, 6));
         assert_eq!((l.len(), l.is_empty()), (6, false));
+        let words: Vec<&str> = l.iter().collect();
+        assert_eq!(words, ["ANTENNA", "K", "NAVY", "TNX", "U", "WORKING"]);
     }
 
     #[test]

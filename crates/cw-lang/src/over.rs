@@ -85,6 +85,11 @@ impl OverTracker {
         }
     }
 
+    /// Whether a letter or word that starts at `t_start` would begin another transmission ([`Boundary::new_over`]). The tracker does not take it.
+    pub fn begins_over(&self, t_start: f64) -> bool {
+        self.clone().advance(t_start, t_start).new_over
+    }
+
     /// The start of the current paragraph, if anything came.
     pub fn paragraph_start(&self) -> Option<f64> {
         self.span.map(|(start, _)| start)
@@ -168,6 +173,21 @@ mod tests {
         t.line_break(2.0);
         assert!(!t.advance(1.8, 2.2).new_paragraph);
         assert!(t.advance(2.1, 2.5).new_paragraph);
+    }
+
+    #[test]
+    fn a_look_at_the_next_item_says_whether_it_begins_an_over_and_changes_nothing() {
+        let mut t = OverTracker::new();
+        assert!(!t.begins_over(1.0), "the first item begins no other over");
+        t.advance(1.0, 2.0);
+        let before = t.clone();
+        assert!(!t.begins_over(3.5), "exactly 1.5 s is the same over");
+        assert!(t.begins_over(3.6));
+        t.line_break(2.1);
+        assert!(t.begins_over(2.2), "a line break");
+        assert!(!t.begins_over(2.0), "an item from before the break");
+        assert!(t.advance(2.2, 2.4).new_over, "the break was not used up");
+        assert_ne!(t, before);
     }
 
     #[test]

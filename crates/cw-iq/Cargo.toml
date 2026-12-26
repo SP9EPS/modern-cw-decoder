@@ -21,7 +21,9 @@ cw-sim = { workspace = true }
 cw-testkit = { workspace = true }
 
 [features]
-# Skimmer of a whole band (T44.18): off by default, it needs more than 4 cores (docs/results/t4418-skimmer-rdzen.md).
+# Skimmer of a whole band (T44.18): off by default. Limited to machines with more than 4 cores; the limit
+# stays until the trial with a real RX888 (T44.32), though on synthetic bands it keeps up on 4 cores
+# (docs/results/t4430-skimmer-czas-rzeczywisty.md).
 skimmer = []
 
 [lints]

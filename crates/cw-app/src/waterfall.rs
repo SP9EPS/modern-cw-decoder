@@ -5,6 +5,7 @@
 
 pub use crate::waterfall_look::Style;
 pub use cw_engine::waterfall::*;
+use cw_lang::wf_letters::ColumnTimes;
 
 /// First spectrum bin of the picture: column `c` is bin `FIRST_BIN + c` (as the engine's picture).
 const FIRST_BIN: usize = 26;
@@ -18,6 +19,8 @@ const LEVEL_ALPHA: f32 = 0.05;
 const SAMPLE_RATE_HZ: u64 = 8000;
 /// The number of samples of one decoder row (the hop of the spectrum).
 const ENGINE_HOP: u64 = 256;
+/// A decoder row begins this long before its centre, which is the time it comes with, seconds.
+pub const HALF_ROW_S: f64 = COLUMN_S / 2.0;
 /// The slowest and the fastest speed of the picture, columns (rows) per second (the setting, T38.16). The fastest is 31: nearly
 /// every decoder row (31.25 a second); the vertical picture is only about 100 points high, so 8 rows a second moved it just
 /// 3.5 points a second (T39.64, `docs/results/t3964-waterfall-pion.md`).
@@ -167,6 +170,18 @@ pub fn active_floor(db: &[f32], noise: &[f32]) -> f32 {
     pool[pool.len() / 2]
 }
 
+/// A column of the picture that is being made.
+#[derive(Clone, Debug)]
+struct Pending {
+    group: u64,
+    /// The loudest value of each bin so far (linear power).
+    bins: Vec<f32>,
+    /// The number of its decoder rows so far.
+    count: u32,
+    /// When it began, stream seconds.
+    start_s: f64,
+}
+
 /// The spectrum rows of the window in dB, with the smoothed noise floor and peak of each row, and the picture made from
 /// them. The history is kept in dB, so a change of Auto or of the contrast draws all the rows again.
 #[derive(Clone, Debug)]
@@ -192,8 +207,10 @@ pub struct WfHistory {
     rows_per_s: u32,
     /// Decoder rows received so far (their index gives the column they belong to at a speed).
     engine_rows: u64,
-    /// The column being made at a speed: its group, the loudest bin of its rows so far (linear power), and their number.
-    pending: Option<(u64, Vec<f32>, u32)>,
+    /// The column being made at a speed.
+    pending: Option<Pending>,
+    /// When each column of the picture began (FUNC6.2): the letters find their place by it.
+    times: ColumnTimes,
     /// The newest decoder row in dB (`COLS` bins): the edge flash reads it, whatever the speed (UX38-2, D-1).
     now_db: Vec<f32>,
 }
@@ -214,16 +231,17 @@ impl Default for WfHistory {
             rows_per_s: 0,
             engine_rows: 0,
             pending: None,
+            times: ColumnTimes::new(ROWS),
             now_db: Vec::new(),
         }
     }
 }
 
 impl WfHistory {
-    /// Adds one spectrum row (513 linear power bins); a shorter row is ignored. At a speed (T38.16) the rows of one column
-    /// are merged: the loudest value of each bin, so a short key-down is not lost; the column is written when the next one
-    /// starts.
-    pub fn push_row(&mut self, power: &[f32]) {
+    /// Adds one spectrum row (513 linear power bins) whose middle is at the stream time `time_s`; a shorter row is ignored. At a
+    /// speed (T38.16) the rows of one column are merged: the loudest value of each bin, so a short key-down is not lost; the
+    /// column is written when the next one starts.
+    pub fn push_row(&mut self, power: &[f32], time_s: f64) {
         if power.len() <= LAST_BIN {
             return;
         }
@@ -231,28 +249,36 @@ impl WfHistory {
         self.now_db.clear();
         self.now_db
             .extend(bins.iter().map(|&p| 10.0 * (p.max(0.0) + 1e-12).log10()));
+        let start_s = time_s - HALF_ROW_S;
         let n = self.engine_rows;
         self.engine_rows += 1;
         if self.rows_per_s == 0 {
-            self.write_column(bins, 1);
+            self.write_column(bins, 1, start_s);
             return;
         }
         let group = speed_group(n, self.rows_per_s);
-        let same = matches!(&self.pending, Some((g, _, _)) if *g == group);
-        if same {
-            if let Some((_, acc, count)) = self.pending.as_mut() {
-                for (a, &p) in acc.iter_mut().zip(bins) {
-                    if p > *a {
-                        *a = p;
-                    }
+        if let Some(col) = self.pending.as_mut().filter(|col| col.group == group) {
+            for (a, &p) in col.bins.iter_mut().zip(bins) {
+                if p > *a {
+                    *a = p;
                 }
-                *count += 1;
             }
+            col.count += 1;
         } else {
-            if let Some((_, acc, count)) = self.pending.take() {
-                self.write_column(&acc, count);
-            }
-            self.pending = Some((group, bins.to_vec(), 1));
+            self.finish_column();
+            self.pending = Some(Pending {
+                group,
+                bins: bins.to_vec(),
+                count: 1,
+                start_s,
+            });
+        }
+    }
+
+    /// Writes the column being made, if there is one.
+    fn finish_column(&mut self) {
+        if let Some(col) = self.pending.take() {
+            self.write_column(&col.bins, col.count, col.start_s);
         }
     }
 
@@ -274,9 +300,7 @@ impl WfHistory {
         if r == self.rows_per_s {
             return;
         }
-        if let Some((_, acc, count)) = self.pending.take() {
-            self.write_column(&acc, count);
-        }
+        self.finish_column();
         self.rows_per_s = r;
     }
 
@@ -289,8 +313,25 @@ impl WfHistory {
         }
     }
 
-    /// Writes one column of `bins` (linear power) made of `count` decoder rows into the history.
-    fn write_column(&mut self, bins: &[f32], count: u32) {
+    /// The place of the stream time `t_s` on the horizontal picture, in columns from its left edge (the right edge is `ROWS`, a moment
+    /// that has left the picture is negative; FUNC6.2). `None` for a moment that is forgotten or was never on it.
+    pub fn place_of(&self, t_s: f64) -> Option<f64> {
+        self.times.x_of(t_s, self.column_s())
+    }
+
+    /// The stream time at the left edge of the picture; `None` without columns.
+    pub fn begins_s(&self) -> Option<f64> {
+        self.times.first_s()
+    }
+
+    /// The columns stay on the picture but belong to no stream time any more: the time of the session starts again.
+    pub fn forget_times(&mut self) {
+        self.finish_column();
+        self.times.forget();
+    }
+
+    /// Writes one column of `bins` (linear power) made of `count` decoder rows, which began at `start_s`, into the history.
+    fn write_column(&mut self, bins: &[f32], count: u32, start_s: f64) {
         let db: Vec<f32> = bins
             .iter()
             .map(|&p| 10.0 * (p.max(0.0) + 1e-12).log10())
@@ -314,6 +355,7 @@ impl WfHistory {
         self.levels[at] = (self.floor_db, self.peak_db, self.active_db);
         self.head = (at + 1) % ROWS;
         self.rows = (self.rows + 1).min(ROWS);
+        self.times.push(start_s);
         self.version += 1;
     }
 
@@ -489,16 +531,6 @@ fn blur_axis(src: &[[u32; 3]], w: usize, h: usize, horizontal: bool) -> Vec<[u32
     out
 }
 
-/// The callsign label of a station at its tone in the horizontal view (T39.2): `CQ <call>` when the station runs (sends
-/// CQ), else the caller's callsign, else none. A callsign with a `?` is not known and gives no label.
-pub fn card_label(run: Option<&str>, caller: Option<&str>) -> Option<String> {
-    let known = |c: &str| !c.is_empty() && !c.contains('?');
-    if let Some(r) = run.filter(|r| known(r)) {
-        return Some(format!("CQ {r}"));
-    }
-    caller.filter(|c| known(c)).map(str::to_string)
-}
-
 /// Seconds of one column of the horizontal picture: one spectrum row, 256 samples at 8 kHz (31.25 rows a second).
 pub const COLUMN_S: f64 = 256.0 / 8000.0;
 
@@ -539,7 +571,7 @@ pub const TIME_LABEL_GAP: f32 = 16.0;
 
 /// The step of the time scale (UX38-3): the finest of `TIME_STEPS_S` at which two neighbouring ticks stand at least the width
 /// of the longest label plus `TIME_LABEL_GAP` apart. `width` is the width of the picture, points; `label_w(secs)` the width of
-/// the label of a tick of `secs` (the labels are monospace, so the longest is the one of the largest tick). The longest step
+/// the label of a tick of `secs` (their digits are equally wide, so the longest is the one of the largest tick). The longest step
 /// when none fits.
 pub fn time_step_s(columns: usize, column_s: f64, width: f32, label_w: impl Fn(u32) -> f32) -> u32 {
     let total = columns as f64 * column_s;
@@ -576,7 +608,9 @@ pub fn place_labels(anchors: &[f32], gap: f32) -> Vec<Option<f32>> {
     out
 }
 
-/// What the vertical view shows of one label along its top edge (S-1).
+/// What the vertical view shows of one label along its top edge (S-1; the view itself uses the floors of `cw_lang::wf_label`, M66, T66.4;
+/// the one-floor form stays for the tests of the rule).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopLabel {
     /// The full text, as the program writes it (`CQ`, the frequency and the tempo).
@@ -590,14 +624,15 @@ pub enum TopLabel {
 /// A horizontal interval `[left, right]` of a label on the top edge, points (S-1).
 pub type LabelSpan = (f32, f32);
 
-/// The spans of one label on the top edge: its full text and, when it has one, its short form (S-1).
-pub type TopLabelSpans = (LabelSpan, Option<LabelSpan>);
+/// The spans of one label along the frequency axis: its full text and, when it has one, its short form (S-1).
+pub type LabelSpans = (LabelSpan, Option<LabelSpan>);
 
 /// Places the labels along the top edge of the vertical view (S-1). Each item is the horizontal interval `[left, right]`
 /// (points) of the full text of a label and, when it has one, of its short form. In the order given, a label takes its
 /// full text where it stays `gap` clear of the labels placed before it, else its short form, else it is hidden; so the
 /// labels of close tones never print over each other, and no more is counted than does not fit.
-pub fn place_top_labels(items: &[TopLabelSpans], gap: f32) -> Vec<TopLabel> {
+#[cfg(test)]
+pub fn place_top_labels(items: &[LabelSpans], gap: f32) -> Vec<TopLabel> {
     let clear = |a: (f32, f32), placed: &[(f32, f32)]| {
         placed.iter().all(|p| a.0 >= p.1 + gap || p.0 >= a.1 + gap)
     };
@@ -701,10 +736,13 @@ mod tests {
     fn the_horizontal_picture_is_the_vertical_one_turned_with_the_newest_at_the_right() {
         let mut h = WfHistory::default();
         for k in 0..5 {
-            h.push_row(&row(
-                -60.0 + k as f32,
-                if k == 4 { Some((128, 30.0)) } else { None },
-            ));
+            h.push_row(
+                &row(
+                    -60.0 + k as f32,
+                    if k == 4 { Some((128, 30.0)) } else { None },
+                ),
+                0.0,
+            );
         }
         let v = h.rgba(45.0, true, &Style::default());
         let t = h.rgba_horizontal(45.0, true, &Style::default());
@@ -719,22 +757,6 @@ mod tests {
             let tj = (c * ROWS + (ROWS - 5)) * 4;
             assert_eq!(&v.2[vj..vj + 4], &t.2[tj..tj + 4], "older column {c}");
         }
-    }
-
-    #[test]
-    fn a_station_is_labelled_by_its_callsign_and_cq_only_when_known() {
-        assert_eq!(
-            card_label(Some("SP5XYZ"), Some("DL1A")).as_deref(),
-            Some("CQ SP5XYZ")
-        );
-        assert_eq!(card_label(None, Some("DL1A")).as_deref(), Some("DL1A"));
-        assert_eq!(
-            card_label(Some("SP?XYZ"), None),
-            None,
-            "a callsign with ? is not known"
-        );
-        assert_eq!(card_label(Some("?"), Some("S5?")), None);
-        assert_eq!(card_label(None, None), None);
     }
 
     #[test]
@@ -865,7 +887,7 @@ mod tests {
         for level in [-90.0_f32, -60.0, -30.0] {
             let mut h = WfHistory::default();
             for _ in 0..40 {
-                h.push_row(&row(level, None));
+                h.push_row(&row(level, None), 0.0);
             }
             let img = h.rgba(DEFAULT_RANGE_DB, true, &Style::default());
             for col in [0, 200, 400] {
@@ -882,9 +904,9 @@ mod tests {
     fn a_signal_stands_out_and_is_coloured_not_white() {
         let mut h = WfHistory::default();
         for _ in 0..40 {
-            h.push_row(&row(-60.0, None));
+            h.push_row(&row(-60.0, None), 0.0);
         }
-        h.push_row(&row(-60.0, Some((128, 35.0))));
+        h.push_row(&row(-60.0, Some((128, 35.0))), 0.0);
         let img = h.rgba(DEFAULT_RANGE_DB, true, &Style::default());
         let col = 128 - FIRST_BIN;
         let hot = pixel(&img, 0, col);
@@ -904,7 +926,7 @@ mod tests {
     fn manual_mode_keeps_the_old_darkness_of_the_noise() {
         let mut h = WfHistory::default();
         for _ in 0..40 {
-            h.push_row(&row(-60.0, None));
+            h.push_row(&row(-60.0, None), 0.0);
         }
         let img = h.rgba(45.0, false, &Style::default());
         // 5 dB over the floor of 45 dB: 0.111 of the scale, the same darkness as the engine's picture
@@ -928,9 +950,9 @@ mod tests {
         let g = Style::default().bg;
         assert!(px.chunks(4).all(|p| p == [g[0], g[1], g[2], 255]));
         assert_eq!(h.version(), 0);
-        h.push_row(&row(-60.0, None));
+        h.push_row(&row(-60.0, None), 0.0);
         assert_eq!(h.version(), 1);
-        h.push_row(&[1.0; 10]);
+        h.push_row(&[1.0; 10], 0.0);
         assert_eq!(h.version(), 1, "a short row is ignored");
         let auto = h.rgba(45.0, true, &Style::default());
         let manual = h.rgba(45.0, false, &Style::default());
@@ -945,9 +967,9 @@ mod tests {
     fn a_look_draws_its_own_scale_and_the_default_is_classic() {
         let mut h = WfHistory::default();
         for _ in 0..40 {
-            h.push_row(&row(-60.0, None));
+            h.push_row(&row(-60.0, None), 0.0);
         }
-        h.push_row(&row(-60.0, Some((128, 35.0))));
+        h.push_row(&row(-60.0, Some((128, 35.0))), 0.0);
         let def = h.rgba(DEFAULT_RANGE_DB, true, &Style::default());
         let old = h.rgba(DEFAULT_RANGE_DB, true, &Style::of("classic", 0));
         assert_eq!(def.2, old.2);
@@ -984,7 +1006,7 @@ mod tests {
     fn the_fade_takes_the_old_rows_to_the_ground() {
         let mut h = WfHistory::default();
         for _ in 0..ROWS {
-            h.push_row(&row(-30.0, None));
+            h.push_row(&row(-30.0, None), 0.0);
         }
         let plain = h.rgba(DEFAULT_RANGE_DB, true, &Style::of("classic", 0));
         let style = Style::of("classic", 100);
@@ -1030,7 +1052,7 @@ mod tests {
     fn the_ridge_look_reads_a_row_across_a_part_of_the_picture() {
         let mut h = WfHistory::default();
         assert_eq!(h.units_row(0, 45.0, true, 5, 0.0, 1.0), vec![0.0; 5]);
-        h.push_row(&row(-60.0, Some((128, 35.0))));
+        h.push_row(&row(-60.0, Some((128, 35.0))), 0.0);
         // one sample per column: the bump (column 128 - FIRST_BIN) is the top, the rest is the dark end
         let whole = h.units_row(0, 45.0, true, COLS, 0.0, 1.0);
         assert_eq!(whole.len(), COLS);
@@ -1051,9 +1073,9 @@ mod tests {
     fn the_edge_flash_follows_the_newest_decoder_row_at_any_speed() {
         let mut h = WfHistory::with_speed(1);
         assert_eq!(h.level_now(128 - FIRST_BIN, 45.0, true), 0.0, "no row yet");
-        h.push_row(&row(-60.0, Some((128, 35.0))));
+        h.push_row(&row(-60.0, Some((128, 35.0))), 0.0);
         assert!(h.level_now(128 - FIRST_BIN, 45.0, true) > 0.9);
-        h.push_row(&row(-60.0, None));
+        h.push_row(&row(-60.0, None), 0.0);
         assert!(
             h.level_now(128 - FIRST_BIN, 45.0, true) < 0.3,
             "the quiet row puts the flash out"
@@ -1064,7 +1086,7 @@ mod tests {
     #[test]
     fn a_clear_takes_the_edge_flash_away() {
         let mut h = WfHistory::with_speed(1);
-        h.push_row(&row(-60.0, Some((128, 35.0))));
+        h.push_row(&row(-60.0, Some((128, 35.0))), 0.0);
         assert!(h.level_now(128 - FIRST_BIN, 45.0, true) > 0.9);
         h.clear_now();
         assert_eq!(
@@ -1072,7 +1094,7 @@ mod tests {
             0.0,
             "the clear puts the flash out"
         );
-        h.push_row(&row(-60.0, None));
+        h.push_row(&row(-60.0, None), 0.0);
         assert!(h.level_now(128 - FIRST_BIN, 45.0, true) < 0.3);
     }
 
@@ -1213,7 +1235,7 @@ mod speed_tests {
         // quiet rows around it do not hide it. The fourth group waits for its next row.
         for n in 0..32 {
             let extra = if n == 10 { 30.0 } else { 0.0 };
-            h.push_row(&row(-60.0, 100 + FIRST_BIN, extra));
+            h.push_row(&row(-60.0, 100 + FIRST_BIN, extra), 0.0);
         }
         assert_eq!(h.version(), 3, "three columns written");
         let loud = 10.0 * (10f32.powf(-30.0 / 10.0) + 1e-12).log10();
@@ -1232,11 +1254,87 @@ mod speed_tests {
         assert_eq!(h.version(), 4);
     }
 
+    /// FUNC6.2: the picture knows when each of its columns began, also after a change of the speed.
+    #[test]
+    fn a_moment_has_its_place_on_the_picture_at_any_speed() {
+        let mut h = WfHistory::with_speed(4);
+        assert_eq!((h.place_of(1.0), h.begins_s()), (None, None));
+        // the decoder row `n` is 256 samples long and comes with the time of its middle
+        let mut n = 0u32;
+        let mut feed = |h: &mut WfHistory, rows: u32| {
+            for _ in 0..rows {
+                h.push_row(&row(-60.0, 100, 0.0), (f64::from(n) + 0.5) * 0.032);
+                n += 1;
+            }
+        };
+        feed(&mut h, 250); // 8 s
+        let begins = h.begins_s().unwrap();
+        assert!(
+            begins.abs() < 1e-9,
+            "the first column begins with the stream: {begins}"
+        );
+        let at = |h: &WfHistory, t: f64| h.place_of(t).unwrap();
+        // the newest column written ends about where the one being made begins (at 7.75 s)
+        assert!((at(&h, 7.75) - ROWS as f64).abs() < 0.2, "{}", at(&h, 7.75));
+        // a second is four columns
+        assert!((at(&h, 6.0) - at(&h, 5.0) - 4.0).abs() < 0.2);
+        h.set_rows_per_s(8);
+        feed(&mut h, 250);
+        assert!(
+            (at(&h, 15.0) - at(&h, 14.0) - 8.0).abs() < 0.3,
+            "eight at the new speed"
+        );
+        assert!(
+            (at(&h, 6.0) - at(&h, 5.0) - 4.0).abs() < 0.2,
+            "four in the part drawn before"
+        );
+        assert!(
+            (at(&h, 15.87) - ROWS as f64).abs() < 0.4,
+            "{}",
+            at(&h, 15.87)
+        );
+        // a playback that starts again: the columns stay, their times do not
+        h.forget_times();
+        assert_eq!((h.place_of(14.0), h.begins_s()), (None, None));
+    }
+
+    /// FUNC6.2: the same moment has the same place on the picture of the page: both read `testdata/ui/wf-letter-places.json` (described in
+    /// `tools/web/test-wf-letter-places.mjs`).
+    #[test]
+    fn a_moment_has_the_same_place_as_on_the_page() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../../testdata/ui/wf-letter-places.json"))
+                .unwrap();
+        let quiet = row(-60.0, 100, 0.0);
+        for scene in v["scenes"].as_array().unwrap() {
+            let mut h = WfHistory::with_speed(scene["speed"].as_u64().unwrap() as u32);
+            let mut t = 0.0;
+            for step in scene["steps"].as_array().unwrap() {
+                if let Some(speed) = step["speed"].as_u64() {
+                    h.set_rows_per_s(speed as u32);
+                }
+                t += step["gap_s"].as_f64().unwrap_or(0.0);
+                for _ in 0..step["rows"].as_u64().unwrap_or(0) {
+                    h.push_row(&quiet, t + HALF_ROW_S);
+                    t += COLUMN_S;
+                }
+            }
+            for place in scene["places"].as_array().unwrap() {
+                let at = place[0].as_f64().unwrap();
+                match (h.place_of(at), place[1].as_f64()) {
+                    (Some(got), Some(want)) if (got - want).abs() < 1e-5 => {}
+                    (None, None) => {}
+                    (got, want) => panic!("{}: {at} s: {got:?}, {want:?}", scene["name"]),
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_decoder_rate_writes_every_row_as_before() {
         let mut h = WfHistory::default();
         for _ in 0..5 {
-            h.push_row(&row(-60.0, 100 + FIRST_BIN, 0.0));
+            h.push_row(&row(-60.0, 100 + FIRST_BIN, 0.0), 0.0);
         }
         assert_eq!(h.version(), 5);
     }
@@ -1299,7 +1397,7 @@ mod speed_tests {
             let name = sc["name"].as_str().unwrap();
             let mut h = WfHistory::default();
             for r in 0..sc["rows"].as_u64().unwrap() as u32 {
-                h.push_row(&auto_vector_row(r, sc));
+                h.push_row(&auto_vector_row(r, sc), 0.0);
             }
             let u = h.units_row(0, DEFAULT_RANGE_DB, true, COLS, 0.0, 1.0);
             let mean = |a: usize, b: usize| u[a..=b].iter().sum::<f32>() / (b - a + 1) as f32;

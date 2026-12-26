@@ -1,14 +1,20 @@
 //! GUI state driven by engine events. Pure logic, testable without a window.
 
 use crate::alert::AlertCenter;
-use crate::revision::AppliedRevision;
+use crate::revision::{shows_a_letter, AppliedRevision};
 use crate::waterfall::WfHistory;
 use cw_core::decoder::DecodedChar;
-use cw_core::token::token_str;
+use cw_core::token::{token_str, SPACE};
+use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_engine::{CallCandidate, EngineEvent};
+use cw_lang::firstwords::{AreaFirst, FirstWords};
+use cw_lang::revised::stretch;
 
 /// Callsign candidates the panel keeps (newest first).
 pub const MAX_CALLS: usize = 12;
+
+/// Revisions kept whose raw text is not on the screen: enough for the ten seconds in which a Clear can be taken back.
+const MAX_UNPLACED: usize = 8;
 
 /// One decoded channel as the GUI sees it.
 #[derive(Clone, Debug)]
@@ -33,6 +39,14 @@ pub struct ChannelView {
     pub closed: bool,
     /// Stream time at which the channel was closed.
     pub closed_at_s: Option<f64>,
+    /// How far the tones moved since `freq_hz` was reported, Hz (the dial of the radio, a tuning from the window): its station is that far from there.
+    /// A fast turn can close the channel before the engine reports its new tone.
+    pub moved_hz: f64,
+    /// The radio was tuned away from it after it was closed: it is not in the table any more, also when the radio is tuned back.
+    pub tuned_out: bool,
+    /// The last word of the channel is still being keyed (T34.31: the rule of
+    /// `cw_lang::wordfeed::WordEnds`, the page's too): it is drawn without the colour of its kind.
+    pub word_open: bool,
 }
 
 /// One character of the transcript written next to a recording.
@@ -70,9 +84,11 @@ pub struct TextSnapshot {
     calls: Vec<CallCandidate>,
     exch: cw_lang::qso::QsoBank,
     dx: cw_lang::dxwatch::DxWatch,
+    dx_listen: cw_lang::dxlisten::DxListenTracker,
     notes: cw_lang::qsonotes::QsoNotes,
     dividers: Vec<Divider>,
     channels: Vec<ChannelView>,
+    moved_hz: f64,
 }
 
 /// A speed measured within this many Hz is the speed of the same signal after a restart of the session.
@@ -90,8 +106,14 @@ pub struct AppState {
     pub channels: Vec<ChannelView>,
     /// Spectrum history.
     pub waterfall: WfHistory,
+    /// How long nothing is heard on the frequency of the radio (FUNC4.3), from the same rows.
+    pub cq_here: cw_lang::cqplace::QuietHere,
     /// Where the confirmed tracks are, from the same spectrum rows: a click in the waterfall snaps to one (T39.67).
     pub tracks: cw_engine::waterfall::TrackFinder,
+    /// When the dial of the radio was turned fast: a word of the text from that time has not the look of a callsign.
+    pub turns: cw_lang::turns::TextTurns,
+    /// How far the tones have moved since the start, Hz (the dial of the radio, a tuning from the window).
+    moved_hz: f64,
     /// Callsign candidates (T14.11), newest first, at most [`MAX_CALLS`]; a candidate that gets
     /// more evidence moves to the top.
     pub calls: Vec<CallCandidate>,
@@ -108,18 +130,34 @@ pub struct AppState {
     /// keeps the signal ("Set" on the DX card) shows it again at once instead of "--" (RU5-16). It lives [`LAST_WPM_KEEP_S`] seconds
     /// of stream time, at most [`LAST_WPM_MAX`] frequencies (the oldest goes) and Clear forgets it (RC6-12).
     last_wpm: Vec<(f64, f32, f64)>,
+    /// How far the second opinion has judged the text of each channel (T67.16): what of the first reading waits for it.
+    judged: cw_lang::reread::Judged,
+    /// The final text of what was sent before the last Clear, for the undo.
+    cleared: cw_lang::reread::Cleared,
+    /// What the first reading had where only the second opinion read a value of the card.
+    pub(crate) first: FirstWords,
     /// The channel whose card is shown while the cards are per channel (`None` = the one that spoke last).
     pub card_channel: Option<u32>,
     /// The rhythm of the DX station (T15.18); a view over the decoded words.
     pub dx: cw_lang::dxwatch::DxWatch,
+    /// Where it really listens (FUNC3): its answers joined with the callers read next to it.
+    pub dx_listen: cw_lang::dxlisten::DxListenTracker,
+    /// The callers are read ([`AppState::set_dx_listen`]).
+    dx_listen_on: bool,
     /// The notes of the ragchew QSO (T15.19); a view over the decoded words.
     pub notes: cw_lang::qsonotes::QsoNotes,
     /// Stream times of the operator's "decoded wrongly" marks (T15.20).
     pub marks: Vec<f64>,
+    /// When the last word of each channel ends (T34.31; [`ChannelView::word_open`]).
+    word_ends: cw_lang::wordfeed::WordEnds,
+    /// Where the paragraphs of each channel begin (as the transcript draws them): a new paragraph ends the open word.
+    word_paras: std::collections::BTreeMap<u32, cw_lang::over::OverTracker>,
     /// Lines marking work-area switches, in time order.
     pub dividers: Vec<Divider>,
     /// Last problem reported by the engine, shown in red.
     pub last_error: Option<String>,
+    /// Why the decoder stopped (its model failed): no more text comes until a new session or a channel that writes.
+    pub decoder_failed: Option<String>,
     /// Stream time of the latest status event.
     pub stream_time_s: f64,
     /// Input peak of the latest status event, dBFS (-120 before the first one).
@@ -165,14 +203,29 @@ pub struct AppState {
     /// The "Radar" card of the Contest area (M50): the stations of the received slice with the phase of their newest transmission. A reader
     /// of the events that decides nothing; fed only while [`AppState::radar_on`].
     pub radar: cw_lang::radar::RadarBoard,
+    /// The check of the last tuning with the key and the tone the station should be on, Hz (FUNC2.8).
+    pub tune_check: Option<(cw_lang::tunecheck::TuneCheck, f64)>,
+    /// The channels that were open when the radio went somewhere else: what their decoders still give is of the station before, and only the
+    /// transcript has it (FUNC2.12).
+    left: std::collections::BTreeSet<u32>,
+    /// The stream time of that: a character from before it is of the station before, too.
+    left_s: Option<f64>,
     /// The work area is the Contest: the radar is fed (a board that is off keeps nothing).
     pub radar_on: bool,
     /// Smart S&P and the queue "Next Best Station" (M50, T50.3 and T50.4) over the rows of the radar: a reader that decides nothing about the
     /// decoding and sends nothing anywhere.
     pub sap: cw_lang::sap::SapBoard,
+    /// The last revisions whose raw text is not on the screen (a Clear took it away), each with its channel: an Undo brings the text back, and
+    /// they find it there.
+    unplaced: Vec<(u32, AppliedRevision)>,
     /// The last characters of the main reading with their time and tone: what "Magic selection" shows as the original next to its re-reading
     /// (T50.7). Written to here and only read there.
     pub heard: cw_lang::magnify::HeardLog,
+    /// The letters of the waterfall (FUNC6): the same reading as the text. They belong to the picture, so Clear leaves them.
+    pub letters: cw_lang::wf_letters::LetterLog,
+    /// How the running decoder stamps its letters; `None` for the RTTY receiver, whose characters are not drawn on the picture. Set by the
+    /// app before the events of a frame; a channel keeps what was in force when it opened.
+    pub letter_stamp: Option<cw_lang::wf_letters::Stamp>,
 }
 
 impl AppState {
@@ -188,6 +241,7 @@ impl AppState {
     /// UTC anchor of the capture, that is the place the wall clock has reached, so that a file opened ten minutes after the
     /// earlier one ended has the time of its start in its UTC times (L6-4), as on the page.
     pub fn begin_session_not_before(&mut self, min_start_s: f64) -> f64 {
+        self.cq_here.reset();
         let end = self
             .channels
             .iter()
@@ -203,6 +257,8 @@ impl AppState {
         for id in shut {
             self.radar.on_closed(id, end);
             self.exch.end_channel(id);
+            self.letters.on_closed(id);
+            self.judged.close(id, end);
         }
         // the text of the earlier session is final: nothing of it stays dimmed as "not settled yet" (T48.5)
         self.clear_settled();
@@ -218,6 +274,7 @@ impl AppState {
         // the text stays, the cards start fresh: the chips, the exchange, the DX rhythm and the notes
         // of the capture name nobody in the file
         self.fresh_cards();
+        self.exch.forget_tones();
         self.tracks.clear();
         self.time_base_s = (end + 1.0).max(if min_start_s.is_finite() {
             min_start_s
@@ -233,6 +290,11 @@ impl AppState {
             .max(self.channel_base);
         self.call_base = next_call_base;
         self.stream_time_s = self.time_base_s;
+        self.time_base_s
+    }
+
+    /// The stream time at which the running engine session began (0, or later for a file played over a capture).
+    pub fn session_start_s(&self) -> f64 {
         self.time_base_s
     }
 
@@ -273,6 +335,7 @@ impl AppState {
             EngineEvent::Char { .. }
             | EngineEvent::Status { .. }
             | EngineEvent::ChannelOpened { .. }
+            | EngineEvent::FinalText { .. }
             | EngineEvent::ChannelClosed { .. } => self.shifted(ev.clone()),
             _ => EngineEvent::RecordingStopped,
         }
@@ -310,9 +373,15 @@ impl AppState {
                 channel,
                 t_start,
                 t_end,
+                ctx_times,
                 ..
+            } => {
+                *channel += ch;
+                *t_start += t;
+                *t_end += t;
+                ctx_times.iter_mut().for_each(|x| *x += t);
             }
-            | EngineEvent::ZoneWarnings {
+            EngineEvent::ZoneWarnings {
                 channel,
                 t_start,
                 t_end,
@@ -347,9 +416,33 @@ impl AppState {
                 *channel += ch;
                 *settled += t;
             }
-            EngineEvent::Spectrum { .. }
-            | EngineEvent::RecordingStopped
-            | EngineEvent::Error(_) => {}
+            EngineEvent::FinalText {
+                channel,
+                t: judged,
+                chars,
+                calls,
+            } => {
+                *channel += ch;
+                *judged += t;
+                chars.iter_mut().for_each(|c| c.time_s += t);
+                for c in calls {
+                    c.id += call;
+                    c.channel += ch;
+                    c.t_first += t;
+                    c.t_last += t;
+                }
+            }
+            EngineEvent::Spectrum { time_s, .. } | EngineEvent::DialTurned { time_s, .. } => {
+                *time_s += t
+            }
+            EngineEvent::PileupWord(w) => {
+                w.word.t_start += t;
+                w.word.t_end += t;
+            }
+            EngineEvent::RecordingStopped
+            | EngineEvent::PileupReset
+            | EngineEvent::Error(_)
+            | EngineEvent::DecoderStopped(_) => {}
         }
         ev
     }
@@ -398,9 +491,16 @@ impl AppState {
                 freq_hz,
                 time_s,
             } => {
-                self.exch.set_channel_freq(channel, freq_hz);
+                self.left.remove(&channel);
+                self.judged.open(channel);
+                if self.exch.open_channel(channel, freq_hz) {
+                    self.radar.next_station();
+                }
                 if self.radar_on {
                     self.radar.on_opened(channel, freq_hz, time_s);
+                }
+                if let Some(stamp) = self.letter_stamp {
+                    self.letters.on_opened(channel, stamp);
                 }
                 self.channels.push(ChannelView {
                     zone_marks: Vec::new(),
@@ -413,6 +513,9 @@ impl AppState {
                     settled_t: self.rolling_active.then_some(f64::NEG_INFINITY),
                     closed: false,
                     closed_at_s: None,
+                    moved_hz: 0.0,
+                    tuned_out: false,
+                    word_open: false,
                 });
             }
             EngineEvent::KeyRun {
@@ -420,7 +523,14 @@ impl AppState {
                 t_start,
                 t_end,
             } => self.keybar.on_run(channel, t_start, t_end),
+            EngineEvent::PileupReset => self.dx_listen.forget_readings(),
+            EngineEvent::PileupWord(w) => {
+                if self.dx_listen_on && !self.tx.covers(w.word.t_end) {
+                    self.dx_listen.heard(&w.word, w.offset_hz);
+                }
+            }
             EngineEvent::Char { channel, ch } => {
+                self.decoder_failed = None; // it writes
                 self.learn.on_char(channel, &ch);
                 if token_str(ch.token).is_some_and(|t| !t.trim().is_empty()) {
                     self.last_char_s = Some(ch.time_s);
@@ -440,18 +550,40 @@ impl AppState {
                     .map_or(0.0, |c| c.freq_hz);
                 self.heard
                     .push(ch.time_s, freq_hz, token_str(ch.token).unwrap_or("?"));
+                self.letters.on_char(channel, &ch, freq_hz);
                 // the operator's own transmission (PTT, T40.9): the text stays in the transcript, nothing else reads it
-                if !self.tx.covers(ch.time_s) {
+                if !self.tx.covers(ch.time_s) && !self.is_left(channel, ch.time_s) {
+                    let waits = self.judged.hear(channel, ch.time_s);
+                    if waits {
+                        self.first.push(channel, &ch);
+                    }
                     self.alert.on_char(channel, &ch, freq_hz);
-                    self.exch.push(channel, &ch);
-                    self.dx.push(channel, &ch);
-                    self.notes.push(channel, &ch);
+                    self.exch.hear(channel, &ch, waits);
+                    self.dx.hear(channel, &ch, waits);
+                    if !waits {
+                        self.notes.push(channel, &ch);
+                    }
+                    if let Some((check, tone)) = &mut self.tune_check {
+                        check.on_char(channel, freq_hz - *tone, &ch);
+                    }
                     if self.radar_on {
-                        self.radar.on_char(channel, &ch);
+                        self.radar.hear(channel, &ch, waits);
                     }
                 }
+                // the end of the last word: a space, a new paragraph or a pause (T34.31, the page's rule)
+                let over = self.word_paras.entry(channel).or_default();
+                if ch.token == cw_core::token::SPACE {
+                    if ch.line_break {
+                        over.line_break(ch.time_s);
+                    }
+                } else if over.advance(ch.time_s, ch.time_s).new_paragraph {
+                    self.word_ends.end_word(channel);
+                }
+                self.word_ends.push(channel, &ch);
+                let open = self.word_ends.is_open(channel);
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
                     c.chars.push(ch);
+                    c.word_open = open;
                 }
             }
             EngineEvent::RecordingStarted { stream_time_s } => {
@@ -467,6 +599,7 @@ impl AppState {
             }
             EngineEvent::ChannelClosed { channel, time_s } => {
                 self.learn.on_closed(channel);
+                self.letters.on_closed(channel);
                 if let Some(c) = self
                     .channels
                     .iter_mut()
@@ -475,7 +608,10 @@ impl AppState {
                 {
                     c.closed = true;
                     c.closed_at_s = Some(time_s);
+                    c.word_open = false;
                 }
+                self.word_ends.forget(channel);
+                self.word_paras.remove(&channel);
                 let freq_hz = self
                     .channels
                     .iter()
@@ -489,6 +625,7 @@ impl AppState {
                 self.exch.end_channel(channel);
                 self.dx.end_channel(channel);
                 self.notes.end_channel(channel);
+                self.judged.close(channel, time_s);
             }
             EngineEvent::Status {
                 stream_time_s,
@@ -507,6 +644,12 @@ impl AppState {
                     stream_time_s,
                     channels.iter().map(|c| (c.channel, c.wpm, c.snr_db)),
                 );
+                self.letters.on_status(
+                    stream_time_s,
+                    channels
+                        .iter()
+                        .map(|c| (c.channel, c.freq_hz, c.key_silence_s)),
+                );
                 if self.radar_on {
                     self.radar.on_status(
                         stream_time_s,
@@ -521,9 +664,19 @@ impl AppState {
                     self.exch.set_key_silence(c.channel, c.key_silence_s);
                     self.dx.set_key_silence(c.channel, c.key_silence_s);
                     self.notes.set_key_silence(c.channel, c.key_silence_s);
+                    self.word_ends.set_key_silence(c.channel, c.key_silence_s);
+                }
+                for id in self.word_ends.tick(stream_time_s) {
+                    if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
+                        c.word_open = false;
+                    }
                 }
                 self.exch.tick(stream_time_s);
                 self.dx.tick(stream_time_s);
+                if self.dx_listen_on {
+                    self.dx_listen
+                        .follow(&self.dx.view(stream_time_s), stream_time_s);
+                }
                 self.notes.tick(stream_time_s);
                 self.release_zone_signs(stream_time_s, false);
                 if crate::waterfall::overloaded(input_peak_dbfs) {
@@ -547,6 +700,7 @@ impl AppState {
                         .find(|c| c.id == info.channel && !c.closed)
                     {
                         c.freq_hz = info.freq_hz;
+                        c.moved_hz = 0.0;
                         c.wpm = info.wpm.or_else(|| {
                             // nothing measured yet in this session: the speed last measured within 20 Hz
                             let now = self.stream_time_s;
@@ -592,28 +746,74 @@ impl AppState {
                     }
                 }
             }
+            EngineEvent::DialTurned {
+                delta_hz,
+                tone_hz,
+                time_s,
+            } => {
+                self.exch.note_turn(delta_hz, time_s);
+                self.exch.turn_dial(delta_hz, tone_hz, TUNE_BAND_HZ);
+                self.radar.turn_dial(delta_hz, time_s, TUNE_BAND_HZ);
+                self.shift_picture(delta_hz);
+                self.letters.note_turn(delta_hz, time_s);
+                self.turns.note(delta_hz, time_s);
+            }
             // a callsign read while the operator transmitted is the operator's own CQ: no chip, no card (T40.9)
-            EngineEvent::CallCandidate(c) if self.tx.overlaps(c.t_first, c.t_last) => {}
+            EngineEvent::CallCandidate(c)
+                if self.tx.overlaps(c.t_first, c.t_last) || self.is_left(c.channel, c.t_first) => {}
+            // the final text of what was sent then is out: it has said which callsigns there were
+            EngineEvent::CallCandidate(c) if self.judged.covers(c.channel, c.t_last) => {}
             EngineEvent::CallCandidate(c) => {
+                let waits = self.judged.awaits(c.channel);
                 if self.radar_on {
-                    self.radar.on_call(&c);
+                    self.radar.on_candidate(&c, waits);
                 }
-                self.exch.set_call_for(&c.text, c.channel);
-                // one chip per callsign: the same reading from an earlier session ("Set", a new file) is the same station (RU5-16)
-                self.calls
-                    .retain(|x| x.id != c.id && (x.text != c.text || c.text.contains('?')));
-                self.calls.insert(0, c);
-                let limit = if self.calls_limit == 0 {
-                    MAX_CALLS
-                } else {
-                    self.calls_limit
-                };
-                self.calls.truncate(limit);
+                self.exch.candidate(&c, waits);
+                match waits {
+                    true if crate::callpanel::display_worthy(&c.text) => {
+                        self.judged.hear_call(c.channel, c.t_last)
+                    }
+                    true => {}
+                    false => self.list_call(c),
+                }
+            }
+            // what waits for the second opinion reads its text now (T67.16): the list of callsigns and the notes for the first time, the cards, the
+            // DX card and the Radar in the place of the first reading; the alarm for a callsign that the first reading did not have
+            EngineEvent::FinalText {
+                channel,
+                t,
+                mut chars,
+                mut calls,
+            } => {
+                self.judged.final_text(channel, t, &mut chars, &mut calls);
+                let of = self.channels.iter().rev().find(|c| c.id == channel);
+                let freq_hz = of.map_or(0.0, |c| c.freq_hz);
+                self.alert.final_text(channel, t, &chars, freq_hz);
+                self.first.final_text(channel, t, &chars);
+                self.exch.final_text(channel, t, &chars, &calls);
+                self.dx.final_text(channel, t, &chars);
+                // also while another area is shown: what its rows heard before waits for it
+                self.radar.final_text(channel, t, &chars, &calls);
+                self.cleared.take_out(channel, t, &mut chars, &mut calls);
+                self.notes.final_text(channel, &chars);
+                self.list_final(calls);
             }
             EngineEvent::Error(msg) => self.last_error = Some(msg),
-            EngineEvent::Spectrum { power, .. } => {
-                self.waterfall.push_row(&power);
+            EngineEvent::DecoderStopped(msg) => self.decoder_failed = Some(msg),
+            EngineEvent::Spectrum { time_s, power } => {
+                self.waterfall.push_row(&power, time_s);
+                // the letters stand on the columns of the picture, so they take its speed (from this row on when it changed)
+                self.letters.set_picture_speed(
+                    time_s - crate::waterfall::HALF_ROW_S,
+                    1.0 / self.waterfall.column_s(),
+                );
                 self.tracks.push_row(&power);
+                self.letters.on_heard(
+                    time_s + crate::waterfall::HALF_ROW_S,
+                    &self.tracks.heard_hz(),
+                );
+                let sending = self.tx.transmitting();
+                self.cq_here.push_audio(&power, sending);
             }
             EngineEvent::Features { .. } => {}
             // "settled up to" (T48.3, T48.5): the characters of the channel later than `t` are drawn dimmed
@@ -630,17 +830,33 @@ impl AppState {
                 alternatives,
                 raw_tokens,
                 ctx_tokens,
+                second,
                 ..
             } => {
+                self.letters
+                    .on_revision(channel, t_start, t_end, &ctx_tokens, second);
+                if second {
+                    self.first.second(channel, t_start, t_end);
+                }
                 if let Some(c) = self.channels.iter_mut().rev().find(|c| c.id == channel) {
-                    c.revisions.push(AppliedRevision {
+                    let mut rev = AppliedRevision {
                         t_start,
                         t_end,
                         raw,
                         alternatives,
                         raw_tokens,
                         ctx_tokens,
-                    });
+                        second,
+                        own: Vec::new(),
+                        was: Vec::new(),
+                    };
+                    if rev.place(&c.chars) {
+                        c.revisions.push(rev);
+                    } else {
+                        let late = self.unplaced.len().saturating_sub(MAX_UNPLACED - 1);
+                        self.unplaced.drain(..late);
+                        self.unplaced.push((channel, rev));
+                    }
                 }
             }
             EngineEvent::ZoneWarnings {
@@ -665,6 +881,43 @@ impl AppState {
         }
     }
 
+    /// What the card showed in the places of the values of `areas` (the run station, the caller) that the second opinion put there (T67.16), for the
+    /// marks of the exchange card: the card of the channel `card`, or the one card of all channels.
+    pub fn first_marks(
+        &mut self,
+        areas: &cw_lang::qso::Areas,
+        card: Option<u32>,
+    ) -> [AreaFirst; 2] {
+        let of = |id: u32| card.is_none_or(|c| self.exch.resolve(id) == c);
+        let put = self.exch.put_on(card, areas);
+        self.first.of_card(card, areas, put, of)
+    }
+
+    /// Whether the list of the callsigns may be about to get one: the first reading has it, and the second opinion has not judged it yet (T67.16).
+    pub fn calls_wait(&self) -> bool {
+        self.judged.calls_wait(&self.cleared, self.stream_time_s)
+    }
+
+    /// Puts a callsign at the top of the list. One chip per callsign: the same reading from an earlier session ("Set", a new file) is the same station
+    /// (RU5-16).
+    fn list_call(&mut self, c: CallCandidate) {
+        self.calls
+            .retain(|x| x.id != c.id && (x.text != c.text || c.text.contains('?')));
+        self.calls.insert(0, c);
+        let limit = if self.calls_limit == 0 {
+            MAX_CALLS
+        } else {
+            self.calls_limit
+        };
+        self.calls.truncate(limit);
+    }
+
+    /// Puts the callsigns of a final text on the list, but for the pieces ([`cw_lang::calltracker::listed`]).
+    fn list_final(&mut self, calls: impl IntoIterator<Item = CallCandidate>) {
+        let whole = calls.into_iter().filter(cw_lang::calltracker::listed);
+        whole.for_each(|c| self.list_call(c));
+    }
+
     /// The transcript of a recording that has just ended, once.
     pub fn take_recording_log(&mut self) -> Option<Vec<RecChar>> {
         if self.rec_finished {
@@ -681,10 +934,19 @@ impl AppState {
     /// count its alarms twice (decision of T43.4c).
     pub fn reset_playback(&mut self) {
         self.waterfall.clear_now();
+        self.waterfall.forget_times();
+        self.cq_here.reset();
+        self.letters.clear();
+        self.turns = Default::default();
         self.tracks.clear();
         self.alert.forget_heard();
         self.fresh_cards();
+        self.exch.forget_tones();
+        self.exch.forget_tone_calls();
         self.channels.clear();
+        self.unplaced.clear();
+        self.word_ends = cw_lang::wordfeed::WordEnds::new();
+        self.word_paras.clear();
         self.dividers.clear();
         self.marks.clear();
         self.zone_hold.clear();
@@ -698,6 +960,10 @@ impl AppState {
         self.heard.clear();
         self.card_channel = None;
         self.last_error = None;
+        self.decoder_failed = None;
+        self.judged = Default::default();
+        self.cleared = Default::default();
+        self.first = Default::default();
         self.stream_time_s = 0.0;
         self.overload_until_s = 0.0;
         self.last_char_s = None;
@@ -712,10 +978,62 @@ impl AppState {
         self.calls.is_empty() && self.channels.iter().all(|c| c.chars.is_empty())
     }
 
+    /// True when a copy of the text would be empty: nothing is marked and no letter is shown, also when a revision took the letters away (as the
+    /// page's `hasText`; T67.7: the copy must not empty the clipboard).
+    pub fn copy_is_empty(&self, revised: bool) -> bool {
+        let shown = |c: &ChannelView| shows_a_letter(&c.chars, &c.revisions, revised);
+        self.marks.is_empty() && !self.channels.iter().any(shown)
+    }
+
     /// The receive frequency moved: the automaton's cards are empty and the Radar forgets its rows (as the page's retune, M50).
     pub fn retune(&mut self) {
         self.exch.retune();
         self.radar.reset();
+    }
+
+    /// The radio was tuned from the window and every tone moved by `delta_hz` (`Command::ShiftTracks`): the callsigns and the rows of the Radar move
+    /// with it.
+    pub fn shift_freqs(&mut self, delta_hz: f64) {
+        self.exch.shift_freqs(delta_hz, TUNE_BAND_HZ);
+        self.radar.shift_freqs(delta_hz, TUNE_BAND_HZ);
+        self.shift_picture(delta_hz);
+    }
+
+    /// The tones moved by `delta_hz`: the tracks of the waterfall, the stations of its letters and the channels move with them.
+    fn shift_picture(&mut self, delta_hz: f64) {
+        self.tracks.shift(delta_hz);
+        self.letters.shift_tones(delta_hz);
+        self.moved_hz += delta_hz;
+        for c in &mut self.channels {
+            let before = c.freq_hz + c.moved_hz;
+            c.moved_hz += delta_hz;
+            let out = |hz: f64| !TUNE_BAND_HZ.contains(&hz);
+            // (it may have been closed there)
+            c.tuned_out |= c.closed && (out(before) || out(before + delta_hz));
+        }
+    }
+
+    /// The radio went somewhere else and every channel is about to be closed: [`AppState::retune`], what the decoders still hold of the
+    /// station before does not get to the cards any more, and no callsign from before it names a tone (T39.36).
+    pub fn leave(&mut self) {
+        self.left = self
+            .channels
+            .iter()
+            .filter(|c| !c.closed)
+            .map(|c| c.id)
+            .collect();
+        self.left_s = Some(self.stream_time_s);
+        self.retune();
+        self.exch.leave_place();
+        self.tracks.leave();
+    }
+
+    /// Whether a character of `channel` at stream time `t` is from before the last [`AppState::leave`].
+    fn is_left(&self, channel: u32, t: f64) -> bool {
+        self.left.contains(&channel)
+            || self
+                .left_s
+                .is_some_and(|l| t < l && l <= self.stream_time_s)
     }
 
     /// Clears all decoded text and forgets closed channels (open channels keep running).
@@ -735,6 +1053,7 @@ impl AppState {
             c.revisions.clear();
             c.zone_marks.clear();
         }
+        self.unplaced.clear();
     }
 
     /// Draws the zone signs the card is sure about (RU5-3); `all` at the end of a stream. The others are the card's quiet note only.
@@ -746,14 +1065,24 @@ impl AppState {
         }
     }
 
+    /// Tells the state whether the callers of the DX station are read (FUNC3.3). Switched off, what is known of them is forgotten.
+    pub fn set_dx_listen(&mut self, on: bool) {
+        if self.dx_listen_on && !on {
+            self.dx_listen.clear();
+        }
+        self.dx_listen_on = on;
+    }
+
     /// Every card starts fresh: the chips, the exchange (a fresh [`QsoModel`](cw_lang::qso::QsoModel): the operator stays the operator,
     /// L7-5), the DX rhythm and the notes. Clear and a file opened over a capture do this; the text is not touched.
     fn fresh_cards(&mut self) {
         self.last_wpm.clear();
         self.calls.clear();
+        self.cleared.clear(self.last_char_s, &self.judged);
         self.radar.reset();
         self.exch = self.exch.fresh();
         self.dx = cw_lang::dxwatch::DxWatch::new(None);
+        self.dx_listen.clear();
         self.notes.new_qso();
     }
 
@@ -763,8 +1092,10 @@ impl AppState {
             calls: self.calls.clone(),
             exch: self.exch.clone(),
             dx: self.dx.clone(),
+            dx_listen: self.dx_listen.clone(),
             notes: self.notes.clone(),
             dividers: self.dividers.clone(),
+            moved_hz: self.moved_hz,
             channels: self.channels.clone(),
         }
     }
@@ -773,9 +1104,11 @@ impl AppState {
     /// chips that arrived since stay on top, the exchange, the DX rhythm and the notes are the ones
     /// from before.
     pub fn restore_text(&mut self, snap: TextSnapshot) {
-        let mut calls = std::mem::take(&mut self.calls);
-        let old: Vec<CallCandidate> = snap
-            .calls
+        // what the second opinion has said since of the text from before belongs to what comes back
+        let late = self.cleared.undo();
+        let mut calls = std::mem::replace(&mut self.calls, snap.calls);
+        self.list_final(late.iter().flat_map(|x| x.calls.iter().cloned()));
+        let old: Vec<CallCandidate> = std::mem::take(&mut self.calls)
             .into_iter()
             .filter(|c| {
                 // one chip per callsign, as the page keeps it (T59.5): the newer chip has the whole count of the tracker
@@ -786,9 +1119,24 @@ impl AppState {
             .collect();
         calls.extend(old);
         self.calls = calls;
-        self.exch = snap.exch;
+        // the cards from before heard nothing of the channels that closed since the clear
+        let closed_since: Vec<u32> = snap
+            .channels
+            .iter()
+            .filter(|c| !c.closed && !self.channels.iter().any(|n| n.id == c.id && !n.closed))
+            .map(|c| c.id)
+            .collect();
+        self.exch.take_back(snap.exch);
         self.dx = snap.dx;
+        if self.dx_listen_on {
+            self.dx_listen = snap.dx_listen;
+        }
         self.notes = snap.notes;
+        for x in late {
+            self.exch.final_text(x.channel, x.t, &x.chars, &x.calls);
+            self.dx.final_text(x.channel, x.t, &x.chars);
+            self.notes.final_text(x.channel, &x.chars);
+        }
         let mut dividers = snap.dividers;
         dividers.append(&mut self.dividers);
         self.dividers = dividers;
@@ -804,11 +1152,27 @@ impl AppState {
                 old.wpm = cur.wpm;
                 old.closed = cur.closed;
                 old.closed_at_s = cur.closed_at_s;
+                old.moved_hz = cur.moved_hz;
+                old.tuned_out = cur.tuned_out;
+            } else if old.closed {
+                old.moved_hz += self.moved_hz - snap.moved_hz;
             }
             merged.push(old);
         }
         merged.append(&mut now);
         self.channels = merged;
+        // the revisions of what was being sent at the clear: its raw text is whole again
+        for (channel, mut rev) in std::mem::take(&mut self.unplaced) {
+            let of = self.channels.iter_mut().rev().find(|c| c.id == channel);
+            if let Some(c) = of.filter(|c| rev.place(&c.chars)) {
+                c.revisions.push(rev);
+            }
+        }
+        for id in closed_since {
+            self.exch.end_channel(id);
+            self.dx.end_channel(id);
+            self.notes.end_channel(id);
+        }
     }
 
     /// Drops channels closed more than `keep_s` ago (stream time) and trims each
@@ -823,21 +1187,24 @@ impl AppState {
                 let cut = c.chars.len() - max_chars;
                 c.chars.drain(..cut);
             }
-            // a revision of text that has been trimmed away must not reappear
-            match c.chars.first().map(|x| x.time_s) {
-                Some(first) => c.revisions.retain(|r| r.t_end >= first),
-                None => c.revisions.clear(),
-            }
+            // a revision of text that has been trimmed away must not reappear: neither when only the space after it is left
+            let (chars, first) = (&c.chars, c.chars.first().map(|x| x.time_s));
+            c.revisions.retain(|r| {
+                let letter = |i: usize| chars[i].token != SPACE;
+                first.is_some_and(|t| r.t_end >= t)
+                    && (r.raw_tokens.iter().all(|&t| t == SPACE)
+                        || stretch(chars, r.t_start, r.t_end).any(letter))
+            });
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use cw_engine::ChannelInfo;
 
-    fn ch(token: u8, t: f64) -> DecodedChar {
+    pub(crate) fn ch(token: u8, t: f64) -> DecodedChar {
         DecodedChar::new(token, t, 1.0)
     }
 
@@ -867,6 +1234,178 @@ mod tests {
             freq_max_hz: 600.0,
             channel: 0,
         })
+    }
+
+    /// FUNC6.2: the letters of the waterfall are the reading of the text, each at the time of its own signal on the picture.
+    #[test]
+    fn the_letters_of_the_waterfall_follow_the_text_through_the_sessions() {
+        use cw_lang::wf_letters::{LetterView, PictureWord, Stamp};
+        let view = LetterView {
+            letter_cols: 2.4,
+            height: 124.0,
+            lo_hz: 300.0,
+            hi_hz: 1200.0,
+            letter_h: 13.2,
+            row_h: 11.0,
+            uncertain_below: 0.6,
+            unreadable_below: Some(0.3),
+            revised: true,
+            front: Vec::new(),
+        };
+        let words = |s: &AppState| -> Vec<PictureWord> {
+            let begins = s.waterfall.begins_s().unwrap_or(f64::MAX);
+            s.letters.layout(&view, &[], begins)
+        };
+        let texts = |s: &AppState| -> Vec<String> {
+            words(s)
+                .iter()
+                .map(|w| w.letters.iter().map(|l| l.text).collect())
+                .collect()
+        };
+        // `seconds` of the picture, and in them the letters of `text`, one every 0.4 s from `t`
+        let run = |s: &mut AppState, id: u32, text: &str, from: f64, t: f64, seconds: f64| {
+            for k in 0..(seconds * 31.25) as u32 {
+                s.apply(EngineEvent::Spectrum {
+                    time_s: from + (f64::from(k) + 0.5) * 0.032,
+                    power: vec![1e-6; 513],
+                });
+            }
+            for (k, &token) in cw_core::token::encode(text).unwrap().iter().enumerate() {
+                s.apply(EngineEvent::Char {
+                    channel: id,
+                    ch: ch(token, t + 0.4 * k as f64),
+                });
+            }
+            s.apply(EngineEvent::Status {
+                stream_time_s: from + seconds,
+                channels: Vec::new(),
+                recording_s: None,
+                input_peak_dbfs: -20.0,
+            });
+        };
+        let mut s = AppState::default();
+        s.waterfall.set_rows_per_s(8);
+        s.letter_stamp = Some(Stamp::AfterEnd);
+        s.apply(opened(0));
+        run(&mut s, 0, "CQ DE", 0.0, 1.0, 6.0);
+        assert_eq!(texts(&s), ["CQ", "DE"]);
+        // the C (11 dots of 48 ms, stamped 3 dots after its end at 1.0 s) stands over its own signal
+        let first = &words(&s)[0];
+        let place = |s: &AppState, w: &PictureWord| {
+            s.waterfall.place_of(w.at_s).unwrap() + w.letters[0].ahead
+        };
+        let begins = s.waterfall.place_of(0.0).unwrap();
+        let want = (1.0 - (3.0 + 11.0 / 2.0) * 0.048) * 8.0;
+        assert!((place(&s, first) - begins - want).abs() < 1.0);
+        // a revision takes the place of the letters
+        s.apply(EngineEvent::Revision {
+            channel: 0,
+            t_start: 2.2,
+            t_end: 2.6,
+            raw: "DE".into(),
+            ctx: "TE".into(),
+            alternatives: Vec::new(),
+            raw_tokens: cw_core::token::encode("DE").unwrap(),
+            ctx_tokens: cw_core::token::encode("TE").unwrap(),
+            ctx_times: Vec::new(),
+            second: false,
+        });
+        assert_eq!(texts(&s), ["CQ", "TE"]);
+        // Clear takes the text, not the picture with its letters
+        s.clear_text();
+        assert_eq!(texts(&s), ["CQ", "TE"]);
+        // a file played after the capture: its times go on, the letters of both stand on the picture
+        let base = s.begin_session();
+        s.apply(opened(0));
+        run(&mut s, 0, "TU", 0.0, 1.0, 6.0);
+        let all = words(&s);
+        assert_eq!(texts(&s), ["CQ", "TE", "TU"]);
+        assert!(all[2].at_s > base && place(&s, &all[2]) > place(&s, &all[1]));
+        // the receiver of RTTY: its characters are not drawn
+        s.letter_stamp = None;
+        s.apply(opened(1));
+        run(&mut s, 1, "RYRY", 6.0, 7.0, 3.0);
+        assert_eq!(texts(&s), ["CQ", "TE", "TU"]);
+        // nor is a correction of its text (T69.2)
+        s.apply(EngineEvent::Revision {
+            channel: 1,
+            t_start: 6.0,
+            t_end: 8.0,
+            raw: "RYRY".into(),
+            ctx: "RYRT".into(),
+            alternatives: Vec::new(),
+            raw_tokens: cw_core::token::encode("RYRY").unwrap(),
+            ctx_tokens: cw_core::token::encode("RYRT").unwrap(),
+            ctx_times: Vec::new(),
+            second: false,
+        });
+        assert_eq!(texts(&s), ["CQ", "TE", "TU"]);
+        // a playback starts again: nothing of it is left, also of the turns of the dial
+        s.apply(EngineEvent::DialTurned {
+            delta_hz: 300.0,
+            tone_hz: None,
+            time_s: 8.0,
+        });
+        assert!(!s.turns.is_empty());
+        s.reset_playback();
+        assert!(s.turns.is_empty());
+        assert!(words(&s).is_empty());
+        assert_eq!(s.waterfall.begins_s(), None);
+    }
+
+    /// FUNC6.4: the words of the vertical picture end before the trace of the next signal, also of one that nobody reads: it is found on the rows
+    /// of the picture.
+    #[test]
+    fn a_signal_heard_on_the_picture_ends_the_lines_of_words_beside_it() {
+        use cw_lang::wf_letters::{LineView, Stamp};
+        let view = LineView {
+            letter_w: 7.2,
+            width: 900.0,
+            lo_hz: 300.0,
+            hi_hz: 1200.0,
+            row_h: 0.6,
+            uncertain_below: 0.6,
+            unreadable_below: Some(0.3),
+            revised: true,
+            front: Vec::new(),
+        };
+        // a station at 600 Hz, and a carrier on the column `other` of the spectrum (7.8125 Hz each) from the first row on
+        let lines = |other: Option<usize>| -> Vec<Vec<String>> {
+            let mut s = AppState::default();
+            s.waterfall.set_rows_per_s(16);
+            s.letter_stamp = Some(Stamp::AfterEnd);
+            s.apply(opened(0));
+            let mut power = vec![1e-6f32; 513];
+            if let Some(bin) = other {
+                power[bin] = 1e-3;
+            }
+            let row = |s: &mut AppState, k: u32| {
+                s.apply(EngineEvent::Spectrum {
+                    time_s: (f64::from(k) + 0.5) * 0.032,
+                    power: power.clone(),
+                });
+            };
+            for k in 0..200 {
+                row(&mut s, k);
+            }
+            let words = cw_core::token::encode("SP9ABC SP9ABC").unwrap();
+            for (k, token) in words.into_iter().chain([cw_core::token::SPACE]).enumerate() {
+                s.apply(EngineEvent::Char {
+                    channel: 0,
+                    ch: ch(token, 6.5 + 0.4 * k as f64),
+                });
+            }
+            let text =
+                |w: &cw_lang::wf_letters::LineWord| w.letters.iter().map(|l| l.text).collect();
+            let all = s.letters.lines(&view, &[], 0.0);
+            all.iter()
+                .map(|l| l.words.iter().map(text).collect())
+                .collect()
+        };
+        assert_eq!(lines(None).concat(), ["SP9ABC", "SP9ABC"]);
+        // 48 Hz (48 points) further there is no room for a callsign, 142 Hz further there is
+        assert!(lines(Some(83)).is_empty());
+        assert_eq!(lines(Some(95)).concat(), ["SP9ABC", "SP9ABC"]);
     }
 
     #[test]
@@ -1048,6 +1587,57 @@ mod tests {
     }
 
     #[test]
+    fn the_last_word_ends_by_its_pause_a_space_or_the_close_of_the_channel() {
+        // T34.31: the rule of `cw_lang::wordfeed::WordEnds`, the page's too
+        let status = |t: f64| EngineEvent::Status {
+            stream_time_s: t,
+            channels: vec![],
+            recording_s: None,
+            input_peak_dbfs: -120.0,
+        };
+        let say = |s: &mut AppState, text: &str, t0: f64| {
+            for (i, tok) in cw_core::token::encode(text)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                s.apply(EngineEvent::Char {
+                    channel: 0,
+                    ch: DecodedChar::new(tok, t0 + 0.1 * i as f64, 0.9),
+                });
+            }
+        };
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        say(&mut s, "SP9ABC", 1.0);
+        assert!(s.channels[0].word_open);
+        s.apply(status(1.5));
+        s.apply(status(2.0));
+        assert!(
+            s.channels[0].word_open,
+            "half a second is a pause inside a word"
+        );
+        s.apply(status(2.5));
+        assert!(
+            !s.channels[0].word_open,
+            "the one-second floor after the tick it arrived at"
+        );
+        say(&mut s, "TU", 3.0);
+        assert!(s.channels[0].word_open);
+        s.apply(EngineEvent::Char {
+            channel: 0,
+            ch: DecodedChar::new(cw_core::token::SPACE, 3.3, 0.9),
+        });
+        assert!(!s.channels[0].word_open, "a space ends it at once");
+        say(&mut s, "K", 3.5);
+        s.apply(EngineEvent::ChannelClosed {
+            channel: 0,
+            time_s: 4.0,
+        });
+        assert!(!s.channels[0].word_open, "so does the close of the channel");
+    }
+
+    #[test]
     fn status_updates_speed_frequency_and_time() {
         let mut s = AppState::default();
         s.apply(opened(0));
@@ -1126,6 +1716,90 @@ mod tests {
         assert_eq!(s.channels[1].chars, before[1].chars);
         let times: Vec<f64> = s.channels[0].chars.iter().map(|c| c.time_s).collect();
         assert_eq!(times, [1.0, 3.0], "old text first, then what came since");
+    }
+
+    #[test]
+    fn an_undone_clear_ends_the_channels_that_closed_in_the_meantime() {
+        // the review of T39.36: Clear, a click on one of many stations, Undo: the old channels came back as open ones and stayed for good
+        let mut s = AppState::default();
+        s.exch.set_collect_channels(true);
+        for channel in [0, 1] {
+            s.apply(opened(channel));
+            s.apply(EngineEvent::Char {
+                channel,
+                ch: ch(5, 1.0),
+            });
+        }
+        let snap = s.snapshot_text();
+        s.clear_text();
+        s.apply(EngineEvent::ChannelClosed {
+            channel: 0,
+            time_s: 2.0,
+        });
+        s.restore_text(snap);
+        assert!(s.exch.closed_for(0).is_some());
+        assert!(s.exch.closed_for(1).is_none(), "still open");
+    }
+
+    #[test]
+    fn an_undone_clear_knows_how_far_the_tones_moved_since() {
+        let mut s = AppState::default();
+        let close = |channel: u32| EngineEvent::ChannelClosed {
+            channel,
+            time_s: 2.0,
+        };
+        (0..3).for_each(|c| s.apply(opened(c)));
+        s.apply(close(0));
+        s.shift_freqs(-10.0);
+        let snap = s.snapshot_text();
+        s.clear_text();
+        s.apply(close(1));
+        s.shift_freqs(-30.0);
+        s.restore_text(snap);
+        let moved: Vec<f64> = s.channels.iter().map(|c| c.moved_hz).collect();
+        assert_eq!(moved, [-40.0, -40.0, -40.0]);
+        // the engine says where the open one is
+        s.apply(EngineEvent::Status {
+            stream_time_s: 3.0,
+            channels: vec![ChannelInfo {
+                channel: 2,
+                freq_hz: 561.0,
+                wpm: None,
+                key_silence_s: None,
+                snr_db: None,
+            }],
+            recording_s: None,
+            input_peak_dbfs: -120.0,
+        });
+        assert!((s.channels[2].freq_hz + s.channels[2].moved_hz - 561.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_station_that_the_dial_took_out_of_the_sound_leaves_the_table() {
+        // the UX review: closed on the way, before the engine told of its last tones, the row stood at 206 Hz for half a minute
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        let turned = |time_s: f64| EngineEvent::DialTurned {
+            delta_hz: -150.0,
+            tone_hz: None,
+            time_s,
+        };
+        s.apply(turned(1.0));
+        s.apply(turned(1.25));
+        s.apply(EngineEvent::ChannelClosed {
+            channel: 0,
+            time_s: 1.3,
+        });
+        let rows = |s: &AppState| {
+            let policy = crate::textpanel::Policy::default();
+            crate::textpanel::table_rows(&s.channels, 1.5, &policy, false, false).len()
+        };
+        assert_eq!(rows(&s), 1);
+        s.apply(turned(1.5));
+        assert_eq!(rows(&s), 0);
+        // and it does not come back with the dial: the station that comes back has a row of its own
+        s.shift_freqs(450.0);
+        assert_eq!(rows(&s), 0);
     }
 
     #[test]
@@ -1234,19 +1908,82 @@ mod tests {
             alternatives: vec!["A6".into()],
             raw_tokens: vec![2, 3],
             ctx_tokens: vec![2, 9],
+            ctx_times: Vec::new(),
+            second: false,
         }
     }
 
+    /// The text of a second opinion in the place of `raw`.
+    fn second((t_start, t_end): (f64, f64), raw: &str, ctx: &str) -> EngineEvent {
+        // `encode` drops the spaces at the ends
+        let tokens = |s: &str| -> Vec<u8> {
+            let of = |c: char| (0..=u8::MAX).find(|&t| token_str(t) == Some(&c.to_string()));
+            s.chars().filter_map(of).collect()
+        };
+        EngineEvent::Revision {
+            channel: 0,
+            t_start,
+            t_end,
+            raw: raw.into(),
+            ctx: ctx.into(),
+            alternatives: Vec::new(),
+            raw_tokens: tokens(raw),
+            ctx_tokens: tokens(ctx),
+            ctx_times: Vec::new(),
+            second: true,
+        }
+    }
+
+    /// The two characters of [`revision`], at `t0` and half a second later.
+    fn type_ab(s: &mut AppState, t0: f64) {
+        for (token, t) in [(2, t0), (3, t0 + 0.5)] {
+            s.apply(EngineEvent::Char {
+                channel: 0,
+                ch: ch(token, t),
+            });
+        }
+    }
+
+    /// T67.7: a Clear in the middle of a transmission takes its begin away; the revision of the whole transmission that comes after it does not
+    /// bring the cleared text back. An Undo does, and the revision with it.
     #[test]
-    fn a_revision_is_stored_next_to_the_raw_characters() {
+    fn a_revision_does_not_bring_back_a_text_that_was_cleared() {
         let mut s = AppState::default();
         s.apply(opened(0));
         s.apply(EngineEvent::Char {
             channel: 0,
             ch: ch(2, 1.0),
         });
+        let snap = s.snapshot_text();
+        s.clear_text();
+        s.apply(EngineEvent::Char {
+            channel: 0,
+            ch: ch(3, 1.5),
+        });
         s.apply(revision(1.0, 1.5));
-        assert_eq!(s.channels[0].chars.len(), 1, "the raw text stays");
+        assert_eq!(s.channels[0].chars.len(), 1);
+        assert!(s.channels[0].revisions.is_empty(), "the text is gone");
+        s.restore_text(snap);
+        assert_eq!(s.channels[0].chars.len(), 2);
+        assert_eq!(s.channels[0].revisions.len(), 1, "it is whole again");
+        assert_eq!(s.channels[0].revisions[0].own.len(), 2);
+        // only the last few wait, and the next Clear forgets them
+        for i in 0..20 {
+            s.apply(revision(100.0 + f64::from(i), 100.5 + f64::from(i)));
+        }
+        assert_eq!(s.unplaced.len(), MAX_UNPLACED);
+        assert!((s.unplaced[MAX_UNPLACED - 1].1.t_start - 119.0).abs() < 1e-9);
+        s.clear_text();
+        assert!(s.unplaced.is_empty());
+    }
+
+    #[test]
+    fn a_revision_is_stored_next_to_the_raw_characters() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        type_ab(&mut s, 1.0);
+        s.apply(revision(1.0, 1.5));
+        assert_eq!(s.channels[0].chars.len(), 2, "the raw text stays");
         assert_eq!(s.channels[0].revisions.len(), 1);
         assert_eq!(s.channels[0].revisions[0].ctx_tokens, vec![2, 9]);
         // a revision for an unknown channel is ignored
@@ -1258,14 +1995,47 @@ mod tests {
         assert!(s.channels[0].revisions.is_empty());
     }
 
+    /// T67.7: a revision of the second opinion is stored with its flag, and its text (empty or the same) reaches the letters of the waterfall.
+    #[test]
+    fn a_second_opinion_is_stored_with_its_flag_and_an_empty_one_takes_the_letters_away() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        s.apply(EngineEvent::Char {
+            channel: 0,
+            ch: ch(2, 1.0),
+        });
+        s.apply(EngineEvent::Revision {
+            channel: 0,
+            t_start: 1.0,
+            t_end: 1.5,
+            raw: "A".into(),
+            ctx: String::new(),
+            alternatives: Vec::new(),
+            raw_tokens: vec![2],
+            ctx_tokens: Vec::new(),
+            ctx_times: Vec::new(),
+            second: true,
+        });
+        let r = &s.channels[0].revisions;
+        assert_eq!(r.len(), 1);
+        assert!(r[0].second && r[0].ctx_tokens.is_empty());
+        // the raw characters stay for the text of the TNC, the spots and the alarm
+        assert_eq!(s.channels[0].chars.len(), 1);
+        // an ordinary revision is not a second opinion
+        type_ab(&mut s, 2.0);
+        s.apply(revision(2.0, 2.5));
+        assert!(!s.channels[0].revisions[1].second);
+    }
+
     #[test]
     fn trimmed_text_takes_its_revisions_with_it() {
         let mut s = AppState::default();
         s.apply(opened(0));
         for i in 0..10 {
+            let token = if matches!(i, 2 | 9) { 3 } else { 2 };
             s.apply(EngineEvent::Char {
                 channel: 0,
-                ch: ch(2, f64::from(i)),
+                ch: ch(token, f64::from(i)),
             });
         }
         s.apply(revision(1.0, 2.0)); // old: its characters are trimmed away
@@ -1273,6 +2043,42 @@ mod tests {
         s.prune(1000.0, 4); // keeps the characters at 6..=9 s
         let times: Vec<f64> = s.channels[0].revisions.iter().map(|r| r.t_start).collect();
         assert_eq!(times, vec![8.0]);
+        // the space after the text is no part of it that would keep it
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        for (token, t) in [(2, 1.0), (3, 1.5), (SPACE, 2.0), (4, 9.0), (5, 9.5)] {
+            s.apply(EngineEvent::Char {
+                channel: 0,
+                ch: ch(token, t),
+            });
+        }
+        s.apply(second((1.0, 2.0), "AB ", ""));
+        assert_eq!(s.channels[0].revisions.len(), 1);
+        s.prune(1000.0, 4);
+        assert_eq!(s.channels[0].revisions.len(), 1, "its B is still there");
+        s.prune(1000.0, 3);
+        assert!(s.channels[0].revisions.is_empty(), "only its space is");
+    }
+
+    /// T67.7: there is something to copy while a letter is shown or a mark is there; a text that a second opinion took away is neither.
+    #[test]
+    fn a_copy_is_empty_when_no_letter_is_shown_and_nothing_is_marked() {
+        let mut s = AppState::default();
+        assert!(s.copy_is_empty(true));
+        s.apply(opened(0));
+        type_ab(&mut s, 1.0);
+        assert!(!s.copy_is_empty(true) && !s.copy_is_empty(false));
+        s.apply(second((1.0, 1.5), "AB", ""));
+        assert!(s.copy_is_empty(true), "the text is gone");
+        assert!(!s.copy_is_empty(false), "the raw text is shown");
+        s.marks.push(2.0);
+        assert!(!s.copy_is_empty(true));
+        s.marks.clear();
+        // a letter after it, and one that a second opinion read
+        type_ab(&mut s, 5.0);
+        assert!(!s.copy_is_empty(true));
+        s.apply(second((5.0, 5.5), "AB", "K"));
+        assert!(!s.copy_is_empty(true));
     }
 
     #[test]
@@ -1280,6 +2086,13 @@ mod tests {
         let mut s = AppState::default();
         s.apply(EngineEvent::Error("no model".into()));
         assert_eq!(s.last_error.as_deref(), Some("no model"));
+        s.apply(EngineEvent::DecoderStopped("model".into()));
+        assert_eq!(s.decoder_failed.as_deref(), Some("model"));
+        s.apply(EngineEvent::Char {
+            channel: 0,
+            ch: cw_core::decoder::DecodedChar::new(3, 1.0, 0.9),
+        });
+        assert!(s.decoder_failed.is_none(), "it writes again");
     }
 
     #[test]
@@ -1317,12 +2130,14 @@ mod tests {
     /// The characters of `text` one per 0.1 s from `t0` on channel 0.
     fn say(s: &mut AppState, text: &str, t0: f64) {
         for (i, c) in text.chars().enumerate() {
+            // a space alone has no token of its own in the encoder
+            let token = match c {
+                ' ' => SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
             s.apply(EngineEvent::Char {
                 channel: 0,
-                ch: ch(
-                    cw_core::token::encode(&c.to_string()).unwrap()[0],
-                    t0 + 0.1 * i as f64,
-                ),
+                ch: ch(token, t0 + 0.1 * i as f64),
             });
         }
     }
@@ -1365,6 +2180,366 @@ mod tests {
         assert_eq!(s.alert.take_pending().len(), 1);
         assert_eq!(s.calls.len(), 1);
         assert_eq!(s.calls[0].text, "DL1ABC");
+    }
+
+    /// The stream time is `t`: the cards read again what was judged since the last time.
+    fn clock(s: &mut AppState, t: f64) {
+        s.apply(EngineEvent::Status {
+            stream_time_s: t,
+            channels: vec![],
+            recording_s: None,
+            input_peak_dbfs: -120.0,
+        });
+    }
+
+    /// The final text of channel 0 (T67.16): `text` one character per 0.1 s from `t0` with a space at its end, judged up to there, and its callsigns. The first
+    /// one is empty: the channel has a second opinion. The clock goes on a little.
+    fn judge(s: &mut AppState, text: &str, t0: f64, calls: &[(u32, &str)]) {
+        let at = |i: usize| t0 + 0.1 * i as f64;
+        let tokens = cw_core::token::encode(text).unwrap();
+        let end = at(tokens.len());
+        let mut chars: Vec<DecodedChar> = (tokens.into_iter().enumerate())
+            .map(|(i, token)| ch(token, at(i)))
+            .collect();
+        if !chars.is_empty() {
+            chars.push(ch(SPACE, end));
+        }
+        let candidate = |(id, call): &(u32, &str)| {
+            let first = text.rfind(call).unwrap();
+            match candidate_at(*id, call, at(first), at(first + call.len() - 1)) {
+                EngineEvent::CallCandidate(c) => c,
+                _ => unreachable!(),
+            }
+        };
+        s.apply(EngineEvent::FinalText {
+            channel: 0,
+            t: end,
+            chars,
+            calls: calls.iter().map(candidate).collect(),
+        });
+        clock(s, end + 0.3);
+    }
+
+    /// The second decoder read what was sent between these times.
+    fn second_reading(s: &mut AppState, raw: &str, ctx: &str, t_start: f64, t_end: f64) {
+        s.apply(EngineEvent::Revision {
+            channel: 0,
+            t_start,
+            t_end,
+            raw: raw.into(),
+            ctx: ctx.into(),
+            alternatives: Vec::new(),
+            raw_tokens: cw_core::token::encode(raw).unwrap(),
+            ctx_tokens: cw_core::token::encode(ctx).unwrap(),
+            ctx_times: Vec::new(),
+            second: true,
+        });
+    }
+
+    fn listed(s: &AppState) -> Vec<&str> {
+        s.calls.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    /// The callsign of the run station on the card, and what the card says was read first in its place.
+    fn run_station(s: &mut AppState) -> (Option<String>, Option<cw_lang::firstwords::First>) {
+        let areas = s.exch.areas(None);
+        let [marks, _] = s.first_marks(&areas, None);
+        (areas.run.call, marks.call)
+    }
+
+    /// T67.16: the callsign list and the notes read only the final text of a channel with a second opinion; the card shows the first reading at once, then the
+    /// final text in its place, with what was read first.
+    #[test]
+    fn the_list_and_the_notes_wait_for_the_second_opinion_and_the_card_changes() {
+        let (raw, last) = ("CQ CQ DE DL1ABD DL1ABD K", "CQ CQ DE DL1ABC DL1ABC K");
+        let end = 2.0 + 0.1 * raw.len() as f64;
+        for second in [false, true] {
+            let mut s = AppState::default();
+            s.apply(opened(0));
+            if second {
+                judge(&mut s, "", 0.0, &[]);
+            }
+            say(&mut s, raw, 2.0);
+            say(&mut s, " ", end);
+            if second {
+                // one that is too unknown for the list does not make it wait
+                s.apply(candidate_at(7, "D???B", 2.3, 2.5));
+            }
+            assert!(!s.calls_wait());
+            s.apply(candidate_at(0, "DL1ABD", 2.9, 4.2));
+            assert_eq!(s.calls_wait(), second);
+            assert_eq!(run_station(&mut s), (Some("DL1ABD".into()), None));
+            let noted = |s: &AppState| {
+                s.notes
+                    .view()
+                    .text(cw_lang::qsonotes::NoteField::TheirCall)
+                    .to_string()
+            };
+            if !second {
+                assert_eq!((listed(&s), noted(&s)), (vec!["DL1ABD"], "DL1ABD".into()));
+                continue;
+            }
+            assert!(listed(&s).is_empty() && s.notes.view().is_empty());
+            second_reading(&mut s, raw, last, 2.0, end - 0.1);
+            judge(&mut s, last, 2.0, &[(0, "DL1ABC")]);
+            assert!(!s.calls_wait());
+            assert_eq!((listed(&s), noted(&s)), (vec!["DL1ABC"], "DL1ABC".into()));
+            let first = cw_lang::firstwords::First {
+                text: "DL1ABD".into(),
+                second: true,
+            };
+            assert_eq!(run_station(&mut s), (Some("DL1ABC".into()), Some(first)));
+            // a callsign of the first reading that comes after the final text of its time is late
+            s.apply(candidate_at(1, "DL1ABD", 2.9, 4.2));
+            assert_eq!(listed(&s), ["DL1ABC"]);
+            assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+        }
+    }
+
+    /// T67.16: `DL6` of the second opinion is most often a piece of a callsign: it comes on the list when it was heard again. The card has it at once, and the
+    /// list that reads the first reading alone has it as before.
+    #[test]
+    fn a_piece_of_a_callsign_comes_on_the_list_when_the_second_opinion_reads_it_again() {
+        let piece = |seen: u32, t: f64| match candidate_at(0, "DL6", t, t + 0.2) {
+            EngineEvent::CallCandidate(c) => CallCandidate { seen, ..c },
+            _ => unreachable!(),
+        };
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        s.apply(EngineEvent::CallCandidate(piece(1, 2.0)));
+        assert_eq!(listed(&s), ["DL6"], "no second opinion");
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "TEST DL6 ", 2.0);
+        judge(&mut s, "TEST DL6", 2.0, &[(0, "DL6")]);
+        assert!(listed(&s).is_empty());
+        assert_eq!(run_station(&mut s).0.as_deref(), Some("DL6"));
+        say(&mut s, "TEST DL6 ", 10.0);
+        let again = s.channels[0].chars.iter().filter(|c| c.time_s > 9.0);
+        s.apply(EngineEvent::FinalText {
+            channel: 0,
+            t: 11.0,
+            chars: again.cloned().collect(),
+            calls: vec![piece(2, 10.5)],
+        });
+        assert_eq!(listed(&s), ["DL6"]);
+        // the undo of a Clear brings none either
+        say(&mut s, "TEST RA3 ", 20.0);
+        let snap = s.snapshot_text();
+        s.clear_text();
+        judge(&mut s, "TEST RA3", 20.0, &[(1, "RA3")]);
+        s.restore_text(snap);
+        assert_eq!(listed(&s), ["DL6"]);
+    }
+
+    /// T67.16: the final text of what was sent before a Clear belongs to what the Clear took away: it comes back with it.
+    #[test]
+    fn the_final_text_of_what_was_cleared_comes_back_with_the_undo() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "CQ DE DL1ABD DL1ABD K ", 2.0);
+        s.apply(candidate_at(0, "DL1ABD", 2.6, 3.8));
+        assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABD"));
+        assert!(s.calls_wait());
+        let snap = s.snapshot_text();
+        s.clear_text();
+        assert!(!s.calls_wait(), "it is not for the new list");
+        judge(&mut s, "CQ DE DL1ABC DL1ABC K", 2.0, &[(0, "DL1ABC")]);
+        assert!(listed(&s).is_empty() && s.notes.view().is_empty());
+        assert_eq!(run_station(&mut s).0, None);
+        // what was sent since then is of the new list
+        say(&mut s, "CQ DE OK1ABC OK1ABC K ", 20.0);
+        judge(&mut s, "CQ DE OK1ABC OK1ABC K", 20.0, &[(1, "OK1ABC")]);
+        assert_eq!(listed(&s), ["OK1ABC"]);
+        s.restore_text(snap);
+        assert_eq!(listed(&s), ["OK1ABC", "DL1ABC"]);
+        let call = cw_lang::qsonotes::NoteField::TheirCall;
+        assert_eq!(s.notes.view().text(call), "DL1ABC", "the notes from before");
+        clock(&mut s, 24.0);
+        assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+    }
+
+    /// T67.16: the copy guard and the one against interference silence a channel, and no final text of it comes any more.
+    #[test]
+    fn the_list_does_not_wait_for_ever_for_a_channel_that_was_silenced() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "CQ DE DL1ABD DL1ABD K ", 2.0);
+        s.apply(candidate_at(0, "DL1ABD", 2.6, 3.8));
+        clock(&mut s, 60.0);
+        assert!(s.calls_wait());
+        clock(&mut s, 100.0);
+        assert!(!s.calls_wait());
+    }
+
+    /// T67.16: the closing ends the last word, so its callsign of the first reading comes after it; the final text, which came right before it, has said which
+    /// callsigns there were.
+    #[test]
+    fn a_callsign_of_the_first_reading_that_comes_after_the_closing_is_late() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "CQ DE DL1ABC DL1ABD", 2.0);
+        judge(&mut s, "CQ DE DL1ABC DL1ABC", 2.0, &[(0, "DL1ABC")]);
+        s.apply(EngineEvent::ChannelClosed {
+            channel: 0,
+            time_s: 5.0,
+        });
+        s.apply(candidate_at(1, "DL1ABD", 3.3, 3.8));
+        clock(&mut s, 5.5);
+        assert_eq!(listed(&s), ["DL1ABC"]);
+        assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+    }
+
+    /// T67.16: the operator answers at once. The gate of the transmission reaches back into what the card has read already: that stays, with its final text.
+    #[test]
+    fn an_answer_at_once_takes_nothing_off_the_card() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "CQ DE DL1ABD ", 2.0);
+        s.tx.report(cw_lang::txgate::TxSource::Radio, 3.25, true);
+        assert!(
+            s.tx.covers(3.1),
+            "the last letters were sent a moment before"
+        );
+        // what is read of the own transmission is for nobody
+        say(&mut s, "DE SP9XYZ ", 3.3);
+        let calls = [(0, "DL1ABC"), (1, "SP9XYZ")];
+        judge(&mut s, "CQ DE DL1ABC DE SP9XYZ", 2.0, &calls);
+        assert_eq!(listed(&s), ["DL1ABC"]);
+        assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+    }
+
+    /// T67.16: the radio went somewhere else. What was heard before gets its final text and is shown as long as ever (a card keeps its station until there is
+    /// another one); what the decoder still held then is for nobody.
+    #[test]
+    fn the_final_text_of_a_place_that_was_left_is_that_of_what_was_heard_there() {
+        for second in [false, true] {
+            let mut s = AppState::default();
+            s.apply(opened(0));
+            if second {
+                judge(&mut s, "", 0.0, &[]);
+                say(&mut s, "CQ DE DL1ABD DL1ABD K ", 2.0);
+            } else {
+                say(&mut s, "CQ DE DL1ABC DL1ABC K ", 2.0);
+                s.apply(candidate_at(0, "DL1ABC", 2.6, 3.8));
+            }
+            clock(&mut s, 4.3);
+            s.leave();
+            // the decoder still held a word
+            say(&mut s, "OK1ABC", 4.4);
+            if second {
+                judge(&mut s, "CQ DE DL1ABC DL1ABC K", 2.0, &[(0, "DL1ABC")]);
+                judge(&mut s, "OK1ABC", 4.4, &[(1, "OK1ABC")]);
+            }
+            s.apply(EngineEvent::ChannelClosed {
+                channel: 0,
+                time_s: 5.5,
+            });
+            s.apply(candidate_at(1, "OK1ABC", 4.4, 4.9));
+            clock(&mut s, 6.0);
+            assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+            assert_eq!(listed(&s), ["DL1ABC"], "{second}");
+            let call = cw_lang::qsonotes::NoteField::TheirCall;
+            assert_eq!(s.notes.view().text(call), "DL1ABC", "{second}");
+        }
+    }
+
+    /// T67.16: the operator looks at another area for a moment, and what a row of the Radar has heard is judged then.
+    #[test]
+    fn a_look_at_another_area_takes_nothing_off_the_radar() {
+        for away in [false, true] {
+            let mut s = AppState {
+                radar_on: true,
+                ..Default::default()
+            };
+            s.apply(opened(0));
+            judge(&mut s, "", 0.0, &[]);
+            say(&mut s, "CQ TEST DL1ABD DL1ABD", 2.0);
+            s.radar_on = !away;
+            let last = "CQ TEST DL1ABC DL1ABC";
+            judge(&mut s, last, 2.0, &[(0, "DL1ABC")]);
+            s.radar_on = true;
+            say(&mut s, "TEST", 7.0);
+            judge(&mut s, "TEST", 7.0, &[]);
+            let row = s.radar.rows(8.0, true).remove(0);
+            assert_eq!(row.tail.trim(), "CQ TEST DL1ABC DL1ABC TEST", "{away}");
+            let call = row.call.map(|c| c.text);
+            assert_eq!(call.as_deref(), Some("DL1ABC"), "{away}");
+        }
+    }
+
+    /// T67.16: the alarm of the first reading comes at once and is not repeated; the second opinion has one for an own callsign that the first reading did not
+    /// have, at the frequency of the channel. The final text of the own transmission is read by nobody.
+    #[test]
+    fn the_second_opinion_sounds_the_alarm_that_the_first_reading_missed() {
+        let sent = "SP9XYZ DE DL1ABC K";
+        for (first, own, alarms) in [
+            (sent, false, vec![false]),
+            ("SPTTYZ DE DL1ABC K", false, vec![true]),
+            ("SPTTYZ DE DL1ABC K", true, vec![]),
+        ] {
+            let mut s = AppState::default();
+            s.alert.configure("SP9XYZ", false, false, None);
+            s.apply(opened(0));
+            judge(&mut s, "", 0.0, &[]);
+            if own {
+                s.tx.report(cw_lang::txgate::TxSource::Radio, 1.0, true);
+            }
+            say(&mut s, first, 2.0);
+            say(&mut s, " ", 3.8);
+            let mut all = s.alert.take_pending();
+            assert_eq!(all.len(), usize::from(first == sent));
+            judge(&mut s, sent, 2.0, &[(0, "SP9XYZ")]);
+            all.extend(s.alert.take_pending());
+            let second: Vec<bool> = all.iter().map(|p| p.second).collect();
+            assert_eq!(second, alarms, "{first} {own}");
+            assert!(all.iter().all(|p| (p.freq_hz - 600.0).abs() < 1e-9));
+            assert_eq!(listed(&s).is_empty(), own);
+        }
+    }
+
+    /// T67.16: in a later session the final text has the times, the channel and the callsign numbers of this state, also for the spots.
+    #[test]
+    fn the_final_text_of_a_later_session_is_shifted() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        say(&mut s, "E", 3.0);
+        s.apply(call(4, "SP9ABC", 1));
+        let base = s.begin_session();
+        let ev = EngineEvent::FinalText {
+            channel: 0,
+            t: 2.0,
+            chars: vec![ch(5, 1.0)],
+            calls: match candidate_at(0, "DL1ABC", 1.0, 1.5) {
+                EngineEvent::CallCandidate(c) => vec![c],
+                _ => Vec::new(),
+            },
+        };
+        let EngineEvent::FinalText {
+            channel,
+            t,
+            chars,
+            calls,
+        } = s.shifted_for_feed(&ev)
+        else {
+            panic!("another event");
+        };
+        assert!(channel > 0 && calls[0].channel == channel && calls[0].id > 4);
+        let times = [t, chars[0].time_s, calls[0].t_first, calls[0].t_last];
+        for (got, own) in times.into_iter().zip([2.0, 1.0, 1.0, 1.5]) {
+            assert!((got - base - own).abs() < 1e-9, "{got}");
+        }
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        say(&mut s, "DL1ABD ", 1.0);
+        judge(&mut s, "DL1ABC", 1.0, &[(0, "DL1ABC")]);
+        assert_eq!(listed(&s), ["DL1ABC"]);
+        assert_eq!(s.calls[0].channel, channel);
     }
 
     #[test]
@@ -1714,6 +2889,32 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_is_shifted_with_the_times_of_its_characters() {
+        let mut st = AppState::default();
+        st.apply(opened(0));
+        let at = st.begin_session();
+        let mut ev = revision(2.0, 2.5);
+        if let EngineEvent::Revision { ctx_times, .. } = &mut ev {
+            *ctx_times = vec![1.9, 2.6];
+        }
+        let EngineEvent::Revision {
+            channel,
+            t_start,
+            t_end,
+            ctx_times,
+            ..
+        } = st.shifted(ev)
+        else {
+            panic!("another event")
+        };
+        assert_eq!((channel, ctx_times.len()), (1, 2));
+        let got = [t_start, t_end, ctx_times[0], ctx_times[1]];
+        for (x, y) in got.iter().zip([2.0, 2.5, 1.9, 2.6]) {
+            assert!((x - (at + y)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn a_settled_event_is_shifted_and_sets_the_settled_time_of_its_channel() {
         let mut st = AppState::default();
         st.apply(opened(0));
@@ -1837,5 +3038,54 @@ mod tests {
         s.retune();
         assert!(s.radar.rows(10.0, true).is_empty());
         assert_ne!(s.radar.epoch(), epoch);
+    }
+
+    #[test]
+    fn the_callers_are_heard_only_while_they_are_wanted_and_never_in_the_own_transmission() {
+        let word = |t: f64| {
+            EngineEvent::PileupWord(cw_engine::PileupWord {
+                word: cw_lang::wordfeed::Word {
+                    text: "SP9XYZ".into(),
+                    t_start: t - 1.0,
+                    t_end: t,
+                    min_conf: 0.9,
+                    masked: "SP9XYZ".into(),
+                    prosign: false,
+                },
+                offset_hz: 1400.0,
+            })
+        };
+        let place = |st: &mut AppState| {
+            let w = cw_lang::dxwatch::DxWorked {
+                call: "SP9XYZ".into(),
+                t: 10.0,
+                t_start: 10.0,
+                partial: false,
+            };
+            st.dx_listen.update(&[w], true, 11.0);
+            st.dx_listen.view(11.0).offset_hz
+        };
+        let mut st = AppState::default();
+        st.apply(word(9.0));
+        assert_eq!(place(&mut st), None);
+        st.set_dx_listen(true);
+        st.apply(word(9.0));
+        assert_eq!(place(&mut st), Some(1400.0));
+        // Clear forgets it and Undo brings it back
+        let snap = st.snapshot_text();
+        st.clear_text();
+        assert_eq!(place(&mut st), None);
+        st.restore_text(snap);
+        assert_eq!(place(&mut st), Some(1400.0));
+        // another tone: the old offsets say nothing
+        st.apply(EngineEvent::PileupReset);
+        st.dx_listen.update(&[], true, 11.0);
+        assert_eq!(place(&mut st), None);
+        // switched off: Undo does not bring it back
+        st.apply(word(9.0));
+        let snap = st.snapshot_text();
+        st.set_dx_listen(false);
+        st.restore_text(snap);
+        assert_eq!(place(&mut st), None);
     }
 }

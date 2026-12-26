@@ -3,10 +3,12 @@
 //   getUserMedia -> AudioContext -> AudioWorklet (capture-processor.js)
 //        -- MessagePort (a pool of transferred buffers) --> decoder-worker.js (wasm)
 //   decoder-worker.js -- postMessage --> this file: events, levels, bytes for the serial port
-import { text as tr, LANGUAGES, languageFor, loadLanguage } from './strings.js';
+import { text as tr, STRINGS, LANGUAGES, languageFor, loadLanguage } from './strings.js';
 import { SCP_NAME, SCP_URL, RBN_DOMAIN, RBN_URL, scpLine, splitAtLink } from './about.js';
 import { LearnView, QuizView, panelMark, minRowsPx, LEARN_LOW_H } from './learn.js';
-import { RadarView, QueueView, queueTag, radarFoldMark, readForecastOn, readSapProfile, ownTempoApplies, nextLine, SAP_LEVELS, SAP_WPM_RANGE, SAP_STRATEGIES } from './radar.js';
+import { resolveLevel, labelText, labelCall } from './wflabel.js';
+import { roleOf } from './exchcard.js';
+import { RadarView, QueueView, PressGate, ageText, queueTag, radarFoldMark, readForecastOn, readSapProfile, ownTempoApplies, nextLines, nextIsFree, SAP_LEVELS, SAP_WPM_RANGE, SAP_STRATEGIES } from './radar.js';
 import { StationsView, foldMark, readLimits, levelOf, LEVELS, S5_DB, MAX_WPM_RANGE, MIN_SNR_RANGE, clampNum } from './stations.js';
 import { TraceView } from './trace.js';
 import { HandView } from './hand.js';
@@ -17,18 +19,20 @@ import { TncPort } from './tnc.js';
 import { Waterfall } from './waterfall.js';
 import { LOOKS, PRESETS, styleOf } from './waterfall-looks.js';
 import { SPEED_MIN, SPEED_MAX, SPEED_DEFAULT, SPEED_DEFAULT_V, resolveClick } from './waterfall-levels.js';
-import { SideCards, updateSideVisibility, newestCallable } from './cards.js';
+import { LISTEN_STALE_S, SideCards, updateSideVisibility, newestCallable } from './cards.js';
 import { LevelClock, levelWord, levelWordForFooter, tncMark, tncLabel } from './levelword.js';
 import { rxState, RX_SYMBOL, recLabel } from './rxstate.js';
 import { initSegmented, roving, syncSegmented } from './segmented.js';
 import { makeWav, openWav } from './wav.js';
-import { HEADER_PROBE_BYTES, confirmCenterText, parseCenterInput, parseCenterKhz, centerLineFor, centerText, centerHasUnit, khzText, splitChosen, skippedFiles, onlyDumpName, refusalText, noteText, readXattrBytes, shortName, wavReason } from './iq-info.js';
+import { HEADER_PROBE_BYTES, confirmCenterText, parseCenterInput, parseCenterKhz, centerLineFor, centerText, centerHasUnit, bandName, khzText, splitChosen, skippedFiles, onlyDumpName, refusalText, noteText, readXattrBytes, shortName, wavReason } from './iq-info.js';
 import { SHORTCUTS, shortcutOf, shortcutList } from './shortcuts.js';
 import { MagnifyUi } from './magnify-ui.js';
+import { CqPanel } from './cqplace.js';
+import { ReplayUi } from './replay-ui.js';
 import { SpotsLink, spotsNode, spotsRadio } from './spots.js';
-import { RigLink, operatorTransmits, planTune, audioToRf, radioToneOfRf, khzText as rigKhzText, STALE_AFTER_S, DEFAULT_PITCH_HZ, FREQ_MIN_HZ, FREQ_MAX_HZ } from './rig.js';
+import { RigLink, operatorTransmits, planTune, audioToRf, radioJson, radioToneOfRf, khzText as rigKhzText, STALE_AFTER_S, DEFAULT_PITCH_HZ, FREQ_MIN_HZ, FREQ_MAX_HZ } from './rig.js';
 import { parseThreshold, parseNumberText, settleNumber, normalizeBridgeBase, oneOf, storageWorks } from './settings.js';
-import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, AUDIO_RATE as SDR_RATE, POLL_MS as SDR_POLL_MS } from './sdr.js';
+import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, AUDIO_RATE as SDR_RATE } from './sdr.js';
 import { BAR, BAR_STEPS } from './bar-plan.js';
 import { WidePanel, FOLLOW_AVAILABLE } from './waterfall-wide.js';
 
@@ -39,7 +43,11 @@ const WANTED_RATE = 48000;
 const BLOCK = 2048;
 // the microphone's blocks are BLOCK frames at this rate (about 43 ms); a file plays in blocks of the same length of time (UX38b-6)
 const CAPTURE_RATE = 48000;
-const POOL = 16;
+// Blocks the capture worklet may have out at the same time: 6 s of the microphone. The worker is one thread: a second reading of a
+// transmission (the second opinion, T67.7) runs inside `push_audio` and holds it up, and the blocks that come meanwhile must wait in
+// the pool instead of being dropped (16 blocks were 0.68 s; a reading of a long transmission takes longer). The cost is 141 blocks of
+// 8 KB, and a worker that cannot keep up lets the text run up to 6 s late before the overruns begin.
+const POOL = Math.ceil((6 * CAPTURE_RATE) / BLOCK);
 const HEADER = 2;
 
 const $ = (id) => document.getElementById(id);
@@ -99,7 +107,7 @@ function settleRangedField(id, noteId, current, whole) {
   el.value = fieldNumText(value);
   const note = $(noteId);
   note.hidden = fine;
-  note.textContent = fine ? '' : t('field_note', fieldNumText(lo), fieldNumText(hi), fieldNumText(value));
+  keepText(note, fine ? null : () => t('field_note', fieldNumText(lo), fieldNumText(hi), fieldNumText(value)));
   return value;
 }
 
@@ -185,8 +193,9 @@ const app = {
   scpName: '',
   scpSeq: 0, // the number of the last question about the callsign book; an older answer is ignored
   scpInfo: null, // the callsign book the About tab shows: {loaded, release}, from the worker
-  contextNote: '',
-  rollingFiles: null, // {lm, words}: which files of the configuration of T48.8 the worker read (T48.10); null before or when not asked for
+  contextNote: null, // () => the text of the note by the context switch, made when it is drawn (the language)
+  secondFile: null, // whether the worker read the character model of the second opinion (T67.7); null before or when not asked for
+  rollingFiles: null, // {lm, words}: which files of the "revise as it goes" configuration the worker read (T48.10); null before or when not asked for
   tnc: null,
   tncMessage: '',
   tncDroppedShown: false, // the warning about text that did not reach the port is on the warning banner
@@ -195,6 +204,7 @@ const app = {
   modeBeforeIq: null, // the view and the receiver chosen before an IQ file took the window (syncIqMode)
   sessionContext: '', // the context (switch and profile) of the running session, see contextKey()
   contextSeq: 0, // numbers the changes of the context of a running session (the newest wins)
+  fileSession: false, // the running session (or the last one) plays a file
   sessionDecoder: null, // the decoder of the running session: neural, classic or rtty
   swapping: false, // the receiver is being replaced in a running session
   lastReceiver: null, // CW or RTTY: the receiver of the latest session
@@ -216,6 +226,7 @@ const app = {
   watchSeq: 0,
   watchValid: [], // the watched callsigns that passed the check
   alerts: [], // newest first, at most 20
+  alertsReplaced: [], // the latest alarms for a similar callsign whose row an exact one of the final text has (T67.16)
   banner: null, // {alert, shownAt}
   alarmMarks: new Map(), // channel -> until (ms)
   titleMarked: false,
@@ -226,7 +237,9 @@ const app = {
   learnPick: null, // the channel the learner picked on the card of the stations (T49.8); null = the one that spoke last
   stationsView: null,
   radarView: null, // the Radar card of the Contest area (M50)
-  queueView: null, // the queue "Next Best Station" of the Radar card (T50.4)
+  queueView: null, // the buttons of the queue "Next Best Station" (T50.4)
+  radarGate: null, // keeps the Radar card still while one of its buttons is held down (`PressGate`)
+  sapReveal: 0, // the id of the last action of the queue that brings the line of its station into view
   sapId: 0,
   lastRadar: null, // the last list of the Radar (read by the tests)
   traceView: null,
@@ -235,7 +248,9 @@ const app = {
   lastHand: null,
   quizView: null, // the question of the quiz after an exchange (T49.12)
   lastQuiz: null, // the last question the session sent (read by the tests)
+  cq: null, // "A place for CQ" (FUNC4.3): `CqPanel`, made at the start of the page
   magnify: null, // "Magic selection" (T50.7): `MagnifyUi`, made at the start of the page
+  replay: null, // "Replay of the DX" (FUNC5.4): `ReplayUi`, made at the start of the page
   monitor: null, // the monitor of the running capture (T49.4): {node, view, follow, replaySecs}
   clearUndo: null, // {taken, until}: what the last Clear took away, for Undo
   clearUndoTimer: 0,
@@ -261,6 +276,7 @@ function renderRangeValues() {
   $('contrast-out').textContent = `${decimalText($('contrast-range').value, 1)} dB`;
   $('brightness-out').textContent = `${$('wf-brightness').value} %`;
   $('volume-out').textContent = decimalText($('alert-volume').value, 2);
+  $('speed-out').textContent = wfSpeedText(); // its unit is a word
 }
 
 function renderShortcuts() {
@@ -279,23 +295,40 @@ function renderWaterfallLabel() {
 /** Sets the copies of the waterfall panel from the originals (set by `setupWfPanel`); the language change calls it too. */
 let syncWfPanel = () => {};
 
+/** The elements that `selector` finds on the page and in the window of the compact bar, which has a document of its own. */
+function everywhere(selector) {
+  return [document, compact.win?.document].flatMap((doc) => (doc ? [...doc.querySelectorAll(selector)] : []));
+}
+
+const keptTexts = new Map(); // element -> () => its text
+
+/** Puts a text with values in it (a warning, "use a number from 5 to 60") into an element where it stays: kept as the function that makes it, for a change of the language. `null` empties the element. */
+function keepText(el, make) {
+  if (make) keptTexts.set(el, make);
+  else keptTexts.delete(el);
+  const text = make ? make() : '';
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function applyLanguage(lang) {
   app.lang = LANGUAGES.some((l) => l.code === lang) ? lang : 'en';
   document.documentElement.lang = app.lang === 'zh' ? 'zh-Hans' : app.lang;
-  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  if (compact.win) compact.win.document.documentElement.lang = document.documentElement.lang;
+  for (const el of everywhere('[data-i18n]')) el.textContent = t(el.dataset.i18n);
   syncSpanQuick();
-  for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  for (const el of everywhere('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  for (const [el, make] of keptTexts) keepText(el, make);
   for (const el of document.querySelectorAll('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria));
   for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
   syncSegmented(); // the labels of the button groups
-  syncWfPanel(); // and the copies of them in the waterfall panel
   app.learnView?.render();
   app.quizView?.render();
   app.stationsView?.render();
-  if (app.stationsView) syncStationsFold();
+  if (app.stationsView) { syncStationsFold(); syncStationsControls(); } // (the decimal mark of the level)
   syncLearnPanels();
   app.radarView?.render();
-  if (app.radarView) syncRadarFold();
+  app.queueView?.render(); // the buttons of the queue over the cards
+  if (app.radarView) { syncRadarFold(); syncExchangeFold(); }
   app.traceView?.render();
   app.handView?.render();
   renderMonitor();
@@ -304,6 +337,14 @@ function applyLanguage(lang) {
   renderDecoder();
   syncRolling();
   renderIq(); // the texts of an open IQ recording follow the language
+  app.wide?.requestDraw(); // and the notes in its picture
+  const dial = parseDial($('sdr-dial').value);
+  if (dial !== null) $('sdr-dial').value = dialText(dial, commaLang());
+  renderSdr(); // and those of the SDR
+  app.replay?.languageChanged();
+  fitCqButton();
+  app.cq?.render();
+  if (app.magnify?.open) app.magnify.render(); // and those of the magic selection
   renderListen();
   void refreshListenDevices(); // the default entry of the list of the listening output
   showRttyBaud();
@@ -313,12 +354,26 @@ function applyLanguage(lang) {
   renderBar();
   renderShortcuts();
   renderRangeValues();
+  syncWfPanel(); // the copies in the waterfall panel, after what they copy: the labels of the button groups and the values of the sliders
   refreshThresholds();
   if (app.sideCards) {
     app.sideCards.relabel();
     renderRule();
   }
   if (app.transcript) {
+    // the texts of the page in the rows of the text, the ones that are there too
+    app.transcript.setTexts({
+      call: t('call_tip'),
+      me: t('sender_me'),
+      revised: t('revised_fragment'),
+      second: t('rev_second'),
+      nobody: t('rev_nobody'),
+      noise: t('rev_noise'),
+      nothing: t('rev_nothing'),
+      raw: (text) => t('rev_raw', text),
+      zone: (w) => t('zone_mismatch', w.zone, w.call, w.allowed.join(', ')),
+      mark: (clock) => t('mark_line', clock),
+    });
     syncTextButtons(); // the tooltip of the off buttons follows the language
     syncDim(); // the tooltip of the switch and of the signs follows the language
     renderNewButton();
@@ -347,9 +402,11 @@ function applySafeColors(on) {
 function showError(message, retry = false) {
   const el = $('error-banner');
   el.textContent = message;
+  el.title = '';
   if (retry) {
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset.i18n = 'retry_load'; // a change of the language finds it; the message keeps the words of its moment, as in the program
     btn.textContent = t('retry_load');
     btn.addEventListener('click', () => location.reload());
     el.append(' ', btn);
@@ -358,6 +415,7 @@ function showError(message, retry = false) {
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'banner-close';
+  close.dataset.i18n = 'close_error_btn';
   close.textContent = t('close_error_btn');
   close.addEventListener('click', clearError);
   el.append(' ', close);
@@ -369,10 +427,10 @@ function clearError() {
   $('error-banner').textContent = '';
 }
 
-function showWarning(message) {
-  const el = $('warning-banner');
-  el.textContent = message;
-  el.hidden = !message;
+/** Shows the warning that `make` words, or takes the warning away (`null`). It may stay for hours, so it follows the language. */
+function showWarning(make) {
+  keepText($('warning-banner'), make);
+  $('warning-banner').hidden = !make;
 }
 
 /** A short message in the status line (1.5 s unless said otherwise) that the regular updates do not overwrite. */
@@ -413,6 +471,8 @@ function stateText() {
   if (app.state === 'stopping') return t('state_stopping');
   // a file that plays is not the card that listens (L6-U6); after a file over a stopped capture the status says the capture is stopped
   if (app.state === 'running' && app.wavRun?.paused && !app.sdrRun) return t('file_pause');
+  // stays when the banner is closed: without it a stopped decoder looks like a quiet band (FUNC7.8)
+  if (app.state === 'running' && app.decoderFailed) return t('state_decoder_failed');
   if (app.state === 'running') return t((app.wavRun && !app.sdrRun) || app.iqRun ? 'state_file' : 'state_running');
   if (!app.loaded && app.workerReady) return t('state_loading');
   if (app.captureStopped) return t('state_capture_stopped');
@@ -489,8 +549,8 @@ function renderStatus() {
   const noteText = app.note && Date.now() < app.note.until ? app.note.text : '';
   if (note.textContent !== noteText) note.textContent = noteText;
   $('status-offline').textContent = app.offlineReady ? t('offline_ready') : '';
-  $('status-overruns').textContent = app.stats.dropped > 0 ? t('overruns', app.stats.dropped) : '';
-  $('context-note').textContent = app.contextNote || '';
+  $('status-overruns').textContent = app.stats.dropped > 0 ? t('overruns', decimalText(Math.max(0.1, app.stats.dropped / (app.rate || 48000)), 1)) : '';
+  $('context-note').textContent = app.contextNote?.() ?? '';
   renderTnc();
 }
 
@@ -526,6 +586,7 @@ function renderTnc() {
   note.hidden = !(supported && waiting);
   note.textContent = waiting ? t('tnc_stalled') : '';
   $('tnc-single-only').hidden = !(supported && multi); // in the many-signal mode nothing is sent to the port
+  $('tnc-second').hidden = !supported || multi || !secondWanted() || secondOffReason() !== null;
   // as in the program: only once a port was chosen, and in the one-signal mode (the port has one text stream)
   // the port as the program says it: open, closed while the decoder runs (an error), or idle (T39.46)
   const show = supported && app.tncChosen && !rttySelected() && !multi;
@@ -537,7 +598,7 @@ function renderTnc() {
 }
 
 function onTncState(s) {
-  $('tnc-forget-result').textContent = ''; // the answer of the last click is stale once the port changes
+  keepText($('tnc-forget-result'), null); // the answer of the last click is stale once the port changes
   if (s.state === 'open' || s.state === 'error') app.tncChosen = true; // a port was chosen: the status bar names the state from now on
   if (s.kind === 'open' && s.error) showError(t('tnc_error_open', s.error));
   else if (s.kind === 'write') {
@@ -554,10 +615,10 @@ function onTncState(s) {
 function onTncDropped(n) {
   if (n > 0) {
     app.tncDroppedShown = true;
-    showWarning(t('tnc_dropped', n));
+    showWarning(() => t('tnc_dropped', n));
   } else if (app.tncDroppedShown) {
     app.tncDroppedShown = false;
-    showWarning('');
+    showWarning(null);
   }
 }
 
@@ -591,8 +652,13 @@ function renderButtons() {
   for (const id of ['device-select', 'refresh-btn', 'input-channel']) $(id).title = idle ? '' : t('device_locked_tip');
   // the input is read at the start: while it runs the controls are grey and the Audio tab says why
   $('input-locked-hint').hidden = idle;
-  $('context-check').disabled = !(idle || (running && !app.swapping)) || $('decoder-select').value !== 'neural' || !!app.iqRun;
-  $('context-check').title = app.iqRun ? t('iq_run_no_context') : '';
+  $('context-check').disabled = !(idle || (running && !app.swapping)) || $('decoder-select').value !== 'neural' || !!app.iqRun || rttySelected();
+  $('rtty-context').disabled = !(idle || (running && !app.swapping)); // a session that starts has its files chosen already
+  // the reason, on the box and on its words (RTTY has a switch of its own, in the Decoder tab)
+  const contextOff = app.iqRun ? 'iq_run_no_context' : rttySelected() ? 'second_opinion_cw' : '';
+  $('context-check').title = contextOff && t(contextOff);
+  $('context-label').title = t(contextOff || 'context_tip');
+  $('context-label').classList.toggle('off', $('context-check').disabled);
   syncRolling();
   renderRecordButton();
   renderFileBar();
@@ -655,6 +721,7 @@ function setState(state) {
     app.lastRadar = null;
     app.radarView?.setData(null);
     app.queueView?.setData(null);
+    app.sideCards?.syncMore?.(); // the steps and the previous exchanges fold while the Radar has stations (review T66.12)
   }
   if (state === 'idle' && app.tutorial) app.tutorial.ownCapture = false; // a later session is not the level check's
   renderButtons();
@@ -691,6 +758,17 @@ function anchorClipWord(clipping) {
 /** The key of the word of each level (T39.46). */
 const LEVEL_WORD_KEY = { quiet: 'level_quiet', good: 'level_good', loud: 'level_loud' };
 
+/**
+ * Writes the text of an element, or its `hidden`, only when it is another one. The meter is drawn at every frame, and for the observer of the
+ * bar (`watchBar`) the same value written again is a change too: the bar was fitted anew at every frame, on an idle page as well.
+ */
+function putText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+function putHidden(el, hidden) {
+  if (el.hidden !== hidden) el.hidden = hidden;
+}
+
 function renderMeter() {
   const db = app.level;
   const lit = litSegments(db);
@@ -722,18 +800,16 @@ function renderMeter() {
   cbLevel.className = levelClass;
   meter.classList.toggle('clipping', clipping);
   meter.setAttribute('aria-valuenow', String(Math.round(db)));
-  $('level-db').textContent = db <= -100 ? '-- dBFS' : `${db.toFixed(0)} dBFS`;
+  putText($('level-db'), db <= -100 ? '-- dBFS' : `${db.toFixed(0)} dBFS`);
   // the live value is in the tooltip too: a page too narrow for the number beside the meter has no other place for it (RU-17)
   const tip = `${t('meter_tip')} (${clipping ? t('overload') : $('level-db').textContent})`;
   if (meter.title !== tip) meter.title = tip;
-  $('clip-indicator').hidden = !clipping;
+  putHidden($('clip-indicator'), !clipping);
   anchorClipWord(clipping);
-  $('level-db').hidden = clipping;
-  $('wpm-readout').textContent = app.wpm === null ? t('no_wpm') : String(Math.round(app.wpm));
-  if (app.banner && Date.now() - app.banner.shownAt >= BANNER_MS) {
-    app.banner = null;
-    renderBanner();
-  }
+  putHidden($('level-db'), clipping);
+  putText($('wpm-readout'), app.wpm === null ? t('no_wpm') : String(Math.round(app.wpm)));
+  if (app.banner && Date.now() - app.banner.shownAt >= BANNER_MS) closeAlarmBanner();
+  if (app.banner?.alert.second) putText($('alert-banner-line'), alarmLine(app.banner.alert)); // (how long ago it was)
   if (app.alarmMarks.size > 0 && Date.now() > Math.min(...app.alarmMarks.values())) updateWfMarkers();
   if (app.wf) app.wf.draw();
   requestAnimationFrame(renderMeter);
@@ -770,6 +846,7 @@ function ensureWorker() {
   });
   app.workerReady.catch(() => {});
   const noSimd = new URLSearchParams(location.search).has('nosimd');
+  app.wf?.newClock();
   worker.postMessage({ type: 'init', base: './dist/', simd: !noSimd });
   worker.postMessage({ type: 'contrast', db: Number(store.get('contrast', '45')) });
   return app.workerReady;
@@ -793,6 +870,10 @@ function takeWaiter(type) {
 }
 
 function onWorkerMessage(m) {
+  if (m.type === 'quiet') {
+    app.cq?.onQuiet(m);
+    return;
+  }
   if (m.type === 'magnified') {
     app.magnify?.onMagnified(m);
     return;
@@ -812,6 +893,9 @@ function onWorkerMessage(m) {
   const w = takeWaiter(m.type);
   if (w) w.resolve(m);
   switch (m.type) {
+    case 'film':
+      app.replay?.add(filmOf(m));
+      break;
     case 'events':
       onEvents(JSON.parse(m.json));
       break;
@@ -867,22 +951,20 @@ function onWorkerMessage(m) {
       // the list of the Contest Radar (M50): rows of the stations of the received slice, from the same code as the program's
       const data = JSON.parse(m.json);
       app.lastRadar = data; // read by the tests
-      app.radarView?.setData(data);
-      app.queueView?.setData(data);
-      updateWfMarkers(); // the stations of the queue are marked on the waterfall
-      $('radar-none').hidden = data.rows.length > 0;
-      syncOwnTempo();
-      updateCompact(); // the compact bar names the next station of the queue (T50.10, P5)
+      // not while a button of the card is held down; a list that waited and is not the newest any more (the session ended) is not drawn
+      app.radarGate.run(() => { if (app.lastRadar === data) showRadar(data); });
       break;
     }
     case 'sapresult':
       // the answer to an action of the queue (T50.4): "listen" tunes the sound of the page, as a click on the waterfall; nothing goes to a radio
       if (m.result && m.result.outcome === 'listen' && Number.isFinite(m.result.freq_hz)) listenHere(m.result.freq_hz);
+      if (m.id === app.sapReveal && m.result?.outcome === 'applied') app.radarView?.revealChosen(); // the list with the new choice comes next
       break;
     case 'keyruns':
       app.keyRuns.add(JSON.parse(m.json));
       break;
     case 'started':
+      app.decoderFailed = null;
       // a new session counts its stream time and channel ids from 0 again: the stretches of the old one would pin the bar's right edge
       app.keyRuns.clear();
       // ... and so would the channel the learner picked on the card of the stations
@@ -895,6 +977,7 @@ function onWorkerMessage(m) {
       app.lastRadar = null;
       app.radarView?.setData(null);
       app.queueView?.setData(null);
+      app.sideCards?.syncMore?.(); // the steps and the previous exchanges fold while the Radar has stations (review T66.12)
       $('radar-none').hidden = false;
       syncRadarNone();
       syncOwnTempo();
@@ -926,10 +1009,13 @@ function onWorkerMessage(m) {
       onCatalogue(JSON.parse(m.json));
       break;
     case 'spectrum':
-      if (app.wf) app.wf.addDb(m.db);
+      if (app.wf) app.wf.addDb(m.db, m.times);
       break;
     case 'tracks':
       app.tracks = m.hz; // the confirmed tracks seen in the spectrum (T39.67)
+      break;
+    case 'letters':
+      if (app.wf) app.wf.setLetters(JSON.parse(m.json));
       break;
     case 'recordedAudio':
       if (app.recording) {
@@ -942,7 +1028,7 @@ function onWorkerMessage(m) {
       if (app.recording) saveRecording(m.full);
       break;
     case 'journalfull':
-      showWarning(t('journal_full'));
+      showWarning(() => t('journal_full'));
       break;
     case 'journal':
     case 'callchecked':
@@ -1023,6 +1109,7 @@ function onEvents(events) {
     if (e.type === 'paragraph') app.transcript.startParagraph(e);
     else if (e.type === 'char') {
       if (e.text.trim() !== '') app.lastCharT = e.time_s;
+      app.decoderFailed = null; // it writes
       app.transcript.addChar(e);
       app.magnify?.heard.push(e.time_s, app.transcript.freq.get(e.channel) ?? 0, e.text); // the main reading, for "Magic selection" (T50.7)
     }
@@ -1031,15 +1118,22 @@ function onEvents(events) {
       renderChannelSelect();
     }
     else if (e.type === 'closed') app.transcript.closeChannel(e.channel);
-    else if (e.type === 'sender') app.transcript.setSender(e, t('sender_me'));
+    else if (e.type === 'sender') app.transcript.setSender(e);
     else if (e.type === 'mycall') onMyCall(e);
-    else if (e.type === 'words') app.transcript.applyWords(e.words, t('call_tip'));
-    else if (e.type === 'revision') app.transcript.applyRevision(e, t('revised_fragment'));
+    else if (e.type === 'words') (e.revised ? app.transcript.applyRevisedWords(e.words) : app.transcript.applyWords(e.words));
+    else if (e.type === 'revision') app.transcript.applyRevision(e);
     else if (e.type === 'settled') app.transcript.settle(e.channel, e.t);
     else if (e.type === 'zone') {
-      for (const w of e.warnings) app.transcript.addZoneMark({ channel: e.channel, t_end: e.t_end }, t('zone_mismatch', w.zone, w.call, w.allowed.join(', ')));
+      for (const w of e.warnings) app.transcript.addZoneMark({ channel: e.channel, t_end: e.t_end }, w);
     }
     else if (e.type === 'error') showError(t('err_worker', e.message));
+    else if (e.type === 'decoder_stopped') {
+      app.decoderFailed = e.message;
+      showError(t('decoder_failed_note'));
+      $('error-banner').title = e.message;
+      renderStatus();
+      updateCompact();
+    }
   }
   flushBeep();
 }
@@ -1081,7 +1175,7 @@ function themeColors() {
   const v = (n) => cs.getPropertyValue(n).trim();
   const night = document.documentElement.dataset.theme === 'night';
   // the labels stand on a dark backing: white in every palette, amber at night (as `Theme::wf_label`)
-  return { panel: v('--bg-panel'), dim: v('--text-dim'), error: v('--error'), alarm: v('--mycall-fg'), text: v('--text'), label: night ? '#e0a872' : '#ffffff', ok: v('--ok'), night };
+  return { panel: v('--bg-panel'), dim: v('--text-dim'), error: v('--error'), alarm: v('--mycall-fg'), text: v('--text'), label: night ? '#e0a872' : '#ffffff', ink: v('--bg-window'), ok: v('--ok'), night, group_window: v('--group-window'), group_prepare: v('--group-prepare'), group_watch: v('--group-watch'), group_outside: v('--group-outside') };
 }
 
 /** Chooses the span of the picture by the select of the Appearance tab (the quick choice on the picture uses the same). */
@@ -1109,6 +1203,8 @@ function setupWaterfall(geometry) {
   renderBar();
   app.wf.setSpan($('wf-span').value);
   app.wf.outOfRange = () => t('wf_out_of_range');
+  app.wf.lettersWanted = wfLettersWanted;
+  app.wf.onLettersAsk = (ask) => app.worker?.postMessage({ type: 'letters', ask });
   // RTTY: the cursor shows the pair a click would set (display only), red when a tone would fall out of band
   app.wf.preview = (hz) => {
     if (!rttySelected()) return null;
@@ -1134,6 +1230,17 @@ function setupWaterfall(geometry) {
       else tuneRequest({ kind: 'click', frac }).then(onWaterfallClick);
     }
   };
+  // a click on the label of a station of the queue chooses it (M66, T66.4); another label leaves the click to the tuning
+  app.wf.onLabel = (channel) => {
+    const q = app.lastRadar?.sap?.queue;
+    if (!queueTag(q, channel)) return false;
+    chooseByLabel(channel, q);
+    return true;
+  };
+  app.wf.hoverStation = (hz) => {
+    const at = clickTarget(hz);
+    return at.kind === 'snapped' ? at.hz : null;
+  };
   app.wf.hoverNote = (hz) => {
     if (rttySelected()) return '';
     const at = clickTarget(hz);
@@ -1147,7 +1254,7 @@ function setupWaterfall(geometry) {
       return;
     }
     if ($('mode-select').value === 'multi') return;
-    tuneRequest({ kind: 'wheel', freq: readNumber('freq-input', 600), delta, step }).then(setFreq);
+    tuneRequest({ kind: 'wheel', freq: readNumber('freq-input', 600), delta, step }).then((hz) => setFreq(hz, true));
   };
   app.wf.onContext = (frac, x, y) => openWfMenu(app.wf.g.hz_at_left + frac * app.wf.g.hz_span, x, y);
   updateWfMarkers();
@@ -1163,7 +1270,7 @@ const RIG_NOTE_MS = 6000;
 /** The radio's frequency may differ from the asked one by this much after the read-back, Hz (as the program). */
 const RIG_TOLERANCE_HZ = 1;
 
-const rigState = { link: null, linkBase: null, pending: false, note: null, axisKey: '', txSent: false };
+const rigState = { link: null, linkBase: null, pending: false, note: null, axisKey: '', txSent: false, dialAt: null };
 
 function rigSource() {
   return $('rig-source').value;
@@ -1244,10 +1351,28 @@ function syncTx() {
   app.worker?.postMessage({ type: 'tx', on });
 }
 
+/**
+ * Hands every new reading of the radio to the decoder while its sound is the one heard: turned by hand, the dial moves the band under the tone, and
+ * the channels and the callsigns move with it (T39.36; the rule and the program's `dial_step`: cw-rig `DialWatch`). Not while the radio is being
+ * tuned from here. A lost link says nothing: the time of the next reading shows how long it was.
+ */
+function syncDial() {
+  if (rigState.pending) return;
+  const heard = app.state === 'running' && !playsFile() && !app.iqRun && !app.sdrRun && !app.rtty;
+  const link = heard && rigSource() === 'bridge' && rigState.link?.state ? rigState.link : null;
+  const at = link ? link.readAt : null;
+  if (at === rigState.dialAt) return;
+  rigState.dialAt = at;
+  const radio = link ? radioJson(link.state, radioConvention(), { ptt: link.state.ptt }) : 'null';
+  app.worker?.postMessage({ type: 'dial', radio, at: (at ?? 0) / 1000 });
+}
+
 /** Draws what the radio changed: the status texts and (when its inputs changed) the axis. */
 function renderRig() {
   void sdrFollowStep();
   syncTx();
+  syncDial();
+  app.cq?.step();
   syncSpots();
   const text = rigStatusText();
   if ($('rig-status').textContent !== text) $('rig-status').textContent = text;
@@ -1360,10 +1485,12 @@ async function sdrFollowStep() {
   }
   sdrFollowBusy = true;
   try {
-    if (await setSdrDial(target)) {
+    const done = await setSdrDial(target);
+    if (done) {
       sdrFollowLast = signal;
       if (app.sdrRun === run) shiftTonesBy(-step);
-    } else sdrFollowRetryAt = Date.now() + 3000; // a refused move is tried again later, not at every poll
+    } else if (done === null) sdrFollowLast = signal; // refused by the receiver: not again until the radio moves (as the program)
+    else sdrFollowRetryAt = Date.now() + 3000; // a failed move is tried again later, not at every poll
   } finally {
     sdrFollowBusy = false;
   }
@@ -1383,9 +1510,10 @@ function spotsEnabled() {
   return $('spots-enable').checked;
 }
 
-/** Whether characters may give spots: a live capture of CW (a file runs faster than the clock; RTTY has no spots). */
+/** Whether characters may give spots: a live capture of CW (a file runs faster than the clock; RTTY has no spots; the stations of the bridge's Demo are not on the air). */
 function spotsLive() {
-  return app.state === 'running' && !playsFile() && !app.iqRun && !app.rtty;
+  const demo = Boolean(app.sdrRun) && sdrUi.link?.state?.name === 'Demo';
+  return app.state === 'running' && !playsFile() && !app.iqRun && !app.rtty && !demo;
 }
 
 /**
@@ -1599,6 +1727,10 @@ function initWfMenu() {
     closeWfMenu();
     tuneRadioHere(Math.round(hz));
   });
+  $('wf-menu-cq').addEventListener('click', () => {
+    closeWfMenu();
+    app.cq.toggle();
+  });
   $('wf-menu-magnify').addEventListener('click', () => {
     closeWfMenu();
     app.magnify.toggle();
@@ -1633,13 +1765,15 @@ function tuneRequest(msg) {
 
 /** A click on the waterfall tunes; in the many-signals mode it switches to following that signal. */
 function onWaterfallClick(hz) {
-  if ($('mode-select').value === 'multi') {
+  const many = $('mode-select').value === 'multi';
+  if (many) {
     $('mode-select').value = 'single';
     store.set('mode', 'single');
     updateModeFields();
     renderTnc();
   }
   setFreq(hz);
+  if (many) sendView(); // the cards per channel go with the mode, as when it is changed in its list
 }
 
 /** The range of the CW tone field, Hz (T39.61): the detector's range. These are the fallbacks; the limits come from the geometry of the decoder (`tune_min_hz`, `tune_max_hz`, the program's `TUNE_MIN_HZ` and `TUNE_MAX_HZ`) once it is loaded. */
@@ -1668,38 +1802,26 @@ function storedFreq() {
   return String(clampTone(raw.trim() === '' ? NaN : Number(raw)));
 }
 
-/** Sets the tuning frequency (field, storage, running session, waterfall). */
-function setFreq(hz) {
+/** Sets the tuning frequency (field, storage, running session, waterfall); `step`: by a step of the arrow keys or of the wheel. */
+function setFreq(hz, step = false) {
   clearNote();
   const f = clampTone(hz);
+  const stepped = step ? f - readNumber('freq-input', 600) : 0;
   $('freq-input').value = String(f);
   store.set('freq', f);
-  sendModeChange();
+  sendModeChange(stepped);
   updateWfMarkers();
 }
 
 /**
- * The callsign label of each channel from the cards per channel (T39.2), as `card_label` of the program: `CQ <call>` when the
- * station runs, else the caller's call; a call with `?` is not known and gives no label. The cards per channel exist only in
- * the multi mode with their switch on.
+ * The callsign label of each channel (T39.2), as in the program: `CQ <call>` when the station runs, else the call of the one station heard. A `?` at the
+ * end marks a call in doubt (T39.36): the station signed with it once, or it was heard at this tone before the operator tuned away. With a `?` elsewhere
+ * the call is not known and gives no label. In the multi mode the labels come from the cards per channel (their switch is on), with one signal from what
+ * was heard at its tone, never from the exchange card, which keeps the last QSO of any station.
  */
 function channelCallLabels(cards) {
-  const out = new Map();
-  const known = (x) => typeof x === 'string' && x !== '' && !x.includes('?');
-  // the single mode (T39.36, as the program): one channel follows the best signal, so it is the main track; its label is the
-  // call of the exchange card (the one bank of this mode), at its tone
-  if (!rttySelected() && $('mode-select').value !== 'multi') {
-    // `main_call` is the label of the bank of every work area (cw-web, T39.36)
-    const label = known(cards?.main_call) ? cards.main_call : null;
-    if (label) for (const c of app.chList) out.set(c.channel, label);
-    return out;
-  }
-  // the multi mode: the label of every track is in the cards in every work area (`channel_calls`, cw-web, T39.59), the same
-  // rule as the program's (`CQ <call>`, else the caller)
-  for (const c of cards?.channel_calls ?? []) {
-    if (known(c.call)) out.set(c.channel, c.call);
-  }
-  return out;
+  const known = (x) => typeof x === 'string' && /^[^?]+\??$/.test(x);
+  return new Map((cards?.channel_calls ?? []).filter((c) => known(c.call)).map((c) => [c.channel, c.call]));
 }
 
 // ---------- the look and the animation of the waterfall (T39.22) ----------
@@ -1727,8 +1849,8 @@ function wfSpeedKey() {
 }
 
 /**
- * The speed of the picture in the current direction, rows or columns a second (T38.16, D-4, T39.64): 1 to 31; the default is 4
- * columns for the horizontal view and 8 rows for the vertical one. Each direction keeps its own value.
+ * The speed of the picture in the current direction, rows or columns a second (T38.16, D-4, T39.64): 1 to 31; the default is 8
+ * columns for the horizontal view (FUNC6.3: the letters have room) and 16 rows for the vertical one. Each direction keeps its own value.
  */
 function wfSpeed() {
   const fallback = wfHorizontal() ? SPEED_DEFAULT : SPEED_DEFAULT_V;
@@ -1750,6 +1872,22 @@ function stepWfSpeed(step) {
   if (app.wf) app.wf.showNote(wfSpeedText(n));
 }
 
+/** Whether the decoded letters stand on the picture (FUNC6.3, FUNC6.4; the setting, on from the start). */
+function wfLettersOn() {
+  return store.get('wfletters', '1') !== '0';
+}
+
+/**
+ * The settings of the text that the letters on the waterfall follow, or null for no letters: in the Learn area they would give the answer away, and
+ * RTTY has none. The chosen station and the DX station keep their words first where two stations are too close for both.
+ */
+function wfLettersWanted() {
+  if (!wfLettersOn() || app.ws === 'learn' || rttySelected() || !app.transcript) return null;
+  const { uncertainBelow, unreadableBelow } = app.transcript;
+  const front = app.wf.markers.filter((m) => m.channel !== undefined && (m.chosen || m.dx)).map((m) => m.channel);
+  return { uncertain_below: uncertainBelow, unreadable_below: unreadableBelow > 0 ? unreadableBelow : null, revised: true, front };
+}
+
 /** Gives the waterfall the look, the fade and the animation options of the settings. */
 function applyWfLook() {
   if (!app.wf) return;
@@ -1760,7 +1898,7 @@ function applyWfLook() {
     smoothImage: store.get('wfimage', 'smooth') !== 'sharp',
     bloom: store.get('wfbloom', '0') === '1',
     edge: store.get('wfedge', '0') === '1',
-    labels: store.get('wflabels', '1') === '1',
+    labels: wfLabelLevel() !== 'off',
   });
 }
 
@@ -1777,7 +1915,8 @@ function syncWfLookControls() {
   }
   $('wf-bloom').checked = store.get('wfbloom', '0') === '1';
   $('wf-edge').checked = store.get('wfedge', '0') === '1';
-  $('wf-labels').checked = store.get('wflabels', '1') === '1';
+  $('wf-labels').value = wfLabelLevel();
+  $('wf-letters').checked = wfLettersOn();
 }
 
 /** A ready set of the animation options (the look is not changed; as `Preset::animation` of the program). */
@@ -1790,6 +1929,7 @@ function applyWfPreset(name) {
   store.set('wfbloom', p.bloom ? '1' : '0');
   store.set('wfedge', p.edge ? '1' : '0');
   store.set('wflabels', p.labels ? '1' : '0');
+  store.set('wflabel_level', ''); // a preset has its own say: the level follows the yes/no setting again
   syncWfLookControls();
   applyWfLook();
 }
@@ -1821,7 +1961,12 @@ function setupWfLookControls() {
       });
     }
   }
-  for (const [id, key] of [['wf-bloom', 'wfbloom'], ['wf-edge', 'wfedge'], ['wf-labels', 'wflabels']]) {
+  $('wf-labels').addEventListener('change', () => {
+    store.set('wflabel_level', $('wf-labels').value);
+    applyWfLook();
+    updateWfMarkers();
+  });
+  for (const [id, key] of [['wf-bloom', 'wfbloom'], ['wf-edge', 'wfedge'], ['wf-letters', 'wfletters']]) {
     $(id).addEventListener('change', () => {
       store.set(key, $(id).checked ? '1' : '0');
       applyWfLook();
@@ -1971,9 +2116,11 @@ function updateWfMarkers() {
     const markers = [{ hz: mark, label: `M ${Math.round(mark)} Hz`, alarm: false, side: reverse ? 'right' : 'left', rtty: true }];
     if (inside(space)) markers.push({ hz: space, label: 'S', plain: true, side: reverse ? 'left' : 'right', rtty: true });
     app.wf.setMarkers(markers.filter((m) => inside(m.hz)), null);
+    app.wf.setPlaces([]);
     app.wf.setFlashHz(null);
     app.wf.setTuneHz(null);
     app.wf.setRangeDim(false);
+    wfLabelsText([]);
     return;
   }
   app.wf.setTones(null);
@@ -1981,13 +2128,35 @@ function updateWfMarkers() {
   const mode = $('mode-select').value;
   const markers = [];
   const running = app.state === 'running' && app.chList.length > 0;
+  const level = wfLabelLevel();
+  app.wf.anim.labels = level !== 'off';
+  if ($('wf-labels').value !== level) $('wf-labels').value = level;
   if (running) {
     for (const c of app.chList) {
       const label = c.wpm === null ? `${Math.round(c.freq_hz)} Hz` : t('channel_label', Math.round(c.freq_hz), Math.round(c.wpm));
       // `call`: the text of the horizontal view at the right edge (null when no callsign is known)
       // the Learn area names no callsign on the waterfall: it would give the answer away (T49.19, as the program)
       const call = app.ws === 'learn' ? null : app.channelCalls.get(c.channel) ?? null;
-      markers.push({ hz: c.freq_hz, label, short: `${Math.round(c.freq_hz)} Hz`, alarm: (app.alarmMarks.get(c.channel) || 0) > Date.now(), channel: c.channel, call, tag: queueTag(app.lastRadar?.sap?.queue, c.channel) });
+      const tag = queueTag(app.lastRadar?.sap?.queue, c.channel);
+      // M66 (T66.4): the label by level (the mark, the callsign or the pitch with the speed, the seconds left; no points since T66.12b), the colour of the group
+      const row = app.lastRadar?.rows?.find((r) => r.channel === c.channel);
+      const sc = app.lastRadar?.sap?.scores?.find((r) => r.channel === c.channel);
+      // the callsign of the Radar row first, as the program (`WfStation::call`): the label of the card (`CQ DL1ABC`) only where the Radar has none,
+      // so that the role of the card is found by the bare callsign and stands once (`CQ DL1ABC`, `WOŁA S52AB`)
+      const who = labelCall(row?.call ? (row.call.uncertain ? `${row.call.text}?` : row.call.text) : null, call);
+      const scored = sc && !sc.outside;
+      let text = level === 'off' ? null : who === null ? label : labelText(level, null, who, scored ? sc.window_left_s : null);
+      // M66 (T66.6): the role of a station of the card (CQ or the caller) stands before its label; an unsure callsign or a `?` area has none
+      const shownAreas = app.sideCards?.lastShown;
+      const role = who && text ? roleOf(shownAreas?.run, shownAreas?.caller, who.replace(/\?$/, ''), who.endsWith('?')) : null;
+      if (role) text = `${t(role === 'cq' ? 'role_cq' : 'role_caller')} ${text}`;
+      // M66 (T66.7): the DX station of the DX card carries `DX`, and a heavy line in the colour of "ok" while it is free to call now; without labels
+      // it has neither, but its letters go before those of others (FUNC6.3)
+      const dxCall = app.ws === 'dx' ? $('dx-call-input').value.trim().toUpperCase() : '';
+      // the label of the card names the station that calls CQ as `CQ ZL7DX`: the bare callsign is compared
+      const isDx = !!dxCall && !!who && who.replace(/^CQ /, '') === dxCall;
+      if (isDx && text) text = `DX ${text}`;
+      markers.push({ hz: c.freq_hz, label: text, short: `${Math.round(c.freq_hz)} Hz`, alarm: (app.alarmMarks.get(c.channel) || 0) > Date.now(), channel: c.channel, call, tag, chosen: Boolean(app.lastRadar) && app.radarView?.shown === c.channel, dx: isDx, dxFree: isDx && !!text && app.sideCards?.data?.dx?.free === true, group: sc ? (scored ? sc.group : 'outside') : null });
     }
   } else if (mode !== 'multi') {
     markers.push({ hz: readNumber('freq-input', 600), label: `${Math.round(readNumber('freq-input', 600))} Hz`, alarm: false });
@@ -1999,10 +2168,56 @@ function updateWfMarkers() {
     band = { from: f - cap, to: f + cap };
   }
   app.wf.setMarkers(markers, band);
+  // where the DX station found its last callers (FUNC3.4), counted from where it is heard now
+  const at = app.ws === 'dx' && $('dx-listen-check').checked && callersCanBeRead() ? app.sideCards?.data?.dx?.listens_at : null;
+  const dxHz = running ? app.chList[0].freq_hz : readNumber('freq-input', 600);
+  app.wf.setPlaces((at?.places || []).map((o) => dxHz + o), Boolean(at) && app.stats.streamTime - at.t < LISTEN_STALE_S);
+  wfLabelsText(markers);
   // the tuned station of the single mode flashes at its edge too, also before its channel opens (T38.18)
   app.wf.setFlashHz(mode === 'single' ? readNumber('freq-input', 600) : null);
   // the arrow of a tuning outside the picture stands in every mode with a tuning (single, fixed), as in the program
   app.wf.setTuneHz(mode !== 'multi' ? readNumber('freq-input', 600) : null);
+}
+
+/**
+ * The labels of the waterfall as text for a screen reader (T66.11): the canvas is a picture, so the same labels stand in a hidden list beside it, in
+ * the order of the pitch. A station of the queue is a button (`aria-pressed` while it is chosen) that chooses it, as a click on its label does; it is
+ * no tab stop (the queue and the Radar are), the reading cursor reaches it. The list changes only when a label changes.
+ */
+function wfLabelsText(markers) {
+  const list = $('wf-labels-sr');
+  const q = app.lastRadar?.sap?.queue;
+  // only the labels the waterfall writes: none at the level "off", as the program's `wf_labels_for_reader` (review T66.12)
+  const items = markers
+    .filter((m) => m.channel !== undefined && m.label)
+    .sort((a, b) => a.hz - b.hz)
+    .map((m) => ({ channel: m.channel, text: m.label, queue: Boolean(m.tag), on: q?.selected === m.channel }));
+  // the same stations in the same order: the items are updated in place, so a screen reader keeps its place while the seconds run (review T66.12)
+  const shape = JSON.stringify(items.map((it) => [it.channel, it.queue]));
+  if (list.dataset.shape === shape) {
+    items.forEach((it, i) => {
+      const el = it.queue ? list.children[i].firstElementChild : list.children[i];
+      if (el.textContent !== it.text) el.textContent = it.text;
+      if (it.queue && el.getAttribute('aria-pressed') !== String(it.on)) el.setAttribute('aria-pressed', String(it.on));
+    });
+    return;
+  }
+  list.dataset.shape = shape;
+  list.replaceChildren(...items.map((it) => {
+    const li = document.createElement('li');
+    if (!it.queue) {
+      li.textContent = it.text;
+      return li;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.tabIndex = -1;
+    b.textContent = it.text;
+    b.setAttribute('aria-pressed', String(it.on));
+    b.addEventListener('click', () => { const qq = app.lastRadar?.sap?.queue; if (qq) chooseByLabel(it.channel, qq); });
+    li.append(b);
+    return li;
+  }));
 }
 
 // ---------- configuration ----------
@@ -2174,13 +2389,15 @@ function renderDecoder() {
   const rtty = rttySelected();
   syncSpanQuick();
   fillContestList();
-  for (const id of ['cw-decoder-settings', 'afc-field', 'cw-context', 'cw-tnc', 'speed-readout']) {
+  // the Context tab stays (T67.19): the contest of the exchange card and the callsign file count in RTTY too, and what is for CW only is
+  // greyed out there with the reason (as in the program)
+  for (const id of ['cw-decoder-settings', 'afc-field', 'cw-tnc', 'speed-readout']) {
     $(id).hidden = rtty;
   }
   // the side panel and the callsign card stay, with the data of the RTTY text (as in the program)
   updateSideVisibility();
   $('rtty-settings').hidden = !rtty;
-  $('tab-rtty-note').hidden = !(rtty && ['context', 'n1mm'].includes(app.tab));
+  $('tab-rtty-note').hidden = !(rtty && app.tab === 'n1mm');
   const { mark, space } = rttyTones();
   $('rtty-tones').textContent = t('rtty_tones', number(mark), number(space));
   renderRateLabels();
@@ -2194,6 +2411,7 @@ function renderDecoder() {
   renderBar();
   renderRule();
   renderStatus();
+  renderDxListen(); // RTTY and the view of an IQ file decide whether the callers can be read; the markers too
   updateWfMarkers();
   updateCompact();
 }
@@ -2217,6 +2435,7 @@ export function fitBarOptional() {
   const button = $('open-wav-btn');
   document.body.classList.toggle('level-narrow', window.innerWidth < BAR.levelTextMinPx);
   fitSettingsButton();
+  fitCqButton();
   setLevelSlot();
   if (!bar || !button || button.hidden) return;
   const full = t('open_wav');
@@ -2286,6 +2505,17 @@ export function fitBarOptional() {
   }
   // two rows: the first row holds the left group alone, with as much of it as that row takes
   apply(alone < 0 ? steps.length - 1 : alone);
+}
+
+/** The button of "A place for CQ": its name, or `CQ` in a narrow window (the program does the same); none in the Learn area. */
+function fitCqButton() {
+  const b = $('cq-btn');
+  if (!b) return;
+  const text = window.innerWidth >= BAR.cqWordMinPx ? t('cq_title') : 'CQ';
+  if (b.textContent !== text) b.textContent = text;
+  b.setAttribute('aria-label', t('cq_title'));
+  b.hidden = app.ws === 'learn' || window.innerWidth < BAR.cqButtonMinPx;
+  $('wf-menu-cq').hidden = app.ws === 'learn';
 }
 
 let levelSlotKey = '';
@@ -2360,6 +2590,16 @@ function fitSettingsButton() {
   else b.removeAttribute('aria-label');
 }
 
+/** Whether the chosen contest forbids decoders (Contest area, CW receiver; as the program's `decoder_forbidden`). */
+function decoderForbidden() {
+  return app.ws === 'contest' && !rttySelected() && app.catalogue.find((c) => c.id === app.contest)?.rule === 'forbidden';
+}
+
+/** In a contest the many-signals mode is the Assisted category: a small tag by the button says so (not where the rules forbid decoders). */
+function syncAssistedTag() {
+  $('assisted-tag').hidden = !(app.ws === 'contest' && !rttySelected() && $('mode-select').value === 'multi') || decoderForbidden();
+}
+
 /** The top bar: mode buttons, the frequency field (the tone-pair centre in RTTY), the callsign. */
 function renderBar() {
   const rtty = rttySelected();
@@ -2370,8 +2610,7 @@ function renderBar() {
   $('mode-one-btn').setAttribute('aria-pressed', String(!rtty && !multi));
   $('mode-many-btn').setAttribute('aria-pressed', String(!rtty && multi));
   $('mode-rtty-btn').setAttribute('aria-pressed', String(rtty));
-  // in a contest the many-signals mode is the Assisted category: a small tag by the button says so
-  $('assisted-tag').hidden = !(app.ws === 'contest' && !rtty && multi);
+  syncAssistedTag();
   const freq = $('freq-input');
   freq.min = rtty ? '100' : String(tuneRange.min);
   freq.max = rtty ? '3900' : String(tuneRange.max);
@@ -2434,6 +2673,7 @@ function setChannelMode(kind) {
 /** The configuration of a new session: its clock anchor is now. */
 function newSessionConfig(sampleRate) {
   app.anchorMs = Date.now();
+  app.fileSession = playsFile(); // the films of a played file have no date; the last one comes when the playback is over already
   app.sessionNo = (app.sessionNo ?? 0) + 1; // stream times and channel numbers start again: an alarm of an earlier session is another transmission
   app.transcript.beginSession();
   app.transcriptChannels.clear();
@@ -2468,7 +2708,7 @@ function newSessionConfig(sampleRate) {
 function currentConfig(sampleRate) {
   const decoder = app.rtty ? 'rtty' : $('decoder-select').value;
   if (decoder === 'rtty') {
-    // the alarm, the callsign chips and the cards read the RTTY text as they read the CW text (no context, no TNC)
+    // the alarm, the callsign chips and the cards read the RTTY text as they read the CW text (no TNC)
     return { sample_rate: sampleRate, anchor_unix_s: (app.anchorMs || Date.now()) / 1000,
       my_call: app.myCall || null,
       ...viewConfig(),
@@ -2476,7 +2716,7 @@ function currentConfig(sampleRate) {
       alert_partial: $('alert-partial').checked,
       watch_calls: watchList(app.watchValid),
       watch_quiet: watchQuiet(app.watchValid),
-      decoder, mode: 'fixed', afc: false, tnc: false, ...rttySettings() };
+      decoder, mode: 'fixed', afc: false, tnc: false, ...rttySettings(), context: rttyContextConfig() };
   }
   return {
     sample_rate: sampleRate,
@@ -2565,11 +2805,21 @@ function fitLearnBelow() {
   const avail = $('learn-panel').getBoundingClientRect().bottom - $('learn-rows').getBoundingClientRect().top;
   const h = !hand.hidden ? 22 : 0; // the line (13 px text) and its margin
   const tr = !trace.hidden ? 48 : 0; // 44 px and its margin
-  const min = minRowsPx(window.innerHeight);
+  // the transport stands under the rows and never gives way (M66, T66.8b): its height is taken from the room first
+  const transport = [...$('learn-monitor').querySelectorAll(':scope > .learn-bar, :scope > .learn-monitor-note')].reduce((a, e) => a + (e.hidden ? 0 : e.getBoundingClientRect().height), 0);
+  const min = minRowsPx(window.innerHeight) + transport;
   const showTrace = tr > 0 && avail - h - tr >= min;
   const showHand = h > 0 && avail - h >= min;
   trace.classList.toggle('squeezed', tr > 0 && !showTrace);
   hand.classList.toggle('squeezed', h > 0 && !showHand);
+  app.learnView?.stickToEnd(); // a line that went and another that came back: not every browser keeps the end of the text in its place by itself
+}
+
+/** Shows or hides a warning that stands with the transport under the rows: in a low window the trace gives its room to it at once, not with its next message. */
+function showLearnNote(id, on) {
+  if ($(id).hidden === !on) return;
+  $(id).hidden = !on;
+  fitLearnBelow();
 }
 
 /** The card of the stations is folded or open as stored (T49.22): the button, its tooltip and the state for assistive technology follow. */
@@ -2602,7 +2852,28 @@ const LEARN_PANEL_CONTENT = {
   sound: ['learn_volume', 'learn_tone', 'learn_farns'],
 };
 
+/**
+ * The side column of the Learn area (M66, the mockup "Nauka"): a window at least 1200 px wide and not low puts the controls, the hints,
+ * the sound and the stations in cards on the right, each always open (the program's `learn_ui::learn_side`; the media query of the CSS is the same).
+ */
+function learnSide() {
+  return window.matchMedia('(min-width: 1200px) and (min-height: 640px)').matches;
+}
+
+/** The order of the document follows the column (WCAG 2.4.3; `order` of the CSS moves no focus): in the side column the unit stands before the delay,
+ *  as the program draws it; in the single column the delay comes first. The stations are the first card in both (UX review of M66, 2026-12-21). */
+function placeLearnSide() {
+  const side = learnSide();
+  const unit = $('learn-unit');
+  const lag = document.querySelector('#learn-ex > .learn-lag');
+  if (side ? unit.nextElementSibling !== lag : lag.nextElementSibling !== unit) {
+    if (side) lag.before(unit);
+    else lag.after(unit);
+  }
+}
+
 function syncLearnPanels() {
+  placeLearnSide();
   // both panels open from a taller window do not fit beside the rows of a low one: the aids stay, the sound panel folds (the program's `show_learn` does the same)
   if (window.innerHeight < LEARN_LOW_H && store.get('learn_aids_open', '0') === '1' && store.get('learn_sound_open', '0') === '1') store.set('learn_sound_open', '0');
   for (const [name, btn, body] of LEARN_PANELS) {
@@ -2612,13 +2883,13 @@ function syncLearnPanels() {
     b.querySelector('.learn-panel-mark').textContent = mark;
     b.title = `${t(key)}\n${LEARN_PANEL_CONTENT[name].map((k) => t(k)).join(', ')}`;
     b.setAttribute('aria-expanded', String(open));
-    $(body).hidden = !open;
+    $(body).hidden = !open && !learnSide();
   }
 }
 
-/** The areas that have the Radar card and the queue: Contest and DX (T50.10, P6; the program's `run::radar_area`). */
+/** The area that has the Radar card and the queue: Contest only (the DX area has none since 2026-12-21; the program's `run::radar_area`). */
 function radarArea() {
-  return app.ws === 'contest' || app.ws === 'dx';
+  return app.ws === 'contest';
 }
 
 /** The own speed is not asked for with the RTTY receiver and no CW row in the list (T50.10, P4). */
@@ -2644,26 +2915,38 @@ function syncRadarFold() {
   $('card-radar').classList.toggle('folded', folded);
 }
 
+/** The exchange card is folded to its heading or open as stored, as the Radar card. */
+function syncExchangeFold() {
+  const folded = store.get('exchange_collapsed', '0') === '1';
+  const key = folded ? 'exchange_expand' : 'exchange_collapse';
+  const b = $('exchange-fold');
+  b.textContent = radarFoldMark(folded)[0];
+  b.title = t(key);
+  b.setAttribute('aria-label', t(key));
+  b.setAttribute('aria-expanded', String(!folded));
+  $('card-exchange').classList.toggle('folded', folded);
+}
+
 /** An action of the queue with the key of the moment it was pressed (`epoch`, `channel`); the worker does it or cancels it (T50.4). */
 function sapAct(kind, channel, epoch) {
   if (!app.worker) return false;
   app.sapId += 1;
+  // the station they choose may have its line out of the scrolled list of the Radar (a click on a pin: `RadarView.pick`)
+  if (['next', 'back', 'skip', 'pin'].includes(kind)) app.sapReveal = app.sapId;
   app.worker.postMessage({ type: 'sapaction', id: app.sapId, action: { kind, epoch, channel } });
   return true;
 }
 
-/** The Radar card of the DX area is the trimmed one (T50.11): the queue only, no station rows, no scoring settings, no keys. */
-function syncRadarTrim() {
-  const trimmed = app.ws === 'dx';
-  const card = $('card-radar');
-  if (card.classList.contains('trimmed') === trimmed) return;
-  card.classList.toggle('trimmed', trimmed);
-  app.queueView?.render(); // the buttons name the keys only where the keys work
+/** A click on the label of a station of the queue: it is the choice, and the card shows it also when it was the choice before. */
+function chooseByLabel(channel, q) {
+  if (q.selected === channel) app.radarView?.showChoice();
+  else if (sapAct('select', channel, q.epoch)) app.sapReveal = app.sapId;
 }
 
 /** The keys of the queue act only in the Contest area (T50.11), on a list that has proposals. */
 function sapKey(kind) {
-  if (app.ws !== 'contest' || !app.worker) return false;
+  // the panel of the place for CQ stands over the queue
+  if (app.ws !== 'contest' || !app.worker || app.cq?.open) return false;
   // a window without the panel of the cards has no queue on the screen: the keys do nothing there (T57.4; `H` retuned with no trace)
   if ($('sap-queue').getClientRects().length === 0) return false;
   const q = app.lastRadar?.sap?.queue;
@@ -2690,42 +2973,60 @@ function syncSapControls() {
   $('fc-on').checked = readForecastOn(store);
 }
 
-/** The window limit of T57.4 (the same as `@media` in `style.css` and `cards::RADAR_FIRST_MAX_H` of the program). */
-const RADAR_FIRST_QUERY = '(min-width: 900px) and (max-height: 800px)';
+/** The level of the labels of the waterfall (M66, T66.4): `off`, `call` or `full`. */
+function wfLabelLevel() {
+  // the callsign by default in every area (T66.12b: "call + points" of the Contest area is gone with the points on the screen)
+  return resolveLevel(store.get('wflabel_level', ''), store.get('wflabels', '1') === '1');
+}
 
-/** In a low window the Radar card is moved to the top of the side panel in the document, not only drawn there (`order` in `style.css`):
- *  the Tab order and screen readers then follow what is seen, as in the program, which draws it first (T57.4 review). */
-function placeRadarCard() {
-  const mq = window.matchMedia(RADAR_FIRST_QUERY);
-  const place = () => {
-    const card = $('card-radar');
-    const before = mq.matches ? $('card-notes') : $('alerts-panel');
-    if (card.nextElementSibling === before) return;
-    const focused = card.contains(document.activeElement) ? document.activeElement : null;
-    before.parentNode.insertBefore(card, before);
-    focused?.focus({ preventScroll: true });
-  };
-  place();
-  mq.addEventListener('change', place);
+/** The low window, in which the list of the Radar scrolls on its own (T57.4; the same query as in style.css). */
+const RADAR_LOW_QUERY = window.matchMedia('(min-width: 900px) and (max-height: 800px)');
+
+/** The window in which the card of the next stations is low (FUNC2.9; the same query as in style.css, the program's `LOW_CARD_H`). */
+const NEXT_LOW_QUERY = window.matchMedia('(max-height: 699px)');
+
+/** Draws the newest list of the Radar: the card with its queue, what folds beside it, the marks on the waterfall and the compact bar. */
+function showRadar(data) {
+  app.radarView?.setData(data);
+  // before the queue, whose drawing measures the panel: with the last station gone the panel has to have its length by then, or it loses its scroll position
+  app.sideCards?.syncMore?.(); // the steps and the previous exchanges fold while the Radar has stations (review T66.12)
+  $('radar-none').hidden = data.rows.length > 0;
+  app.queueView?.setData(data);
+  updateWfMarkers(); // the stations of the queue are marked on the waterfall
+  syncOwnTempo();
+  updateCompact(); // the compact bar names the next station of the queue (T50.10, P5)
 }
 
 /** Wires the Radar card (M50): the list, the button that folds it and the preferences of Smart S&P (T50.3). */
 function initRadar() {
-  app.radarView = new RadarView($('radar-list'), t, () => DECIMAL_COMMA.has(app.lang), $('radar-summary'), () => app.state !== 'idle');
+  app.radarGate = new PressGate([$('sap-queue'), $('radar-body')]);
+  app.radarView = new RadarView($('radar-list'), t, () => DECIMAL_COMMA.has(app.lang), $('radar-summary'), () => app.state !== 'idle', {
+    pills: () => wfLabelLevel() !== 'off',
+    windowHz: () => { const g = app.wf?.g; return g && g.hz_span > 0 ? [g.hz_at_left, g.hz_at_left + g.hz_span] : null; },
+    act: (kind, channel, epoch) => sapAct(kind, channel, epoch),
+    onShown: () => updateWfMarkers(),
+    mapLabel: () => t('radar_map_label'),
+    // T57.4: in a low window the rows scroll on their own (style.css), so the keyboard can reach them: a tab stop only while that limit is on
+    rowsScroll: () => RADAR_LOW_QUERY.matches,
+  });
+  RADAR_LOW_QUERY.addEventListener('change', () => app.radarView.render());
   $('radar-fold').addEventListener('click', () => {
     store.set('radar_collapsed', store.get('radar_collapsed', '0') === '1' ? '0' : '1');
     syncRadarFold();
+    app.radarView.revealWaiting(); // what the queue chose while the card was folded
   });
-  app.queueView = new QueueView($('sap-queue'), t, (kind, channel, epoch) => sapAct(kind, channel, epoch));
+  $('exchange-fold').addEventListener('click', () => {
+    store.set('exchange_collapsed', store.get('exchange_collapsed', '0') === '1' ? '0' : '1');
+    syncExchangeFold();
+  });
+  syncExchangeFold();
+  app.queueView = new QueueView($('sap-queue'), t, (kind, channel, epoch) => sapAct(kind, channel, epoch), $('sap-lost'), {
+    low: () => NEXT_LOW_QUERY.matches,
+    comma: () => DECIMAL_COMMA.has(app.lang),
+  });
+  NEXT_LOW_QUERY.addEventListener('change', () => app.queueView.render());
   app.queueView.render();
   syncRadarFold();
-  syncRadarTrim();
-  placeRadarCard();
-  // T57.4: in a low window the rows list scrolls on its own (style.css), so the keyboard can reach it: a tab stop only while that limit is on
-  const lowMq = window.matchMedia('(min-width: 900px) and (max-height: 800px)');
-  const rowsStop = () => { if (lowMq.matches) $('radar-list').setAttribute('tabindex', '0'); else $('radar-list').removeAttribute('tabindex'); };
-  rowsStop();
-  lowMq.addEventListener('change', rowsStop);
   // the scoring settings are folded under one line, the state is kept (T50.10, P2)
   $('sap-settings').open = store.get('radar_settings_open', '0') === '1';
   $('sap-settings').addEventListener('toggle', () => store.set('radar_settings_open', $('sap-settings').open ? '1' : '0'));
@@ -3144,10 +3445,10 @@ function renderKeyBar() {
 function renderMonitor() {
   const m = app.monitor;
   const view = m && m.view;
-  for (const b of document.querySelectorAll('#learn-monitor button, #learn-monitor input')) b.disabled = !m;
+  for (const b of document.querySelectorAll('#learn-monitor button, #learn-monitor input, #learn-sound button, #learn-sound input')) b.disabled = !m;
   // a WAV file has no monitor sound: the row stays grey and the page says why, since the mask hides text that cannot be heard (T56.5)
   const fileRun = app.state === 'running' && !!app.wavRun && !app.sdrRun && !app.iqRun;
-  $('learn-nosound-note').hidden = !fileRun;
+  showLearnNote('learn-nosound-note', fileRun);
   // the switch may be set before Start (it is read when the monitor starts); only a file has nothing to switch (T56.6)
   $('learn-monitor-on').disabled = fileRun;
   const behind = !!view && view.mode !== 'live';
@@ -3192,7 +3493,7 @@ function renderMonitor() {
   $('learn-tone-hz').disabled = !m || !toneSettings().on;
   $('learn-volume').value = String(monitorVolume());
   // the warning about the feedback is on the screen while the monitor is on
-  $('learn-monitor-note').hidden = !(m && monitorOn());
+  showLearnNote('learn-monitor-note', !!m && monitorOn());
   // a replay with the monitor off moves the text back and plays nothing: say so (T56.6)
   $('learn-quiet-note').hidden = !(m && behind && !monitorOn());
   // a slower speed is chosen but this browser has no time stretch (the worker did not give one): the replay plays at full speed, and says so (T49.19)
@@ -3346,17 +3647,37 @@ function viewConfig() {
   const dx = $('dx-call-input').value.trim().toUpperCase();
   // the cards per channel: a switch (off by default) that works in the multi mode with CW only
   const perChannel = store.get('per_channel_cards', '1') === '1' && $('mode-select').value === 'multi' && !app.rtty;
-  const collect = $('mode-select').value === 'multi' && !app.rtty;
+  // their models are fed with CW in every mode: the label of the one signal reads the model of its channel
+  const collect = !app.rtty;
   // the hidden card engine flag (T38.20 B2–B4): `?card=b` shows the automaton beside the old card; stays hidden (the automaton is frozen, PL2 decision of 2026-12-05)
   const cardFlag = new URLSearchParams(location.search).get('card') || '';
-  return { workspace: app.ws, exchange: exchangeFormat(), dx_call: dx === '' ? null : dx, per_channel: perChannel, collect_channels: collect, card: cardFlag };
+  return { workspace: app.ws, exchange: exchangeFormat(), dx_call: dx === '' ? null : dx, per_channel: perChannel, collect_channels: collect, card: cardFlag, dx_listen: store.get('dx_listen', '0') === '1' };
+}
+
+/** Whether the callers can be read now: one CW station, the neural decoder (the program's `pileup_possible`). */
+function callersCanBeRead() {
+  return $('mode-select').value !== 'multi' && !rttySelected() && $('decoder-select').value === 'neural';
+}
+
+/** The line under the switch of the callers: it is on in the DX area and cannot work (the program: `pileup_possible`). */
+function renderDxListen() {
+  const on = $('dx-listen-check').checked;
+  $('dx-read-check').checked = on; // the same switch on the DX card (FUNC3.4)
+  const works = callersCanBeRead();
+  $('dx-listen-off').hidden = app.ws !== 'dx' || !on || works;
+  $('dx-read-off').hidden = !on || works;
+  if (app.sideCards) {
+    if (app.ws !== 'dx' || !on || !works) app.sideCards.forgetMeasured(); // also after Stop, as the program
+    app.sideCards.render();
+  }
+  updateWfMarkers();
 }
 
 /** Tells the running session what the cards show now (the data collected so far stays). */
 function sendView() {
   if (app.sideCards) app.sideCards.setWorkspace(app.ws);
-  syncRadarTrim();
   renderRule();
+  renderDxListen();
   if (app.worker && app.state === 'running') app.worker.postMessage({ type: 'view', view: viewConfig() });
   sendLearn();
   sendSap();
@@ -3378,7 +3699,7 @@ function profileFor() {
 
 /** "Most signals at once" of the settings (as the program's `max_channels`). */
 function maxChannelsSetting() {
-  return Math.min(32, Math.max(1, Math.round(readNumber('maxch-input', 4))));
+  return Math.min(32, Math.max(1, Math.round(readNumber('maxch-input', 16))));
 }
 
 /** The context part of the configuration: null when "Context" is off. */
@@ -3386,17 +3707,29 @@ function contextConfig() {
   if (!$('context-check').checked) return null;
   const profile = profileFor();
   // "revise as it goes" (M48): the general profile only; the library refuses it with another one. With it the library takes the
-  // configuration of T48.8 (T48.10: the weights and the word bonus are the engine's constants, the page gives it the ragchew model
+  // configuration of `rolling_context` (T48.10, T48.13: the weights and the word bonus are the engine's constants, the page gives it the ragchew model
   // and the word lists); without the ragchew model (not read, or missing) the segments run with the model and weight of before.
   const rolling = rollingWanted() && profile === 'General';
   const config = { lm_weight: 0.1, call_bonus: 4.0, profile, rolling };
   if (rolling && !(app.rollingFiles && app.rollingFiles.lm === false)) config.rolling_preset = true;
+  // the second opinion (T67.7): in every area; the library needs its character model (`models/lm-v1.json`), which the worker reports missing
+  if (secondWanted() && app.secondFile !== false) config.second = true;
   return config;
+}
+
+/**
+ * The context of the RTTY receiver (T69.2): null when its switch is off. The exchange counts only when an RTTY contest is chosen
+ * (`cw_engine::rtty_profile`); the weights are the library's.
+ */
+function rttyContextConfig() {
+  if (!$('rtty-context').checked) return null;
+  const entry = app.ws === 'contest' ? app.catalogue.find((c) => c.id === app.contest) : undefined;
+  return { profile: entry?.mode === 'rtty' ? { Contest: { exchange: entry.exchange } } : 'General' };
 }
 
 /** What the decoding context of a session is: nothing, or its profile and whether it revises as it goes. */
 function contextKey(config) {
-  return config.context ? JSON.stringify([config.context.profile, config.context.rolling === true, config.context.rolling_preset === true]) : '';
+  return config.context ? JSON.stringify([config.context.profile, config.context.rolling === true, config.context.rolling_preset === true, config.context.second === true]) : '';
 }
 
 /**
@@ -3410,13 +3743,15 @@ function rollingWanted() {
 
 /**
  * The key of the text that says why the switch is not in force, or `null` when it is. The order they are told: an IQ file is decoded,
- * the area is a contest or DX one, the person switched the context off, the context is on but cannot work (not the neural decoder, RTTY).
+ * the receiver is RTTY (no other area and no switch would help), the area is a contest or DX one, the person switched the context off, the
+ * context is on but cannot work (not the neural decoder).
  */
 function rollingOffReason() {
   if (app.iqRun) return 'context_rolling_iq';
+  if (rttySelected()) return 'second_opinion_cw';
   if (app.ws !== 'ragchew') return 'context_rolling_general_only';
   if (!$('context-check').checked) return 'context_rolling_needs_context';
-  if ($('decoder-select').value !== 'neural' || rttySelected()) return 'context_rolling_inactive';
+  if ($('decoder-select').value !== 'neural') return 'context_rolling_inactive';
   return null;
 }
 
@@ -3430,14 +3765,14 @@ function rollingInForce() {
 }
 
 /**
- * The texts that say which file of the configuration of T48.8 the page could not read (T48.10), once the context is loaded: without the
+ * The texts that say which file of the "revise as it goes" configuration the page could not read (T48.10), once the context is loaded: without the
  * ragchew model the session revises with the standard one and no word bonus, without the word list it has no word bonus.
  */
 function rollingMissing() {
   const files = app.rollingFiles;
   if (!files) return [];
-  if (!files.lm) return [t('context_rolling_no_lm', 'lm-ragchew-open-v1.json')];
-  if (!files.words) return [t('context_rolling_no_words', 'scowl-60.txt')];
+  if (!files.lm) return [t('context_rolling_no_lm', 'models/lm-ragchew-open-v2.json')];
+  if (!files.words) return [t('context_rolling_no_words', 'data/scowl-60.txt')];
   return [];
 }
 
@@ -3452,10 +3787,45 @@ function syncRolling() {
   const label = $('rolling-label');
   label.classList.toggle('off', disabled);
   label.title = reason !== null ? t(reason) : t('context_rolling_tip');
-  const note = reason !== null ? (app.swapping ? '' : t(reason)) : rollingWanted() ? [t('context_rolling_hint'), ...rollingMissing()].join(' ') : '';
+  const note = reason !== null ? (app.swapping ? '' : t(reason)) : rollingWanted() ? [t('context_rolling_hint'), ...rollingMissing()].join('\n') : '';
   $('rolling-note').hidden = note === '';
   $('rolling-note').textContent = note;
+  syncSecond();
   if (app.transcript) app.transcript.setRollingActive(rollingInForce());
+}
+
+/** The switch "Second opinion" (T67.7; on by default, kept in `second_opinion`, one value for all areas as in the program). */
+function secondWanted() {
+  return $('second-check').checked;
+}
+
+/**
+ * The key of the text that says why the switch is not in force, or `null` when it is. It works in every area, with and without "Revise as it
+ * goes". The order: an IQ file is decoded (without context on this page), the receiver is RTTY or the classic decoder (switching the context on would
+ * not help), the person switched the context off.
+ */
+function secondOffReason() {
+  if (app.iqRun) return 'context_rolling_iq';
+  if ($('decoder-select').value !== 'neural' || rttySelected()) return 'second_opinion_cw';
+  if (!$('context-check').checked) return 'context_rolling_needs_context';
+  return null;
+}
+
+/**
+ * Greys the switch out where it is not in force, with the reason under it and in its tip (as `syncRolling`); while it is in force and on, a standing
+ * line says what waits for the second opinion and what does not, or that the character model of the second reader could not be read.
+ */
+function syncSecond() {
+  const reason = secondOffReason();
+  $('second-check').disabled = reason !== null || $('context-check').disabled;
+  const label = $('second-label');
+  label.classList.toggle('off', $('second-check').disabled);
+  label.title = reason !== null ? t(reason) : t('second_opinion_tip');
+  const inForce = () => (app.secondFile === false ? t('second_opinion_no_lm', 'models/lm-v1.json') : t('second_opinion_hint'));
+  const note = reason !== null ? (app.swapping ? '' : t(reason)) : secondWanted() ? inForce() : '';
+  $('second-note').hidden = note === '';
+  $('second-note').textContent = note;
+  renderTnc(); // which reading N1MM gets
 }
 
 /** The running session has another receiver (RTTY or CW, neural or classic) than the page wants now: that needs a new session. */
@@ -3469,7 +3839,7 @@ function sessionIsStale(config) {
  * engine gets the context as a command). Waits for the language model when it has to be loaded first.
  */
 async function syncContext() {
-  if (app.state !== 'running' || !app.rate || app.swapping || rttySelected() || app.iqRun) return;
+  if (app.state !== 'running' || !app.rate || app.swapping || app.iqRun) return;
   const wanted = currentConfig(app.rate);
   if (wanted.decoder !== app.sessionDecoder || contextKey(wanted) === app.sessionContext) return;
   const seq = ++app.contextSeq;
@@ -3500,11 +3870,22 @@ function setWorkArea(ws) {
   // a loop of the Learn area (T49.11) has its controls only there: leaving the area ends it, as in the program
   if (app.ws !== 'learn' && app.monitor?.view?.looping) monitorCommand({ cmd: 'loopend' });
   document.body.dataset.ws = app.ws;
+  if (app.ws === 'learn') app.cq?.close();
+  fitCqButton();
   syncLearnControls();
   setTextSize(textSizeOf(app.ws));
   applySideWidth();
   $('context-check').checked = contextStored(app.ws);
   syncRolling();
+  // the Radar runs in the Contest area only (2026-12-21): leaving it drops its list, so that no queue mark, points or group colour of the Contest
+  // stays on the waterfall of another area (the program's `sync_radar` empties the same)
+  if (!radarArea() && app.lastRadar) {
+    app.lastRadar = null;
+    app.radarView?.setData(null);
+    app.queueView?.setData(null);
+    app.sideCards?.syncMore?.(); // the steps and the previous exchanges fold while the Radar has stations (review T66.12)
+    $('radar-none').hidden = false;
+  }
   for (const b of document.querySelectorAll('button[data-ws]')) b.setAttribute('aria-pressed', String(b.dataset.ws === app.ws));
   syncExchangeField();
   $('contest-field').hidden = app.ws !== 'contest';
@@ -3512,6 +3893,7 @@ function setWorkArea(ws) {
   renderBar();
   sendView();
   updateWfMarkers(); // the Learn area names no callsign on the waterfall (T49.19)
+  if (app.transcript) renderAlertList(); // the card of the alarms is not in the Learn area
   updateWaterfallHeight();
   if (app.tutorial) renderTutorial(); // step 4 frames the paragraph of the work area on screen (T39.20)
 }
@@ -3529,7 +3911,7 @@ function updateWaterfallHeight() {
 }
 
 /**
- * RTTY has no context, but its callsign chips get the marks √ ≈ from the callsign book alone (T52.4, as the program): the book is read
+ * RTTY without its context (T69.2) still gets the marks √ ≈ of its callsign chips from the callsign book alone (T52.4, as the program): the book is read
  * (the person's file or the bundled one), the language model and the country file are not. A book that is missing is no error.
  */
 async function prepareBook() {
@@ -3545,25 +3927,36 @@ async function prepareBook() {
 
 /** Loads the language model and the callsign data when the session needs context. */
 async function prepareContext() {
-  if (rttySelected()) return prepareBook();
-  if ($('decoder-select').value !== 'neural' || !$('context-check').checked) return null;
+  const rtty = rttySelected();
+  if (rtty && !$('rtty-context').checked) return prepareBook();
+  if (!rtty && ($('decoder-select').value !== 'neural' || !$('context-check').checked)) return null;
   $('status-state').textContent = t('context_loading');
   try {
     const loaded = waitFor('contextLoaded');
-    app.worker.postMessage({ type: 'context', scp: app.scpText || null, rolling: rollingWanted() && profileFor() === 'General' });
+    app.worker.postMessage({
+      type: 'context',
+      scp: app.scpText || null,
+      rolling: !rtty && rollingWanted() && profileFor() === 'General',
+      second: !rtty && secondWanted(),
+    });
     const m = await loaded;
-    app.rollingFiles = m.rolling || null; // which files of the configuration of T48.8 were read (null: not asked for)
+    app.rollingFiles = m.rolling || null; // which files of the "revise as it goes" configuration were read (null: not asked for)
+    app.secondFile = typeof m.second === 'boolean' ? m.second : null; // whether the character model of the second opinion was read (null: not asked for)
     syncRolling();
     if (!m.cached) {
-      const book = m.book === 'file' ? t('book_file') : m.book === 'bundled' ? t('book_bundled') : t('book_none');
-      app.contextNote = t('context_ready', m.ms, book);
+      const book = m.book === 'file' ? 'book_file' : m.book === 'bundled' ? 'book_bundled' : 'book_none';
+      app.contextNote = () => (rttySelected() ? '' : t('context_ready', m.ms, t(book))); // the context of CW does nothing there
     }
     return m;
   } catch (err) {
-    $('context-check').checked = false;
-    store.set(`context_${app.ws}`, '0');
-    showError(t('context_error', err.message));
-    return null;
+    if (rtty) {
+      $('rtty-context').checked = false; // for this visit only: the choice stays stored, the file may be there next time
+    } else {
+      $('context-check').checked = false;
+      store.set(`context_${app.ws}`, '0');
+    }
+    showError(t(rtty ? 'rtty_context_error' : 'context_error', err.message));
+    return rtty ? prepareBook() : null; // the callsign chips keep their marks
   }
 }
 
@@ -3581,7 +3974,9 @@ function updateModeFields() {
   renderChannelSelect();
 }
 
-function sendModeChange() {
+/** Gives the running session the settings of now. `steppedHz`: how far steps of the keys or of the wheel moved the tuning: fine tuning, after which the
+ * station keeps its label (T39.36). */
+function sendModeChange(steppedHz = 0) {
   sendLearn(); // the pick on the card of the stations counts in the mode with several channels only
   if (app.state !== 'running' || !app.rate || app.iqRun) return; // the session of an IQ file has its own configuration
   const config = currentConfig(app.rate);
@@ -3592,7 +3987,7 @@ function sendModeChange() {
   }
   // never dropped: while the receiver is replaced the worker holds the message for the new session
   app.afcSent = config.afc; // this config is the one that is posted
-  app.worker.postMessage({ type: 'mode', config });
+  app.worker.postMessage({ type: 'mode', config: { ...config, stepped_hz: steppedHz } });
   void syncContext();
 }
 
@@ -3713,12 +4108,10 @@ function describeStartError(err) {
 
 function checkTrackSettings(settings) {
   const on = [];
-  if (settings.echoCancellation) on.push(t('warn_echo'));
-  if (settings.noiseSuppression) on.push(t('warn_noise'));
-  if (settings.autoGainControl) on.push(t('warn_agc'));
-  const parts = [];
-  if (on.length) parts.push(t('warn_processing', on.join(', ')));
-  showWarning(parts.join(' '));
+  if (settings.echoCancellation) on.push('warn_echo');
+  if (settings.noiseSuppression) on.push('warn_noise');
+  if (settings.autoGainControl) on.push('warn_agc');
+  showWarning(on.length ? () => t('warn_processing', on.map((key) => t(key)).join(', ')) : null);
   // the number of channels is not a warning: the Audio tab says it next to the choice of the channel (T39.63)
   app.inputChannelCount = settings.channelCount || 0;
   renderChannelInfo();
@@ -3786,7 +4179,7 @@ async function haltWorkerSession() {
 async function start() {
   if (app.state !== 'idle') return;
   clearError();
-  showWarning('');
+  showWarning(null);
   const missing = missingFeatures();
   if (missing.length) {
     showError(t('err_unsupported', missing.join(', ')));
@@ -3982,14 +4375,14 @@ function saveRecording(full) {
   if (!bytes) return;
   const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '');
   downloadBlob(makeWav(chunks, bytes, rate), `receiver-${stamp}.wav`);
-  if (full) showWarning(t('recording_limit'));
+  if (full) showWarning(() => t('recording_limit'));
 }
 
 /** Opens the file that was chosen; the files chosen with it that are not opened (one file plays at a time) are said (T55.5). */
 async function openChosen(chosen, files) {
   await openWavFile(chosen.file, chosen.xattr);
   const skipped = skippedFiles(files, chosen);
-  if (skipped > 0) showWarning(t('files_extra', skipped));
+  if (skipped > 0) showWarning(() => t('files_extra', skipped));
 }
 
 /** The place of the file bar: the buttons, the slider (a drag or the arrow keys is a jump) and the way to put the file away. */
@@ -4078,6 +4471,7 @@ export async function openWavFile(file, xattrFile = null, how = 'auto') {
   if (keepText) {
     app.fileDivider = file.name;
     app.sideCards.reset();
+    updateWfMarkers(); // the triangles of the earlier session go with its card
   }
   app.wavFile = file;
   app.wavResume = null; // the file that was stopped half way is not waited for any more
@@ -4221,7 +4615,7 @@ function initWide() {
   for (const id of ['iq-run-from', 'iq-run-to']) {
     $(id).addEventListener('input', () => {
       const times = readRunTimes();
-      app.iqRunNote = '';
+      app.iqRunNote = null;
       // the rectangle in the picture follows what is typed (the band stays)
       if (times && app.wide && app.wide.sel) {
         const sel = { ...app.wide.sel };
@@ -4291,7 +4685,7 @@ function setWidePlane(plane) {
   for (const b of document.querySelectorAll('#wide-plane button, #wf-plane button, #wfp-wf-plane button')) b.setAttribute('aria-pressed', String(Number(b.dataset.plane) === plane));
 }
 
-const IQ_LOCKED_SETTINGS = ['wf-span', 'wf-speed', 'wf-fade', 'wf-edge']; // the settings of the audio waterfall (the program's `wf_row_for_audio`; the glow is common)
+const IQ_LOCKED_SETTINGS = ['wf-span', 'wf-speed', 'wf-fade', 'wf-edge', 'wf-letters']; // the settings of the audio waterfall (the program's `wf_row_for_audio`; the glow is common)
 
 /** What an open IQ file takes away: only the many-signals mode, and the settings of the audio waterfall are inactive with the reason, not hidden. */
 function syncIqLocks(on) {
@@ -4464,13 +4858,13 @@ async function startIqRun() {
   if (app.state !== 'idle') return;
   const times = readRunTimes();
   if (!times) {
-    app.iqRunNote = t('iq_run_bad_time');
+    app.iqRunNote = () => t('iq_run_bad_time');
     renderIqRun();
     return;
   }
   clearError();
-  showWarning('');
-  app.iqRunNote = '';
+  showWarning(null);
+  app.iqRunNote = null;
   app.inputChannelCount = 0;
   renderChannelInfo();
   setState('starting');
@@ -4529,7 +4923,11 @@ async function stopIqRun() {
   if (!run) return;
   const phase = run.state ? run.state.phase : 'scan';
   const n = run.state ? run.state.decoding : 0;
-  app.iqRunNote = run.error ? t('iq_run_failed', run.error) : phase === 'done' ? t('iq_run_done', loc(String(n))) : phase === 'failed' ? t('iq_run_failed', run.state.error) : t('iq_run_aborted', loc(String(run.state ? run.state.decoded ?? 0 : 0)), loc(String(n)));
+  const decoded = run.state ? run.state.decoded ?? 0 : 0;
+  const failed = Boolean(run.error) || phase === 'failed';
+  const error = run.error || run.state?.error;
+  // the note stays after the run and follows the language: what it says is that of now, its words are made when it is drawn
+  app.iqRunNote = () => (failed ? t('iq_run_failed', error) : phase === 'done' ? t('iq_run_done', loc(String(n))) : t('iq_run_aborted', loc(String(decoded)), loc(String(n))));
   // stopped early: the fields and the frame say what was decoded (up to the time the events were final)
   if (!iqRunDone(run) && run.state && run.state.phase === 'decode' && Number.isFinite(run.state.frontier_s)) {
     const from = parseRunTime($('iq-run-from').value);
@@ -4619,7 +5017,7 @@ function renderIqRun() {
     const text = center !== null ? t('iq_run_band_khz', loc(khzText(center + band.lo).replace(' kHz', '')), loc(khzText(center + band.hi).replace(' kHz', ''))) : t('iq_run_band_hz', loc(String(Math.round(band.lo))), loc(String(Math.round(band.hi))));
     if ($('iq-run-band-text').textContent !== text) $('iq-run-band-text').textContent = text;
   }
-  let text = app.iqRunNote || '';
+  let text = app.iqRunNote?.() ?? '';
   if (run) {
     const st = run.state;
     const pct = st && st.total > 0 ? Math.floor((100 * st.done) / st.total) : 0;
@@ -4631,7 +5029,8 @@ function renderIqRun() {
     else if (st.phase === 'done') text = t('iq_run_done', loc(String(st.decoding)));
     if (run.playing && run.pos && run.pos.t !== null && run.pos.until !== null && run.pos.t > run.pos.until + 0.05 && st && st.phase !== 'done') text += ` · ${t('iq_run_wait')}`;
   }
-  if (app.listenMsg) text = text ? `${text} · ${app.listenMsg}` : app.listenMsg;
+  const listenMsg = app.listenMsg?.();
+  if (listenMsg) text = text ? `${text} · ${listenMsg}` : listenMsg;
   if (app.transcript) app.transcript.setLabelTip(run ? t('row_tip_iq') : '');
   const el = $('iq-run-status');
   if (el.textContent !== text) el.textContent = text;
@@ -4693,7 +5092,7 @@ function pickListen(tr) {
     stopListen();
     return;
   }
-  app.listenMsg = '';
+  app.listenMsg = null;
   if (!app.listen) {
     let ctx = null;
     let gain = null;
@@ -4961,7 +5360,7 @@ function closeIq() {
   if (!app.iq) return;
   if (app.iqRun) void stop(); // the run over the file ends with it
   app.iqBand = null;
-  app.iqRunNote = '';
+  app.iqRunNote = null;
   $('iq-run-from').value = '';
   $('iq-run-to').value = '';
   if (app.wide) app.wide.close();
@@ -5249,6 +5648,8 @@ function sdrStatusText() {
   return text;
 }
 
+const sdrOverload = () => t('sdr_overload_tip');
+
 /** Draws what the SDR changed: the status, the overload banner (while it is received), the dial field (unless it is being typed in). */
 function renderSdr() {
   $('sdr-details').hidden = !sdrWanted();
@@ -5257,10 +5658,8 @@ function renderSdr() {
   renderSdrStrip();
   const text = sdrWanted() ? sdrStatusText() : '';
   if ($('sdr-status').textContent !== text) $('sdr-status').textContent = text;
-  const tip = t('sdr_overload_tip');
-  const banner = $('warning-banner');
-  if (app.sdrRun && sdrUi.link?.state?.overload) showWarning(tip);
-  else if (banner.textContent === tip) showWarning('');
+  if (app.sdrRun && sdrUi.link?.state?.overload) showWarning(sdrOverload);
+  else if (keptTexts.get($('warning-banner')) === sdrOverload) showWarning(null); // (another warning stays)
   renderSdrGain();
   if (sdrUi.link?.state && document.activeElement !== $('sdr-dial') && !app.sdrRun) {
     if ($('sdr-dial').value === '') $('sdr-dial').value = dialText(sdrUi.link.state.dial_hz, commaLang());
@@ -5268,28 +5667,40 @@ function renderSdr() {
 }
 
 /** The gain and the AGC of the receiver as the bridge reports them (the controls follow the bridge, they do not keep a state of their own). */
-function renderSdrGain() {
+function renderSdrGain(force = false) {
   const st = sdrUi.link?.state;
   const active = document.activeElement;
   const g = st?.gain_db;
-  if (active !== $('sdr-gain') && active !== $('sdr-gain-on')) {
+  if (force || (active !== $('sdr-gain') && active !== $('sdr-gain-on'))) {
     $('sdr-gain-on').checked = typeof g === 'number';
     if (typeof g === 'number') $('sdr-gain').value = String(Math.round(g));
   }
   $('sdr-gain').disabled = !$('sdr-gain-on').checked;
   $('sdr-gain-out').textContent = $('sdr-gain-on').checked ? `${$('sdr-gain').value} dB` : t('sdr_gain_keep');
-  if (active !== $('sdr-agc')) $('sdr-agc').checked = st?.agc === true;
+  if (force || active !== $('sdr-agc')) $('sdr-agc').checked = st?.agc === true;
   for (const id of ['sdr-gain-on', 'sdr-gain', 'sdr-agc']) $(id).disabled = !st;
   $('sdr-gain').disabled = !st || !$('sdr-gain-on').checked;
 }
 
-/** A gain or AGC choice goes to the bridge (one key per request); a refusal is said in the status line. */
+/** A gain or AGC choice goes to the bridge (one key per request); a refusal is said, and the controls then show what the receiver has. */
 async function setSdrReceiver(fields) {
   try {
     await sdrUi.link.set(fields);
+    sdrRefused(null);
   } catch (e) {
-    flashStatus(t('sdr_page_failed', String(e.message ?? e)), 4000);
+    sdrRefused(e);
   }
+  // a slider that has moved on since keeps its place: its own answer comes
+  if (fields.gain_db === undefined || Number($('sdr-gain').value) === fields.gain_db) renderSdrGain(true);
+}
+
+/** Says why the SDR could not be set (`null`: it was), at the end of the strip and in the tab, until the next change that works. `hz`: the frequency
+ *  asked for (a driver names the centre of the stream, which is another one). */
+function sdrRefused(e, hz = null) {
+  const why = e && String(e.message ?? e);
+  const text = e ? t('sdr_page_failed', hz === null ? why : `${dialText(hz, commaLang())} kHz: ${why}`) : '';
+  $('sdr-strip-refused').textContent = text;
+  $('sdr-refused').textContent = text;
 }
 
 const SDR_BANDS = [['160', 1830000], ['80', 3530000], ['40', 7030000], ['30', 10120000], ['20', 14030000], ['17', 18080000], ['15', 21030000], ['12', 24900000], ['10', 28030000]];
@@ -5387,7 +5798,7 @@ function initSdr() {
     // switching it on sends the value on the slider; off leaves the receiver as it is ("as the receiver has it")
     if ($('sdr-gain-on').checked && sdrUi.link) void setSdrReceiver({ gain_db: Number($('sdr-gain').value) });
   });
-  $('sdr-gain').addEventListener('input', renderSdrGain);
+  $('sdr-gain').addEventListener('input', () => renderSdrGain());
   $('sdr-gain').addEventListener('change', () => sdrUi.link && void setSdrReceiver({ gain_db: Number($('sdr-gain').value) }));
   $('sdr-agc').addEventListener('change', () => sdrUi.link && void setSdrReceiver({ agc: $('sdr-agc').checked }));
   $('sdr-dial').addEventListener('change', () => commitSdrDial($('sdr-dial').value));
@@ -5421,23 +5832,25 @@ function initSdr() {
   applySdr();
 }
 
-/** Sets the dial of the receiver (the page's tones are moved by the caller when it is a click). Resolves true when the bridge took it. */
+/** Sets the dial of the receiver (the page's tones are moved by the caller when it is a click). Resolves true when the receiver did it, null when it
+ * refused (asking again would not help), false when the bridge could not be asked or got no answer. */
 async function setSdrDial(hz) {
+  const run = app.sdrRun;
   try {
-    // one request at a time, in the order asked: two requests in flight on separate connections can reach the bridge the other way round, and the
-    // receiver would stay on the older dial while the page shows the newer one (seen with keys pressed faster than the bridge answers)
-    const run = app.sdrRun;
-    const turn = (run.setChain ?? Promise.resolve()).then(() => run.link.set({ dial_hz: hz }));
-    run.setChain = turn.catch(() => {});
-    await turn;
+    await run.link.set({ dial_hz: hz }); // (the link sends one setting at a time, in the order asked)
+    if (app.sdrRun !== run) return false; // stopped while the receiver was answering
     // chunks fetched before the bridge moved are still on the old axis: they must not set the dial back (the loop waits for the new one)
     app.sdrRun.expect = { hz, until: Date.now() + 3000 };
+    sdrRefused(null);
     app.sdrRun.dial = hz; // at once: the next click or step is relative to what was just asked, not to the chunk that has not come yet
     sdrDialChanged();
     return true;
   } catch (e) {
-    flashStatus(t('sdr_page_failed', String(e.message ?? e)), 4000);
-    return false;
+    if (app.sdrRun !== run) return false;
+    sdrRefused(e, hz);
+    // the fields show again the dial that is received
+    sdrDialChanged();
+    return e.refused ? null : false;
   }
 }
 
@@ -5456,7 +5869,50 @@ async function tuneSdrHere(audioHz) {
   shiftTonesBy(-step);
 }
 
-/** Receives the SDR of the bridge: the audio is polled and goes to the worker in blocks, as a file does but at the speed of the clock. */
+/**
+ * Starts the worker that brings the sound of the bridge to the decoder. It gives the run `attach` (the port of a new session) and `detach` (before a
+ * session is replaced: resolves when the last block came back). The result's `next()` waits for the next turn of the worker (undefined after Stop).
+ */
+function startSdrPump(run, base, since) {
+  const worker = new Worker(new URL('./sdr-worker.js', import.meta.url), { type: 'module' });
+  const turns = [];
+  let wake = null;
+  let detached = null;
+  let failed = null;
+  const fail = (err) => {
+    failed = err;
+    wake?.();
+    detached?.reject(err);
+  };
+  worker.onmessage = ({ data: m }) => {
+    if (m.type === 'detached') {
+      detached?.resolve();
+    } else {
+      turns.push(m);
+      wake?.();
+    }
+  };
+  worker.onerror = (e) => fail(new Error(e.message || 'sdr-worker'));
+  worker.postMessage({ type: 'start', base, since });
+  run.pump = worker;
+  run.rejectBlock = fail; // the decoder died: its block never comes back
+  run.wake = () => wake?.(); // Stop does not wait for the next turn
+  run.attach = (port) => worker.postMessage({ type: 'port', port }, [port]);
+  run.detach = () => new Promise((resolve, reject) => {
+    if (failed) throw failed;
+    detached = { resolve, reject };
+    worker.postMessage({ type: 'port', port: null });
+  });
+  return {
+    async next() {
+      while (!turns.length && !failed && !run.cancelled) await new Promise((r) => (wake = r));
+      if (failed) throw failed;
+      return turns.shift();
+    },
+  };
+}
+
+/** Receives the SDR of the bridge: a worker polls the audio and hands it to the decoder in blocks, as a file does but at the speed of the clock. */
 async function startSdr() {
   app.inputChannelCount = 0;
   renderChannelInfo();
@@ -5478,8 +5934,12 @@ async function startSdr() {
     state = await link.readState();
     const typed = $('sdr-dial').value.trim() === '' ? state.dial_hz : parseDial($('sdr-dial').value);
     if (typed === null) throw Object.assign(new Error(t('sdr_dial_bad')), { custom: true });
+    sdrRefused(null);
     if (Math.abs(typed - state.dial_hz) >= 1) {
-      await link.set({ dial_hz: typed });
+      await link.set({ dial_hz: typed }).catch((e) => {
+        if (!e.refused) throw e;
+        sdrRefused(e, typed); // the receiver is there and keeps its frequency: that one is received
+      });
       state = await link.readState();
     }
   } catch (err) {
@@ -5499,7 +5959,6 @@ async function startSdr() {
     await ensureWorker();
     await prepareContext();
     const { sourceEnd, workerEnd } = makeChannel();
-    run.port = sourceEnd;
     const started = waitFor('started');
     app.worker.postMessage({ type: 'start', config: newSessionConfig(SDR_RATE), port: workerEnd }, [workerEnd]);
     await started;
@@ -5509,17 +5968,12 @@ async function startSdr() {
     setState('running');
     sdrDialChanged();
 
-    let since = state.audio_end;
-    const queue = [];
-    let queued = 0;
-    let inflight = false;
-    let counter = 0;
-    let failures = 0;
-    const MAX_QUEUE = 3 * SDR_RATE; // 3 s: more means the decoder is behind and the oldest audio goes
+    // the sound goes from the bridge to the decoder in a worker of its own (sdr-pump.js): the timers of this page stand nearly still when it is not seen
+    const pump = startSdrPump(run, link.base, state.audio_end);
+    run.attach(sourceEnd);
     while (!run.cancelled) {
       if (sessionIsStale(currentConfig(SDR_RATE))) {
         await swapWavSession(run, SDR_RATE);
-        inflight = false;
         if (app.stopRequested) {
           app.stopRequested = false;
           setState('stopping');
@@ -5527,59 +5981,30 @@ async function startSdr() {
           break;
         }
       }
-      let got = null;
-      try {
-        got = await link.audio(since);
-        failures = 0;
-      } catch {
-        failures += 1;
-        if (failures >= 10) throw new Error(t('sdr_page_no_bridge'));
-      }
+      const turn = await pump.next();
       if (run.cancelled) break;
+      if (turn.failures >= 10) throw new Error(t('sdr_page_no_bridge'));
       if (link.state?.ended) throw new Error(link.state.error || t('sdr_page_no_bridge'));
-      if (got && got.samples.length) {
-        since = got.start + got.samples.length;
-        if (run.expect && (Math.abs(got.dial - run.expect.hz) < 0.5 || Date.now() > run.expect.until)) run.expect = null;
-        if (got.dial !== null && !run.expect && Math.abs(got.dial - run.dial) >= 0.5) {
-          run.dial = got.dial;
+      // the bridge was started again: it is on its own frequency, so it is asked for the one that was listened to; when it refuses, the strip says
+      // so and shows the one that is received
+      if (turn.again) {
+        run.expect = { hz: run.dial, until: Date.now() + 10000 };
+        setSdrDial(run.dial).then((ok) => {
+          if (!ok) run.expect = null;
+        });
+      }
+      if (turn.samples > 0) {
+        if (run.expect && (Math.abs(turn.dial - run.expect.hz) < 0.5 || Date.now() > run.expect.until)) run.expect = null;
+        if (turn.dial !== null && !run.expect && Math.abs(turn.dial - run.dial) >= 0.5) {
+          run.dial = turn.dial;
           sdrDialChanged();
         }
-        queue.push(got.samples);
-        queued += got.samples.length;
-        while (queued > MAX_QUEUE) {
-          queued -= queue.shift().length;
-          app.stats.dropped += 1;
-        }
       }
-      if (!inflight && queued >= BLOCK) {
-        const block = new Float32Array(HEADER + BLOCK);
-        block[1] = counter;
-        counter += 1;
-        let at = HEADER;
-        while (at < HEADER + BLOCK) {
-          const head = queue[0];
-          const take = Math.min(head.length, HEADER + BLOCK - at);
-          block.set(head.subarray(0, take), at);
-          at += take;
-          if (take === head.length) queue.shift();
-          else queue[0] = head.subarray(take);
-        }
-        queued -= BLOCK;
-        const port = run.port;
-        inflight = true;
-        port.onmessage = () => {
-          inflight = false;
-        };
-        port.postMessage(block.buffer, [block.buffer]);
-      }
-      // a full chunk means more is waiting; otherwise the pace of the poll (one request per 100 ms, the bridge allows 60 per second)
-      const more = failures === 0 && got !== null && got.samples.length >= SDR_RATE;
-      await new Promise((resolve) => setTimeout(resolve, more ? 10 : failures ? 500 : SDR_POLL_MS));
     }
   } catch (err) {
     showError(t(active ? 'err_worker' : 'err_start', err.message));
   } finally {
-    run.port?.close();
+    run.pump?.terminate(); // its port goes with it
     link.stop();
     app.fileDivider = null;
     app.wavRun = null;
@@ -5603,7 +6028,8 @@ async function swapWavSession(run, rate) {
   app.swapping = true;
   renderButtons();
   try {
-    run.rejectBlock = null;
+    await run.detach?.(); // the SDR: its sound waits in the worker until the new session is there
+    if (!run.detach) run.rejectBlock = null;
     const stopped = waitFor('stopped');
     app.worker.postMessage({ type: 'stop', keepRecording: true });
     await stopped;
@@ -5614,7 +6040,8 @@ async function swapWavSession(run, rate) {
     const started = waitFor('started');
     app.worker.postMessage({ type: 'start', config: newSessionConfig(rate), port: workerEnd }, [workerEnd]);
     await started;
-    run.port = sourceEnd;
+    if (run.attach) run.attach(sourceEnd);
+    else run.port = sourceEnd;
     app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
   } finally {
     app.swapping = false;
@@ -5756,7 +6183,7 @@ async function feedPcmRun(samples, rate, options) {
   setState('idle');
   return { wallMs, startMs, audioS: samples.length / rate, contextMs, stats: { ...app.stats }, loaded: app.loaded };
 }
-window.__cwTest = { unloadWouldLose, magnify: () => app.magnify, listenWanted: () => listenWanted(), listenAtFrontier: () => listenAtFrontier(), probeIq: (file, xattr) => probeIq(file, xattr), waiterCount: (type) => (app.waiters.get(type) || []).length, workerMessage: (m) => onWorkerMessage(m), openFile: (file, xattr, how) => openWavFile(file, xattr, how), offer: () => app.iqOffer && { name: app.iqOffer.file.name }, iq: () => app.iq && { name: app.iq.info.name, centerHz: iqCenterHz() }, closeIq, feedPcm, shortcutIds: () => Object.keys(SHORTCUT_HANDLERS), shortcutTable: () => SHORTCUTS.map((x) => x.id), watchList: () => watchList(app.watchValid), start: () => start(), stop: () => stop(), closeFile: () => closeFile(), toggleRecording: () => toggleRecording(), exitCompact: () => exitCompact(), compact: () => ({ mode: compact.mode, inMain: compactElements().bar.ownerDocument === document, speedText: compactElements().wpm.textContent, stateText: compactElements().state.textContent, unitHidden: compactElements().unit.hidden, nextHidden: compactElements().next.hidden, nextText: compactElements().next.textContent }), inject: (events) => onEvents(events), cardsJson: (json) => onWorkerMessage({ type: 'cards', json }), channelsJson: (json) => onWorkerMessage({ type: 'channels', json }), channelLabels: () => Object.fromEntries(app.channelCalls), alerts: () => app.alerts, beeps: () => app.beeps, waterfallInfo: () => app.wf && { rows: app.wf.rowsAdded, geometry: app.wf.g }, axisLabels: () => app.wf.ticks().map((x) => x.label), rigStatus: () => rigStatusText(), spotsSent: () => ({ node: spotsState.nodeSent, radio: spotsState.radioSent }), spotsStatus: () => spotsStatusText(), spotsDot: () => { const d = compactElements().spots; return { hidden: d.hidden, state: d.dataset.state, title: d.title }; }, txSent: () => rigState.txSent, tuneRadio: (hz) => tuneRadioHere(hz), text: () => app.transcript.plainText({ clock: false }), diffText };
+window.__cwTest = { cq: () => app.cq, config: () => currentConfig(8000), unloadWouldLose, magnify: () => app.magnify, listenWanted: () => listenWanted(), listenAtFrontier: () => listenAtFrontier(), probeIq: (file, xattr) => probeIq(file, xattr), waiterCount: (type) => (app.waiters.get(type) || []).length, workerMessage: (m) => onWorkerMessage(m), openFile: (file, xattr, how) => openWavFile(file, xattr, how), offer: () => app.iqOffer && { name: app.iqOffer.file.name }, iq: () => app.iq && { name: app.iq.info.name, centerHz: iqCenterHz() }, closeIq, feedPcm, shortcutIds: () => Object.keys(SHORTCUT_HANDLERS), shortcutTable: () => SHORTCUTS.map((x) => x.id), watchList: () => watchList(app.watchValid), start: () => start(), stop: () => stop(), closeFile: () => closeFile(), toggleRecording: () => toggleRecording(), exitCompact: () => exitCompact(), compact: () => ({ mode: compact.mode, inMain: compactElements().bar.ownerDocument === document, speedText: compactElements().wpm.textContent, stateText: compactElements().state.textContent, unitHidden: compactElements().unit.hidden, nextHidden: compactElements().next.hidden, nextText: compactElements().next.textContent }), inject: (events) => onEvents(events), cardsJson: (json) => onWorkerMessage({ type: 'cards', json }), channelsJson: (json) => onWorkerMessage({ type: 'channels', json }), channelLabels: () => Object.fromEntries(app.channelCalls), alerts: () => app.alerts, beeps: () => app.beeps, waterfallInfo: () => app.wf && { rows: app.wf.rowsAdded, geometry: app.wf.g }, axisLabels: () => app.wf.ticks().map((x) => x.label), rigStatus: () => rigStatusText(), spotsSent: () => ({ node: spotsState.nodeSent, radio: spotsState.radioSent }), spotsStatus: () => spotsStatusText(), spotsDot: () => { const d = compactElements().spots; return { hidden: d.hidden, state: d.dataset.state, title: d.title }; }, txSent: () => rigState.txSent, tuneRadio: (hz) => tuneRadioHere(hz), text: () => app.transcript.plainText({ clock: false }), diffText };
 
 // ---------- contests and their rules (T15.21) ----------
 
@@ -5796,8 +6223,10 @@ function fillContestList() {
   if (sel.dataset.listKey === key) return;
   sel.dataset.listKey = key;
   for (const o of [...sel.options]) if (o.value) o.remove();
-  for (const c of app.catalogue) {
-    if (!contestListed(c, rtty, app.contest)) continue;
+  // by name, as in the program
+  const byName = (c) => c.name.toLowerCase();
+  const listed = app.catalogue.filter((c) => contestListed(c, rtty, app.contest)).sort((a, b) => (byName(a) < byName(b) ? -1 : byName(a) > byName(b) ? 1 : 0));
+  for (const c of listed) {
     const o = document.createElement('option');
     o.value = c.id;
     o.textContent = contestLabel(c, rtty);
@@ -5822,8 +6251,8 @@ function renderRule() {
   const block = $('contest-rule');
   block.hidden = !entry || app.ws !== 'contest';
   if (!entry) return renderRuleStatus();
-  // the rule of the catalogue is about CW decoders: with the RTTY receiver on it is not shown as a rule of RTTY (L7-U6)
-  if (rttySelected()) {
+  // a rule about CW decoders is not shown as a rule of RTTY (L7-U6); some RTTY contests have one of their own (T67.19)
+  if (rttySelected() && (entry.mode !== 'rtty' || entry.rule === 'unknown')) {
     block.className = 'rule-block unknown';
     $('rule-name').textContent = entry.name;
     $('rule-text').textContent = t('rule_rtty');
@@ -5846,17 +6275,22 @@ function renderRule() {
   renderRuleStatus();
 }
 
-/** The warning of the contest rules in the status bar (as the program's `rule_warning`): the contest allows a one-signal decoder, the many-signals mode is on. */
+/** The warning of the contest rules in the status bar (as the program's `rule_warning`): the contest allows a one-signal decoder, the many-signals mode is on; or the contest forbids decoders. */
 function renderRuleStatus() {
   const entry = app.catalogue.find((c) => c.id === app.contest);
   const warn = Boolean(entry) && app.ws === 'contest' && !rttySelected() && entry.rule === 'single_ok' && $('mode-select').value === 'multi';
-  const text = warn ? t('rule_multi_warn') : '';
+  const forbidden = decoderForbidden();
+  const text = forbidden ? t('rule_forbidden_status') : warn ? t('rule_multi_warn') : '';
+  $('status-rule').classList.toggle('forbidden', forbidden);
+  syncAssistedTag();
   if ($('status-rule').textContent !== text) $('status-rule').textContent = text;
 }
 
 // ---------- the "my callsign" alarm ----------
 
 const BANNER_MS = 10000; // as BANNER_S of cw_lang::alert
+/** An exact alarm of the final text and one of the first reading for a similar callsign are one call within this time, seconds (`SECOND_NEAR_S` of cw_lang::alert). */
+const SECOND_NEAR_S = 8;
 const MARK_MS = 10000;
 const KIND_RANK = { partial: 0, near: 1, exact: 2 };
 const KIND_SIGN = { exact: '●', near: '◐', partial: '○' };
@@ -5874,6 +6308,29 @@ function utcClock(streamT) {
 
 function kindLabel(kind, watched) {
   return watched ? t(`alert_watch_${kind}`, watched) : t(`alert_${kind}`);
+}
+
+/** The title of an alarm; one for a callsign that only the second opinion has says so (T67.16). */
+function alarmTitle(a) {
+  const title = kindLabel(a.kind, a.watched);
+  return a.second ? `${title} (${t('rev_second')})` : title;
+}
+
+/** When the alarm on the screen was sent: the clock, or how long ago for one of the second opinion, which comes seconds later (T67.16; the program's `alert_when`). */
+function alarmWhen(a) {
+  return a.second ? ageText(Math.max(0, app.stats.streamTime - a.t_end), t) : a.clock;
+}
+
+/** The line of the banner: what was heard, when and where. */
+function alarmLine(a) {
+  return t('alert_line', a.heard, alarmWhen(a), Math.round(a.freq_hz));
+}
+
+/** Brings the place of an alarm in the text into view. */
+function goToAlarm(a) {
+  $('channel-select').value = '';
+  app.transcript.filterChannel(null);
+  app.transcript.scrollToTime(a.channel, a.t_end);
 }
 
 /** Splits what was typed (commas, semicolons, spaces) into upper-case callsigns, at most 40 of at most 20 characters, without repeats. */
@@ -5921,7 +6378,7 @@ async function applyWatch() {
   if (seq !== app.watchSeq) return; // an older check must not undo a newer one
   app.watchValid = valid;
   $('watch-error').hidden = bad.length === 0;
-  $('watch-error').textContent = bad.length ? t('watch_invalid', bad.join(', ')) : '';
+  keepText($('watch-error'), bad.length ? () => t('watch_invalid', bad.join(', ')) : null);
   renderAlertList();
   sendWatch();
 }
@@ -5933,14 +6390,19 @@ function sendWatch() {
 function onMyCall(e) {
   // the lists show the time of the start of the transmission the match is in, the time the text shows (L7-B4)
   const alert = { ...e, clock: utcClock(e.t_para ?? e.t_end), session: app.sessionNo ?? 0 };
-  // a second hit of the same kind in one transmission is marked in the text and is not a second row, banner or beep (L8-d6)
-  if (app.alerts.some((a) => a.session === (app.sessionNo ?? 0) && a.channel === e.channel && a.t_para === e.t_para && a.kind === e.kind && (a.watched ?? null) === (e.watched ?? null))) {
-    app.transcript.addHighlight({ channel: e.channel, t_start: e.t_start, t_end: e.t_end, kind: e.quiet ? 'near' : e.kind });
-    return;
-  }
-  app.alerts.unshift(alert);
-  app.alerts.length = Math.min(app.alerts.length, 20);
   app.transcript.addHighlight({ channel: e.channel, t_start: e.t_start, t_end: e.t_end, kind: e.quiet ? 'near' : e.kind });
+  // a second hit of the same kind in one transmission is marked in the text and is not a second row, banner or beep (L8-d6); one of the first reading comes
+  // as it would without a second opinion and takes the row of one of the final text (T67.16); an exact one of that has the row of the similar callsign that
+  // the first reading had there, whichever came first: it is one call. As in `AlertCenter::register`
+  const ofCall = (a) => a.session === alert.session && a.channel === e.channel && (a.watched ?? null) === (e.watched ?? null);
+  const same = (a) => ofCall(a) && a.t_para === e.t_para && a.kind === e.kind;
+  if ([...app.alerts, ...app.alertsReplaced].some((a) => same(a) && (e.second || !a.second))) return;
+  const corrects = (x, y) => x.second && x.kind === 'exact' && y.kind !== 'exact' && y.t_start - x.t_end <= SECOND_NEAR_S && x.t_start - y.t_end <= SECOND_NEAR_S;
+  const corrected = (a) => ofCall(a) && corrects(alert, a);
+  const rows = app.alerts.filter((a) => !same(a) && !corrected(a));
+  const hasRow = !rows.some((a) => ofCall(a) && corrects(a, alert));
+  app.alertsReplaced = [...app.alertsReplaced, ...app.alerts.filter(corrected), ...(hasRow ? [] : [alert])].slice(-20);
+  app.alerts = [...(hasRow ? [alert] : []), ...rows].slice(0, 20);
   // a new alarm replaces the banner only when there is none or it is of the same or a stronger kind
   const now = Date.now();
   const old = app.banner;
@@ -5968,20 +6430,91 @@ function flushBeep() {
   if (e) beep(e.kind);
 }
 
+/** A film as the worker sent it, with what the page knows about the contact: the callsigns, the band and the date. */
+function filmOf(m) {
+  const { script, cuts, me } = JSON.parse(m.json);
+  const clock = utcClock(script.answer_s);
+  // the clock of a played file is that of the playback: when the sound was made is not known
+  const day = app.fileSession ? '' : new Date(app.anchorMs + script.answer_s * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const field = app.ws === 'dx' ? $('dx-call-input').value.trim().toUpperCase() : '';
+  const r = app.fileSession ? null : rigReading();
+  return { session: app.sessionNo ?? 0, script, cuts, sound: m.sound, me: me || app.myCall, dx: script.dx ?? field, band: r ? bandName(r.state.freq_hz) : '', when: day && `${day} UTC`, clock };
+}
+
+/** Asks the worker for the film of the contact that is going on; null when there is none. */
+async function filmNow() {
+  if (app.state !== 'running' || !app.worker) return null;
+  const answer = waitFor('filmnow');
+  app.worker.postMessage({ type: 'filmnow' });
+  const m = await answer.catch(() => null);
+  return m?.json ? filmOf(m) : null;
+}
+
+/** The buttons of the cards are there when there is something to show. */
+function renderReplayButtons() {
+  const any = (app.replay?.films.length ?? 0) > 0;
+  $('alerts-replay-btn').hidden = !any;
+  $('dx-replay-btn').hidden = !any;
+}
+
+function initReplay() {
+  app.replay = new ReplayUi({
+    $,
+    t,
+    lang: () => app.lang,
+    texts: async (lang) => { await loadLanguage(lang); return STRINGS[lang]; },
+    myCall: () => app.myCall,
+    download: downloadBlob,
+    ask: filmNow,
+    opened: () => { if ($('replay-dialog').hidden) dialogReturnFocus = document.activeElement; },
+    // not the button of the reception: Enter there would stop it
+    closed: () => restoreDialogFocus($('decoded-text')),
+    changed: renderReplayButtons,
+  });
+  app.replay.bind();
+  $('alert-replay-btn').addEventListener('click', () => {
+    const a = app.banner?.alert;
+    if (a) void app.replay.openFor({ session: a.session, t: a.t_end });
+  });
+  for (const id of ['alerts-replay-btn', 'dx-replay-btn']) $(id).addEventListener('click', () => void app.replay.openFor());
+}
+
+function closeAlarmBanner() {
+  app.banner = null;
+  renderBanner();
+}
+
 function renderBanner() {
   const b = app.banner;
   const el = $('alert-banner');
   el.hidden = !b;
-  if (!b) return;
-  const a = b.alert;
-  $('alert-banner-title').textContent = kindLabel(a.kind, a.watched);
-  $('alert-banner-line').textContent = t('alert_line', a.heard, a.clock, Math.round(a.freq_hz));
+  if (b) {
+    const a = b.alert;
+    // a film needs the whole own callsign (or one with a letter wrong) in CW, and is made of the first reading
+    $('alert-replay-btn').hidden = Boolean(a.watched || a.second) || a.kind === 'partial' || app.sessionDecoder === 'rtty';
+    // one of the second opinion has no film: its place in the text
+    $('alert-show-btn').hidden = !a.second;
+    $('alert-banner-title').textContent = alarmTitle(a);
+    // a line that says how long ago it was changes every second: a screen reader reads its title only
+    if (a.second) $('alert-banner-line').setAttribute('aria-live', 'off');
+    else $('alert-banner-line').removeAttribute('aria-live');
+    $('alert-banner-line').textContent = alarmLine(a);
+  }
+  syncBannerPicture();
+}
+
+/** The banner lies over the top of the waterfall: the vertical picture begins under it, so that it hides none of the newest rows (FUNC6.4; the program's
+ *  banner is an area over the waterfall too). Measured after its text is set and again when it wraps. */
+function syncBannerPicture() {
+  const el = $('alert-banner');
+  app.wf?.setCovered(el.hidden ? 0 : el.offsetHeight);
 }
 
 function renderAlertList() {
   const list = $('alert-list');
-  // armed (own callsign or a watch list) the card says "brak" until the first alarm, as the chips do; unarmed and empty it takes no room
-  $('alerts-panel').hidden = app.alerts.length === 0 && !app.myCall && app.watchValid.length === 0;
+  // armed (own callsign or a watch list) the card says "brak" until the first alarm, as the chips do; unarmed and empty it takes no room.
+  // The Learn area has no card of the alarms (decision of 2026-12-21: it only takes room; the program shows none there): the banner stays
+  $('alerts-panel').hidden = app.ws === 'learn' || (app.alerts.length === 0 && !app.myCall && app.watchValid.length === 0);
   updateSideVisibility();
   list.dataset.empty = t('none'); // "brak", as the chips and the worked list say it
   list.replaceChildren(
@@ -5989,14 +6522,10 @@ function renderAlertList() {
       const li = document.createElement('li');
       li.className = a.kind;
       // one line, as the program's list: the kind as a sign, the sentence of the banner (its quotation marks are the language's), the kind in
-      // words in the tooltip (L8-d5)
-      li.title = `${kindLabel(a.kind, a.watched).replace('⚑ ', '')}\n${t('alert_hist_tip')}`;
-      li.textContent = `${KIND_SIGN[a.kind]} ${t('alert_line', a.heard, a.clock, Math.round(a.freq_hz))}`;
-      li.addEventListener('click', () => {
-        $('channel-select').value = '';
-        app.transcript.filterChannel(null);
-        app.transcript.scrollToTime(a.channel, a.t_end);
-      });
+      // words in the tooltip (L8-d5), at the end whose reading it is (T67.16)
+      li.title = `${alarmTitle(a).replace('⚑ ', '')}\n${t('alert_hist_tip')}`;
+      li.textContent = `${KIND_SIGN[a.kind]} ${t('alert_line', a.heard, a.clock, Math.round(a.freq_hz))}${a.second ? ` · ${t('rev_second')}` : ''}`;
+      li.addEventListener('click', () => goToAlarm(a));
       return li;
     }),
   );
@@ -6064,7 +6593,9 @@ async function applyMyCall() {
     });
     if (seq !== app.myCallSeq) return;
     app.myCall = answer.ok ? answer.call : '';
-    if (answer.ok) $('my-call-input').value = answer.call;
+    // the field gets the checked spelling only if it still holds the text that was checked: text typed while the check was on its way
+    // stays (its own change event follows and is checked in turn)
+    if (answer.ok && $('my-call-input').value.trim() === raw) $('my-call-input').value = answer.call;
     err.hidden = answer.ok;
     err.textContent = answer.ok ? '' : t('my_call_invalid');
     if (answer.ok) $('my-call-input').removeAttribute('aria-invalid');
@@ -6109,7 +6640,7 @@ export function tailOf(chars, n) {
   return chars.slice(cut);
 }
 
-/** Draws the bar: speed, level, the alarm, and the end of the newest paragraph (kinds and alarms keep their look). */
+/** Draws the bar: speed, level, the alarm, and the end of the newest paragraph with a text (kinds and alarms keep their look). */
 function updateCompact() {
   if (compact.mode === 'off') return;
   const el = compactElements();
@@ -6118,7 +6649,7 @@ function updateCompact() {
   // the state place (T39.43): the tempo while the decoder runs; else stopped, or no input when the level has been silent for five seconds
   const running = app.state === 'running';
   const noInput = running && app.level <= -100 && performance.now() / 1000 - app.levelClock.aboveSilentS > 5;
-  let stateText = !running ? t('bar_stopped') : noInput ? t('bar_no_input') : '';
+  let stateText = !running ? t('bar_stopped') : app.decoderFailed ? t('state_decoder_failed') : noInput ? t('bar_no_input') : '';
   // an IQ recording that is open: the bar says so with the start of its name (the panel has no room in this window)
   if (!running && app.iq && app.state === 'idle') stateText = iqCompactLabel();
   // one row (below 96 px): the state without the shortcut after the dot, as the program's bar says it
@@ -6136,14 +6667,30 @@ function updateCompact() {
   [...el.meter.children].forEach((seg, i) => (seg.className = i < lit ? (i === 3 ? 'hot' : 'on') : ''));
   const b = app.banner;
   el.alert.hidden = !b;
-  if (b) el.alert.textContent = `${kindLabel(b.alert.kind, b.alert.watched)}  ${b.alert.heard}`;
+  if (b) el.alert.textContent = `${alarmTitle(b.alert)}  ${b.alert.heard}${b.alert.second ? `  ${alarmWhen(b.alert)}` : ''}`;
   // the next station of the queue (T50.10, P5): in the Contest and DX areas, as a line of the bar; the keys of the queue stay with the main window
-  const next = radarArea() ? nextLine(app.lastRadar, t) : null;
-  if (el.next.textContent !== (next || '')) el.next.textContent = next || '';
-  el.next.hidden = !next;
+  // the longest one the bar has room for (FUNC2.9; the program's `bar_next_ui`)
+  const lines = radarArea() ? nextLines(app.lastRadar, t) : [];
+  el.next.hidden = !lines.length;
+  el.next.classList.toggle('free', nextIsFree(app.lastRadar));
+  if (!lines.length) {
+    el.next.textContent = '';
+    compact.nextKey = null; // the same line again is written again
+  }
+  // what stands beside it takes room too (the word of the level, the alarm, the label of the keyboard)
+  const beside = [...(el.next.parentElement?.children || [])].map((c) => (c === el.next ? '' : c.offsetWidth));
+  const key = `${lines.join('\n')}|${el.next.parentElement?.clientWidth}|${beside}`;
+  if (lines.length && compact.nextKey !== key) {
+    compact.nextKey = key;
+    for (const l of lines) {
+      el.next.textContent = l;
+      if (el.next.scrollWidth <= el.next.clientWidth) break;
+    }
+  }
   // the spots (M41): a dot while the switch is on, in the colour of the state, the sentence on hover (as the program's small bar)
   renderSpotsDot(spotsView());
-  const row = app.transcript.rows.at(-1);
+  // a paragraph that a second opinion emptied has nothing to show here: the newest one with a text (T67.7; `newest_text` of the program)
+  const row = app.transcript.rows.findLast((r) => r.emptied !== true);
   const width = el.text.clientWidth || 600;
   // characters of the monospace font that fit: the size of the text is the one of the bar's height (T39.43)
   const size = parseFloat(getComputedStyle(el.text).fontSize) || 30;
@@ -6173,6 +6720,7 @@ async function enterCompact() {
           win.document.head.append(link);
         }
       }
+      win.document.documentElement.lang = document.documentElement.lang; // the fonts of Japanese, Chinese and Korean go by it
       win.document.documentElement.dataset.theme = document.documentElement.dataset.theme || 'dark';
       win.document.documentElement.dataset.safe = document.documentElement.dataset.safe || '0';
       win.document.documentElement.style.cssText = document.documentElement.style.cssText;
@@ -6306,7 +6854,7 @@ function markBad(text = '', at = null) {
   if (!['running', 'stopping'].includes(app.state) || !app.worker) return;
   const t0 = Number.isFinite(at) ? at : app.stats.streamTime;
   const clock = utcClock(t0);
-  app.transcript.addMark({ t: t0, clock, text: t('mark_line', clock), mergeable: text === '' }); // repeated marks within seconds are one line with a count (T59.5); the journal below has each
+  app.transcript.addMark({ t: t0, clock, mergeable: text === '' }); // repeated marks within seconds are one line with a count (T59.5); the journal below has each
   app.worker.postMessage({ type: 'mark', kind: 'bad', text, t: t0 });
   app.learnView?.render(); // a row of the Learn area that the mark covers shows it (T59.5)
   flashStatus(t('marked'));
@@ -6450,6 +6998,16 @@ const SHORTCUT_HANDLERS = {
   rtty: () => (wideShown() ? false : toggleRtty()),
   mark: () => markBad(''),
   markText: () => openMarkDialog(),
+  cqPlace: () => {
+    if (app.ws === 'learn' || !app.cq || compact.mode !== 'off') return false;
+    app.cq.toggle();
+    return true;
+  },
+  replay: (e, typing) => {
+    if (typing || !app.replay) return false;
+    void app.replay.openFor();
+    return true;
+  },
   copyNewest: () => copyNewestCall(),
   // X swaps the roles of the exchange on the card (T38.19): the card must be on the screen and the settings closed; the picked card
   // of the cards per channel is the one that changes
@@ -6490,7 +7048,7 @@ function tuneByKey(e, typing, steps) {
   if (typing || (!rttySelected() && $('mode-select').value === 'multi')) return false;
   const step = tuneStep() * steps * (e.key === 'ArrowLeft' ? -1 : 1);
   if (rttySelected()) tuneRtty({ center: boundedNumber('rtty-center', 2210) + step });
-  else setFreq(readNumber('freq-input', 600) + step);
+  else setFreq(readNumber('freq-input', 600) + step, true);
   return true;
 }
 
@@ -6536,6 +7094,11 @@ function onKeydown(e) {
     closeTutorial();
     return;
   }
+  if (e.key === 'Escape' && app.replay?.open) {
+    e.preventDefault();
+    app.replay.close();
+    return;
+  }
   if (e.key === 'Escape' && !$('mark-dialog').hidden) {
     e.preventDefault();
     closeMarkDialog();
@@ -6560,6 +7123,12 @@ function onKeydown(e) {
   // by `keepTabInOpenDialog`) work. The Settings also keep Ctrl+, and Ctrl+F1, which close or switch them.
   const modal = openModal();
   if (modal && !(modal.id === 'settings-dialog' && ['settings', 'about'].includes(shortcutOf(e)?.id))) return;
+  // Esc puts the banner of an alarm away, as its button says
+  if (e.key === 'Escape' && app.banner && !isTextField(target)) {
+    e.preventDefault();
+    closeAlarmBanner();
+    return;
+  }
   // Esc closes the question of the quiz of the Learn area (T49.12)
   if (e.key === 'Escape' && app.ws === 'learn' && app.quizView?.visible() && !isTextField(target)) {
     e.preventDefault();
@@ -6575,6 +7144,12 @@ function onKeydown(e) {
   // the open panel of "Magic selection" (T50.7) takes the arrows, Enter, Space, S and Esc (a focused button keeps Enter and Space)
   if (app.magnify?.open && !isTextField(target) && !(target instanceof HTMLButtonElement && (e.key === 'Enter' || e.key === ' ')) && app.magnify.key(e)) {
     e.preventDefault();
+    return;
+  }
+  // Esc closes the panel "A place for CQ" (FUNC4.3)
+  if (e.key === 'Escape' && app.cq?.open && !isTextField(target)) {
+    e.preventDefault();
+    app.cq.close();
     return;
   }
   // Esc ends the listening to a track (T43.8), also while the run goes on
@@ -6598,7 +7173,7 @@ function onKeydown(e) {
 }
 
 /** The modal windows, the one on top first (the window of Ctrl+Shift+B, the tutorial, the Settings). */
-const MODAL_DIALOG_IDS = ['mark-dialog', 'tutorial-dialog', 'settings-dialog'];
+const MODAL_DIALOG_IDS = ['replay-dialog', 'mark-dialog', 'tutorial-dialog', 'settings-dialog'];
 
 /** The open modal window (an element), or null when none is open: the one rule that the shortcuts, Tab and the focus follow (T61.1). */
 function openModal() {
@@ -6646,10 +7221,13 @@ async function copyText(text) {
   }
 }
 
-/** A click on a callsign in the text copies it and says so in the status bar for 1.5 s. */
-async function copyCall(call) {
+/**
+ * A click on a callsign in the text copies it and says so in the status bar for 1.5 s, also that it is the `first` reading when the second opinion has not
+ * judged it yet (T67.16).
+ */
+async function copyCall(call, first = false) {
   if (await copyText(call)) {
-    flashStatus(t('copied_call', call));
+    flashStatus(t('copied_call', first ? `${call} (${t('first_reading')})` : call));
   }
 }
 
@@ -6660,9 +7238,10 @@ async function copyCall(call) {
 function copyNewestCall() {
   const data = app.sideCards && app.sideCards.data;
   if (!data) return true;
-  const caller = app.ws === 'contest' ? app.sideCards.chosenAreas(data).caller : null;
+  const caller = app.ws === 'contest' && data.exchange ? app.sideCards.chosenAreas(data.exchange).caller : null;
   const call = newestCallable(data.calls || [], caller ? caller.call : null, app.myCall);
-  if (call) copyCall(call);
+  // the list has only what the second opinion has judged (T67.16)
+  if (call) copyCall(call, call === caller?.call && Boolean(caller.unjudged?.includes('call')));
   return true;
 }
 
@@ -6703,7 +7282,7 @@ async function downloadJournal() {
   const p = (n) => String(n).padStart(2, '0');
   const name = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}.events.jsonl`;
   downloadBlob(new Blob([answer.bytes], { type: 'application/x-ndjson' }), name);
-  if (answer.full) showWarning(t('journal_full'));
+  if (answer.full) showWarning(() => t('journal_full'));
 }
 
 function download() {
@@ -6751,7 +7330,7 @@ function showTab(name) {
     fillAboutTab();
     requestScpRelease();
   }
-  $('tab-rtty-note').hidden = !(rttySelected() && ['context', 'n1mm'].includes(app.tab));
+  $('tab-rtty-note').hidden = !(rttySelected() && app.tab === 'n1mm');
   if (body) body.scrollTop = tabScroll.get(app.tab) || 0;
   store.set('tab', app.tab);
 }
@@ -7187,6 +7766,7 @@ function applyMarking() {
   const unc = num('unc-input', 0.6);
   const unr = num('unr-input', 0.3);
   app.transcript.setThresholds({ uncertain: unc, unreadable: unr, altMin: num('altmin-input', 0.25), altMax: num('altmax-input', 0.9) });
+  if (app.wf) app.wf.dirty = true; // the letters on the traces follow the text (FUNC6.3), also while nothing is received
   const name = markingName(unc, unr);
   $('marking-select').value = name;
   $('marking-select').querySelector('[value="custom"]').hidden = name !== 'custom';
@@ -7252,7 +7832,7 @@ function syncDim() {
     if (tr) pickListen(tr);
     else {
       // a row that is no track of the run (a file without a centre frequency has no radio frequencies): said, not silent
-      app.listenMsg = t('iq_listen_no_rf');
+      app.listenMsg = () => t('iq_listen_no_rf');
       renderIqRun();
     }
   };
@@ -7396,6 +7976,14 @@ function init() {
   app.learnView = new LearnView($('learn-rows'), t);
   app.learnView.marksOf = learnMarkTimes;
   syncTextButtons();
+  // M66 (T66.8c): the question lies over the field of the rows; the field gets room under the newest row as high as the question, and follows
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      const q = $('learn-quiz');
+      $('learn-rows-wrap').style.setProperty('--quiz-h', q.hidden ? '0px' : `${Math.ceil(q.getBoundingClientRect().height)}px`);
+      app.learnView?.stickToEnd();
+    }).observe($('learn-quiz'));
+  }
   app.quizView = new QuizView($('learn-quiz'), t, (i) => app.worker?.postMessage({ type: 'quizanswer', i }), () => app.worker?.postMessage({ type: 'quizdismiss' }));
   initLearnControls();
   initStationsControls();
@@ -7491,6 +8079,11 @@ function init() {
     renderDecoder();
     sendModeChange();
   });
+  $('rtty-context').checked = store.get('rtty-context', '0') === '1'; // off until the checkpoint M69-1
+  $('rtty-context').addEventListener('change', () => {
+    store.set('rtty-context', $('rtty-context').checked ? '1' : '0');
+    void syncContext();
+  });
   $('decoder-select').addEventListener('change', () => {
     store.set('decoder', $('decoder-select').value);
     renderDecoder();
@@ -7499,7 +8092,7 @@ function init() {
   $('mode-select').value = storedChoice('mode-select', 'mode', 'single'); // an unknown stored value is the default, as in the program; follows the signal, as the program does
   $('freq-input').value = storedFreq();
   loadField('capture-input', 'capture', 100);
-  loadField('maxch-input', 'maxch', 4);
+  loadField('maxch-input', 'maxch', 16);
   $('input-channel').value = ['left', 'right', 'mix'].includes(store.get('inch', 'left')) ? store.get('inch', 'left') : 'left';
   $('input-channel').addEventListener('change', () => {
     store.set('inch', $('input-channel').value);
@@ -7541,7 +8134,17 @@ function init() {
       sendView();
     });
   }
+  // the callers of the DX station (FUNC3.3): off by default, as in the program
+  $('dx-listen-check').checked = store.get('dx_listen', '0') === '1';
+  for (const id of ['dx-listen-check', 'dx-read-check']) {
+    $(id).addEventListener('change', () => {
+      $('dx-listen-check').checked = $(id).checked;
+      store.set('dx_listen', $(id).checked ? '1' : '0');
+      sendView();
+    });
+  }
   $('mode-select').addEventListener('change', sendView);
+  $('decoder-select').addEventListener('change', renderDxListen);
   setWorkArea(store.get('ws', 'ragchew'));
   $('exchange-select').value = storedChoice('exchange-select', 'exchange', 'RstAny'); // "dowolna" as in the program; a stored choice stays
   $('dx-call-input').value = store.get('dxcall', '');
@@ -7564,11 +8167,19 @@ function init() {
     syncRolling();
     sendModeChange(); // as a change of the profile: a running session gets the new context, `contextKey` holds the switch
   });
+  $('second-check').checked = store.get('second_opinion', '1') === '1';
+  $('second-check').addEventListener('change', () => {
+    store.set('second_opinion', $('second-check').checked ? '1' : '0');
+    syncSecond();
+    sendModeChange(); // a running session gets the new context, `contextKey` holds the switch
+  });
   $('exchange-select').addEventListener('change', () => store.set('exchange', $('exchange-select').value));
   $('dx-call-input').addEventListener('change', () => {
     $('dx-call-input').value = $('dx-call-input').value.trim().toUpperCase();
     store.set('dxcall', $('dx-call-input').value);
     sendView();
+    // the suggestion of the same callsign goes at once (review T66.12): a stopped stream sends no new view of the card
+    if (app.sideCards?.data?.dx) { app.sideCards.renderDx(app.sideCards.data.dx); app.sideCards.renderDxLine(); }
   });
   $('scp-file').addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -7580,7 +8191,7 @@ function init() {
     }
     app.scpText = await file.text(); // read here, never uploaded
     app.scpName = file.name;
-    app.contextNote = t('scp_loaded', file.name);
+    app.contextNote = () => t('scp_loaded', file.name);
     renderStatus();
     requestScpRelease();
   });
@@ -7640,10 +8251,10 @@ function init() {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
     const now = Number.isFinite($('freq-input').valueAsNumber) ? $('freq-input').valueAsNumber : Number(storedFreq());
-    $('freq-input').value = String(clampTone(now + (e.key === 'ArrowUp' ? 10 : -10)));
-    $('freq-input').dispatchEvent(new Event('change'));
+    $('freq-input').value = String(now);
+    setFreq(Math.round(now + (e.key === 'ArrowUp' ? 10 : -10)), true);
   });
-  for (const [id, key, fallback] of [['capture-input', 'capture', 100], ['maxch-input', 'maxch', 4]]) {
+  for (const [id, key, fallback] of [['capture-input', 'capture', 100], ['maxch-input', 'maxch', 16]]) {
     $(id).addEventListener('change', () => {
       store.set(key, settleField(id, Number(store.get(key, String(fallback)))));
       sendModeChange();
@@ -7656,11 +8267,18 @@ function init() {
     now: () => app.stats.streamTime,
     clock: () => new Date().toISOString().slice(11, 19),
     myCall: () => app.myCall,
+    decimal: (n) => decimalText(n, 1),
+    callersRead: () => $('dx-listen-check').checked && callersCanBeRead(),
     running: () => app.state === 'running',
     listenOnly: () => store.get('listen_only', '0') === '1',
     chipsMax: () => Number($('chips-input').value) || 12,
     fadeEnd: () => Number($('fade-input').value) || 300,
     copy: copyCall,
+    radar: () => app.lastRadar,
+    shownChanged: () => updateWfMarkers(),
+    forecastOn: () => readForecastOn(store),
+    selectable: (ch) => !!queueTag(app.lastRadar?.sap?.queue, ch),
+    select: (ch) => sapAct('select', ch, app.lastRadar?.sap?.queue?.epoch),
     send: (m) => app.worker && app.worker.postMessage(m),
     setDxCall: (call) => {
       $('dx-call-input').value = call;
@@ -7669,7 +8287,6 @@ function init() {
   });
   app.sideCards.showNotes = $('qso-notes-check').checked;
   app.sideCards.setWorkspace(app.ws);
-  syncRadarTrim();
   app.sideCards.relabel();
   $('contest-select').addEventListener('change', () => {
     app.contest = $('contest-select').value;
@@ -7710,10 +8327,10 @@ function init() {
     enableAlertAudio();
     beep('exact');
   });
-  $('alert-dismiss-btn').addEventListener('click', () => {
-    app.banner = null;
-    renderBanner();
-  });
+  // the banner wraps to two lines in a narrow window or a long language: the picture under it follows its height
+  new ResizeObserver(syncBannerPicture).observe($('alert-banner'));
+  $('alert-dismiss-btn').addEventListener('click', closeAlarmBanner);
+  $('alert-show-btn').addEventListener('click', () => app.banner && goToAlarm(app.banner.alert));
   const back = () => {
     if (app.titleMarked && !document.hidden) markTitle(false);
   };
@@ -7806,7 +8423,11 @@ function init() {
   initRig();
   initSdr();
   window.addEventListener('resize', scheduleFit);
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(scheduleFit).observe($('topbar'));
+  if (typeof ResizeObserver !== 'undefined') {
+    // the bar and each of its parts: a font that comes late or a theme with other letters changes their widths and nothing in their content
+    const sizes = new ResizeObserver(scheduleFit);
+    for (const el of [$('topbar'), ...$('bar-main').children, ...$('bar-end').children]) sizes.observe(el);
+  }
   watchBar();
   // "Open WAV...": the button of the bar and the one of the Audio tab choose a file and play it at once; a file
   // dropped on the page does the same (the browser has no dialog of its own, so the file chooser is the browser's)
@@ -7871,7 +8492,7 @@ function init() {
   // requestPort() must run inside the click handler: connect() asks first and awaits afterwards
   $('tnc-connect-btn').addEventListener('click', () => {
     clearError();
-    $('tnc-forget-result').textContent = '';
+    keepText($('tnc-forget-result'), null);
     app.tncUserClosed = false;
     app.tnc.connect();
   });
@@ -7883,13 +8504,15 @@ function init() {
   $('tnc-forget-btn').addEventListener('click', async () => {
     if (app.tnc.connecting) return; // the chosen port would be forgotten
     const n = await app.tnc.forgetPorts();
-    $('tnc-forget-result').textContent = n > 0 ? t('tnc_forget_done', n) : t('tnc_forget_none');
+    keepText($('tnc-forget-result'), () => (n > 0 ? t('tnc_forget_done', n) : t('tnc_forget_none')));
   });
   $('clear-btn').addEventListener('click', clearTranscript);
   $('undo-clear-btn').addEventListener('click', undoClear);
   $('decoded-text').addEventListener('click', (e) => {
     const el = e.target instanceof Element ? e.target.closest('[data-call]') : null;
-    if (el) copyCall(el.dataset.call);
+    // what the eye sees is copied: the letters of the word around the one clicked (the told text may be another one after a refused revision)
+    const shown = el ? app.transcript.shownWord(el) : null;
+    if (shown) copyCall(shown);
   });
   $('copy-btn').addEventListener('click', copyAll);
   $('download-btn').addEventListener('click', download);
@@ -7897,6 +8520,21 @@ function init() {
   initUnloadGuard();
   $('journal-btn').addEventListener('click', downloadJournal);
 
+  app.cq = new CqPanel({
+    $,
+    t,
+    decimal: (n, k) => decimalText(n, k),
+    worker: () => app.worker,
+    live: () => app.state === 'running' && !playsFile() && !app.iqRun,
+    reading: () => {
+      const r = rigReading();
+      return r && r.ageS <= 2 ? r : null;
+    },
+    tone: () => (rttySelected() ? Number($('rtty-center')?.value) || rigConvention().pitchHz : rigReading() ? rigConvention().pitchHz : Number(storedFreq())),
+    khz: (hz) => rigKhzText(hz),
+    rtty: () => rttySelected(),
+  });
+  setInterval(() => app.cq.step(), 500);
   app.magnify = new MagnifyUi({
     $,
     t,
@@ -7910,6 +8548,7 @@ function init() {
     monitorCommand: (c) => monitorCommand(c),
     monitorOn: () => monitorOn(),
   });
+  initReplay();
   document.addEventListener('keydown', onKeydown);
   // which button the mouse focused (T57.1, D3): its Space belongs to the file, not to the button; a button the keyboard went to keeps its Space
   document.addEventListener('pointerdown', (e) => (app.pointerFocus = e.target instanceof Element ? e.target.closest('button') : null), true);

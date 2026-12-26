@@ -11,6 +11,9 @@ use cw_engine::CallCandidate;
 
 /// How long (seconds of wall time) the list stays frozen after the pointer leaves it.
 pub const FREEZE_HOLD_S: f64 = 1.5;
+/// A pointer that rests on the list holds it this long after its last movement: one that was put down there does not
+/// keep new callsigns away.
+pub const FREEZE_REST_S: f64 = 3.0;
 
 /// The silence (stream seconds) after which a chip goes: the time it takes to fade out, at least [`FADE_START_S`].
 pub fn remove_after_s(fade_end_s: f64) -> f64 {
@@ -111,6 +114,12 @@ pub struct FreezeHold {
 }
 
 impl FreezeHold {
+    /// Whether a pointer on the list, last moved `still_s` seconds ago, counts as being over it: [`FreezeHold::frozen`] adds [`FREEZE_HOLD_S`], so the
+    /// list is held for [`FREEZE_REST_S`]. A button that is `down` holds it as long as it is down.
+    pub fn held_by(still_s: f64, down: bool) -> bool {
+        down || still_s < FREEZE_REST_S - FREEZE_HOLD_S
+    }
+
     /// Whether the list is frozen at wall time `now_s`, given whether the pointer is over it now.
     pub fn frozen(&mut self, over: bool, now_s: f64) -> bool {
         if over {

@@ -142,6 +142,60 @@ try {
     return { ok, same: before === row.text };
   });
   check('a revision of other text is ignored', !ignored.ok && ignored.same);
+
+  // T67.19: with the RTTY receiver the Context tab stays: the contest of the exchange card and the callsign file count there too; the three
+  // switches are for CW and say so (as in the program)
+  const { STRINGS } = await import('../../web/strings.js');
+  const tab = () => page.evaluate(() => {
+    const $ = (id) => document.getElementById(id);
+    const shown = (id) => $(id).getClientRects().length > 0;
+    return {
+      contest: shown('contest-select') && !$('contest-select').disabled,
+      listed: [...$('contest-select').options].filter((o) => o.value).map((o) => window.__cw.catalogue.find((c) => c.id === o.value)?.mode ?? 'cw'),
+      rule: shown('contest-rule') ? $('rule-text').textContent : '',
+      off: ['context-check', 'rolling-check', 'second-check'].map((id) => $(id).disabled),
+      title: $('context-check').title,
+      label: $('context-label').classList.contains('off') ? $('context-label').title : '',
+      ready: $('context-note').textContent,
+      notes: ['rolling-note', 'second-note'].map((id) => (shown(id) ? $(id).textContent : '')),
+      file: $('scp-file').disabled || !shown('adv-context'),
+      none: shown('tab-rtty-note'),
+    };
+  });
+  await withSettings(page, 'context', () => page.check('#context-check'));
+  await page.click('#ws-contest-btn');
+  await openSettings(page, 'context');
+  const cw = await tab();
+  await closeSettings(page);
+  check('CW: the list has the contests of CW and the switch of the context is open', cw.contest && cw.listed.length > 0 && cw.listed.every((m) => m !== 'rtty') && !cw.off[0] && cw.title === '' && cw.label === '', JSON.stringify(cw));
+  await page.click('#mode-rtty-btn');
+  await openSettings(page, 'context');
+  const rtty = await tab();
+  check('RTTY: the contest can be chosen in the Context tab, from the contests of RTTY', rtty.contest && rtty.listed.length > 0 && rtty.listed.every((m) => m === 'rtty') && !rtty.file && !rtty.none, JSON.stringify(rtty));
+  check('RTTY: the three switches of CW are greyed out and say that they are for CW', rtty.off.every(Boolean) && [rtty.title, rtty.label, ...rtty.notes].every((s) => s === STRINGS.en.second_opinion_cw), JSON.stringify(rtty));
+  check('RTTY: nothing says that the context of CW is ready', !rtty.ready.includes('language model loaded'), rtty.ready);
+  const first = await page.evaluate(() => [...document.getElementById('contest-select').options].find((o) => o.value).value);
+  await page.selectOption('#contest-select', first);
+  const chosen = await tab();
+  check('RTTY: the chosen contest is the one of the card, and the rule that it has for RTTY is shown', (await page.evaluate(() => window.__cw.contest)) === first && chosen.rule === STRINGS.en.rule_multi_forbidden, JSON.stringify(chosen));
+  await page.selectOption('#contest-select', 'ea-rtty');
+  const other = await tab();
+  check('RTTY: a contest without a rule of its own says that the rules were checked for CW only', other.rule === STRINGS.en.rule_rtty, JSON.stringify(other));
+  check('RTTY: the hint of the exchange card that sends to this tab is gone', await page.evaluate(() => document.getElementById('exchange-contest-hint').hidden));
+  await page.selectOption('#contest-select', '');
+  await closeSettings(page);
+  await page.click('#ws-ragchew-btn');
+  await openSettings(page, 'context');
+  const ragchew = await tab();
+  check('RTTY in the Ragchew area: the same reason, not the one of the area', ragchew.off.every(Boolean) && ragchew.notes.every((s) => s === STRINGS.en.second_opinion_cw) && !ragchew.contest, JSON.stringify(ragchew));
+  await page.click('#tab-btn-n1mm');
+  check('RTTY: the N1MM tab still says that it has no settings', await page.isVisible('#tab-rtty-note'));
+  await closeSettings(page);
+  await page.click('#mode-one-btn');
+  await openSettings(page, 'context');
+  const back = await tab();
+  check('back in CW the switches are open again, as they were left', back.off.every((x) => !x) && back.title === '' && back.label === '' && (await page.isChecked('#context-check')), JSON.stringify(back));
+  await closeSettings(page);
   await page.screenshot({ path: '/tmp/cw-context.png' });
   check('no page errors', errors.length === 0, errors.join(' | '));
 } catch (e) {

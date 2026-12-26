@@ -206,9 +206,10 @@ impl crate::app::CwApp {
     }
 
     /// Feeds one engine event to the spot server (before the window applies it). Only a live capture gives spots: a file runs faster than
-    /// the clock. No fresh radio frequency, the radio transmitting or being tuned gives characters no spot.
+    /// the clock, and the stations of the Demo are not on the air. No fresh radio frequency, the radio transmitting or being tuned gives
+    /// characters no spot.
     pub(crate) fn feed_spots(&mut self, ev: &EngineEvent) {
-        let live = self.live_source() && self.worker.is_some();
+        let live = self.live_source() && self.worker.is_some() && !self.demo_receives();
         self.feed_spots_with(ev, live);
     }
 
@@ -219,7 +220,7 @@ impl crate::app::CwApp {
             return;
         }
         self.spots_follow_clock();
-        // the transmit gate is fed by the window's frame, which does not run while the window is hidden (a logger in front): bring it up to date
+        // the transmit gate is fed once per frame, before the events: a transmission that began since then counts from now
         self.feed_tx_gate();
         let reading = usable_reading(live, self.rig_reading(), self.rig_pending.is_some());
         let conv = self.rig_convention();
@@ -235,7 +236,7 @@ impl crate::app::CwApp {
     }
 
     /// Band mode (T44.13): the callsign readings the tracks made go to the spot server, each with the exact radio frequency of its track.
-    /// Only while the server runs; with it off the readings are taken and dropped, so that they do not pile up.
+    /// Only while the server runs and the band is a real one; else the readings are taken and dropped, so that they do not pile up.
     pub(crate) fn feed_band_spots(&mut self) {
         let Some(run) = self.band.as_ref() else {
             return;
@@ -245,7 +246,8 @@ impl crate::app::CwApp {
         else {
             return;
         };
-        if let Some(l) = self.spots.as_mut() {
+        let demo = self.demo_receives();
+        if let Some(l) = self.spots.as_mut().filter(|_| !demo) {
             l.readings(rs, Some(now));
         }
     }
@@ -263,8 +265,9 @@ impl crate::app::CwApp {
         };
         // the band mode of an SDR has the radio frequency of every track itself (the centre of the stream plus the offset)
         let band = self.band.is_some();
-        // spots are made only while a live capture of CW runs
-        if !band && (!self.live_source() || self.worker.is_none() || self.extra.rtty_enabled) {
+        // spots are made only while a live capture of CW runs, and that is not the Demo
+        let live = self.live_source() && self.worker.is_some() && !self.extra.rtty_enabled;
+        if self.demo_receives() || !(band || live) {
             return Some(SpotsState::NotLive);
         }
         if !band && !self.rig_reading().is_some_and(|r| !r.stale()) {
@@ -808,5 +811,101 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(app.spots.as_ref().unwrap().stats().sent, 0);
+    }
+
+    /// The number of lines the server has sent, waiting up to two seconds for the first.
+    fn sent(app: &crate::app::CwApp) -> u64 {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let n = app.spots.as_ref().unwrap().stats().sent;
+            if n > 0 {
+                return n;
+            }
+        }
+        0
+    }
+
+    /// T67.19: the stations of the Demo send callsigns, but they are not on the air. The same events and readings give a spot when a device is
+    /// what is received, and none with the Demo, in the receiver mode and in the band mode.
+    #[test]
+    fn the_stations_of_the_demo_give_no_spots() {
+        for (what, band, device) in [
+            ("receiver-demo", false, ""),
+            ("receiver-device", false, "a receiver"),
+            ("band-demo", true, ""),
+            ("band-device", true, "a receiver"),
+        ] {
+            // (a log of the session would be a file in the Documents folder of the person)
+            let mut s = Settings {
+                session_log: false,
+                ..Settings::default()
+            };
+            s.sdr.use_sdr = true;
+            s.spots_enabled = true;
+            s.my_call = "SP0XXX".into();
+            s.spots_port = free_port();
+            let mut app = app_with(what, s);
+            if band {
+                app.extra.sdr.mode = crate::sdr::MODE_BAND.into();
+                app.model = Some(
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../..")
+                        .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
+                );
+                app.start_band();
+                app.band.as_mut().expect("the band runs").name = device.into();
+            } else {
+                app.start();
+                app.sdr.as_mut().expect("the receiver runs").name = device.into();
+            }
+            assert_eq!(app.demo_receives(), device.is_empty(), "{what}");
+            settle(&mut app);
+            let state = app.spots_state();
+            if device.is_empty() {
+                assert_eq!(state, Some(SpotsState::NotLive), "{what}");
+            } else {
+                assert!(matches!(state, Some(SpotsState::Running { .. })), "{what}");
+            }
+            let _c = login(app.spots.as_ref().unwrap().port());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if let Some(run) = app.band.as_ref() {
+                run.with_view(|v| {
+                    let reading = |t: f64| cw_spots::Reading {
+                        call: "SP9ABC".into(),
+                        confidence: 0.95,
+                        rf_hz: 7_048_000.0,
+                        t_first: t,
+                        t_last: t + 2.0,
+                        snr_db: 20.0,
+                        wpm: Some(25.0),
+                        cq: true,
+                        rtty: false,
+                        gaps: false,
+                        file: "x".into(),
+                        file_id: "x".into(),
+                        track: 1,
+                    };
+                    let now = v.start_unix + v.time_s;
+                    v.readings = vec![reading(now - 40.0), reading(now - 20.0)];
+                });
+                app.feed_band_spots();
+                assert!(
+                    run_readings(&app).is_empty(),
+                    "{what}: the readings are taken, so that they do not pile up"
+                );
+            } else {
+                for e in scene_events() {
+                    app.feed_spots(&e);
+                }
+            }
+            assert_eq!(sent(&app) > 0, !device.is_empty(), "{what}");
+            app.stop();
+        }
+    }
+
+    /// The readings of the band that wait to be taken.
+    fn run_readings(app: &crate::app::CwApp) -> Vec<cw_spots::Reading> {
+        let run = app.band.as_ref().unwrap();
+        run.with_view(|v| v.readings.clone()).unwrap_or_default()
     }
 }

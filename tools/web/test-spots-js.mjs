@@ -1,5 +1,5 @@
 // T41.7d: web/spots.js, the rules of the page's spots and the link to the bridge against a fake bridge (no browser).
-import { SpotsLink, spotsNode, spotsRadio, MAX_BATCH, MAX_QUEUE, MAX_AGE_MS } from '../../web/spots.js';
+import { SpotsLink, spotsNode, spotsRadio, MAX_BATCH, MAX_QUEUE, MAX_AGE_MS, FLUSH_MS } from '../../web/spots.js';
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -86,6 +86,35 @@ const spot = (n) => ({ call: `SP9AB${n % 10}`, freq_hz: 7010100 + n, cq: true })
   b.mode.status = 200;
   await link.flush();
   check('and the batch goes out with the new key', link.queue.length === 0 && b.log.lastKey === `k${b.log.keys}` && b.log.keys === 2);
+  // FUNC7.12: nobody calls `flush`, and no interval runs (a hidden tab has it once a minute): a spot sets its own timer
+  {
+    const realInterval = globalThis.setInterval;
+    let intervals = 0;
+    globalThis.setInterval = (...a) => (intervals += 1, realInterval(...a));
+    const b1 = fake();
+    const alone = new SpotsLink('', { fetchFn: b1.fetchFn });
+    alone.start();
+    await sleep(50);
+    alone.push([spot(1)]);
+    await sleep(100);
+    check('a spot goes out by itself, at once', b1.log.posts.length === 1 && intervals === 0, `${b1.log.posts.length} ${intervals}`);
+    alone.push(Array.from({ length: MAX_BATCH + 2 }, (_, i) => spot(i)));
+    await sleep(FLUSH_MS / 2);
+    check('the next post waits its second', b1.log.posts.length === 1, String(b1.log.posts.length));
+    await sleep(FLUSH_MS * 2);
+    check('and what did not fit into it follows', b1.log.posts.length === 3 && b1.log.posts[1].length === MAX_BATCH && b1.log.posts[2].length === 2 && alone.queue.length === 0, JSON.stringify(b1.log.posts.map((x) => x.length)));
+    b1.mode.status = 502;
+    alone.push([spot(5)]);
+    await sleep(FLUSH_MS + 100);
+    b1.mode.status = 200;
+    await sleep(FLUSH_MS + 100);
+    check('a post that failed is tried again', b1.log.posts.length === 4 && alone.queue.length === 0, String(b1.log.posts.length));
+    alone.push([spot(6)]);
+    alone.stop();
+    await sleep(FLUSH_MS + 100);
+    check('nothing goes out after a stop', b1.log.posts.length === 4);
+    globalThis.setInterval = realInterval;
+  }
   // a spot that waited too long (the bridge was away) is not posted late: the bridge would stamp it as new
   let clock = 0;
   const b2 = fake();

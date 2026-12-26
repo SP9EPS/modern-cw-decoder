@@ -8,12 +8,14 @@ import { DEFAULT_STYLE } from './waterfall-looks.js';
 export const ROWS = 256;
 /** Seconds of one column of the horizontal picture: one spectrum row, 256 samples at 8 kHz (as `COLUMN_S`). */
 export const COLUMN_S = 256 / 8000;
+/** A decoder row begins this long before its middle, which is the time it comes with, seconds (as `HALF_ROW_S`). */
+export const HALF_ROW_S = COLUMN_S / 2;
 /** Spectrum rows the decoder makes per second (as `1 / COLUMN_S`, 31.25). */
 export const ENGINE_ROWS_PER_S = 8000 / 256;
-/** The speed of the horizontal picture in columns per second: the range of the setting and its default (T38.16). */
+/** The speed of the horizontal picture in columns per second: the range of the setting and its default (T38.16; 8 since FUNC6.3, was 4). */
 export const SPEED_MIN = 1;
 export const SPEED_MAX = 31;
-export const SPEED_DEFAULT = 4;
+export const SPEED_DEFAULT = 8;
 /** The default speed of the vertical picture, rows a second (D-4, T39.66: 16, was 8; as `WF_SPEED_V_DEFAULT` of the program). */
 export const SPEED_DEFAULT_V = 16;
 
@@ -30,17 +32,54 @@ export function columnSeconds(rowsPerS) {
   return rowsPerS > 0 ? 1 / rowsPerS : COLUMN_S;
 }
 
+/**
+ * When each column of the picture began, seconds: the place of a moment on the picture (FUNC6.2, as `ColumnTimes` of `cw_lang::wf_letters`). It
+ * remembers as many columns again that have left the picture, because a word whose first letter is gone still shows the others.
+ */
+export class ColumnTimes {
+  /** @param columns columns of the whole picture */
+  constructor(columns) {
+    this.columns = columns;
+    this.starts = [];
+  }
+
+  /** A new column at the right edge, which began at `startS`. */
+  push(startS) {
+    if (this.starts.length >= 2 * this.columns) this.starts.shift();
+    this.starts.push(startS);
+  }
+
+  /**
+   * The place of the time `tS`, in columns from the left edge of the picture: negative when it has left the picture, up to the number of
+   * columns at the right edge; `columnS` is the length of the newest column, seconds. `null` for a moment before the oldest column remembered.
+   */
+  xOf(tS, columnS) {
+    let lo = 0; // the number of columns that began by `tS`
+    let hi = this.starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.starts[mid] <= tS) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === 0) return null;
+    const i = lo - 1;
+    const start = this.starts[i];
+    const length = i + 1 < this.starts.length ? this.starts[i + 1] - start : columnS;
+    return this.columns - this.starts.length + i + (length > 0 ? (tS - start) / length : 0);
+  }
+}
+
 /** The steps of the time scale of the horizontal picture, seconds, from the finest (UX38-3, as `TIME_STEPS_S` of the program). */
 export const TIME_STEPS_S = [2, 5, 10, 15, 30, 60];
 
-// the vertical edge flash sits this far below the top of the picture, points: below the row of the labels, so that it does not
-// cover the label of its tone (UX38b-2, as FLASH_V_TOP of the program)
-export const FLASH_V_TOP = 20;
+// the vertical edge flash sits this far below the top of the picture, points: on the newest rows (the labels, which it must not cover, are at the axis
+// since FUNC6.4; as FLASH_V_TOP of the program)
+export const FLASH_V_TOP = 2;
 
 /**
  * The step of the time scale (UX38-3, as `time_step_s`): the finest of `TIME_STEPS_S` at which two neighbouring ticks stand at
  * least the width of the longest label plus `gap` apart. `width` is the width of the picture and `labelW(secs)` the width of
- * the label of a tick of `secs`, in the same units (the labels are monospace: the longest is the one of the largest tick).
+ * the label of a tick of `secs`, in the same units (their digits are equally wide: the longest is the one of the largest tick).
  */
 export function timeStepS(columns, columnS, width, labelW, gap) {
   const total = columns * columnS;

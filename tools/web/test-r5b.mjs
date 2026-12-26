@@ -18,10 +18,7 @@ const data = (run, caller, channels) => ({
 });
 const box = (page, sel) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }, sel);
 try {
-  const page = await t.open({ width: 1200, height: 800, lang: 'en' });
-  await page.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); });
-  await page.reload();
-  await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const page = await t.open({ width: 1200, height: 800, lang: 'en', storage: { ws: 'contest' } });
   await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   const put = (d) => page.evaluate((x) => window.__cw.sideCards.update(x), d);
 
@@ -218,11 +215,13 @@ try {
   await off.feed('contest', { config: { mode: 'fixed', freq_hz: 1200 } });
   const offWpm = await off.textContent('#wpm-readout');
   check('PL-2: a signal outside the window leaves the speed empty ("--")', offWpm === '--', offWpm);
+  await off.context().close();
   const on = await t.open({ width: 1200, height: 700, lang: 'en' });
   await on.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   await on.waitForFunction(() => /^\d+$/.test(document.getElementById('wpm-readout').textContent), null, { timeout: 5000 }).catch(() => {});
   const onWpm = await on.textContent('#wpm-readout');
   check('PL-2: a signal in the window gives a number after a few characters', /^\d+$/.test(onWpm), onWpm);
+  await on.context().close();
   // PL-7: "I have no callsign (listening only)" quiets the prompt of the bar and the hint of the card
   await page.evaluate(() => { localStorage.setItem('cw.mycall', ''); });
   const before = await page.evaluate(() => ({ colour: getComputedStyle(document.getElementById('bar-call'), '::before').color, hint: !document.getElementById('exchange-call-hint').hidden }));

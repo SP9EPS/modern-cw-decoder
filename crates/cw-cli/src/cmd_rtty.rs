@@ -2,14 +2,18 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
+use cw_cli::cmd_decode::{revised_tokens, RevOut};
 use cw_core::score::{callsign_hits, CerAccum};
 use cw_core::token;
 use cw_dsp::resample::Resampler;
 use cw_engine::wav::read_wav;
+use cw_engine::{
+    rtty_context, ContextProfile, DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, Mode,
+};
 use cw_lang::{
     CallBook, CallScorer, CombinedScorer, ExchangeFormat, ExchangeScorer, NgramModel, NgramScorer,
 };
-use cw_rtty::search::{decode_with_context, SearchConfig};
+use cw_rtty::search::{decode_with_context, SearchConfig, CONTEST_FLIP_ANYWHERE, GUARD_MEAN_CONF};
 use cw_rtty::{decode_clip, decode_clip_opts, tokens_of, Decision, RttyChar, RttyConfig};
 use cw_sim::rtty::render;
 use cw_sim::rtty_sets::{
@@ -18,6 +22,7 @@ use cw_sim::rtty_sets::{
 };
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Arguments of `rtty`.
 #[derive(Args)]
@@ -45,8 +50,19 @@ enum RttyCmd {
 enum DecisionArg {
     /// Automatic threshold control.
     Atc,
-    /// Plain comparison of the two tones (default; better than ATC on the validation fading clips).
+    /// Plain comparison of the two tones (the rule of the programs until 2026-12-24).
     Plain,
+    /// Data bits by the level of each tone, which follows the fading (default, the rule of the programs; T69.6).
+    Level,
+}
+
+/// Name of a rule in the output of `bench`.
+fn decision_name(d: Decision) -> &'static str {
+    match d {
+        Decision::Atc => "atc",
+        Decision::Plain => "plain",
+        Decision::Level => "level",
+    }
 }
 
 impl DecisionArg {
@@ -54,6 +70,7 @@ impl DecisionArg {
         match self {
             DecisionArg::Atc => Decision::Atc,
             DecisionArg::Plain => Decision::Plain,
+            DecisionArg::Level => Decision::Level,
         }
     }
 }
@@ -76,7 +93,7 @@ struct RttyParams {
     #[arg(long)]
     no_usos: bool,
     /// Tone rule.
-    #[arg(long, value_enum, default_value_t = DecisionArg::Plain)]
+    #[arg(long, value_enum, default_value_t = DecisionArg::Level)]
     decision: DecisionArg,
 }
 
@@ -112,7 +129,7 @@ struct BenchArgs {
     #[arg(long, default_value_t = RTTY_CLIPS_PER_CELL)]
     clips: u32,
     /// Tone rule.
-    #[arg(long, value_enum, default_value_t = DecisionArg::Plain)]
+    #[arg(long, value_enum, default_value_t = DecisionArg::Level)]
     decision: DecisionArg,
     /// Validation clips (other seeds) instead of the set, for tuning.
     #[arg(long)]
@@ -126,6 +143,10 @@ struct BenchArgs {
     /// Also decode with context (T36.9): n-grams + the set's callsign book + the clip's exchange.
     #[arg(long)]
     ctx: bool,
+    /// With `--ctx`: the columns with context come from the program's engine (T69.2), which gets the audio of the clip and revises
+    /// the text after its end; a live text that differs from the decoder's is an error. The search and squelch options are the engine's own.
+    #[arg(long, requires = "ctx")]
+    engine: bool,
     #[command(flatten)]
     cx: CtxArgs,
     #[command(flatten)]
@@ -206,35 +227,111 @@ pub(crate) struct CtxArgs {
     #[arg(long, default_value = "contest")]
     profile: String,
     /// Penalty of a flip without a gap in the contest profile (negative).
-    #[arg(long, default_value_t = -2.5, allow_hyphen_values = true)]
+    #[arg(long, default_value_t = CONTEST_FLIP_ANYWHERE, allow_hyphen_values = true)]
     flip_anywhere_penalty: f32,
     /// Keep the hard text for a clip whose mean frame confidence is below this (0 = off).
-    #[arg(long, default_value_t = 0.7)]
+    #[arg(long, default_value_t = GUARD_MEAN_CONF)]
     min_mean_conf: f32,
 }
 
 /// The context scorers of the bench, one per exchange kind.
 pub(crate) struct Ctx {
-    zone: CombinedScorer,
-    serial: CombinedScorer,
-    either: CombinedScorer,
+    zone: Arc<CombinedScorer>,
+    serial: Arc<CombinedScorer>,
+    either: Arc<CombinedScorer>,
     cfg: SearchConfig,
+    contest: bool,
 }
 
 impl Ctx {
     /// Context decoding of one clip (one transmission) with the scorer of its exchange kind.
     pub(crate) fn tokens(&self, chars: &[RttyChar], kind: Option<RttyExchangeKind>) -> Vec<u8> {
-        let scorer = match kind {
+        decode_with_context(chars, self.scorer(kind).as_ref(), &self.cfg, f64::INFINITY)
+    }
+
+    fn scorer(&self, kind: Option<RttyExchangeKind>) -> &Arc<CombinedScorer> {
+        match kind {
             Some(RttyExchangeKind::Serial) => &self.serial,
             _ => &self.zone,
+        }
+    }
+
+    /// The clip read by the engine of the programs: the live text and the text with its revisions (T69.2).
+    fn by_engine(
+        &self,
+        audio: &[f32],
+        rtty: &RttyConfig,
+        kind: Option<RttyExchangeKind>,
+        decision: Decision,
+    ) -> Result<(String, String)> {
+        let exchange = match kind {
+            Some(RttyExchangeKind::Serial) => ExchangeFormat::RstSerial,
+            _ => ExchangeFormat::RstZone,
         };
-        decode_with_context(chars, scorer, &self.cfg, f64::INFINITY)
+        let profile = if self.contest {
+            ContextProfile::Contest { exchange }
+        } else {
+            ContextProfile::General
+        };
+        let config = EngineConfig {
+            sample_rate: 8000,
+            mode: Mode::Fixed {
+                freq_hz: rtty.center_hz,
+            },
+            decoder: DecoderKind::Classic,
+            afc: false,
+            emit_spectrum: false,
+            capture_features: false,
+            context: Some(rtty_context(PathBuf::new(), None, profile)),
+            rtty: Some(rtty.clone()),
+        };
+        let scorer: Arc<dyn cw_lang::Scorer> = self.scorer(kind).clone();
+        let parts = EngineParts {
+            scorer: Some(scorer),
+            ..EngineParts::default()
+        };
+        let mut e = Engine::with_parts(config, parts)?;
+        e.set_rtty_decision(decision)?;
+        let mut events = Vec::new();
+        for block in audio.chunks(512) {
+            e.push_audio(block, &mut events);
+        }
+        e.finish(&mut events);
+        let (mut chars, mut revs) = (Vec::new(), Vec::new());
+        for ev in events {
+            match ev {
+                EngineEvent::Char { ch, .. } => chars.push(ch),
+                EngineEvent::Revision {
+                    t_start,
+                    t_end,
+                    raw,
+                    ctx,
+                    alternatives,
+                    ctx_tokens,
+                    ..
+                } => revs.push(RevOut {
+                    t_start,
+                    t_end,
+                    raw,
+                    ctx,
+                    alternatives,
+                    ctx_tokens,
+                }),
+                _ => {}
+            }
+        }
+        let live: Vec<u8> = chars.iter().map(|c| c.token).collect();
+        let revs: Vec<&RevOut> = revs.iter().collect();
+        Ok((
+            token::decode(&live),
+            token::decode(&revised_tokens(&chars, &revs)),
+        ))
     }
 
     /// Context decoding of a stream: transmissions split at gaps longer than `gap_s`; the exchange
     /// may be a zone or a serial number.
     pub(crate) fn tokens_split(&self, chars: &[RttyChar], gap_s: f64) -> Vec<u8> {
-        decode_with_context(chars, &self.either, &self.cfg, gap_s)
+        decode_with_context(chars, self.either.as_ref(), &self.cfg, gap_s)
     }
 }
 
@@ -262,7 +359,7 @@ impl Ctx {
             if contest {
                 parts.push(Box::new(ExchangeScorer::new(f)));
             }
-            CombinedScorer(parts)
+            Arc::new(CombinedScorer(parts))
         };
         Ok(Ctx {
             zone: build(ExchangeFormat::RstZone),
@@ -271,6 +368,7 @@ impl Ctx {
                 ExchangeFormat::RstZone,
                 ExchangeFormat::RstSerial,
             ])),
+            contest,
             cfg: SearchConfig {
                 beam: a.beam,
                 flip_penalty: a.flip_penalty,
@@ -414,6 +512,7 @@ fn score_clip(
     c: &RttyClip,
     decision: Decision,
     ctx: Option<&Ctx>,
+    engine: bool,
     sq: Option<cw_rtty::squelch::SquelchConfig>,
     fw: Option<cw_rtty::sync::FadeFlywheel>,
 ) -> Result<CellCounts> {
@@ -465,9 +564,16 @@ fn score_clip(
     if let Some(cx) = ctx {
         let t0 = std::time::Instant::now();
         // one clip is one transmission
-        let toks = cx.tokens(&chars, c.exchange.as_ref().map(|e| e.kind));
+        let kind = c.exchange.as_ref().map(|e| e.kind);
+        let toks = cx.tokens(&chars, kind);
         k.search_ns = t0.elapsed().as_nanos() as u64;
-        let chyp = token::decode(&toks);
+        let chyp = if engine {
+            let (live, revised) = cx.by_engine(&audio, &cfg, kind, decision)?;
+            anyhow::ensure!(live == hyp, "the engine read {live:?}, the decoder {hyp:?}");
+            revised
+        } else {
+            token::decode(&toks)
+        };
         let mut acc = CerAccum::default();
         acc.add(&reference, &chyp);
         k.ctx_cer_errors = acc.errors;
@@ -545,7 +651,14 @@ fn run_bench(a: &BenchArgs) -> Result<()> {
                         let clip = rtty_clip_seeded(&cell, k, &book, base);
                         out.push((
                             ci,
-                            score_clip(&clip, decision, ctx_ref, sq_cfg.clone(), fw_cfg.clone())?,
+                            score_clip(
+                                &clip,
+                                decision,
+                                ctx_ref,
+                                a.engine,
+                                sq_cfg.clone(),
+                                fw_cfg.clone(),
+                            )?,
                         ));
                     }
                     Ok(out)
@@ -610,10 +723,7 @@ fn run_bench(a: &BenchArgs) -> Result<()> {
         } else {
             "set seeds"
         },
-        match decision {
-            Decision::Atc => "atc",
-            Decision::Plain => "plain",
-        }
+        decision_name(decision)
     );
     println!(
         "cell        CER%   BER      bound    missed%  calls%  exch% | ctxCER% ctxCalls% ctxExch%"
@@ -668,7 +778,7 @@ fn run_bench(a: &BenchArgs) -> Result<()> {
             "set": set.name(),
             "seed_base": base,
             "clips_per_cell": a.clips,
-            "decision": match decision { Decision::Atc => "atc", Decision::Plain => "plain" },
+            "decision": decision_name(decision),
             "snrs": RTTY_SNRS,
             "cells": rows,
             "summary": summary,
@@ -710,7 +820,7 @@ mod tests {
         let book = rtty_book();
         let cell = rtty_cells(RttySet::Contest)[9]; // awgn +4 dB
         let clip = rtty_clip_seeded(&cell, 0, &book, RTTY_VAL_SEED);
-        let k = score_clip(&clip, Decision::Atc, None, None, None).unwrap();
+        let k = score_clip(&clip, Decision::Atc, None, false, None, None).unwrap();
         assert_eq!(k.clips, 1);
         assert_eq!(k.cer_errors, 0);
         assert_eq!(k.bit_errors, 0);

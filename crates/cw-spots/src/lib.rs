@@ -23,6 +23,6 @@ pub use merge::{
     band_of_hz, call_follows_cq, merge_readings, Reading, Spot, MERGE_MAX_GAP_S, MERGE_MAX_HZ,
 };
 pub use stream::{
-    PublishRule, Published, SpotStream, MAX_OPEN_SPOTS, MAX_READINGS_PER_SPOT, REPUBLISH_HZ,
-    REPUBLISH_S,
+    PublishRule, Published, SpotLimits, SpotStream, MAX_OPEN_SPOTS, MAX_READINGS_PER_SPOT,
+    REPUBLISH_HZ, REPUBLISH_S, SPAN_SLACK_S,
 };

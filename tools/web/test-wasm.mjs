@@ -126,6 +126,49 @@ const audio = keyedTone(['CQ', 'TEST']);
   assets.free();
 }
 
+// the letters of the waterfall (FUNC6.2): words with places, a time for each row of the picture, and a second session that goes on with them
+function lettersOfTheWaterfall(assets) {
+  const picture = { letter_cols: 2.4, height: 111, lo_hz: 300, hi_hz: 1200, letter_h: 13.2, row_h: 10.5, uncertain_below: 0.6, unreadable_below: 0.3, revised: true, front: [] };
+  const play = (session) => {
+    const r = { rows: 0, times: [], words: [], lists: 0 };
+    const take = () => {
+      r.rows += session.take_spectrum_db().length / 4 / 486;
+      r.times.push(...session.take_spectrum_times());
+      const json = session.take_letters();
+      if (json) [r.words, r.lists] = [JSON.parse(json), r.lists + 1];
+    };
+    for (let i = 0; i < audio.length; i += 2048) {
+      session.push_audio(audio.subarray(i, i + 2048));
+      take();
+    }
+    session.finish();
+    take();
+    return r;
+  };
+  const session = () => new glue.WebSession(JSON.stringify({ sample_rate: 48000, mode: 'fixed', freq_hz: 600 }), assets);
+  const texts = (r) => r.words.map((w) => w.letters.map((l) => l.text).join('')).join(' ');
+  const first = session();
+  let refused = false;
+  try { first.set_letters('{"picture":null}'); } catch (e) { refused = String(e.message ?? e).includes('letters'); }
+  check('letters: a damaged request is refused', refused);
+  first.set_letters(JSON.stringify({ columns_per_s: 8, picture }));
+  const a = play(first);
+  check('letters: the words of the text, sent again only when they change', texts(a) === 'CQ TEST' && a.lists <= 14, `${texts(a)}, ${a.lists} lists`);
+  // a row is 1024 samples at 8 kHz: the middle of the first one is at 64 ms
+  const step = a.times.every((t, i) => i === 0 || Math.abs(t - a.times[i - 1] - 0.032) < 1e-9);
+  check('letters: every row of the picture has its time', a.rows > 50 && a.rows === a.times.length && Math.abs(a.times[0] - 0.064) < 1e-9 && step, `${a.rows} rows, ${a.times.length} times`);
+  const letters = first.release_letters();
+  first.free();
+  const second = session();
+  second.adopt_letters(letters);
+  const b = play(second);
+  const [old, now] = [b.words[0], b.words[2]];
+  check('letters: the next session goes on with them on the same clock', texts(b) === 'CQ TEST CQ TEST' && Math.abs(now.at_s - old.at_s - (b.times[0] - a.times[0])) < 1e-6 && old.at_s < a.times.at(-1) && now.at_s > b.times[0], JSON.stringify([texts(b), old?.at_s, now?.at_s, b.times[0]]));
+  second.set_letters('{"columns_per_s":16,"picture":null}');
+  check('letters: none when the page wants none', second.take_letters() === '[]' && second.take_letters() === '');
+  second.free();
+}
+
 // the neural session: the model comes from the assets
 {
   const dir = 'models/cw-v1-s-v7';
@@ -141,6 +184,7 @@ const audio = keyedTone(['CQ', 'TEST']);
   check('neural session decodes CQ TEST', r.text.replace(/\s+/g, ' ').trim() === 'CQ TEST', JSON.stringify(r.text));
   check('neural session TNC bytes', r.line === 'CQ TEST\r\n', JSON.stringify(r.line));
   console.log(`INFO session start ${startMs.toFixed(0)} ms; ${(audio.length / 48000).toFixed(2)} s of audio in ${runMs.toFixed(0)} ms (RTF ${(audio.length / 48000 / (runMs / 1000)).toFixed(0)})`);
+  lettersOfTheWaterfall(assets);
   assets.free();
   let threw = false;
   try { new glue.WebSession('{}', new glue.WebAssets()); } catch (e) { threw = String(e.message ?? e).includes('model'); }

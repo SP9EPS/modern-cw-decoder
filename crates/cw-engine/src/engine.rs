@@ -2,30 +2,36 @@
 
 use crate::copy_guard::{CopyGuard, CopyGuardConfig, MutedChannel, Peer};
 use crate::error::EngineError;
+use crate::final_text::{FinalTexts, Revised};
 use crate::lookback::{Lookback, LOOKBACK_S};
 use crate::qrn_guard::{QrnDecision, QrnGuard, QrnGuardConfig, QrnMuted, QrnTrack};
+use crate::rtty_context::RttyAfter;
 use crate::run_filter::{filter_text, filter_tokens, RunFilter};
 use cw_classic::decoder::ClassicDecoder;
 use cw_core::decoder::{
-    ChannelDecoder, ChannelMemory, DecodedChar, FeatFrame, KeyRun, ProsignRule, Revision,
+    ChannelDecoder, ChannelMemory, DecodedChar, FeatFrame, JudgedTo, KeyRun, ProsignRule, Revision,
     Transmission, TransmissionRows,
 };
-use cw_core::token::decode;
+use cw_core::token::{decode, SPACE};
 use cw_decode::context::{DEFAULT_BEAM, DEFAULT_N_BEST};
+use cw_decode::second::{CallTree, HeardCalls, SecondConfig, SecondReader, WordTree};
 use cw_decode::{DecodeError, Model, NeuralDecoder};
 use cw_dsp::channel::Channel;
 use cw_dsp::detector::{Detector, DetectorConfig, Track};
 use cw_dsp::resample::Resampler;
 use cw_dsp::spectrum::SpectrumAnalyzer;
 use cw_lang::cty::CtyTable;
+use cw_lang::turns::{FastTurns, FAST_AFTER_S, FAST_BEFORE_S};
 use cw_lang::zonecheck::{ZoneChecker, ZoneWarning};
 use cw_lang::{
-    CallBook, CallCandidate, CallScorer, CallTracker, CombinedScorer, ContextProfile, LengthScorer,
-    NgramModel, NgramScorer, Scorer, TrackerConfig, WordList, WordScorer,
+    CallBook, CallCandidate, CallScorer, CallTracker, CharTable, CombinedScorer, ContextProfile,
+    LengthScorer, NgramModel, NgramScorer, Scorer, TrackerConfig, WordList, WordScorer,
 };
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 const CHUNK: usize = 256;
 const REOPEN_HZ: f64 = 15.0;
@@ -199,6 +205,13 @@ fn revision_event(r: Revision, channel: u32, start_time_s: f64) -> EngineEvent {
     } else {
         decode(&ctx_tokens)
     };
+    // the times of the tokens that are left (the filter only drops some)
+    let mut timed = r.ctx_tokens.iter().zip(&r.ctx_times);
+    let ctx_times = ctx_tokens
+        .iter()
+        .filter_map(|t| timed.find(|x| x.0 == t))
+        .map(|x| start_time_s + x.1)
+        .collect();
     EngineEvent::Revision {
         channel,
         t_start: start_time_s + r.t_start,
@@ -208,6 +221,8 @@ fn revision_event(r: Revision, channel: u32, start_time_s: f64) -> EngineEvent {
         alternatives: r.alternatives.iter().map(|a| filter_text(a)).collect(),
         raw_tokens,
         ctx_tokens,
+        ctx_times,
+        second: r.second,
     }
 }
 
@@ -256,21 +271,39 @@ fn push_rolling(
     }
 }
 
-/// The revisions (and, with the rolling option, the settled time) of a channel as events.
+/// The revisions (and, with the rolling option, the settled time) of a channel as events; with a second opinion also how far its text is
+/// judged, when that has moved.
 fn push_channel_revisions(c: &mut Chan, events: &mut Vec<EngineEvent>) {
-    if !c.rolling {
+    if c.rolling {
+        let now_s = c.start_time_s + cw_core::timing::frame_time(c.frame_index).max(0.0);
+        push_rolling(
+            c.decoder.as_mut(),
+            c.id,
+            c.start_time_s,
+            now_s,
+            &mut c.late,
+            events,
+        );
+    } else {
         push_revisions(c.decoder.as_mut(), c.id, c.start_time_s, events);
-        return;
     }
-    let now_s = c.start_time_s + cw_core::timing::frame_time(c.frame_index).max(0.0);
-    push_rolling(
-        c.decoder.as_mut(),
-        c.id,
-        c.start_time_s,
-        now_s,
-        &mut c.late,
-        events,
-    );
+    if c.second {
+        if let Some(to) = c.decoder.take_judged() {
+            events.push(judged_event(c.id, c.start_time_s, to));
+        }
+    }
+}
+
+/// The text of `channel`, which began at the stream time `start_s`, is judged: [`Engine::track_calls`] puts the text and the callsigns in. Until then the
+/// characters are only the ends of its words, a space at the time of each.
+fn judged_event(channel: u32, start_s: f64, to: JudgedTo) -> EngineEvent {
+    let end = |t: &f64| DecodedChar::new(SPACE, start_s + t, 1.0);
+    EngineEvent::FinalText {
+        channel,
+        t: start_s + to.upto_s,
+        chars: to.over_s.iter().map(end).collect(),
+        calls: Vec::new(),
+    }
 }
 
 /// Whether the profile asks for the zone check (contest with a CQ zone field).
@@ -346,6 +379,15 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
     } else {
         None
     };
+    let second = match &c.second {
+        Some(s) => {
+            let p = &s.lm_path;
+            let own = NgramModel::load(p).map_err(|e| ctx(&p.display().to_string(), &e))?;
+            let talk = Some((&lm, words.as_deref()));
+            Some(second_reader(&own, book.as_deref(), talk, s)?)
+        }
+        None => None,
+    };
     let scorer = scorer_from_parts_with_words(c, lm, book.as_deref(), words)?;
     let cty = match &c.cty_path {
         Some(p) if zone_check_wanted(&c.profile) => Some(Arc::new(
@@ -359,6 +401,8 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
         book,
         cty,
         memory: None,
+        second,
+        heard: None,
     })
 }
 
@@ -428,7 +472,7 @@ pub fn scorer_from_parts_with_words(
 pub struct EngineParts {
     /// The neural model; required with [`DecoderKind::Neural`], ignored with the classic decoder.
     pub model: Option<Arc<Model>>,
-    /// The scorer for revisions ([`scorer_from_parts`]); used only with a model.
+    /// The scorer for revisions ([`scorer_from_parts`]); used only with a model or the RTTY receiver (T69.2).
     pub scorer: Option<Arc<dyn Scorer>>,
     /// The callsign book, for the status of the callsign candidates; used only with a scorer or the RTTY receiver (T52.4).
     pub book: Option<Arc<CallBook>>,
@@ -438,7 +482,53 @@ pub struct EngineParts {
     /// the engine's stream time (see [`Engine::take_context_memory`]); used only with the memory
     /// of the context on. `None` (the default) starts with an empty memory.
     pub memory: Option<ChannelMemory>,
+    /// The reader of the second opinion ([`second_reader`]); used only with a scorer and [`ContextConfig::second`]. Without it nothing is
+    /// read again, whatever the configuration says.
+    pub second: Option<Arc<SecondReader>>,
+    /// For the second opinion: the callsigns that the channels of several engines hear, for all of them. The one who gives it calls
+    /// [`HeardCalls::share`] while none of these engines is at work. `None` (the default): the channels of this engine among
+    /// themselves.
+    pub heard: Option<HeardCalls>,
 }
+
+/// The reader of the second opinion (SPEC §35) from its character model and an optional callsign book, with the limits of `opinion`
+/// (its path is not used). `talk` = the language model of conversations and the ordinary words, those of the context: used only for a
+/// conversation ([`SecondOpinion::talk`]). The other settings are those of [`SecondConfig::default`] or, for a conversation, of
+/// [`SecondConfig::talk`].
+pub fn second_reader(
+    lm: &NgramModel,
+    book: Option<&CallBook>,
+    talk: Option<(&NgramModel, Option<&WordList>)>,
+    opinion: &SecondOpinion,
+) -> Result<Arc<SecondReader>, EngineError> {
+    let wrong = |e| EngineError::Context(format!("the second opinion: {e}"));
+    let talk = talk.filter(|_| opinion.talk);
+    let cfg = match talk {
+        Some(_) => SecondConfig::talk(),
+        None => SecondConfig::default(),
+    };
+    let power = cfg.word_power;
+    let table = CharTable::witten_bell(lm, SECOND_MIX).map_err(wrong)?;
+    let calls = book.map_or_else(CallTree::default, |b| CallTree::new(b.iter()));
+    let mut reader =
+        SecondReader::new(cfg, Arc::new(table), Arc::new(calls)).map_err(EngineError::Model)?;
+    if let Some((lm, words)) = talk {
+        let table = CharTable::new(lm, SECOND_TALK_MIX).map_err(wrong)?;
+        let words = words.map_or_else(WordTree::default, |w| {
+            WordTree::new(w.iter(), &table, power)
+        });
+        reader = reader.with_talk(Arc::new(table), Arc::new(words));
+    }
+    if opinion.at_once > 0 {
+        reader = reader.in_turns(opinion.at_once, Duration::from_secs_f64(SECOND_WAIT_S));
+    }
+    Ok(Arc::new(reader))
+}
+
+/// Share of "every letter is possible" in the character model of the second opinion.
+const SECOND_MIX: f64 = 0.2;
+/// The same in the character model of conversations.
+const SECOND_TALK_MIX: f64 = 0.05;
 
 /// Which decoder runs on each channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -495,6 +585,10 @@ impl ChannelDecoder for NeuralWithSpeed {
         self.neural.take_settled()
     }
 
+    fn take_judged(&mut self) -> Option<JudgedTo> {
+        self.neural.take_judged()
+    }
+
     fn set_prosign_rule(&mut self, rule: Option<ProsignRule>) {
         self.neural.set_prosign_rule(rule);
     }
@@ -529,6 +623,18 @@ impl ChannelDecoder for NeuralWithSpeed {
 
     fn take_rows(&mut self, out: &mut Vec<TransmissionRows>) {
         self.neural.take_rows(out);
+    }
+
+    fn push_sound(&mut self, audio: &[f32], tone_hz: f64) {
+        self.neural.push_sound(audio, tone_hz);
+    }
+
+    fn sound_cut(&mut self) {
+        self.neural.sound_cut();
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.neural.take_error()
     }
 }
 
@@ -594,7 +700,29 @@ pub struct ContextConfig {
     pub word_bonus: f32,
     /// Reward per character of a finished word of the lists. Range 0 to 3; default `0.0`.
     pub word_letter_bonus: f32,
+    /// The second opinion (T67.7, SPEC §35): another decoder reads every transmission of which the network is not sure once more
+    /// from its sound, with the callsigns of `scp_path`, and its text is the one of the revision; in a conversation
+    /// ([`SecondOpinion::talk`]) also what a hand keyed and the network is sure of. `None` (the default) = none.
+    pub second: Option<SecondOpinion>,
 }
+
+/// The second opinion of a context (see [`ContextConfig::second`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SecondOpinion {
+    /// Its character model, [`SECOND_LM_FILE`] whatever the language model of the context is.
+    pub lm_path: PathBuf,
+    /// For sound that is decoded as it comes: at most this many readings run at the same time, and a transmission whose turn has
+    /// not come within [`SECOND_WAIT_S`] is not read again. 0 = no limit, every transmission is read (files, measurements).
+    pub at_once: usize,
+    /// The reader knows conversations as well: the language model and the word lists of the context, with the settings for them. It also reads
+    /// what was keyed by hand and the network is sure of. [`rolling_context`] turns it on.
+    pub talk: bool,
+}
+
+/// File name of the character model of the second opinion (`models/`).
+pub const SECOND_LM_FILE: &str = "lm-v1.json";
+/// How long a second reading waits for its turn, seconds (see [`SecondOpinion::at_once`]).
+pub const SECOND_WAIT_S: f64 = 0.5;
 
 /// Language model of a context profile when [`ContextConfig::lm_mode`] is on (T38.4, stage 3):
 /// the model of contest traffic, of DX traffic, or of plain conversation (the general profile).
@@ -671,20 +799,21 @@ impl ContextConfig {
     }
 }
 
-/// File name of the language model of the "revise as it goes" configuration (T48.10; `models/`).
-pub const ROLLING_LM_FILE: &str = "lm-ragchew-open-v1.json";
+/// File name of the language model of the "revise as it goes" configuration (T48.13; `models/`). The page, the packages and the
+/// model zip name the same file.
+pub const ROLLING_LM_FILE: &str = "lm-ragchew-open-v2.json";
 /// File name of the English word list of that configuration (`databases/` in the repository, `data/` in the package).
 pub const ROLLING_WORDS_FILE: &str = "scowl-60.txt";
 /// File name of the list of CW abbreviations of that configuration (same places).
 pub const ROLLING_ABBREV_FILE: &str = "cw-abbrev.txt";
-/// Weight of the n-gram score in that configuration (T48.8).
-pub const ROLLING_LM_WEIGHT: f32 = 0.3;
-/// Reward for a finished word of the lists in that configuration (T48.8).
-pub const ROLLING_WORD_BONUS: f32 = 0.5;
+/// Weight of the n-gram score in that configuration (T48.11, chosen for this model; the tooltip of the weight names it).
+pub const ROLLING_LM_WEIGHT: f32 = 0.2;
+/// Reward for a finished word of the lists in that configuration (T48.11).
+pub const ROLLING_WORD_BONUS: f32 = 0.25;
 /// Reward per character of a finished word in that configuration (T48.8): none.
 pub const ROLLING_WORD_LETTER_BONUS: f32 = 0.0;
-/// Log-score per token in that configuration (T48.8): none.
-pub const ROLLING_LENGTH_BONUS: f32 = 0.0;
+/// Log-score per token in that configuration (T48.11): evens out that every token costs something in this model.
+pub const ROLLING_LENGTH_BONUS: f32 = 0.3;
 /// Beam width of the revision search in that configuration (T48.8).
 pub const ROLLING_BEAM: usize = 32;
 /// Hypotheses kept by the revision search in that configuration (T48.8).
@@ -692,11 +821,11 @@ pub const ROLLING_N_BEST: usize = 3;
 /// Bonus for a known callsign in that configuration (T48.8).
 pub const ROLLING_CALL_BONUS: f32 = 4.0;
 
-/// The "revise as it goes" configuration chosen in T48.8 and switched on by default in T48.10, made from `base` (its profile,
-/// callsign book, country file and memory stay): segments (`rolling`), the language model at `lm_path`, the weights of
-/// [`ROLLING_LM_WEIGHT`] and the other `ROLLING_*` constants, and the word lists. The word bonus needs the word list, so with
-/// `words` `None` the lists and the bonus are left out whole (the abbreviations alone were not tuned). The general profile
-/// only is meant to use it; this function does not check the profile. The mode models (`lm_mode`) are not used.
+/// The "revise as it goes" configuration (on by default since T48.10; the language model and its weights are those of T48.11 since
+/// T48.13), made from `base` (its profile, callsign book, country file and memory stay): segments (`rolling`), the language model at
+/// `lm_path`, the weights of [`ROLLING_LM_WEIGHT`] and the other `ROLLING_*` constants, and the word lists. The word bonus needs the
+/// word list, so with `words` `None` the lists and the bonus are left out whole (the abbreviations alone were not tuned). The general
+/// profile only is meant to use it; this function does not check the profile. The mode models (`lm_mode`) are not used.
 pub fn rolling_context(
     base: ContextConfig,
     lm_path: PathBuf,
@@ -717,6 +846,7 @@ pub fn rolling_context(
         abbrev_path: if with_words { abbrev } else { None },
         word_bonus: if with_words { ROLLING_WORD_BONUS } else { 0.0 },
         word_letter_bonus: ROLLING_WORD_LETTER_BONUS,
+        second: base.second.map(|s| SecondOpinion { talk: true, ..s }),
         ..base
     }
 }
@@ -786,14 +916,14 @@ pub struct EngineConfig {
     pub capture_features: bool,
     /// Revise finished transmissions with context (neural decoder only); `None` = no revisions.
     ///
-    /// Ignored when `rtty` is set (no RTTY revisions yet) except for `scp_path`: the callsign book of the marks
-    /// of the callsign candidates (T52.4).
+    /// With `rtty` set it is the context of the RTTY receiver ([`crate::rtty_context`], T69.2): the callsign book of the marks of
+    /// the callsign candidates (T52.4), and revisions when `lm_path` is not empty.
     pub context: Option<ContextConfig>,
     /// Fixed-frequency RTTY receiver in place of the CW channels (M36, D5); `None` = CW.
     /// With `Some`, the engine runs one RTTY channel at `center_hz` (the mode is forced to
-    /// `Fixed { freq_hz: center_hz }`, later mode changes are ignored), loads no model, scorer or
-    /// country table, and ignores `context` (no RTTY revisions yet) but for the callsign book at
-    /// `context.scp_path`, which gives the callsign candidates their marks (T52.4).
+    /// `Fixed { freq_hz: center_hz }`, later mode changes are ignored) and loads no model or country table. Of `context`
+    /// it reads the callsign book at `scp_path`, which gives the callsign candidates their marks (T52.4), and, when `lm_path` is
+    /// not empty, the scorer of the revisions (T69.2).
     pub rtty: Option<cw_rtty::RttyConfig>,
 }
 
@@ -867,8 +997,13 @@ pub enum EngineEvent {
     RecordingStopped,
     /// A non-fatal problem reported by the worker thread (e.g. a model that cannot be loaded).
     Error(String),
+    /// A decoder stopped because its model failed on a frame (the text says why): the channel writes nothing from then on. Once for
+    /// an engine, as every channel has the same model (FUNC7.8). Its own variant and not an `Error`: the window says that no more
+    /// text will come and what to do about it, for as long as the session lasts.
+    DecoderStopped(String),
     /// A transmission revised with context (only when `EngineConfig.context` is set, and only when
-    /// the revision differs from the raw text). `t_start` and `t_end` are stream times.
+    /// the revision differs from the raw text), or read again by the second opinion
+    /// ([`ContextConfig::second`]; then also when the texts agree). `t_start` and `t_end` are stream times.
     Revision {
         /// Channel id.
         channel: u32,
@@ -886,6 +1021,12 @@ pub enum EngineEvent {
         raw_tokens: Vec<u8>,
         /// Tokens of `ctx`.
         ctx_tokens: Vec<u8>,
+        /// Stream time of each of `ctx_tokens`, like the one of a [`EngineEvent::Char`]; known only for the second opinion, empty
+        /// otherwise.
+        ctx_times: Vec<f64>,
+        /// Whether `ctx` is the text of the second opinion (T67.7). It may then be empty (nobody sent what the network wrote)
+        /// and the same as `raw` (both decoders read the same); its characters are certain, the others of a revision are not.
+        second: bool,
     },
     /// The text of a channel before `t` has been searched by the context and its revisions, if any,
     /// have been reported (T48.3; only with [`ContextConfig::rolling`] and the general profile,
@@ -900,6 +1041,23 @@ pub enum EngineEvent {
         t: f64,
         /// Revisions of this channel dropped as late since the previous `Settled`.
         late: u32,
+    },
+    /// The final text of a channel up to `t`: its raw characters with the revisions put in, as far as the context and the second opinion have judged them
+    /// (T67.16, SPEC §35 "Reszta programu"; only with [`ContextConfig::second`], never otherwise). For everything that waits for the second opinion
+    /// instead of taking [`EngineEvent::Char`]: the list of callsigns, the notes, the spots, the cards. The first one of a channel comes right after its
+    /// [`EngineEvent::ChannelOpened`], empty: it says that the channel has a second opinion. The others come when `t` has moved, after the
+    /// revisions they hold and in the same call, also with no characters (nobody was sending); the last one right before
+    /// [`EngineEvent::ChannelClosed`]. The time never goes back.
+    FinalText {
+        /// Channel id.
+        channel: u32,
+        /// Stream time: every transmission before it is judged.
+        t: f64,
+        /// The text since the last one. A character of a revision has the time of the raw character in whose place it stands; those of the second opinion
+        /// and those a revision changed are certain. A transmission that is over ends with a space.
+        chars: Vec<DecodedChar>,
+        /// Candidates of the callsigns in the final text, like [`EngineEvent::CallCandidate`], with numbers of their own.
+        calls: Vec<CallCandidate>,
     },
     /// Zones of a finished transmission that do not fit the sender's country (T10.4; only in the
     /// contest profile with a CQ zone and a country file). The text is not changed.
@@ -931,6 +1089,22 @@ pub enum EngineEvent {
         t_start: f64,
         /// Stream time of its end.
         t_end: f64,
+    },
+    /// A callsign read among the callers of the DX station (FUNC3.3; only after `Command::SetPileup`, never otherwise). It comes from
+    /// a second engine ([`crate::pileup::PileupReader`]) and changes none of the other events.
+    PileupWord(crate::pileup::PileupWord),
+    /// The offsets of the callsigns read before this event no longer hold: the mode or the tone changed, or the source jumped to another
+    /// place (FUNC3.3; only with `Command::SetPileup`).
+    PileupReset,
+    /// The dial of the radio was turned by hand ([`Engine::turn_dial`], T39.36; never otherwise): the tones of the band moved. What this closes and
+    /// opens comes after it, so that a screen knows the tone each channel had when it closed.
+    DialTurned {
+        /// How far the tones moved, Hz.
+        delta_hz: f64,
+        /// The one tone that is listened to, which stayed where it was; `None` with many signals.
+        tone_hz: Option<f64>,
+        /// The stream time of the reading that told of it: what was heard around a fast turn names nobody (`cw_lang::turns`).
+        time_s: f64,
     },
     /// A decoded character; `ch.time_s` is stream time.
     Char {
@@ -994,8 +1168,83 @@ struct Chan {
     rows: Vec<TransmissionRows>,
     /// Whether the decoder of this channel revises while the transmission goes on (T48.3).
     rolling: bool,
+    /// Whether it reads its transmissions a second time, so that the channel has a final text (T67.16).
+    second: bool,
     /// Revisions of this channel dropped as late (only with `rolling`).
     late: LateCount,
+    /// The tone the channel would be at if it only went with the dial of the radio, and when that was last turned, s ([`Chan::turn`]).
+    dialled: Option<(f64, f64)>,
+    /// Where the channel was in the last seconds, `(s, Hz)`, oldest first: the AFC follows a fast turn of the dial a part of the way before its first
+    /// reading tells of it ([`Chan::turn_fast`]).
+    was: VecDeque<(f64, f64)>,
+}
+
+/// The places of a channel kept in `Chan::was`, and how far apart they are, s.
+const WAS_KEPT: usize = 8;
+const WAS_EVERY_S: f64 = 0.25;
+
+impl Chan {
+    /// Notes where the channel is at `now_s`.
+    fn note_place(&mut self, now_s: f64) {
+        if self.was.back().is_none_or(|w| now_s - w.0 >= WAS_EVERY_S) {
+            if self.was.len() == WAS_KEPT {
+                self.was.pop_front();
+            }
+            self.was.push_back((now_s, self.channel.freq_hz()));
+        }
+    }
+
+    /// The same as [`Chan::turn`] when the dial is turned faster than the AFC follows: the channel goes to where its station will be when the dial
+    /// rests, from where it was before the sound of the turn, and the AFC waits for that ([`Engine::afc_waits_s`]).
+    fn turn_fast(&mut self, delta_hz: f64, now_s: f64) {
+        let hz = self.channel.freq_hz();
+        let on_the_way = self.dialled.filter(|(_, at)| now_s - at <= DIAL_REST_S);
+        let before = self.was.iter().rev();
+        let mut before = before.skip_while(|w| w.0 > now_s - FAST_BEFORE_S);
+        let from = match (on_the_way, before.next().or(self.was.front())) {
+            (Some((dialled_hz, _)), _) => dialled_hz,
+            (None, Some(w)) => w.1,
+            (None, None) => hz,
+        };
+        self.channel.set_afc(false);
+        self.channel.shift_freq(from + delta_hz - hz);
+        self.dialled = Some((from + delta_hz, now_s));
+        // the next turn begins here, however soon it comes: the places from before, and those the AFC has run to since, are of no use to it
+        self.was.clear();
+        self.was.push_back((now_s - FAST_BEFORE_S, from + delta_hz));
+    }
+
+    /// The tones moved, and the channel with them: where it was is there as well.
+    fn move_places(&mut self, delta_hz: f64) {
+        self.was.iter_mut().for_each(|w| w.1 += delta_hz);
+    }
+
+    /// The channel goes with its station, which the dial of the radio moved by `delta_hz`. The readings of the radio are late, and the AFC may have
+    /// followed a part of the way by itself: that part is not gone twice.
+    fn turn(&mut self, delta_hz: f64, now_s: f64) {
+        let hz = self.channel.freq_hz();
+        let ahead = self
+            .dialled
+            .filter(|(_, at_s)| now_s - at_s <= DIAL_REST_S)
+            .map_or(0.0, |(dialled_hz, _)| hz - dialled_hz);
+        // what the AFC did against the turn is a correction of its own
+        let ahead = if ahead * delta_hz > 0.0 { ahead } else { 0.0 };
+        let gone = ahead.abs().min(delta_hz.abs()).copysign(delta_hz);
+        self.channel.shift_freq(delta_hz - gone);
+        self.dialled = Some((hz - ahead + delta_hz, now_s));
+        self.move_places(delta_hz);
+    }
+}
+
+/// How long the dial of the radio has to rest before the tone it left empty is listened to, s: two readings of the radio.
+const DIAL_REST_S: f64 = 0.5;
+
+/// The time between two readings of the radio, s.
+const DIAL_READ_S: f64 = 0.25;
+
+/// The spectrum rows after a reading of a fast turn of the dial that can hold the sound of the turn ([`FAST_AFTER_S`]).
+pub(crate) fn blind_rows() -> u64 {
+    (FAST_AFTER_S * 8000.0 / cw_dsp::spectrum::SPEC_HOP as f64).ceil() as u64
 }
 
 /// How many letters and digits a channel has reported before its speed estimate is shown as a measurement (PL-2): the estimate of the
@@ -1051,6 +1300,7 @@ fn feed_channel(
 ) {
     frames.clear();
     c.channel.process(audio, frames);
+    c.decoder.push_sound(audio, c.channel.freq_hz());
     if let (Some(cfg), Some(t)) = (qrn, c.qrn.as_mut()) {
         t.push_frames(frames, &cfg);
     }
@@ -1097,17 +1347,42 @@ fn feed_channel(
 struct RttyChannel {
     decoder: cw_rtty::RttyDecoder,
     chars: Vec<cw_rtty::RttyChar>,
+    /// The context after the end of a transmission; `None` = no revisions.
+    after: Option<RttyAfter>,
     id: u32,
     start_s: f64,
 }
 
 impl RttyChannel {
-    fn emit(&mut self, events: &mut Vec<EngineEvent>) {
+    /// Reports the characters the decoder has given, then the revisions that are ready.
+    fn emit(&mut self, now_s: Option<f64>, events: &mut Vec<EngineEvent>) {
+        if let Some(after) = &mut self.after {
+            after.push(&self.chars);
+            match now_s {
+                Some(t) => after.advance(t - self.start_s),
+                None => after.finish(),
+            }
+        }
         for mut ch in self.chars.drain(..).filter_map(|c| c.decoded()) {
             ch.time_s += self.start_s;
             events.push(EngineEvent::Char {
                 channel: self.id,
                 ch,
+            });
+        }
+        for r in self.after.iter_mut().flat_map(RttyAfter::take) {
+            // the characters of RTTY go out as they are, so the texts of a revision do too (no `run_filter`)
+            events.push(EngineEvent::Revision {
+                channel: self.id,
+                t_start: r.t_start + self.start_s,
+                t_end: r.t_end + self.start_s,
+                raw: r.raw,
+                ctx: r.ctx,
+                alternatives: r.alternatives,
+                raw_tokens: r.raw_tokens,
+                ctx_tokens: r.ctx_tokens,
+                ctx_times: Vec::new(),
+                second: false,
             });
         }
     }
@@ -1144,11 +1419,18 @@ fn channel_rows(
 /// Streaming decoder and channel manager.
 pub struct Engine {
     rtty: Option<RttyChannel>,
+    /// The tone rule of the RTTY decoder.
+    rtty_decision: cw_rtty::Decision,
     cfg: EngineConfig,
     model: Option<Arc<Model>>,
     scorer: Option<Arc<dyn Scorer>>,
     /// Country file for the zone check, when the profile asks for it.
     cty: Option<Arc<CtyTable>>,
+    /// The reader of the second opinion, when the context asks for it (T67.7).
+    second: Option<Arc<SecondReader>>,
+    /// The callsigns that its channels hear, and whether this engine shares them among them.
+    heard: HeardCalls,
+    own_heard: bool,
     resampler: Resampler,
     pending: Vec<f32>,
     spectrum: SpectrumAnalyzer,
@@ -1187,6 +1469,8 @@ pub struct Engine {
     chars: Vec<DecodedChar>,
     clean: Vec<f32>,
     bad_samples: u64,
+    /// A decoder stopped with an error and the person was told (once for the engine: every channel has the same model).
+    decoder_error_told: bool,
     /// Events produced before the first call that can deliver them (initial channel).
     queued: Vec<EngineEvent>,
     /// The last `LOOKBACK_S` of 8 kHz audio, fed to channels opened in `Multi` (T14.2) and to
@@ -1198,11 +1482,18 @@ pub struct Engine {
     bounds: Vec<Option<(f64, f64)>>,
     /// Combines the repeats of callsigns into `EngineEvent::CallCandidate` (T14.11).
     tracker: CallTracker,
+    /// The final text of the channels and its callsigns ([`EngineEvent::FinalText`]); `None` without a second opinion.
+    finals: Option<FinalTexts>,
     /// Last known tuning frequency of each channel, for the tracker.
     call_freqs: Vec<(u32, f64)>,
     /// The detector skips the spectrum rows before this index: they still hold audio from before a shift of the spectrum
     /// ([`Engine::shift_tracks`]), which would leave a ghost at the old frequencies.
     blind_until_row: u64,
+    /// The dial is turned fast: the AFC of the channels is off until this stream time ([`Chan::turn_fast`]).
+    afc_waits_s: Option<f64>,
+    /// When the dial of the radio took the station of the one signal away, the tone has no channel until this stream time
+    /// ([`Engine::turn_dial`]).
+    tone_rests_s: f64,
     /// `false` after [`Engine::stop_track_detection`]: the detector gets no rows, and the spectrum is computed only for the
     /// `Spectrum` events.
     detect: bool,
@@ -1217,21 +1508,32 @@ impl Engine {
         let resampler = Resampler::new(cfg.sample_rate)?;
         if cfg.rtty.is_some() {
             // the RTTY receiver needs none of the CW data but the callsign book for the marks of the
-            // callsign candidates (T52.4): the book at `context.scp_path`, and nothing else of the
-            // context; a book that cannot be read leaves the candidates without marks, not the
-            // receiver without start
+            // callsign candidates (T52.4), the book at `context.scp_path`, and the language model of its
+            // revisions (T69.2) when one is named; a book that cannot be read leaves the candidates without
+            // marks, not the receiver without start
             let book = cfg
                 .context
                 .as_ref()
                 .and_then(|c| c.scp_path.as_ref())
                 .and_then(|p| CallBook::load(p).ok())
                 .map(Arc::new);
+            let scorer = match &cfg.context {
+                Some(c) if !c.lm_path.as_os_str().is_empty() => {
+                    let lm = NgramModel::load(&c.lm_path).map_err(|e| {
+                        EngineError::Context(format!("{}: {e}", c.lm_path.display()))
+                    })?;
+                    Some(scorer_from_parts(c, lm, book.as_deref())?)
+                }
+                _ => None,
+            };
             let parts = EngineParts {
                 model: None,
-                scorer: None,
+                scorer,
                 book,
                 cty: None,
                 memory: None,
+                second: None,
+                heard: None,
             };
             return Self::assemble(cfg, resampler, parts);
         }
@@ -1273,15 +1575,21 @@ impl Engine {
             (Some(_), _) | (None, DecoderKind::Classic) => None,
             (None, DecoderKind::Neural { .. }) => parts.model,
         };
+        let rtty = cfg.rtty.is_some();
         let scorer = match (&cfg.context, &model) {
             (Some(_), Some(_)) => parts.scorer,
+            (Some(_), None) if rtty => parts.scorer,
             _ => None,
         };
         let cty = match (&cfg.context, &scorer) {
-            (Some(c), Some(_)) if zone_check_wanted(&c.profile) => parts.cty,
+            (Some(c), Some(_)) if !rtty && zone_check_wanted(&c.profile) => parts.cty,
             _ => None,
         };
-        // the RTTY receiver has no scorer: its tracker reads the book for the marks only (T52.4)
+        let second = match (&cfg.context, &scorer) {
+            (Some(c), Some(_)) if !rtty && c.second.is_some() => parts.second,
+            _ => None,
+        };
+        // the RTTY receiver has its book with or without a scorer: the tracker reads it for the marks (T52.4)
         let book = match (&cfg.rtty, &cfg.context, &scorer) {
             (Some(_), _, _) | (None, Some(_), Some(_)) => parts.book,
             _ => None,
@@ -1289,7 +1597,7 @@ impl Engine {
         // the memory counts against the book the callsign scorer reads: the DX profile leaves the
         // expedition's call out of it (as in `scorer_from_parts`)
         let memory_book = match (&cfg.context, &scorer, &book) {
-            (Some(c), Some(_), Some(b)) if c.memory => Some(match &c.profile {
+            (Some(c), Some(_), Some(b)) if c.memory && !rtty => Some(match &c.profile {
                 ContextProfile::Dx {
                     dx_call: Some(call),
                 } => Arc::new(b.without(call)),
@@ -1297,15 +1605,20 @@ impl Engine {
             }),
             _ => None,
         };
+        let finals = second.is_some().then(|| FinalTexts::new(book.clone()));
         let tracker = CallTracker::new(TrackerConfig::default(), book);
         let max_tracks = max_tracks_for(&cfg.mode);
         let memory_in = parts.memory;
+        let own_heard = parts.heard.is_none();
         let mut e = Engine {
             rtty: None,
             cfg,
             model,
             scorer,
             cty,
+            second,
+            heard: parts.heard.unwrap_or_default(),
+            own_heard,
             resampler,
             pending: Vec::new(),
             spectrum: SpectrumAnalyzer::new(),
@@ -1332,19 +1645,24 @@ impl Engine {
             chars: Vec::new(),
             clean: Vec::new(),
             bad_samples: 0,
+            decoder_error_told: false,
             queued: Vec::new(),
             lookback: Lookback::new(LOOKBACK_S, 8000),
             history: Vec::new(),
             bounds: Vec::new(),
             tracker,
+            finals,
             call_freqs: Vec::new(),
             blind_until_row: 0,
+            afc_waits_s: None,
+            tone_rests_s: 0.0,
             detect: true,
             rolling_late_closed: 0,
+            rtty_decision: cw_rtty::Decision::default(),
         };
         let mut ev = Vec::new();
         if let Some(config) = e.cfg.rtty.clone() {
-            let decoder = cw_rtty::RttyDecoder::new(&config, cw_rtty::Decision::Plain)?;
+            let decoder = cw_rtty::RttyDecoder::new(&config, e.rtty_decision)?;
             e.open_rtty(config, decoder, &mut ev);
         } else {
             e.start_action(&mut ev);
@@ -1391,6 +1709,7 @@ impl Engine {
         }
         self.apply_copy_guard(from, events);
         self.apply_qrn_guard(from, events);
+        self.track_calls(events, from);
     }
 
     fn push_audio_inner(&mut self, audio: &[f32], events: &mut Vec<EngineEvent>) {
@@ -1448,6 +1767,19 @@ impl Engine {
         self.apply_qrn_guard(from, events);
     }
 
+    /// Sets the tone rule of the RTTY receiver and starts its decoder anew, so it is for an engine that has read no audio yet: a
+    /// measurement compares the rules with it (T69.4). The programs leave the default. Without RTTY it is an error.
+    pub fn set_rtty_decision(&mut self, decision: cw_rtty::Decision) -> Result<(), EngineError> {
+        let (Some(config), Some(channel)) = (&self.cfg.rtty, &mut self.rtty) else {
+            return Err(EngineError::Context(
+                "the engine has no RTTY receiver".into(),
+            ));
+        };
+        channel.decoder = cw_rtty::RttyDecoder::new(config, decision)?;
+        self.rtty_decision = decision;
+        Ok(())
+    }
+
     /// Retunes the RTTY receiver of an engine built with `cfg.rtty = Some(..)`: the old channel
     /// is flushed and closed, a new one opens at `config.center_hz` on the same timeline (ids
     /// and stream time continue). An invalid `config` leaves the engine as it was; on an engine
@@ -1462,7 +1794,7 @@ impl Engine {
                 "the engine has no RTTY receiver".into(),
             ));
         }
-        let decoder = cw_rtty::RttyDecoder::new(&config, cw_rtty::Decision::Plain)?;
+        let decoder = cw_rtty::RttyDecoder::new(&config, self.rtty_decision)?;
         let from = events.len();
         self.finish_inner(events);
         self.track_calls(events, from);
@@ -1490,8 +1822,13 @@ impl Engine {
         self.cfg.mode = Mode::Fixed {
             freq_hz: config.center_hz,
         };
+        let after = match (&self.cfg.context, &self.scorer) {
+            (Some(c), Some(s)) => Some(RttyAfter::new(&config, c, Arc::clone(s))),
+            _ => None,
+        };
         self.rtty = Some(RttyChannel {
             decoder,
+            after,
             chars: Vec::new(),
             id,
             start_s,
@@ -1527,9 +1864,20 @@ impl Engine {
         self.track_calls(events, from);
     }
 
+    /// The configuration, with the mode of now ([`Engine::set_mode`]).
+    pub fn config(&self) -> &EngineConfig {
+        &self.cfg
+    }
+
+    /// The neural model it decodes with, to share it with another engine; `None` with the classic decoder and in RTTY.
+    pub fn model(&self) -> Option<Arc<Model>> {
+        self.model.clone()
+    }
+
     /// Feeds the callsign tracker with the events from `from` on and appends the candidates that
-    /// changed (`EngineEvent::CallCandidate`) after them.
+    /// changed (`EngineEvent::CallCandidate`) after them. With a second opinion it also puts the final text into its events.
     fn track_calls(&mut self, events: &mut Vec<EngineEvent>, from: usize) {
+        self.fill_final_texts(events, from);
         let mut updates = Vec::new();
         for e in events.iter().skip(from) {
             match e {
@@ -1561,6 +1909,60 @@ impl Engine {
             self.set_call_freq(id, f);
         }
         events.extend(updates.into_iter().map(EngineEvent::CallCandidate));
+    }
+
+    /// Puts the characters and the callsigns into the [`EngineEvent::FinalText`] events from `from` on.
+    fn fill_final_texts(&mut self, events: &mut [EngineEvent], from: usize) {
+        let Some(finals) = &mut self.finals else {
+            return;
+        };
+        // the tones of the channels that are opened here
+        let mut opened: Vec<(u32, f64)> = Vec::new();
+        for i in from..events.len() {
+            let next = events.get(i + 1);
+            let closing = match next {
+                Some(EngineEvent::ChannelClosed { channel, .. }) => Some(*channel),
+                _ => None,
+            };
+            match &mut events[i] {
+                EngineEvent::ChannelOpened {
+                    channel, freq_hz, ..
+                } => opened.push((*channel, *freq_hz)),
+                EngineEvent::Char { channel, ch } => finals.raw(*channel, ch),
+                EngineEvent::Revision {
+                    channel,
+                    t_start,
+                    t_end,
+                    raw_tokens,
+                    ctx_tokens,
+                    second,
+                    ..
+                } => finals.revision(
+                    *channel,
+                    Revised {
+                        t_start: *t_start,
+                        t_end: *t_end,
+                        raw_tokens,
+                        ctx_tokens,
+                        second: *second,
+                    },
+                ),
+                EngineEvent::FinalText {
+                    channel,
+                    t,
+                    chars,
+                    calls,
+                } => {
+                    let mut tones = self.call_freqs.iter().chain(&opened);
+                    let hz = tones.find(|x| x.0 == *channel).map_or(0.0, |x| x.1);
+                    let closes = closing == Some(*channel);
+                    let ends: Vec<f64> = chars.iter().map(|c| c.time_s).collect();
+                    (*t, *chars, *calls) = finals.judged(*channel, hz, (*t, &ends), closes);
+                }
+                EngineEvent::ChannelClosed { channel, .. } => finals.closed(*channel),
+                _ => {}
+            }
+        }
     }
 
     fn set_call_freq(&mut self, channel: u32, freq_hz: f64) {
@@ -1666,10 +2068,11 @@ impl Engine {
             + self.lookback.debug_buffer_bytes()
             + self.history.capacity() * size_of::<f32>()
             + self.bounds.capacity() * size_of::<Option<(f64, f64)>>()
+            + self.finals.as_ref().map_or(0, FinalTexts::buffer_bytes)
             + self
                 .channels
                 .iter()
-                .map(|c| c.channel.debug_buffer_bytes())
+                .map(|c| c.channel.debug_buffer_bytes() + c.decoder.debug_buffer_bytes())
                 .sum::<usize>()
     }
 
@@ -1686,7 +2089,8 @@ impl Engine {
     /// The whole spectrum was shifted by `delta_hz` (the radio was retuned, T40.6): every open channel, every track of the detector
     /// and the frequency the mode asks for move by the same amount, so nothing is closed or opened and the text goes on in the same
     /// channels. The look-back audio (taken before the shift) is dropped, so a channel opened right after does not replay it at the
-    /// wrong frequency. A call with 0 (or a value that is not finite) changes nothing. The RTTY receiver is not moved (its tuning is its own).
+    /// wrong frequency, and a transmission that is going on is not read by the second opinion ([`Engine::cut_sound`]). A call with 0
+    /// (or a value that is not finite) changes nothing. The RTTY receiver is not moved (its tuning is its own).
     pub fn shift_tracks(&mut self, delta_hz: f64) {
         if !delta_hz.is_finite() || delta_hz == 0.0 {
             return;
@@ -1694,21 +2098,133 @@ impl Engine {
         self.detector.shift(delta_hz);
         for c in &mut self.channels {
             c.channel.shift_freq(delta_hz);
+            c.move_places(delta_hz);
+            if let Some((hz, _)) = c.dialled.as_mut() {
+                *hz += delta_hz;
+            }
         }
         for f in &mut self.call_freqs {
             f.1 += delta_hz;
         }
+        self.leave_sound();
+        self.cut_sound();
         match &mut self.cfg.mode {
             Mode::Fixed { freq_hz } => *freq_hz += delta_hz,
             Mode::Single { target_hz, .. } => *target_hz += delta_hz,
             Mode::Multi { .. } => {}
         }
+    }
+
+    /// The audio until now was heard at other tones: no channel that is opened later replays it, and the rows that still contain it do not reach the
+    /// detector.
+    fn leave_sound(&mut self) {
         self.lookback.clear();
-        // the rows that still contain audio from before the shift do not reach the detector
-        self.blind_until_row = self
-            .spectrum
-            .total_samples()
-            .div_ceil(cw_dsp::spectrum::SPEC_HOP as u64);
+        self.be_blind(0);
+    }
+
+    /// The rows until now and `rows` more do not reach the detector. The slow end of a fast turn does not open its eyes sooner.
+    fn be_blind(&mut self, rows: u64) {
+        let samples = self.spectrum.total_samples();
+        let now = samples.div_ceil(cw_dsp::spectrum::SPEC_HOP as u64);
+        self.blind_until_row = self.blind_until_row.max(now + rows);
+    }
+
+    /// The sound of every channel is cut here (the dial was turned, samples are missing, the channel is taken away from a station that
+    /// goes on): a transmission that is going on is not read by the second opinion ([`ContextConfig::second`]), its sound does not
+    /// belong together. The text of the network goes on as it is. Without a second opinion it does nothing.
+    pub fn cut_sound(&mut self) {
+        for c in &mut self.channels {
+            c.decoder.sound_cut();
+        }
+    }
+
+    /// The dial of the radio was turned by hand (T39.36): the band moved by `delta_hz` under the tone that is listened to. The events begin with
+    /// [`EngineEvent::DialTurned`]; a call with 0 (or a value that is not finite) and one to the RTTY receiver change nothing.
+    ///
+    /// With many signals every channel goes with its station. With one the tone of the mode stays, and the channel goes with its station while that is
+    /// within the capture of the tone: the operator brings a station to the tone, or passes one by, and its text is not interrupted. Beyond the
+    /// capture the channel is closed, once, and the result is `true`. The next one is opened on the first signal that comes within the capture, or at
+    /// the tone when the dial has rested for [`DIAL_REST_S`]. A channel that has heard nobody is at the tone, not at a station, and stays there; the
+    /// channel of the fixed mode always does. A station that comes nearer to the tone than the own one is taken later, as ever.
+    pub fn turn_dial(&mut self, delta_hz: f64, events: &mut Vec<EngineEvent>) -> bool {
+        if !delta_hz.is_finite() || delta_hz == 0.0 || self.rtty.is_some() {
+            return false;
+        }
+        let from = events.len();
+        events.append(&mut self.queued);
+        let (mode, now_s) = (self.cfg.mode.clone(), self.stream_time_s());
+        let tone_hz = match mode {
+            Mode::Fixed { freq_hz } => Some(freq_hz),
+            Mode::Single { target_hz, .. } => Some(target_hz),
+            Mode::Multi { .. } => None,
+        };
+        events.push(EngineEvent::DialTurned {
+            delta_hz,
+            tone_hz,
+            time_s: now_s,
+        });
+        self.tracker.note_turn(delta_hz, now_s);
+        if let Some(f) = &mut self.finals {
+            f.note_turn(delta_hz, now_s);
+        }
+        self.detector.shift(delta_hz);
+        self.leave_sound();
+        self.cut_sound();
+        if FastTurns::is_fast(delta_hz) {
+            // the signals pass the tones faster than a track follows: none is looked for until the dial rests
+            self.detector.restart(now_s - FAST_BEFORE_S);
+            self.be_blind(blind_rows());
+        }
+        let mut left = false;
+        match mode {
+            Mode::Fixed { .. } => {}
+            Mode::Multi { .. } => {
+                let fast = FastTurns::is_fast(delta_hz);
+                if fast {
+                    self.afc_waits_s = Some(now_s + FAST_AFTER_S);
+                }
+                for c in &mut self.channels {
+                    // the slow end of a fast turn as well
+                    if fast || self.afc_waits_s.is_some() {
+                        c.turn_fast(delta_hz, now_s);
+                    } else {
+                        c.turn(delta_hz, now_s);
+                    }
+                }
+                self.close_trackless(events);
+            }
+            Mode::Single {
+                target_hz,
+                capture_hz,
+            } => {
+                let tracks = self.detector.tracks();
+                if let Some(c) = self.channels.first_mut() {
+                    let own = tracks.iter().find(|t| c.track_id == Some(t.id));
+                    if own.is_some() || c.chars_out > 0 {
+                        c.turn(delta_hz, now_s);
+                        let hz = own.map_or(c.channel.freq_hz(), |t| t.freq_hz);
+                        left = (hz - target_hz).abs() > capture_hz;
+                    }
+                }
+                if left {
+                    let _ = self.close_index(0, events);
+                }
+                self.tone_rests_s = now_s + DIAL_REST_S;
+            }
+        }
+        self.track_calls(events, from);
+        left
+    }
+
+    /// The radio is somewhere else, or hears the band the other way round (T39.36): nothing that was heard is there. Every channel is closed, the
+    /// signals are forgotten with the audio, and `mode` starts as with [`Engine::set_mode`]. Ignored by an engine with the RTTY receiver.
+    pub fn leave_band(&mut self, mode: Mode, events: &mut Vec<EngineEvent>) {
+        if self.rtty.is_some() {
+            return;
+        }
+        self.detector.forget();
+        self.leave_sound();
+        self.set_mode(mode, events);
     }
 
     /// Switches AFC on or off for the open channels and those opened later (it can be changed
@@ -1925,6 +2441,10 @@ impl Engine {
                             n_best,
                         );
                         let decoder = decoder.with_rolling(rolling);
+                        let decoder = match &self.second {
+                            Some(r) => decoder.with_second(Arc::clone(r), self.heard.channel()),
+                            None => decoder,
+                        };
                         match &self.cfg.context {
                             Some(c) if c.memory => decoder
                                 .with_memory(self.memory_book.clone(), c.call_bonus)
@@ -1979,13 +2499,20 @@ impl Engine {
             mark_run: 0,
             rows: Vec::new(),
             rolling,
+            second: self.second.is_some(),
             late: LateCount::default(),
+            dialled: None,
+            was: VecDeque::new(),
         });
         events.push(EngineEvent::ChannelOpened {
             channel: id,
             freq_hz,
             time_s: start,
         });
+        if self.second.is_some() {
+            // it says that this channel has a final text
+            events.push(judged_event(id, start, JudgedTo::default()));
+        }
         if with_history {
             self.lookback.copy_to(&mut self.history);
             if let Some(c) = self.channels.last_mut() {
@@ -2029,6 +2556,14 @@ impl Engine {
         c.decoder.take_rows(&mut c.rows);
         let rows = channel_rows(c.id, c.start_time_s, c.rows.drain(..));
         self.rows_closed.extend(rows);
+        if c.second {
+            // nothing comes any more: the rest of the text
+            events.push(judged_event(
+                c.id,
+                self.stream_time_s(),
+                JudgedTo::default(),
+            ));
+        }
         events.push(EngineEvent::ChannelClosed {
             channel: c.id,
             time_s: self.stream_time_s(),
@@ -2080,7 +2615,7 @@ impl Engine {
     fn close_all(&mut self, events: &mut Vec<EngineEvent>) {
         if let Some(mut r) = self.rtty.take() {
             r.decoder.flush(&mut r.chars);
-            r.emit(events);
+            r.emit(None, events);
             events.push(EngineEvent::ChannelClosed {
                 channel: r.id,
                 time_s: self.stream_time_s(),
@@ -2094,6 +2629,9 @@ impl Engine {
     fn process_chunk(&mut self, chunk: &[f32], events: &mut Vec<EngineEvent>) {
         let from = events.len();
         self.process_chunk_inner(chunk, events);
+        if self.second.is_some() && self.own_heard {
+            self.heard.share();
+        }
         self.apply_copy_guard(from, events);
         self.apply_qrn_guard(from, events);
     }
@@ -2130,6 +2668,7 @@ impl Engine {
                     }
                     EngineEvent::Revision { channel, .. }
                     | EngineEvent::Settled { channel, .. }
+                    | EngineEvent::FinalText { channel, .. }
                     | EngineEvent::ZoneWarnings { channel, .. } => !guard.is_muted(*channel),
                     _ => true,
                 };
@@ -2185,6 +2724,7 @@ impl Engine {
                     EngineEvent::Char { channel, ch } => guard.push_char(*channel, ch, &peers),
                     EngineEvent::Revision { channel, .. }
                     | EngineEvent::Settled { channel, .. }
+                    | EngineEvent::FinalText { channel, .. }
                     | EngineEvent::ZoneWarnings { channel, .. } => !guard.is_muted(*channel),
                     EngineEvent::ChannelClosed { channel, .. } => {
                         guard.close(*channel);
@@ -2222,14 +2762,33 @@ impl Engine {
         }
         if let Some(r) = &mut self.rtty {
             r.decoder.process(chunk, &mut r.chars);
-            r.emit(events);
             self.consumed += chunk.len() as u64;
+            r.emit(Some(self.consumed as f64 / 8000.0), events);
             return;
         }
-        if updated {
+        // the one signal: a station known before that a fast turn has brought to the tone is taken as soon as no reading tells of more way
+        let brought = matches!(self.cfg.mode, Mode::Single { .. })
+            && self.channels.is_empty()
+            && self.stream_time_s() < self.tone_rests_s
+            && self.stream_time_s() - (self.tone_rests_s - DIAL_REST_S) > DIAL_READ_S;
+        if updated || brought {
             self.manage_channels(events);
         }
+        if let (Mode::Single { target_hz, .. }, true) = (&self.cfg.mode, self.channels.is_empty()) {
+            if self.stream_time_s() >= self.tone_rests_s {
+                self.open(*target_hz, None, None, events);
+            }
+        }
         self.update_afc_bounds();
+        let now_s = self.stream_time_s();
+        if self.afc_waits_s.is_some_and(|t| now_s >= t) {
+            self.afc_waits_s = None;
+            // capture: the first correction takes the whole error
+            self.set_afc(self.cfg.afc);
+        }
+        if self.afc_waits_s.is_none() && matches!(self.cfg.mode, Mode::Multi { .. }) {
+            self.channels.iter_mut().for_each(|c| c.note_place(now_s));
+        }
         let qrn_cfg = self.qrn_guard.as_ref().map(QrnGuard::config);
         for c in &mut self.channels {
             feed_channel(
@@ -2241,6 +2800,16 @@ impl Engine {
                 &mut self.chars,
                 events,
             );
+        }
+        if !self.decoder_error_told {
+            if let Some(e) = self
+                .channels
+                .iter_mut()
+                .find_map(|c| c.decoder.take_error())
+            {
+                self.decoder_error_told = true;
+                events.push(EngineEvent::DecoderStopped(e));
+            }
         }
         self.lookback.push(chunk);
         self.consumed += chunk.len() as u64;
@@ -2278,6 +2847,20 @@ impl Engine {
         }
     }
 
+    /// In `Multi`: closes the channels whose track is gone.
+    fn close_trackless(&mut self, events: &mut Vec<EngineEvent>) {
+        let mut i = 0;
+        while i < self.channels.len() {
+            let own = self.channels[i].track_id;
+            let live = own.is_some_and(|id| self.detector.tracks().iter().any(|t| t.id == id));
+            if live {
+                i += 1;
+            } else {
+                let _ = self.close_index(i, events);
+            }
+        }
+    }
+
     fn manage_channels(&mut self, events: &mut Vec<EngineEvent>) {
         let tracks: Vec<Track> = self.detector.tracks().to_vec();
         match self.cfg.mode.clone() {
@@ -2286,12 +2869,22 @@ impl Engine {
                 target_hz,
                 capture_hz,
             } => {
-                let Some(cur) = self.channels.first() else {
-                    return;
-                };
                 // the station nearest the target wins, not the strongest (T11.5); ties: stronger.
                 // Keying side tracks of the channel's own station do not count (T37.6)
                 let dist = |t: &Track| (t.freq_hz - target_hz).abs();
+                let nearer = |a: &&Track, b: &&Track| {
+                    dist(a)
+                        .total_cmp(&dist(b))
+                        .then(b.snr_db.total_cmp(&a.snr_db))
+                };
+                let Some(cur) = self.channels.first() else {
+                    // the dial of the radio took the last station away: the first one that comes is the next, with the audio since that turn
+                    let next = tracks.iter().filter(|t| dist(t) <= capture_hz);
+                    if let Some(t) = next.min_by(nearer) {
+                        self.open(t.freq_hz, Some(t.id), Some(f64::NEG_INFINITY), events);
+                    }
+                    return;
+                };
                 let own_track = cur
                     .track_id
                     .and_then(|tid| tracks.iter().find(|t| t.id == tid));
@@ -2306,11 +2899,7 @@ impl Engine {
                 let best = tracks
                     .iter()
                     .filter(|t| dist(t) <= capture_hz && !side(t))
-                    .min_by(|a, b| {
-                        dist(a)
-                            .total_cmp(&dist(b))
-                            .then(b.snr_db.total_cmp(&a.snr_db))
-                    });
+                    .min_by(nearer);
                 if let Some(tid) = cur.track_id {
                     if let Some(own) = tracks.iter().find(|t| t.id == tid && dist(t) <= capture_hz)
                     {
@@ -2333,18 +2922,7 @@ impl Engine {
                 }
             }
             Mode::Multi { max_channels } => {
-                let mut i = 0;
-                while i < self.channels.len() {
-                    let gone = match self.channels[i].track_id {
-                        Some(tid) => !tracks.iter().any(|t| t.id == tid),
-                        None => true,
-                    };
-                    if gone {
-                        let _ = self.close_index(i, events);
-                    } else {
-                        i += 1;
-                    }
-                }
+                self.close_trackless(events);
                 let mut order: Vec<&Track> = tracks.iter().collect();
                 order.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
                 for t in order {
@@ -2392,6 +2970,59 @@ mod tests {
         // no neighbours: open interval
         let (lo, hi) = afc_bounds(1000.0, std::iter::empty());
         assert!(lo == f64::NEG_INFINITY && hi == f64::INFINITY);
+    }
+
+    #[test]
+    fn a_silenced_channel_has_no_final_text_either() {
+        use cw_core::token::encode;
+        let mut e = engine_with(Mode::Multi { max_channels: 4 });
+        let text = |channel| judged_event(channel, 9.0, JudgedTo::default());
+        let left = |ev: &[EngineEvent]| -> Vec<u32> {
+            let of = |x: &EngineEvent| match x {
+                EngineEvent::FinalText { channel, .. } => *channel,
+                other => panic!("{other:?}"),
+            };
+            ev.iter().map(of).collect()
+        };
+        // the copy guard: the channel 1 is a weaker copy of the channel 0
+        let mut guard = CopyGuard::new(CopyGuardConfig {
+            window_chars: 8,
+            ..CopyGuardConfig::default()
+        });
+        let near = |id: u32| {
+            Some(Peer {
+                freq_hz: 600.0 + 10.0 * f64::from(id),
+                level_db: None,
+            })
+        };
+        for (i, &token) in encode("CQ SP9ABC TEST DE SP9ABC")
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            for (channel, confidence) in [(0, 0.95), (1, 0.6)] {
+                let ch = DecodedChar::new(token, 0.2 * i as f64, confidence);
+                let _ = guard.push_char(channel, &ch, &near);
+            }
+        }
+        assert!(guard.is_muted(1) && !guard.is_muted(0));
+        e.copy_guard = Some(guard);
+        let mut ev = vec![text(0), text(1), text(2)];
+        e.apply_copy_guard(0, &mut ev);
+        assert_eq!(left(&ev), [0, 2]);
+        // the guard against interference
+        e.set_qrn_guard(Some(QrnGuardConfig::default()));
+        if let Some(g) = &mut e.qrn_guard {
+            g.record(QrnDecision {
+                channel: 2,
+                time_s: 1.0,
+                fired: true,
+                values: [None; 5],
+                chars: 0,
+            });
+        }
+        e.apply_qrn_guard(0, &mut ev);
+        assert_eq!(left(&ev), [0]);
     }
 
     #[test]
@@ -2641,6 +3272,47 @@ mod tests {
         assert_eq!(e.bad_samples(), 5);
         assert!(e.debug_buffer_bytes() > 0);
     }
+    /// FUNC7.8: a channel whose model failed writes nothing more; the window is told, once.
+    #[test]
+    fn a_decoder_that_stopped_is_told_once() {
+        struct Broken(bool);
+        impl ChannelDecoder for Broken {
+            fn push_frame(&mut self, _: u64, _: &FeatFrame, _: &mut Vec<DecodedChar>) {}
+            fn flush(&mut self, _: &mut Vec<DecodedChar>) {}
+            fn wpm(&self) -> Option<f32> {
+                None
+            }
+            fn take_error(&mut self) -> Option<String> {
+                std::mem::take(&mut self.0).then(|| "the model failed".into())
+            }
+        }
+        let mut e = Engine::new(EngineConfig {
+            sample_rate: 8000,
+            rtty: None,
+            mode: Mode::Fixed { freq_hz: 600.0 },
+            decoder: DecoderKind::Classic,
+            afc: false,
+            emit_spectrum: false,
+            capture_features: false,
+            context: None,
+        })
+        .unwrap();
+        let mut ev = Vec::new();
+        e.push_audio(&[0.0; 8000], &mut ev);
+        assert!(!ev
+            .iter()
+            .any(|x| matches!(x, EngineEvent::DecoderStopped(_))));
+        for _ in 0..2 {
+            e.channels[0].decoder = Box::new(Broken(true)); // the second one: another channel of the same model
+            e.push_audio(&[0.0; 8000], &mut ev);
+        }
+        let told: Vec<_> = ev
+            .iter()
+            .filter(|x| matches!(x, EngineEvent::DecoderStopped(m) if m == "the model failed"))
+            .collect();
+        assert_eq!(told.len(), 1);
+    }
+
     /// A decoder that only hands out given transmissions.
     struct FakeTx(Vec<Transmission>);
 
@@ -2684,6 +3356,8 @@ mod tests {
             alternatives: Vec::new(),
             raw_tokens: Vec::new(),
             ctx_tokens: Vec::new(),
+            ctx_times: Vec::new(),
+            second: false,
         }
     }
 
@@ -2831,6 +3505,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         // off: the file of `--lm`, as before
         assert_eq!(effective_lm_path(&c), PathBuf::from("models/lm-v1.json"));
@@ -2865,6 +3540,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let c = rolling_context(
             base.clone(),
@@ -2873,16 +3549,28 @@ mod tests {
             Some(PathBuf::from(ROLLING_ABBREV_FILE)),
         );
         assert!(c.rolling && !c.lm_mode);
-        assert_eq!(c.lm_path, PathBuf::from("models/lm-ragchew-open-v1.json"));
-        assert_eq!((c.lm_weight, c.call_bonus), (0.3, 4.0));
+        assert_eq!(c.lm_path, PathBuf::from("models/lm-ragchew-open-v2.json"));
+        assert_eq!((c.lm_weight, c.call_bonus), (0.2, 4.0));
         assert_eq!(
             (c.word_bonus, c.word_letter_bonus, c.length_bonus),
-            (0.5, 0.0, 0.0)
+            (0.25, 0.0, 0.3)
         );
         assert_eq!((c.beam, c.n_best), (32, 3));
         assert_eq!(c.scp_path, base.scp_path);
         assert!(c.words_wanted());
         c.validate().unwrap();
+        assert_eq!(c.second, None);
+        // the second opinion of the base stays, and it knows conversations
+        let mut two = base.clone();
+        two.second = Some(SecondOpinion {
+            lm_path: PathBuf::from("models").join(SECOND_LM_FILE),
+            at_once: 2,
+            talk: false,
+        });
+        let second = rolling_context(two, PathBuf::from("m.json"), None, None).second;
+        let second = second.unwrap();
+        assert!(second.talk && second.at_once == 2);
+        assert_eq!(second.lm_path, PathBuf::from("models/lm-v1.json"));
         // no word list: no bonus and no lists at all, the rest as before
         let n = rolling_context(
             base,

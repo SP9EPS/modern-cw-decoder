@@ -3,11 +3,13 @@
 //! Measures what the decoder writes into the noise between two callsigns of one station (false
 //! characters per minute of the break) and whether the second callsign comes out as a word of its
 //! own or glued to such a character. Scored from the engine events of one clip (`measure_pause`),
-//! so the measures are deterministic and testable on fake events.
+//! so the measures are deterministic and testable on fake events. With `--context` the characters are those the display shows in the
+//! end ([`crate::bench_shown`]).
 
 use crate::bench_pileup::{
     decode_observed, station_text, Observed, MULTI_CHANNELS, ONSET_SLACK_S, PRIMARY_TOL_HZ,
 };
+use crate::bench_shown::Shown;
 use crate::cmd_bench::{git_commit, parallel, pct, BenchArgs};
 use anyhow::{bail, Context, Result};
 use cw_core::decoder::chars_to_string;
@@ -151,17 +153,28 @@ pub(crate) fn clip_dump(
     })
 }
 
-/// (measures, audio seconds, decode seconds, dump when `dump`) of one clip.
+/// (measures, audio seconds, decode seconds, dump when `dump`, second readings) of one clip.
 fn run_clip(
     cell: &PauseCell,
     clip: u32,
     decoder: &DecoderKind,
     dump: bool,
-) -> Result<(PauseMeasure, f64, f64, Option<serde_json::Value>)> {
+    shown: Option<&Shown>,
+) -> Result<(PauseMeasure, f64, f64, Option<serde_json::Value>, u64)> {
     let sc = pause_scenario(cell, clip);
     let (audio, labels) = render(&sc);
     let freq = sc.primary.tx.freq_hz;
-    let (obs, dt) = decode_observed(&audio, mode_of(cell.tune, freq), decoder, None)?;
+    let mode = mode_of(cell.tune, freq);
+    let (obs, dt, second) = match shown {
+        Some(s) => {
+            let c = s.decode(&audio, mode, decoder)?;
+            (c.obs, c.seconds, c.second)
+        }
+        None => {
+            let (obs, dt) = decode_observed(&audio, mode, decoder, None)?;
+            (obs, dt, 0)
+        }
+    };
     let n1 = sc.callsigns[0].chars().count();
     if labels.chars.len() <= n1 || n1 == 0 {
         bail!("pause-v1 clip {clip} of {}: unexpected labels", cell.name);
@@ -178,7 +191,7 @@ fn run_clip(
     };
     let m = measure_pause(&obs, &truth);
     let d = dump.then(|| clip_dump(&cell.name, clip, cell.pause_s, &truth, &obs, &m));
-    Ok((m, labels.duration_s, dt, d))
+    Ok((m, labels.duration_s, dt, d, second))
 }
 
 fn ratio(n: u64, d: u64) -> f64 {
@@ -197,8 +210,8 @@ pub(crate) fn run(
     clips: u32,
     threads: usize,
 ) -> Result<()> {
-    if a.context || a.tune || a.auto_tune || a.conds.is_some() {
-        bail!("--context, --tune, --auto-tune and --conds do not apply to pause-v1");
+    if a.tune || a.auto_tune || a.conds.is_some() {
+        bail!("--tune, --auto-tune and --conds do not apply to pause-v1");
     }
     if a.capture_override().is_some() {
         bail!("--afc-capture/--no-afc-capture do not apply to pause-v1 (mode defaults)");
@@ -214,9 +227,10 @@ pub(crate) fn run(
         .flat_map(|ci| (0..clips).map(move |k| (ci, k)))
         .collect();
     let wall = Instant::now();
+    let shown = Shown::new(a, kind)?;
     let results = parallel(jobs.len(), threads, |i| {
         let (ci, k) = jobs[i];
-        run_clip(&cells[ci], a.clip_start + k, kind, dump)
+        run_clip(&cells[ci], a.clip_start + k, kind, dump, shown.as_ref())
     })?;
     let mut out_cells = Vec::new();
     let mut out_clips = Vec::new();
@@ -301,7 +315,7 @@ pub(crate) fn run(
     let audio_total: f64 = results.iter().map(|r| r.1).sum();
     let decode_total: f64 = results.iter().map(|r| r.2).sum();
     let realtime = audio_total / decode_total.max(1e-9);
-    let result = json!({
+    let mut result = json!({
         "suite": a.suite, "decoder": decoder_name, "clips_per_cell": clips,
         "clip_start": a.clip_start,
         "multi_channels": MULTI_CHANNELS, "primary_tol_hz": PRIMARY_TOL_HZ,
@@ -311,6 +325,9 @@ pub(crate) fn run(
         "cells": out_cells, "clips": out_clips,
         "realtime_factor": realtime, "wall_s": wall.elapsed().as_secs_f64(),
     });
+    if let Some(s) = &shown {
+        result["context"] = s.json(results.iter().map(|r| r.4).sum());
+    }
     if let Some(p) = &a.out {
         std::fs::write(p, serde_json::to_string_pretty(&result)?)
             .with_context(|| format!("writing {}", p.display()))?;
@@ -437,8 +454,8 @@ mod tests {
     #[test]
     fn a_classic_clip_runs_and_is_deterministic() {
         let cells = pause_cells();
-        let a = run_clip(&cells[0], 0, &DecoderKind::Classic, false).unwrap();
-        let b = run_clip(&cells[0], 0, &DecoderKind::Classic, false).unwrap();
+        let a = run_clip(&cells[0], 0, &DecoderKind::Classic, false, None).unwrap();
+        let b = run_clip(&cells[0], 0, &DecoderKind::Classic, false, None).unwrap();
         assert_eq!(a.0, b.0);
         // +10 dB, fixed, machine keying: the classic decoder gets both callsigns
         assert_eq!((a.0.first_word, a.0.second_substr), (1, 1));
@@ -464,8 +481,8 @@ mod tests {
         assert_eq!(d["clip"], 7);
         // the same clip with and without a dump gives the same measures
         let cells = pause_cells();
-        let a = run_clip(&cells[0], 1, &DecoderKind::Classic, false).unwrap();
-        let b = run_clip(&cells[0], 1, &DecoderKind::Classic, true).unwrap();
+        let a = run_clip(&cells[0], 1, &DecoderKind::Classic, false, None).unwrap();
+        let b = run_clip(&cells[0], 1, &DecoderKind::Classic, true, None).unwrap();
         assert_eq!(a.0, b.0);
         assert!(a.3.is_none() && b.3.is_some());
     }

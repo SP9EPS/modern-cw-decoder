@@ -712,6 +712,38 @@ fn shift_tracks_moves_the_channel_and_the_mode_and_closes_nothing() {
 }
 
 #[test]
+fn a_turn_of_the_dial_and_another_band_reach_the_engine() {
+    // T39.36: the tone that is listened to stays, so the channel that a rebuild opens is there again
+    let (w, rx, release) = gated();
+    let status = |e: &EngineEvent| matches!(e, EngineEvent::Status { stream_time_s, .. } if *stream_time_s > 2.4);
+    let mut ev = until(&rx, status);
+    let one = Mode::Single {
+        target_hz: 600.0,
+        capture_hz: 100.0,
+    };
+    w.send(Command::SetMode(one.clone()));
+    w.send(Command::TurnDial(-60.0));
+    w.send(Command::LeaveBand(one));
+    w.send(Command::SetDecoder(DecoderKind::Classic));
+    release.store(true, Ordering::SeqCst);
+    ev.extend(collect_until_closed(&rx));
+    let told: Vec<String> = ev
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ChannelOpened { freq_hz, .. } => Some(format!("+{freq_hz:.0}")),
+            EngineEvent::ChannelClosed { .. } => Some("-".into()),
+            EngineEvent::DialTurned {
+                delta_hz, tone_hz, ..
+            } => Some(format!("{delta_hz:.0} {tone_hz:?}")),
+            _ => None,
+        })
+        .collect();
+    let turned = "-60 Some(600.0)";
+    let want = ["+600", "-", "+600", turned, "-", "+600", "-", "+600", "-"];
+    assert_eq!(told, want);
+}
+
+#[test]
 fn a_file_that_is_played_through_is_decoded_as_before_with_or_without_the_control() {
     // T55.6: the control (pause and seek) changes nothing for a play-through that does not use it
     let (audio, _) = render(&scenario());

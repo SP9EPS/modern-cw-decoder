@@ -1,5 +1,5 @@
 // T38.16, D-4, UX38-1, UX38-13: the speed of the waterfall. The unit of the speed is shown in the language of the page (no
-// "undefined"); each direction keeps its own speed (horizontal 4 columns a second, vertical 16 rows, T39.66), the slider and + / -
+// "undefined"); each direction keeps its own speed (horizontal 8 columns a second, FUNC6.3; vertical 16 rows, T39.66), the slider and + / -
 // change the one of the direction on the screen, and the speeds survive a change of the direction.
 // usage: node tools/web/test-wf-speed.mjs (after tools/web/build.sh)
 import { start } from './harness.mjs';
@@ -39,11 +39,11 @@ try {
   await openSettings(page, 'text');
   await setSlider(5);
   check('D-4: the slider changes the vertical speed', (await slider()) === 5 && (await stored('wfspeedv')) === '5', `${await slider()} ${await stored('wfspeedv')}`);
-  check('D-4: the horizontal speed is kept (4 by default)', (await stored('wfspeed')) === null || (await stored('wfspeed')) === '4');
+  check('D-4: the horizontal speed is not written: whoever has not chosen one has the default', (await stored('wfspeed')) === null, `${await stored('wfspeed')}`);
   check('UX38-13: the Polish unit reads "5 w./s" (no inflection)', (await speedOut()).trim() === '5 w./s', JSON.stringify(await speedOut()));
 
   await setOrient('horizontal');
-  check('D-4: the horizontal view shows its own speed (4 columns a second)', (await slider()) === 4, `${await slider()}`);
+  check('D-4: the horizontal view shows its own speed (8 columns a second, FUNC6.3)', (await slider()) === 8, `${await slider()}`);
   await setSlider(7);
   check('D-4: the slider changes the horizontal speed', (await stored('wfspeed')) === '7' && (await stored('wfspeedv')) === '5');
   await setOrient('vertical');
@@ -133,11 +133,17 @@ try {
     check(`T39.64: vertical at speed ${m} makes ${m} rows a second (measured ${rate.perS.toFixed(2)})`, rate.vertical && Math.abs(rate.perS - m) <= Math.max(0.5, m * 0.04), JSON.stringify(rate));
   }
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
-  // T39.66: whoever has a vertical speed stored keeps it (the default is only for whoever has none)
-  const old = await t.open({ width: 1200, height: 800, lang: 'pl', init: () => localStorage.setItem('cw.wfspeedv', '8') });
+  // T39.66, FUNC6.3: whoever has a speed stored keeps it (the default is only for whoever has none)
+  const old = await t.open({ width: 1200, height: 800, lang: 'pl', storage: { wfspeedv: '8', wfspeed: '4' } });
   await openSettings(old, 'text');
-  const kept = await old.evaluate(() => Number(document.getElementById('wf-speed').value));
-  check('T39.66: a stored vertical speed of 8 stays 8', kept === 8, `${kept}`);
+  const speedOf = () => old.evaluate(() => Number(document.getElementById('wf-speed').value));
+  check('T39.66: a stored vertical speed of 8 stays 8', (await speedOf()) === 8, `${await speedOf()}`);
+  await old.evaluate(() => {
+    const sel = document.getElementById('wf-orient');
+    sel.value = 'horizontal';
+    sel.dispatchEvent(new Event('change'));
+  });
+  check('FUNC6.3: a stored horizontal speed of 4 stays 4', (await speedOf()) === 4, `${await speedOf()}`);
   check('no page errors (stored speed)', old.errors.length === 0, old.errors.join(' | '));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

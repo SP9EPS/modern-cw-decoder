@@ -46,6 +46,11 @@ impl BandRunner {
         &mut self.band
     }
 
+    /// The centre frequency of the frames taken last, Hz (that of the receiver runs ahead of them after a retune).
+    pub fn center_hz(&self) -> f64 {
+        self.cfg.center_hz.unwrap_or_default()
+    }
+
     /// The error that stopped the decoding, if any.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()

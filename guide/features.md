@@ -16,18 +16,19 @@ them differs, the text says so.
 > goal, not a result we can claim yet. What has been measured, and what has not, is on the
 > README page [How well it works](../README.md#how-well-it-works).
 
-All screenshots show simulated signals and made-up callsigns.
+All screenshots show simulated signals; the callsigns are only examples.
 
 ## Contents
 
 | | |
 |---|---|
-| **Listen and decode** | [One, All and RTTY](#one-all-and-rtty) · [Tuning and AFC](#tuning-and-afc) · [Waterfall](#waterfall-views-and-looks) |
-| **Understand the text** | [Context and callsign hints](#context-callsign-hints-and-alternative-readings) · [Alarms](#own-call-alarm-and-watched-callsigns) · [Transcript](#transcript) |
+| **Listen and decode** | [One, All and RTTY](#one-all-and-rtty) · [Tuning and AFC](#tuning-and-afc) · [Waterfall](#waterfall-views-and-looks) · [Letters on the waterfall](#letters-on-the-waterfall) |
+| **Understand the text** | [Context and callsign hints](#context-callsign-hints-and-alternative-readings) · [Second opinion](#second-opinion) · [Alarms](#own-call-alarm-and-watched-callsigns) · [Transcript](#transcript) |
 | **Work areas** | [Ragchew, Contest, DX](#work-areas-ragchew-contest-and-dx) · [Learn](#learn-practise-reading-cw-on-the-live-band) |
-| **Contests** | [Radar, Smart S&P, queue](#contest-radar-smart-sp-and-the-queue-of-next-stations) · [Magic Selection](#magic-selection-and-the-magnifier) · [RTTY contests](#rtty-contests) |
-| **Files and logging** | [Files and recording](#files-and-recording) · [N1MM and TNC](#n1mm-logger-and-the-tnc-port) · [Spots and radio](#spots-for-loggers-and-radio-sync) · [SDR](#sdr) |
-| **Comfort** | [Settings](#settings) · [Languages](#16-languages) · [Themes and calm design](#themes-looks-and-the-calm-design) · [Bar mode](#bar-mode) · [Phone](#phone-layout) · [Shortcuts](#keyboard-shortcuts) · [Privacy](#privacy) |
+| **Contests** | [Next stations](#next-stations) · [Radar and Smart S&P](#contest-radar-and-smart-sp) · [Contest rules](#contest-rules) · [A place for CQ](#a-place-for-cq) · [Magic Selection](#magic-selection-and-the-magnifier) · [RTTY contests](#rtty-contests) |
+| **DX** | [Where the DX really listens](#where-the-dx-really-listens) · [Replay of the DX](#replay-of-the-dx) |
+| **Logger, radio, SDR** | [N1MM and the TNC port](#n1mm-logger-and-the-tnc-port) · [Data from N1MM](#data-from-n1mm-logger) · [Check your log](#check-your-log-after-the-contest) · [Radio and spots](#spots-for-loggers-and-radio-sync) · [SDR](#sdr) · [SDR in the background](#an-sdr-in-the-background) |
+| **Comfort** | [Files and recording](#files-and-recording) · [Settings](#settings) · [Languages](#16-languages) · [Themes and calm design](#themes-looks-and-the-calm-design) · [Bar mode](#bar-mode) · [Phone](#phone-layout) · [Shortcuts](#keyboard-shortcuts) · [Privacy](#privacy) |
 
 ---
 
@@ -41,7 +42,7 @@ text you already have stays.
 | Mode | What it gives you |
 |---|---|
 | **One** | Decodes the signal at the set frequency, with the best quality. Everyday operating, one QSO at a time. The only mode that writes text to N1MM. |
-| **All** | Finds every CW signal in the audio passband and gives each its own channel with frequency, speed and text: 8 channels by default, 1 to 16 in Settings, Decoder. A good way to watch a band segment. |
+| **All** | Finds every CW signal in the audio passband and gives each its own channel with frequency, speed and text: up to 16 channels by default, 1 to 32 in Settings, Decoder. A good way to watch a band segment. |
 | **RTTY** | Receives RTTY (ITA2): 45.45, 50 or 75 baud, shifts of 85, 170, 200, 425 or 850 Hz, normal or reversed, USOS on or off. |
 
 <p align="center"><img src="../assets/screenshots/web-ragchew-light.png" alt="The web version in the Ragchew area: the waterfall, the decoded text and the side card" width="760"></p>
@@ -57,7 +58,8 @@ text you already have stays.
 
 The decoder is a Machine Learning model, not a set of timing rules: it learned CW from millions of
 varied examples (hand keying, fading, static crashes, neighbouring stations) and needs no
-speed setting. It is built for 8 to 50 WPM. The RTTY decoder is a classic demodulator.
+speed setting. It is built for 8 to 50 WPM. The RTTY decoder is a classic demodulator that follows
+the level of each of the two tones, so selective fading hurts it less.
 
 **Good to know.** **All** is a helper mode: on a busy band you may see a duplicate or junk
 channel, and in many contests decoding several signals at once counts as a multi-channel
@@ -69,7 +71,7 @@ decoder (see [Contest rules](#contest-rules)). The text can be wrong even where 
 puts the decoder on one of them, and automatic tuning (**AFC**) follows small drift so a
 drifting station does not slip away.
 
-<p align="center"><img src="../assets/screenshots/web-wf-vertical.png" alt="The waterfall with a tuning marker on a signal and its label showing frequency and speed" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-wf-vertical.png" alt="The waterfall with five signals: the words that were read beside each of them and a label with the callsign of the station" width="760"></p>
 
 **How to use**
 
@@ -81,8 +83,14 @@ drifting station does not slip away.
    range it may follow.
 4. Right-click the waterfall for a menu: listen here, copy the frequency, Magic Selection.
 
+**Whose signal is it?** The label at a signal has the callsign of the station that is heard there now, not of the
+station it is calling. A callsign that was read only once has a `?`. The station you set in the DX area has the
+mark **DX**. When your radio is connected ([Radio sync](#spots-for-loggers-and-radio-sync)) and you turn its dial,
+the callsigns move along with their stations.
+
 **Good to know.** The usable tone range is 200 to 3500 Hz. A click outside it is refused with a
-hint. The model can lose the first character after a long silence.
+hint. The first reading can lose the first letter after a long silence; the [second opinion](#second-opinion)
+can bring it back.
 
 ## Waterfall: views and looks
 
@@ -111,6 +119,16 @@ display only: it never changes what is decoded.
     <td align="center"><b>Magma</b></td>
     <td align="center"><b>Amber CRT</b></td>
   </tr>
+  <tr>
+    <td width="33%"><img src="../assets/screenshots/web-look-viridis.png" alt="Waterfall look Viridis"></td>
+    <td width="33%"><img src="../assets/screenshots/web-look-paper.png" alt="Waterfall look Paper"></td>
+    <td width="33%"><img src="../assets/screenshots/web-look-ridges.png" alt="Waterfall look Ridges"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Viridis</b></td>
+    <td align="center"><b>Paper</b></td>
+    <td align="center"><b>Ridges</b></td>
+  </tr>
 </table>
 
 **How to use**
@@ -128,13 +146,30 @@ display only: it never changes what is decoded.
 **Good to know.** The desktop app has the same views and settings. In **All** mode the
 horizontal waterfall has a card per channel.
 
+### Letters on the waterfall
+
+**What it gives you.** You see at a glance which signal says what: the decoded letters stand on the
+picture, at the signal they came from. In the horizontal view each letter lies on its own dots and
+dashes. In the vertical view whole words stand beside the trace of the station. The two pictures at the top of this
+chapter show both.
+
+- Callsigns have their own colour, uncertain letters are dim and slanted, and your own callsign has a frame.
+- Point at a word and click: the click works on its station, exactly as a click on the trace of its signal.
+- When the [second opinion](#second-opinion) corrects the text, the letters change, too.
+
+**How to use.** It is on by default. The switch is **Letters on the waterfall** in Settings, **Appearance**.
+
+**Good to know.** There are no letters in the Learn area (they would give the answer away), in RTTY and in the
+vertical **Ridges** look.
+
 ## Context, callsign hints and alternative readings
 
 **What it gives you.** Experienced operators read the rhythm and the context; the decoder
 does too. After a transmission ends, a language model and the Super Check Partial callsign
-database (SCP) can correct the text. **The raw copy is never hidden.**
+database (SCP) can correct the text. **Changed letters and digits are underlined, and the first
+reading of such a word is one hover away.** A space that was only moved has no mark.
 
-<p align="center"><img src="../assets/screenshots/web-click-copies.png" alt="A click on the callsign DL1ABC in the Callsigns list: the status bar shows copied DL1ABC" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Two callsigns and a number corrected after the transmission: the corrected characters are underlined, and the first reading shows when you hover over them" width="760"></p>
 
 - **Corrected characters** have an orange underline; hover to see the first reading.
 - **Callsign marks**: **√** means the callsign is in the SCP database, **≈** means a close
@@ -144,32 +179,94 @@ database (SCP) can correct the text. **The raw copy is never hidden.**
 - **Contest zones**: in the Contest area the exchange card flags a zone that does not match the
   callsign's country.
 
-<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="A callsign corrected by the context: the corrected character is underlined, and the first reading shows when you hover over it" width="760"></p>
-
 **How to use**
 
 1. Settings, **Context**: switch **Context** on and choose the contest (**Contest**) and the exchange format.
-2. In the Ragchew area, leave **Revise as it goes** on to have the text corrected while a
-   station is still sending (up to about 12 seconds back).
-3. In **Appearance** choose how uncertain characters are marked and whether alternative
+2. In the Ragchew area, leave **Revise as it goes** on: the text is corrected while the station is still
+   sending (up to about 12 seconds back). It uses a model of how radio amateurs talk and a list of ordinary
+   words and CW abbreviations.
+3. Leave **Second opinion** on (next chapter).
+4. In **Appearance** choose how uncertain characters are marked and whether alternative
    readings show as a hint or in the text, and whether low-confidence transmissions are dimmed.
-4. Click a callsign in the text, in the **Callsigns** list or on a card to copy it; Ctrl+Shift+C
+5. Click a callsign in the text, in the **Callsigns** list or on a card to copy it; Ctrl+Shift+C
    copies the newest one.
 
 **Good to know.** Context works with the neural decoder (Machine Learning model), not with the classic
-one. For RTTY only the callsign marks work. The corrected text is a suggestion: check callsigns
-and exchanges that matter to you.
+one. RTTY has the callsign marks and, if you want to try it, a correction of its own (see
+[RTTY contests](#rtty-contests)). The corrected text is a suggestion: check callsigns and exchanges that matter to you.
+
+## Second opinion
+
+**What it gives you.** When the neural network is not sure of a transmission, a second decoder, built in
+quite a different way, reads it once more from the sound, from the first dot to the last, and its text takes the
+place of the first one. On real contest recordings the callsign of the calling station then stood in the text in 64.9%
+of the logged contacts instead of 58.7%. How it works, and what each part of it gave: [How it reads CW](how-it-reads.md).
+
+<p align="center"><img src="../assets/screenshots/app-second-opinion-light.png" alt="The second opinion at work in the Contest area: changed letters underlined in the text, and on the exchange card the new serial number underlined with the first reading small and struck through beside it" width="860"></p>
+
+**What you see**
+
+| On the screen | What it means |
+|---|---|
+| **Orange underline** in the text | This letter or digit was changed or added after the first reading. Hover over it: the hint says **second opinion** and shows the words that stood there before. A space that was only moved has no mark. |
+| The small word **noise**, or **…** inside a line | The second opinion found that nobody was sending there, and took the text away. Hover over it to see what stood there. It is not copied with the text. |
+| **1st reading** beside the title of the exchange card | Some value on the card still waits for the second opinion. |
+| **✓ G4XYA ≠ G4XYZ?** in place of that title, the second callsign in orange | Desktop app with [data from N1MM](#data-from-n1mm-logger): you logged G4XYA, and the second opinion reads G4XYZ. Check the entry in your log. |
+| An underlined value on the card, with a small struck-through one beside it | The second opinion changed it. Struck through is what the card showed before. |
+| **waiting for the second opinion…** in the callsign list, or a pale **…** beside its title | A callsign was read that is not checked yet. |
+| **(second opinion)** in the alarm banner | Only the second opinion has your exact callsign (see [Alarms](#own-call-alarm-and-watched-callsigns)). |
+
+**What waits for it, and what does not**
+
+| Part of the program | What it takes |
+|---|---|
+| Text on the screen, letters on the waterfall | the first reading at once, then the corrections in its place |
+| Exchange card, cards per channel, DX card, Radar | the first reading at once, then the final text in its place |
+| List of callsigns, QSO notes, spots for your logger | only the final text: a few seconds later, up to a minute when a station sends without a pause |
+| Alarm for your callsign and for watched callsigns | rings with the first reading, and once more when only the second opinion has the exact callsign |
+| Text for N1MM Logger+, the exercise in Learn (except the quiz), the film of the replay | only the first reading |
+| Session log | both: the first reading as it came, and after it every correction |
+
+With the second opinion on, a piece of a callsign (`DL6`, `5NT`) comes on the list only when it is heard a second time. A
+piece is what has three characters or fewer and is not in the database. The exception is a letter, a digit and a letter:
+a short callsign such as `K1A` is listed at once.
+
+A copied value that is not checked yet is marked in the status bar: `copied DL1ABC (first reading)`.
+Only the callsign goes to the clipboard.
+
+**How to use**
+
+1. Nothing to do: it is on by default, in all work areas, for CW with the neural decoder and the context on.
+2. To switch it off: Settings, **Context**, **Second opinion**. The list, the notes and the spots then take the
+   first reading at once.
+
+**Good to know**
+
+- **In a conversation** it knows how radio amateurs talk. While **Revise as it goes** is on, the second decoder also
+  rereads text from straight keys and bugs of which the first one was sure, because the spaces in it are often wrong.
+- It reads after the end of a transmission (1.5 seconds without a letter). A station that sends without a pause is
+  read about once a minute, a conversation with **Revise as it goes** every few seconds.
+- **It prefers callsigns that it knows.** A callsign that is not in the database may turn into a similar one that is.
+  Look at the first reading before you log a callsign that you do not expect.
+- **It costs processor time:** about 0.11 s of one core for a transmission of 10 seconds. The desktop app gives it at
+  most half of the processor; a transmission whose turn does not come within half a second keeps its first reading,
+  and the live text does not wait. A noisy band at night costs most, because the noise is read, too. If the computer
+  is slow or the fan gets loud, switch it off.
+- In the web version the text can stand still for up to about two seconds after a long transmission, on a slow
+  computer longer. No sound is lost.
+- RTTY has no second opinion. An IQ file has it in the desktop app, not in the web version. The **Band** mode of the
+  SDR keeps the setting it was started with.
 
 ## Own-call alarm and watched callsigns
 
 **What it gives you.** You do not have to stare at the screen. When your callsign is heard, a
-banner appears, optionally with a sound and a flash of the taskbar icon. There are three
+banner appears, if you like with a sound and a flash of the taskbar icon. There are three
 kinds: your callsign, possibly your callsign (one character away), and part of it (like `SP9?`).
 The same alarm works for any callsigns you watch, for example a DXpedition.
 
-<p align="center"><img src="../assets/screenshots/app-dx-light.png" alt="The DX area of the desktop app: the DX card and the own-call alarm banner" width="760"></p>
+<p align="center"><img src="../assets/screenshots/app-dx-light.png" alt="The DX area of the desktop app: the DX card, and the operator's own callsign highlighted in the text, on the list and among the worked stations" width="760"></p>
 
-<p align="center"><img src="../assets/screenshots/web-alarm-light.png" alt="The own-call alarm: a banner with YOUR CALLSIGN over the waterfall, the callsign highlighted in the text and the alarm in the Radar queue" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-alarm-light.png" alt="The own-call alarm: a banner with YOUR CALLSIGN above the waterfall and the callsign highlighted in the text; beside it the DX card with the listening frequency" width="760"></p>
 
 **How to use**
 
@@ -179,9 +276,18 @@ The same alarm works for any callsigns you watch, for example a DXpedition.
    and list other callsigns under **Watched callsigns** (for example `3Y0J, ZL7DX`).
 3. When an alarm appears, press Esc to dismiss it. Past alarms are listed under **Alarms**;
    a click on one scrolls the transcript there.
+4. **Replay** on the banner makes a short film of the contact ([Replay of the DX](#replay-of-the-dx)).
+
+**When only the second opinion has your callsign.** The alarm does not wait: it rings with the first reading. If
+the first reading had nothing, or only something similar, and the [second opinion](#second-opinion) finds your exact
+callsign, the alarm rings once more. The banner then says **(second opinion)** and how long ago you were called
+(`15 s ago`), and **Show** takes you to that place in the text. The list **Alarms** has one row for the call, not two.
+
+<p align="center"><img src="../assets/screenshots/app-alarm-second-light.png" alt="The alarm of the second opinion: the banner YOUR CALLSIGN (second opinion) with the time that has passed since the call and the button Show" width="760"></p>
 
 **Good to know.** Your own transmissions are never alarmed. The sound goes to a separate output
-device if you choose one.
+device if you choose one, and the alarm also works while the window is minimised. If there is no sound output, the
+program tells you that the alarm cannot be heard.
 
 ## Transcript
 
@@ -193,12 +299,15 @@ paragraph with its UTC time, and the parts have colours: callsigns, procedure wo
 
 1. Scroll up at any time; the view does not jump while text arrives, and a **new** counter
    brings you back (or press End).
-2. Click a callsign to copy it (the status bar says `copied DL1ABC`).
+2. Click a callsign to copy it (the status bar says `copied DL1ABC`). The **Callsigns** list above the text has the
+   newest ones; it stands still while your pointer moves over it, so the callsign you aim at does not run away.
 3. **Copy all** copies the whole text; **Download .txt** saves it with times.
 4. **Clear** (Ctrl+Backspace) empties the transcript; **Undo** brings it back within 10 seconds.
 5. Text size: Ctrl and **+** or **−**, Ctrl+0 for the default (also a slider in Settings).
 6. Ctrl+B marks the last 15 seconds as decoded wrongly; Ctrl+Shift+B lets you type what was
    really sent. This is the best material for a problem report.
+
+<p align="center"><img src="../assets/screenshots/web-click-copies.png" alt="A click on the callsign DL1ABC in the Callsigns list: the status bar shows copied DL1ABC" width="760"></p>
 
 **Good to know.** Dimming and marks are on screen only: the copy and the file contain plain text.
 
@@ -221,31 +330,35 @@ keep Ctrl+digit for its tabs).
     <td colspan="2"><img src="../assets/screenshots/app-contest-light.png" alt="Contest area: decoded exchanges, callsign chips and the exchange card"></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><b>Contest</b>: exchange card, callsign chips and Radar</td>
+    <td colspan="2" align="center"><b>Contest</b>: exchange card, next stations, callsign chips and Radar</td>
   </tr>
 </table>
 
 | Area | What it gives you |
 |---|---|
 | **Ragchew** | The transcript split into overs. The **QSO notes** card picks out name, QTH, RST, rig, power, antenna, weather and age. |
-| **Contest** | The **exchange** card with CALL, RST and zone, serial number or another field, for the run station and the caller. |
-| **DX** | The **DX card**: the stations the DX has worked, its rate in QSOs per hour and where it listens (`UP 2`). |
+| **Contest** | At the top, whom to call next ([Next stations](#next-stations)). Below it the **exchange** card with CALL, RST and zone, serial number or another field, for the run station and the caller, with the QSO steps (CQ, call, exchange) and a certainty mark at each field. Then the [Radar](#contest-radar-and-smart-sp). |
+| **DX** | The **DX card**: when to call, where the DX says it listens (`UP 2`) and [where it really listens](#where-the-dx-really-listens), its rate in QSOs per hour, its report and the stations it has already worked. |
 
 **How to use**
 
 - **Ragchew.** Any note field can be corrected by hand and your correction is never
   overwritten. **Copy note** copies the card, **New QSO** starts the next one; earlier QSOs stay
   in a list.
-- **Contest.** Choose a contest in Settings, **Context** (the catalogue has nine: six CW and three RTTY),
+- **Contest.** Choose a contest in Settings, **Context** (the catalogue has 83: 69 CW and 14 RTTY),
   or a manual format. Repeated fields are voted, so a callsign heard several times is more
   trustworthy. Click a field to copy it. **Swap** (key X) swaps the run station and the caller
-  when the program got the roles wrong.
+  when the program got the roles wrong. In a low window the card has one line per station: a callsign longer
+  than seven characters ends there with `…`. Hover over it to see all of it; a click copies it whole.
+- **Which number you can copy.** The one beside the run station: you log it when you call that station. On real contest
+  recordings it was right in 87% of the contacts (of those with both callsigns right on the card). **Do not copy the
+  number beside the caller:** in fast contest traffic the card often shows the run station's number there, too (275 of
+  the 359 numbers it showed).
 - **DX.** Type the DX callsign (the program may suggest it). The context then favours that
   callsign and the usual phrases, and the callsign is watched like your own.
 
-**Good to know.** The DX card follows the DX station's own signal; it does not decode the
-pile-up and does not know on which frequency the station really listens. The notes of the
-Ragchew area are a helper: check them.
+**Good to know.** The DX card follows the DX station's own signal. To see on which frequency the station really
+listens, switch **Read the callers** on. The notes of the Ragchew area are a helper: check them.
 
 ## Learn: practise reading CW on the live band
 
@@ -259,7 +372,7 @@ files have no monitor.
 <table>
   <tr>
     <td width="50%"><img src="../assets/screenshots/app-learn-light.png" alt="Learn area of the desktop app: reveal delay, aids, the replay row with speed and Farnsworth, and the dots-and-dashes strip"></td>
-    <td width="50%"><img src="../assets/screenshots/web-learn-light.png" alt="Learn area of the web version with the replay, speed and Farnsworth row"></td>
+    <td width="50%"><img src="../assets/screenshots/web-learn-light.png" alt="Learn area of the web version: the replay and speed row under the text, and the Sound card with Farnsworth"></td>
   </tr>
   <tr>
     <td align="center"><b>Desktop app</b></td>
@@ -272,7 +385,11 @@ files have no monitor.
 <table>
   <tr>
     <td width="50%"><img src="../assets/screenshots/web-hand-light.png" alt="The Learn area with the Operator's hand note under the text"></td>
-    <td width="50%"><img src="../assets/screenshots/web-quiz-light.png" alt="The quiz in the Learn area: four answers for the callsign of the exchange that has just ended"></td>
+    <td width="50%"><img src="../assets/screenshots/web-quiz-light.png" alt="The quiz in the Learn area: which callsign was in the exchange that has just ended, with the answers to choose from"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Operator's hand</b> under the text</td>
+    <td align="center"><b>The quiz</b> after an exchange</td>
   </tr>
 </table>
 
@@ -295,14 +412,18 @@ files have no monitor.
 7. The **Stations** card lists the open channels with frequency, speed and strength, and a
    traffic light: green (within your speed limit and strong enough), yellow (borderline),
    red (too fast or too weak; the answer key is uncertain), grey (not enough characters yet).
+   Beside the light a word says why: in reach, too fast, too weak, or too fast and weak.
    It never shows the stations' text. Choose **Beginner** (10), **Intermediate** (18) or
-   **Advanced** (28 WPM), or set your own limits.
-8. Helpers under the text, each on its own switch: **dots and dashes**, explanations of
+   **Advanced** (28 WPM), or set your own limits. In a wide window the Stations card and the
+   helpers stand in a column beside the text.
+8. Helpers, each on its own chip: **dots and dashes**, explanations of
    abbreviations, Q-codes and prosigns on hover, where a station is from, repeats, a speed and
    strength trace, and the **Operator's hand** note (regular or hand-keyed, from the regularity
-   of the dots; it does not say which kind of key was used).
-9. **Quiz** (off by default): after a finished exchange it asks for the callsign, with four
-   answers (`1` to `4`).
+   of the dots; it does not say which kind of key was used). The trace has a time axis
+   (`−20 s`), and a click on it plays from that moment.
+9. **Quiz** (off by default): after a finished exchange it asks for the callsign, with three or four
+   answers (keys `1` to `4`); the question lies over the bottom edge of the text, so the newest line
+   stays in view.
 
 **Good to know.** The answer key is the decoder's reading and can be wrong, also where there
 is no `?`; with a weak signal and high speed treat it as a hint. The traffic-light thresholds
@@ -310,41 +431,168 @@ were measured on simulated signals, not on the real band. Live monitoring delays
 the slow-down and of loop joins have not been checked on real hardware or on Windows. In the
 web version the SDR receiver cannot be monitored through the bridge (the desktop app can).
 
-## Contest Radar, Smart S&P and the queue of next stations
+## Next stations
 
-**What it gives you.** In the Contest area, under the exchange card, the **Radar** lists the
-stations in the received slice: frequency, callsign (`?` when unsure), speed (CW) or baud and
-shift (RTTY), level, and how fresh the last reading is. It also shows the **phase** of the
-latest transmission: CQ, exchange, request to repeat (`AGN`, `?`, `QRZ?`) or probably finished
-(`TU`, `73`, `SK`). **Smart S&P** rates the stations for search-and-pounce, and the **Next
-stations** queue proposes whom to listen to next.
+**What it gives you.** Whom do you call next? In the Contest area a card names up to three stations, the best one
+first. For each you see the callsign, the frequency, how strong you hear it and what it is doing right now. If your
+radio is connected to the computer, one key takes the radio there, and another brings it back.
 
-<p align="center"><img src="../assets/screenshots/web-radar-light.png" alt="Contest Radar: stations with frequency, callsign, speed, level and phase, the queue of next stations and the end-of-QSO forecast" width="860"></p>
+<p align="center"><img src="../assets/screenshots/app-next-stations-light.png" alt="The card Next stations in the Contest area: three stations with callsign, frequency, strength and state, and the buttons Next, Pin, Skip, Listen and Undo" width="860"></p>
+
+| The card says | What it means for you |
+|---|---|
+| **CQ ended, waiting** | This is the moment to call. |
+| **calling CQ**, **repeats its CQ** | It will listen in a moment. Get ready. |
+| **contact probably ending** | A guess from `TU` or `73`: it may be free soon. |
+| **in a contact** | Wait, or take the next one. |
+| **not known if free** | The program has not read enough yet. |
+
+**How to use**
+
+1. Choose the **Contest** area (Ctrl+2) and **All**. In **One** the card knows only the station you are listening to.
+2. The proposals have the marks `[1]` to `[3]`, a pinned station `[P]`. The same mark stands in the Radar list and on
+   the label of the station on the waterfall.
+3. Use the keys or the buttons: `N` next, `F` pin or unpin, `K` skip until its next CQ, `H` listen (moves the tone
+   of the program to that station, not the radio), `B` undo.
+4. A station that you skip waits under **Set aside**. A click on its callsign brings it back at once.
+
+**With your radio** (desktop app)
+
+1. In Settings, **Radio**, choose where the frequency comes from (Hamlib, flrig or N1MM) and tick **A click may tune the radio**.
+2. Press **Ctrl+Enter**, or the button **Tune** with a callsign on it: the radio goes to that station.
+3. The line **Radio:** tells you who is really there: **it is this station**, the callsign of somebody else, or **nothing read**. If
+   the station has answered others in the meantime, the line names them.
+4. Press **Ctrl+R**, or the button **↩**: the radio goes back to where it stood before the first jump, for example to your run
+   frequency.
+
+**Good to know**
+
+- The radio moves only when you press a key or a button. The program does not tune it while it transmits, to a station that is no
+  longer heard, or to another band, and tells you why.
+- These keys work in the window of this program. In N1MM Logger+ the same Ctrl+Enter logs the contact.
+- If you transmit with a key or a PTT connected to the radio and the frequency comes from N1MM, the program does not know that you
+  transmit, and can tune the radio.
+- Stations that are already in your log on this band have the mark **B4** and are not proposed ([Data from N1MM](#data-from-n1mm-logger)).
+- With an [SDR in the background](#an-sdr-in-the-background) the card covers the whole band, not only what you hear in the radio.
+- The web version has the card, but it does not tune the radio from it.
+
+## Contest Radar and Smart S&P
+
+**What it gives you.** In the Contest area the **Radar** shows the
+stations in the received slice as pins on a frequency axis. The chosen station has a details
+card: callsign (`?` when unsure), speed (CW) or baud and shift (RTTY), level, how fresh the last
+reading is, and the **phase** of its latest transmission: CQ, exchange, request to repeat
+(`AGN`, `?`, `QRZ?`) or probably finished (`TU`, `73`, `SK`). Below it is a list of all stations,
+one line each. **Smart S&P** rates the stations for search-and-pounce, and the rating decides who comes first
+under [Next stations](#next-stations). The colour of a group (**window to call**, **get ready**, **watch**)
+always comes with a shape ● ◐ ○.
+
+<p align="center"><img src="../assets/screenshots/web-radar-light.png" alt="Contest Radar: the stations on their frequencies, the marks of the next stations, and the card of the first one with its phase, speed and strength" width="860"></p>
 
 **How to use**
 
 1. Choose the **Contest** area (Ctrl+2). The Radar fills in as stations are heard (up to 40,
    lowest frequency first).
-2. Look at the top of the card: **Next stations** shows up to three proposals and one pinned station.
-3. Use the keys (Contest area only): `N` next, `F` pin or unpin, `K` skip until its next CQ,
-   `H` listen (moves the program's tone to that station; **nothing goes to the radio**), `B` back.
-   In the DX area the queue is on the DX card, with buttons only.
-4. Open **Scoring settings** (collapsed by default) to set your own speed (10, 18, 28 WPM or your
+2. Click a pin or a line of the list to see the station's details.
+3. Open **Scoring settings** (collapsed by default) to set your own speed (10, 18, 28 WPM or your
    value) and a strategy: **easy contact**, **fast contact** or **little competition**. Each
-   station gets a group (a possible window right after its CQ, get ready, watch), points from
-   0 to 100 and the reasons.
-5. The **end-of-QSO forecast** is off by default (experimental, CW only). Once switched on, for
-   a station that repeated the same cycle at least three times it shows roughly how many
-   seconds the closing will last.
+   station gets a group (window to call: right after its CQ, with the seconds left; get
+   ready; watch) and the reasons; the proposals follow the score. The number of points itself is
+   not shown.
+4. The **End forecast** (an experiment, CW only) is off by default. Once switched on, it says, for
+   a station that repeated the same cycle at least three times, in about how many seconds its
+   contact will end.
 
-**Good to know.** Each phase is labelled as a fact (read from the words) or a guess. The
-points show your preference under the chosen strategy, **not the chance of a contact**. The forecast is off by default.
+**Good to know.** Each phase is labelled as a fact (read from the words, full frame) or a guess
+(italics, dashed frame). The order reflects your preference under the chosen strategy, **not the
+chance of a contact**. The DX area has no Radar.
 
 ### Contest rules
 
-Using a CW decoder can change your entry category, and decoding many signals at once counts as a
-multi-channel decoder in some contests. The program shows a note for each contest in its
-catalogue, with the date it was checked. Always read the current rules yourself.
+Using a CW decoder can change your entry category, decoding many signals at once counts as a
+multi-channel decoder in some contests, and a few contests forbid decoders altogether.
+
+The program has 83 contests in its catalogue. For 22 of the 69 CW contests it shows what the rules say about decoders, with
+the date they were read. For the other CW contests and in RTTY it asks you to check. In four contests decoders are forbidden, and the
+program tells you to copy by ear: Samuel Morse Memorial Contest, AGCW QRP Contest, AGCW QRP/QRP Party and EUCW QRS Activity Week.
+Rules change: always read the current ones yourself.
+
+## A place for CQ
+
+**What it gives you.** Before you call CQ you look for a quiet spot. Press `Q`, and the program tells you how long it has
+been quiet where your radio stands. With an [SDR](#sdr) the desktop app watches the whole CW part of the band
+and lists up to three quiet places, each at least 400 Hz away from every signal it hears.
+
+<p align="center"><img src="../assets/screenshots/app-cq-place-light.png" alt="A place for CQ: three quiet places with their frequency, how long it has been quiet there, and the nearest signal" width="860"></p>
+
+**How to use**
+
+1. Start live reception and press `Q` in the Ragchew, Contest or DX area.
+2. Give the program two minutes. A shorter time cannot tell a quiet place from a station that is just listening.
+3. Choose a place with **↑** and **↓** and press **Enter**: the radio goes there. **Ctrl+R** takes it back, Esc closes the card.
+   (For this the radio must be connected and **A click may tune the radio** ticked.)
+4. **Listen, and ask QRL? before you call.**
+
+**Good to know**
+
+- "Quiet" means that nothing is heard at your place. The program never says that a frequency is free.
+- In a crowded contest there is often no quiet place at all. The card says so, and the list appears by itself when a place falls quiet.
+- Without an SDR, and in the web version, you see only the place where the radio stands. A narrow filter of the radio
+  hides the neighbours: widen it for a moment.
+- It needs live sound. A recording cannot tell you whether a place is quiet now.
+
+## Where the DX really listens
+
+**What it gives you.** The DX sends `UP`, and hundreds of stations call over several kilohertz. Where does it listen? With
+**Read the callers** on, the program reads the callers, too. It finds the one the DX has just answered and shows
+where that station was calling. After a few contacts you see the pattern: `+0.9 kHz`, moving up.
+
+<p align="center"><img src="../assets/screenshots/app-callers-light.png" alt="The DX card with the callers read: the measured place where the DX listens, how many answers were placed and where the DX is going, and triangles on the waterfall" width="860"></p>
+
+**How to use**
+
+1. Choose the **DX** area (Ctrl+3) and **One**. Tune to the DX station's own signal and type its callsign.
+2. Open the filter of your receiver wide (about 2.5 kHz), so that you hear the DX and the callers together. Set the AGC
+   to slow or switch it off; with a fast AGC the loudest caller hides the others.
+3. Tick **Read the callers** on the DX card. The same switch is in Settings, **Decoder**.
+4. Read the card: the measured distance from the DX, how many of its last four answers could be placed (**found: 3 of 4**),
+   and where it is going (**moving up**, **moving down**, **staying**). Triangles on the waterfall mark these places; the newest is the
+   brightest. In the list of worked stations each one has the distance at which it called.
+
+**Good to know**
+
+- It is off by default, because it takes more of the processor: up to about 10% of one core in the desktop app, about 20% in the web version.
+- It reads up to 32 callers, only in **One**, in CW, with the neural decoder, and only what your receiver lets through. A split of 5 kHz is
+  out of its reach.
+- The places are right to about 100 Hz. In simulated pile-ups with 32 callers read, 86% of the answers got their right place, and
+  of the 826 places shown one was wrong. For the rest the card says **not known**. On real pile-ups it has not been measured yet.
+
+## Replay of the DX
+
+**What it gives you.** You have just worked a new one. Press `V`, and you have the moment as a short film: the real sound, the
+waterfall and the letters, appearing as they were read. Nice to keep, and nice to show to friends.
+
+<p align="center"><img src="../assets/screenshots/web-replay-light.png" alt="The replay of the DX: the film with the waterfall and the letters, the two callsigns, which can be corrected, and the buttons to play and save it" width="760"></p>
+
+**How to use**
+
+1. Set your callsign in Settings, **My call and alarm**. Without it the program cannot tell which contact was yours.
+2. After the contact press `V`, or **Replay** on the alarm banner, in the **Alarms** list or on the DX card.
+3. Choose the contact. The last 10 stay in the list until you close the program.
+4. In the web version the film plays in the page. Correct the callsigns if you have to, then press **Save the film** or, where your
+   system has it, **Share**. In the desktop app press **Open the film in the browser**: the program saves a file in the recordings
+   folder, and the film opens in your browser with the same buttons.
+
+**Good to know**
+
+- **The film is made on your computer, and the program sends it nowhere.** It has the sound and the callsign of the other
+  station in it, so think of them before you publish it.
+- The film is upright, as phones like it (1080 x 1920), and takes 12 to 30 seconds. The browser saves it as MP4 or WebM; saving
+  takes as long as the film, and the tab has to stay in view meanwhile.
+- **Play** uses the default sound output of the browser. If that is the sound card of your radio, the film can go on the air: choose
+  another output first.
+- Your callsign, or something one character away from it, must have been read in the contact; a part of it (`SP9?`) is not
+  enough. The sound is kept for the last 5 minutes only. There is no replay in RTTY.
 
 ## Magic Selection and the Magnifier
 
@@ -380,19 +628,24 @@ the SCP marks (**√** and **≈**), the exchange card, the own-call alarm, and 
 phase of each transmission. For **CQ WW RTTY** the exchange card has a fourth column with the
 second field (state or province), read after the zone in either order.
 
-<p align="center"><img src="../assets/screenshots/web-rtty-light.png" alt="RTTY in the Contest area of the web version: the exchange card, callsign chips and the Radar row with the phase of the QSO" width="860"></p>
+<p align="center"><img src="../assets/screenshots/web-rtty-light.png" alt="RTTY in the Contest area of the web version: mark and space on the waterfall, the transmissions as text, the next station and the exchange card with both stations" width="860"></p>
 
 **How to use**
 
 1. Press Ctrl+Y or the **RTTY** button on the top bar. The waterfall shows the mark and the space tone.
 2. Click the waterfall to set the mark tone. Set the shift, the baud rate and the polarity
    (reversed mark and space) in Settings, **Decoder**.
-3. In Settings, **Context**, choose an RTTY contest: ARRL RTTY Roundup, CQ World Wide DX (RTTY) or
-   CQ WW WPX (RTTY). The list shows the contests of the mode you are receiving.
+3. Choose your contest in the Contest area, in Settings, **Context**. The list shows the contests of the mode you are
+   receiving: 14 for RTTY, among them ARRL RTTY Roundup, CQ World Wide DX (RTTY) and CQ WW WPX (RTTY). Without a contest the
+   card takes any exchange.
+4. If you like, try **Correct the text after a transmission (trial)** in Settings, **Decoder**. The program then reads a finished
+   transmission once more and corrects it from what it knows about the language, the callsigns and the exchange. Changed letters and digits are underlined.
 
-**Good to know.** The RTTY decoder is a classic demodulator, not the neural network, and RTTY has no
-language-model context, only the callsign marks. The status bar shows speed, shift, polarity
-(`NOR` or `REV`) and the mark tone.
+**Good to know.** The RTTY decoder is a classic demodulator, not the neural network. It follows the level of each of the two tones
+by itself, so it reads better when one of them fades. The correction is a trial, off by default: in simulated
+contests it raised the exchanges read from 39% to 54%, but it has not been measured on the band. The callsign list, the cards and the
+alarms keep the first reading, and a callsign that is not in the database may turn into a similar one that is. The status bar shows speed, shift, polarity
+(`NOR` or `REV`) and the mark tone. The rules in the catalogue were read for CW decoders only: check what your contest says about RTTY.
 
 ## Files and recording
 
@@ -412,15 +665,19 @@ record your own material.
    listen to it.
 3. **Record** saves the input audio to a WAV file on demand (desktop app: in
    `Documents\ModernCwDecoder`; web version: the file downloads when you stop).
-4. In Settings, **Session**, switch on the session log (text, UTC times, marks, alarms) and, if you
-   like, the session audio archive. Old days can be deleted automatically. In the web version the
+4. In Settings, **Session**, you find the session log (text, UTC times, marks, alarms; the desktop app writes it from the
+   start) and the session audio archive, which is off until you switch it on. Old days can be deleted automatically. In the web version the
    page never writes to disk by itself: you download the log yourself.
 5. For a problem report: Ctrl+B marks the last 15 seconds, **Record** keeps the audio.
 
 <table>
   <tr>
     <td width="50%"><img src="../assets/screenshots/web-record-light.png" alt="The top bar while recording: the red Save WAV button with the elapsed time"></td>
-    <td width="50%"><img src="../assets/screenshots/web-settings-session-light.png" alt="Settings, Session tab: the session log and the audio archive"></td>
+    <td width="50%"><img src="../assets/screenshots/web-settings-session-light.png" alt="Settings, Session tab of the web version: the button that downloads the session log"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Recording in the browser</b>: the red button with the time</td>
+    <td align="center"><b>The session log</b>: Settings, tab Session</td>
   </tr>
 </table>
 
@@ -440,39 +697,104 @@ writing to the other end of a virtual port pair (for example com0com).
    **TNC** engine on `COM15` (9600 baud, 8N1, no flow control, empty initialization string).
 2. In the decoder, Settings, **N1MM** tab: desktop app, type or pick `COM16` and press
    **Connect**; web version (Chrome or Edge), press **Connect TNC port** and choose the port.
-3. Use **Send test** to check the path, choose **One** and press **Start**.
+3. Choose **One** and press **Start**. In the web version **Send test** checks the path first.
 
 Full steps and troubleshooting: [N1MM Logger+](n1mm.md).
 
-<p align="center"><img src="../assets/screenshots/web-settings-n1mm-light.png" alt="Settings, N1MM tab: connecting the TNC port and the test line" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-settings-n1mm-light.png" alt="Settings, N1MM tab of the web version: the buttons that connect the TNC port and send a test, and the note that N1MM gets the first reading" width="760"></p>
 
-**Good to know.** The decoder only writes text (raw decoder output, one line per
-transmission). It does not read anything from N1MM and does not key your radio. N1MM showing text
+**Good to know.** On this path the decoder only writes text: one line per transmission, always the first reading, because
+the corrections come later. It does not key your radio. N1MM showing text
 sent this way has been confirmed; a long live session together with N1MM has not been done yet.
+
+### Data from N1MM Logger+
+
+**What it gives you** (desktop app). N1MM can tell the decoder what it already knows, so that you do not set it twice:
+
+- **the frequency of your radio**: the waterfall gets real kilohertz without a second connection to the radio;
+- **when N1MM transmits**: your own sending is not taken for a station;
+- **your callsign and the contest**;
+- **the stations in your log**: on the bands where you have worked them they get the mark **B4**, and [Next stations](#next-stations) leaves them out;
+- **the end of a contact**: the exchange card closes when you log it. If you logged the first reading and the [second opinion](#second-opinion), before or
+  after that, reads another known callsign, one or two letters away, the heading of the card says so for a minute (`✓ G4XYA ≠ G4XYZ?`), so that you can
+  still correct your log.
+
+<p align="center"><img src="../assets/screenshots/app-settings-n1mm-light.png" alt="Settings, N1MM tab of the desktop app: the TNC port and the data from N1MM with their switches" width="760"></p>
+
+**How to use**
+
+1. In N1MM open Config, Config Ports, **Broadcast Data**. Tick **Radio** and **Contacts** and add the address `127.0.0.1:12060`. Leave the
+   addresses that are there already.
+2. In the decoder open Settings, **N1MM**, and tick **Take data from N1MM (UDP)**. The line below shows that packets arrive.
+3. Below it, decide whether N1MM may set your callsign and the contest, and whether the exchange card closes when the contact is logged.
+4. Press **Take the frequency from N1MM** if N1MM shall be the source of the radio's frequency.
+
+**Good to know**
+
+- It is off by default, and everything stays on your computer. The decoder sends N1MM only the tuning of the radio, and only
+  on your command. It logs nothing and transmits nothing.
+- N1MM reports only what it sends itself. It does not see a key or a PTT connected to the radio.
+- N1MM names the contest with the first contact you log. The program knows nine of these names (CQ WW, CQ WPX, ARRL DX, IARU, SP DX and All Asian DX in
+  CW, CQ WW, CQ WPX and ARRL Roundup in RTTY); in other contests choose it by hand.
+- It was tested with recorded and simulated messages, not yet beside a running N1MM. If you try it, please
+  [tell us](https://github.com/SP9EPS/modern-cw-decoder/issues).
+
+### Check your log after the contest
+
+**What it gives you.** One wrong letter in a callsign costs you the contact, and you do not see it. After the contest one command
+compares the callsigns in your log with the ones the decoder read, and lists the entries that deserve a second look.
+
+**How to use**
+
+1. During the contest leave the session log on (Settings, **Session**) and take the data from N1MM (above).
+2. Afterwards open a command prompt in the program's folder and type:
+
+   ```
+   cw-cli log-check "%USERPROFILE%\Documents\ModernCwDecoder\sessions"
+   ```
+
+   With `--all` it also lists the contacts whose callsign was not read.
+3. Look at each entry it doubts, and decide yourself.
+
+**Good to know.** It never changes your log. It doubts an entry only when a callsign with one mistake (another letter, one too many or too few,
+or two swapped) was read well enough at the time of the contact. In simulated contacts it doubted none of 100 correct entries and found all 100
+entries with a mistake, with strong signals and with weak ones (−6 dB in 2500 Hz). With very weak ones (−10 dB) it doubted 2 correct entries
+and found 65 of the mistakes. It has not been tried after a real contest yet.
 
 ## Spots for loggers and radio sync
 
 **What it gives you.** Two helpers for the shack, both off by default and both local to your
-computer. **Radio sync** reads the frequency of your radio (through `rigctld` or `flrig`) so the
+computer. **Radio sync** reads the frequency of your radio (through Hamlib `rigctld`, `flrig` or N1MM) so the
 waterfall axis shows real kilohertz and the program knows when you transmit. **Spots** serve
 callsigns the decoder has read to your logger through a small local telnet server, like a DX
 cluster.
 
 **How to use**
 
-1. Settings, **Radio**: choose the **Radio frequency source**: off, typed in, or `rigctld` /
-   the radio bridge. Optionally switch on **A click may tune the radio**; then the right-click
-   menu of the waterfall can tune your radio.
+1. Settings, **Radio**: choose the **Radio frequency source**: **Off**, **Typed in**, **Hamlib (rigctld)**, **flrig** or
+   **N1MM** (in the web version: off, typed in, or the radio bridge). If you like, tick **A click may tune the radio**: then the
+   right-click menu of the waterfall tunes your radio, and in the desktop app also Ctrl+Enter
+   ([Next stations](#next-stations)) and Enter ([A place for CQ](#a-place-for-cq)).
 2. For spots, in the same tab switch on **Serve spots to a logger on this computer**
    and enter your callsign. In the logger add a DX cluster (Telnet) connection to `127.0.0.1`
    and the port shown there (7300 by default).
 3. The web version needs a small helper program on your computer for both, started with
    `cw-cli bridge`; the page shows a ready command with **Copy command**.
 
-<p align="center"><img src="../assets/screenshots/web-settings-radio-light.png" alt="Settings, Radio tab: the source of the radio frequency, tuning from the waterfall and the spots server" width="760"></p>
+<table>
+  <tr>
+    <td width="50%"><img src="../assets/screenshots/app-settings-radio-light.png" alt="Settings, Radio tab of the desktop app: the source of the radio's frequency, tuning, the SDR in the background and the spots"></td>
+    <td width="50%"><img src="../assets/screenshots/web-settings-radio-light.png" alt="Settings, Radio tab of the web version: where the radio frequency comes from, and the spots for the logger"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Desktop app</b></td>
+    <td align="center"><b>Web version</b></td>
+  </tr>
+</table>
 
-**Good to know.** A callsign goes to the logger only after the decoder has read it twice. Spots
-from your own decoder can change your category in a contest (Assisted). The decoder
+**Good to know.** A callsign goes to the logger only after the decoder has read it twice, and with the
+[second opinion](#second-opinion) on only from the final text. The web version sends spots in time also when its tab is
+hidden behind another one. Spots from your own decoder can change your category in a contest (Assisted). The decoder
 does not transmit and sends nothing to the radio except the tuning you asked for.
 
 ## SDR
@@ -484,8 +806,8 @@ You can also record the IQ stream.
 
 **How to use** (desktop app)
 
-1. Install SoapySDR and your receiver's driver; the program does not ship them (steps in the
-   project documentation).
+1. Install SoapySDR and your receiver's driver; the program does not ship them (steps:
+   [Receiving from an SDR](sdr.md)).
 2. Settings, **SDR**: switch on the SDR receiver, choose the device and the mode, set the
    dial frequency in kHz, then **Start**.
 3. To try it without hardware, choose the **Demo** receiver.
@@ -504,13 +826,41 @@ device yet.
 <table>
   <tr>
     <td width="50%"><img src="../assets/screenshots/app-settings-sdr-light.png" alt="Settings, SDR tab of the desktop app: source, mode, receiver, dial frequency and gain"></td>
-    <td width="50%"><img src="../assets/screenshots/app-sdr-light.png" alt="The desktop app with the demo SDR receiver: the bar with the dial, the band buttons and Record IQ"></td>
+    <td width="50%"><img src="../assets/screenshots/app-sdr-light.png" alt="The desktop app with a simulated SDR receiver: the bar with the dial, the band buttons and Record IQ, and the text of the station on the dial"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Settings, SDR</b></td>
+    <td align="center"><b>The receiver bar</b> above the text</td>
   </tr>
 </table>
 
 **Good to know.** Audio from an SDR program through
 a virtual audio cable works like any other input. The web version has only the Receiver mode,
-through the local bridge.
+through the local bridge. With **Also decode RTTY** the **Band** mode reads RTTY signals, too.
+
+### An SDR in the background
+
+**What it gives you** (desktop app). You listen to one station in the radio. An SDR beside it listens to the whole CW part of the band
+and tells you what goes on outside your filter: whom to call next, with callsign, frequency and state
+([Next stations](#next-stations)), and where it is quiet enough [for your own CQ](#a-place-for-cq). One key takes the radio there.
+
+**How to use**
+
+1. Connect the radio through Hamlib or flrig (Settings, **Radio**), and install the driver of your SDR ([Receiving from an SDR](sdr.md)).
+2. In the same tab tick **The SDR listens to the whole band while you decode the audio of the radio**. If the program asks for it, press
+   **Refresh** and choose the receiver.
+3. Start the reception of your radio's sound as always. The SDR follows the band of the radio by itself.
+4. In the Contest area, **Ctrl+Enter** tunes the radio to a station that only the SDR hears, and **Ctrl+R** brings it back.
+
+**Good to know**
+
+- The program moves the SDR, never the radio. The strength it shows for such a station is that of the SDR and its antenna.
+- **≈** beside a frequency means that the clock of the SDR is not checked yet: it can be off by a few hundred Hz. The first station that both
+  the radio and the SDR hear puts it right.
+- In a contest this works like a skimmer: use it only in the Assisted category, unless the rules say otherwise.
+- When the SDR stops, the card says so, the program tries again every 15 seconds, and the decoding of your radio goes on.
+- It takes about 15% of one processor core with 16 stations (measured with simulated signals). It has not been tried yet with a real
+  receiver beside a real radio.
 
 ## Settings
 
@@ -519,13 +869,13 @@ Open with Ctrl+, and close with Esc. Every tab has a collapsed **Advanced** sect
 | Tab | What is there |
 |---|---|
 | **Audio** | Input device, left, right or sum channel, **Open WAV…**, AFC, output for listening |
-| **Decoder** | Neural (recommended) or classic, how many channels in **All**, tuning step, RTTY settings |
-| **Context** | **Context**, **Revise as it goes**, contest and exchange, the callsign database |
-| **Appearance** | Text size, theme, language, waterfall, uncertain characters, QSO notes, shortcut list |
+| **Decoder** | Neural (recommended) or classic, how many channels in **All**, tuning step, **Read the callers too**, RTTY settings and its correction (trial) |
+| **Context** | **Context**, **Revise as it goes**, **Second opinion**, contest and exchange, the callsign database |
+| **Appearance** | Text size, theme, language, waterfall, **Letters on the waterfall**, uncertain characters, QSO notes, shortcut list |
 | **My call and alarm** | Your callsign, alarms, sound, **Watched callsigns** |
 | **Session** | Session log, audio archive, installing the web app |
-| **N1MM** | TNC port, **Connect**, **Send test** |
-| **Radio** | Radio frequency source, tuning by click, spots |
+| **N1MM** | TNC port, **Connect**; in the desktop app also **Take data from N1MM (UDP)** |
+| **Radio** | Radio frequency source, tuning by click, **SDR in the background** (desktop app), spots |
 | **SDR** | (desktop app) receiver, mode, dial, gain |
 
 <table>
@@ -539,8 +889,8 @@ Open with Ctrl+, and close with Esc. Every tab has a collapsed **Advanced** sect
   </tr>
 </table>
 
-The first start shows a short tutorial with seven steps (callsign, audio input and level check,
-modes, work areas, uncertain readings, waterfall, RTTY). You can skip it and bring it back from
+The first start shows a short tutorial with eight steps (callsign, audio input and level check,
+modes, work areas, uncertain readings, waterfall, RTTY, Learn). You can skip it and bring it back from
 the **About** tab.
 
 ## 16 languages
@@ -554,11 +904,11 @@ the same texts.
 <table>
   <tr>
     <td width="50%"><img src="../assets/screenshots/web-lang-pl.png" alt="The web version in Polish"></td>
-    <td width="50%"><img src="../assets/screenshots/web-lang-de.png" alt="The web version in German"></td>
+    <td width="50%"><img src="../assets/screenshots/web-lang-ja.png" alt="The web version in Japanese"></td>
   </tr>
   <tr>
     <td align="center"><b>Polski</b></td>
-    <td align="center"><b>Deutsch</b></td>
+    <td align="center"><b>日本語</b></td>
   </tr>
 </table>
 
@@ -579,14 +929,23 @@ Shapes, not only colours, carry the meaning (for example in the status indicator
     <td align="center"><b>Light</b></td>
     <td align="center"><b>Dark</b></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="../assets/screenshots/app-dx-dark.png" alt="The DX area in the dark theme"></td>
+    <td width="50%"><img src="../assets/screenshots/app-rtty-dark.png" alt="RTTY in the dark theme"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Dark</b>, DX area</td>
+    <td align="center"><b>Dark</b>, RTTY</td>
+  </tr>
 </table>
 
-**How to use.** Settings, **Appearance**: **Theme** (dark, light, system, high contrast, night),
+**How to use.** Settings, **Appearance**: **Theme** (dark at the start; also light, system, high contrast, night),
 the colour-blind friendly palette, and the waterfall looks described [above](#waterfall-views-and-looks).
 
 The first item of the status bar always tells you what the program is doing, in one word and
 one symbol: stopped, receiving, waiting for a signal (no character decoded for 10 seconds),
-overloaded (peak above −1 dBFS in the last 2 seconds) or playing a file.
+overloaded (peak above −1 dBFS in the last 2 seconds) or playing a file. If sound was lost, the bar says how many
+seconds, and if the decoder itself has failed, it tells you to press Stop and Start.
 
 <p align="center"><img src="../assets/screenshots/web-status-light.png" alt="The status bar shows in one word and one symbol whether the program is receiving, waiting for a signal or overloaded" width="760"></p>
 
@@ -614,7 +973,8 @@ speed and the level, so it fits just above or below your logger's entry window.
 
 **Good to know.** In Chrome and Edge the web bar opens as its own small window that stays on top;
 other browsers fold the page into a bar in place. In the Contest area the bar shows the next
-station from the queue. When the logger has the focus, the queue keys do not reach the decoder.
+station and whether it is free. Alarms for your callsign show in the bar, too, also those of the second opinion.
+When the logger has the focus, the keys do not reach the decoder.
 
 ## Phone layout
 
@@ -645,7 +1005,10 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
 | Ctrl+B | Mark the last 15 s as decoded wrongly |
 | Ctrl+Shift+B | The same, typing the real text |
 | Ctrl+Shift+C | Copy the newest callsign |
-| X | Swap the run station and the caller |
+| Ctrl+T | Full window always on top (desktop app) |
+| X | Swap the run station and the caller (Contest) |
+| Q | A place for CQ: is it quiet where you want to call CQ |
+| V | Replay of the DX: the newest film of a contact |
 | Arrows ←/→ | Frequency −/+ 10 Hz |
 | Shift+Arrows ←/→ | −/+ 50 Hz |
 | PgUp/PgDn | SDR frequency +/− 1 kHz (Shift: 10 kHz) |
@@ -661,25 +1024,30 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
 | L | Back to the live sound in Learn |
 | O | Loop the last fragment in Learn (end: O, Esc or L) |
 | 1–4 | Answer the quiz in Learn (Esc closes it) |
+| Space | Pause or resume the WAV file that plays |
 | S | Speed of the replay in Learn (100, 75, 50, 35 %) |
+| Ctrl+Enter | Tune the radio to the next station (Contest, desktop app) |
+| Ctrl+R | Tune the radio back to where it was before Ctrl+Enter (desktop app) |
 | N | Next proposal (Contest) |
 | F | Pin or unpin the chosen station (Contest) |
 | K | Skip the chosen station until its next CQ (Contest) |
 | H | Listen to the chosen station (tone of the program, no radio) (Contest) |
-| B | Back to the previous choice (Contest) |
+| B | Undo the last choice in the list (Contest) |
 | IQ file | Arrows move the view, + and − zoom the time, [ and ] the band, 0 whole file, Home start, End marker, Space play / pause |
 
 ## Privacy
 
-- The desktop app makes **no network connections** by itself. The only things that talk to
-  other programs are the ones you switch on: the serial port for N1MM, the local radio link,
-  and the local telnet server for a logger (listening on your own computer only, off by default).
+- The desktop app makes **no network connections** by itself. It talks to other programs only through what
+  you switch on, and on your own computer: the serial port and the data port
+  for N1MM, the link to your radio, and the telnet server for a logger. Only the link to the radio reaches another computer, if you
+  enter its address yourself.
 - The web version loads its files once; after that it also works offline. **Audio and text
   never leave your computer**: everything is decoded in your browser.
 - Nothing is learned from your recordings. If you want to help, send a short recording with an
   [issue report](https://github.com/SP9EPS/modern-cw-decoder/issues).
-- Session files stay on your disk and contain other stations' callsigns.
+- Session files stay on your disk and contain other stations' callsigns. The film of the [replay](#replay-of-the-dx) is made on
+  your computer, too, and goes nowhere by itself.
 
 ---
 
-[Back to the README](../README.md) · [Modes and work areas](modes.md) · [N1MM Logger+](n1mm.md) · [FAQ](faq.md)
+[Back to the README](../README.md) · [How it reads CW](how-it-reads.md) · [Modes and work areas](modes.md) · [N1MM Logger+](n1mm.md) · [SDR](sdr.md) · [FAQ](faq.md)

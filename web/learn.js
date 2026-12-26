@@ -94,8 +94,14 @@ export class LearnView {
     // T56.1: the field follows the newest row while the learner has not scrolled up; a change of the height of the field (a line under it
     // appears, a panel opens, the window changes) keeps it at the end instead of leaving the newest row under the lower edge
     this.following = true;
+    this.at = 0; // where the last scroll left the field
     root.addEventListener('scroll', () => {
-      this.following = root.scrollHeight - root.scrollTop - root.clientHeight < 8;
+      // only a move up is the learner's: a line that comes under the field takes its height before the event of our own scroll to the end is here
+      const top = root.scrollTop;
+      if (root.scrollHeight - top - root.clientHeight < 8) this.following = true;
+      else if (top < this.at - 1) this.following = false;
+      else if (top <= this.at) return; // a slow move up, a pixel at a time: the steps add up
+      this.at = top;
     });
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.stickToEnd()).observe(root);
   }
@@ -103,12 +109,14 @@ export class LearnView {
   /** `End` (T61.3): scrolls the field to the newest row and follows it again (the key used to scroll the transcript, which is hidden here). */
   scrollToEnd() {
     this.following = true;
-    this.root.scrollTop = this.root.scrollHeight;
+    this.stickToEnd();
   }
 
   /** Scrolls to the newest row unless the learner scrolled up (T56.1). */
   stickToEnd() {
-    if (this.following) this.root.scrollTop = this.root.scrollHeight;
+    if (!this.following) return;
+    this.root.scrollTop = this.root.scrollHeight;
+    this.at = this.root.scrollTop;
   }
 
   /** The newest snapshot of the decoder (`{channel, rows}`) or null to forget it. */

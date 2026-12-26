@@ -1,11 +1,16 @@
 //! Character-synchronous beam search over RTTY frames with the LTRS/FIGS state as an unknown
 //! (T36.8, SPEC §17.12). Context comes from the `cw-lang` scorers on SPEC §2 tokens.
 
-use crate::config::RttyChar;
+use crate::config::{RttyChar, RttyConfig};
 use cw_core::ita2::{self, Entry, Shift};
 use cw_core::token::SPACE;
 use cw_lang::Scorer;
 use std::collections::BTreeMap;
+
+/// Penalty of a flip without a gap in the contest profile (T36.16; measured in T36.17 and T69.2).
+pub const CONTEST_FLIP_ANYWHERE: f32 = -2.5;
+/// The guard of T36.17 as the receiver and `rtty bench` use it (see [`SearchConfig::min_mean_conf`]).
+pub const GUARD_MEAN_CONF: f32 = 0.7;
 
 /// Search parameters.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,11 +59,32 @@ impl Default for SearchConfig {
     }
 }
 
+impl SearchConfig {
+    /// The search of a receiver set to `rtty` (T69.2): the guard is on, and `contest` allows a flip without a gap.
+    pub fn for_receiver(rtty: &RttyConfig, contest: bool) -> Self {
+        SearchConfig {
+            char_s: 7.5 / rtty.baud,
+            flip_anywhere_penalty: contest.then_some(CONTEST_FLIP_ANYWHERE),
+            min_mean_conf: GUARD_MEAN_CONF,
+            usos: rtty.usos,
+            ..SearchConfig::default()
+        }
+    }
+
+    /// False when the guard keeps the hard text of these frames.
+    pub fn trusts(&self, frames: &[RttyChar]) -> bool {
+        let sum: f32 = frames.iter().map(|c| c.confidence).sum();
+        sum / frames.len().max(1) as f32 >= self.min_mean_conf
+    }
+}
+
 /// One result of the search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RttyHypothesis {
     /// Tokens (SPEC §2).
     pub tokens: Vec<u8>,
+    /// For each token, the index of the frame it was read from.
+    pub frames: Vec<usize>,
     /// Sum of the chosen codes' log-probabilities.
     pub acoustic: f32,
     /// Sum of the scorer increments (with `finish`).
@@ -72,6 +98,7 @@ pub struct RttyHypothesis {
 #[derive(Clone, Debug)]
 struct Hyp {
     tokens: Vec<u8>,
+    frames: Vec<usize>,
     shift: Shift,
     acoustic: f32,
     context: f32,
@@ -121,12 +148,23 @@ fn candidates(c: &RttyChar, cfg: &SearchConfig) -> Vec<(u8, f32)> {
 /// Beam search over `frames` (one transmission, in order), starting in the LTRS state.
 /// With [`cw_lang::NullScorer`] and a negative flip penalty the best hypothesis is the hard decoding.
 pub fn search(frames: &[RttyChar], scorer: &dyn Scorer, cfg: &SearchConfig) -> Vec<RttyHypothesis> {
+    search_from(frames, scorer, cfg, Shift::Letters)
+}
+
+/// [`search`] starting in the state `start` (the rest of a transmission that was cut).
+pub fn search_from(
+    frames: &[RttyChar],
+    scorer: &dyn Scorer,
+    cfg: &SearchConfig,
+    start: Shift,
+) -> Vec<RttyHypothesis> {
     let mut cur: BTreeMap<(Vec<u8>, u8), Hyp> = BTreeMap::new();
     cur.insert(
-        (Vec::new(), 0),
+        (Vec::new(), shift_key(start)),
         Hyp {
             tokens: Vec::new(),
-            shift: Shift::Letters,
+            frames: Vec::new(),
+            shift: start,
             acoustic: 0.0,
             context: 0.0,
             flips: 0,
@@ -134,7 +172,7 @@ pub fn search(frames: &[RttyChar], scorer: &dyn Scorer, cfg: &SearchConfig) -> V
         },
     );
     let mut prev_t: Option<f64> = None;
-    for f in frames {
+    for (at, f) in frames.iter().enumerate() {
         let cands = candidates(f, cfg);
         let gap = prev_t.is_none_or(|p| f.time_s - p >= cfg.flip_gap_chars * cfg.char_s);
         // penalty of a flip before this frame, if one is allowed
@@ -175,6 +213,7 @@ pub fn search(frames: &[RttyChar], scorer: &dyn Scorer, cfg: &SearchConfig) -> V
                         Entry::Token(t) => {
                             n.context += scorer.extend(&n.tokens, t);
                             n.tokens.push(t);
+                            n.frames.push(at);
                             if code == ita2::SPACE_CODE && cfg.usos {
                                 n.shift = Shift::Letters;
                             }
@@ -206,6 +245,7 @@ pub fn search(frames: &[RttyChar], scorer: &dyn Scorer, cfg: &SearchConfig) -> V
             RttyHypothesis {
                 score: h.total(),
                 tokens: h.tokens,
+                frames: h.frames,
                 acoustic: h.acoustic,
                 context: h.context,
                 flips: h.flips,
@@ -257,24 +297,18 @@ pub fn decode_with_context(
 ) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     for t in transmissions(frames, gap_s) {
-        let mean = t.iter().map(|c| c.confidence).sum::<f32>() / t.len().max(1) as f32;
-        let chosen = if mean < cfg.min_mean_conf {
-            Some(RttyHypothesis {
-                tokens: hard_tokens(t, cfg.usos),
-                acoustic: 0.0,
-                context: 0.0,
-                flips: 0,
-                score: 0.0,
-            })
+        let tokens = if cfg.trusts(t) {
+            search(t, scorer, cfg)
+                .into_iter()
+                .next()
+                .map_or_else(Vec::new, |best| best.tokens)
         } else {
-            search(t, scorer, cfg).into_iter().next()
+            hard_tokens(t, cfg.usos)
         };
-        if let Some(best) = chosen {
-            if !out.is_empty() && !best.tokens.is_empty() && out.last() != Some(&SPACE) {
-                out.push(SPACE);
-            }
-            out.extend(best.tokens);
+        if !out.is_empty() && !tokens.is_empty() && out.last() != Some(&SPACE) {
+            out.push(SPACE);
         }
+        out.extend(tokens);
     }
     out
 }
@@ -440,6 +474,39 @@ mod tests {
         assert!((r[0].score - (r[0].acoustic + r[0].context - 1.5)).abs() < 1e-4);
         // without a reward from the context nothing changes
         assert_eq!(best(&f, &NullScorer, &contest), "SP9ABC TOO 15");
+    }
+
+    #[test]
+    fn the_search_of_a_receiver_follows_its_speed_and_shift_rule() {
+        let rtty = RttyConfig {
+            baud: 75.0,
+            usos: false,
+            ..RttyConfig::default()
+        };
+        let general = SearchConfig::for_receiver(&rtty, false);
+        assert!((general.char_s - 0.1).abs() < 1e-9 && !general.usos);
+        assert_eq!(general.flip_anywhere_penalty, None);
+        let contest = SearchConfig::for_receiver(&rtty, true);
+        assert_eq!(contest.flip_anywhere_penalty, Some(CONTEST_FLIP_ANYWHERE));
+        // the guard: sure frames are trusted, unsure ones and none at all are not
+        assert!(general.trusts(&frames(&[1, 3, 5], 4.0)));
+        assert!(!general.trusts(&frames(&[1, 3, 5], 0.2)));
+        assert!(!general.trusts(&[]));
+    }
+
+    #[test]
+    fn a_search_starts_in_the_given_shift_and_says_which_frame_gave_each_token() {
+        // LTRS, then T, FIGS, 5 (the code of T): two frames give no token
+        let f = frames(&[ita2::LTRS, 16, FIGS, 16], 4.0);
+        let r = search(&f, &NullScorer, &SearchConfig::default());
+        assert_eq!(decode(&r[0].tokens), "T5");
+        assert_eq!(r[0].frames, [1, 3]);
+        let f = frames(&[16], 4.0);
+        let read = |start| {
+            decode(&search_from(&f, &NullScorer, &SearchConfig::default(), start)[0].tokens)
+        };
+        assert_eq!(read(Shift::Letters), "T");
+        assert_eq!(read(Shift::Figures), "5");
     }
 
     #[test]

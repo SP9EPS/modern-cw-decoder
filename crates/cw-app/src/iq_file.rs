@@ -337,7 +337,7 @@ pub fn compact_label(open: &IqOpen) -> String {
 impl CwApp {
     /// Opens a described IQ file: a running source stops (the file is not played; the audio waterfall gives way to the panel).
     pub(crate) fn open_iq_file(&mut self, info: IqFileInfo, path: std::path::PathBuf) {
-        if self.worker.is_some() {
+        if self.receiving() {
             self.stop();
         }
         // an audio file that waited for Start is not the source any more
@@ -354,6 +354,7 @@ impl CwApp {
         self.iq_file = Some(open);
         self.ui_error = None;
         self.state.last_error = None;
+        self.state.decoder_failed = None;
     }
 
     /// Closes the IQ file; the audio waterfall is back.
@@ -364,7 +365,7 @@ impl CwApp {
     /// The panel of the IQ file is drawn in the place of the waterfall: a file is open and no source runs (a source that is
     /// started over it takes the place and keeps what was typed; the panel comes back when the source stops).
     pub(crate) fn iq_panel_shown(&self) -> bool {
-        self.iq_file.is_some() && (self.worker.is_none() || self.iq_over_scene)
+        self.iq_file.is_some() && (!self.receiving() || self.iq_over_scene)
     }
 
     /// The panel of the open IQ file, in the place of the waterfall.

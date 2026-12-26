@@ -101,6 +101,7 @@ fn assets_hostile() {
             model_meta: t.clone(),
             model_stream: c.clone(),
             lm_json: Some(t.clone()),
+            second_lm_json: Some(t.clone()),
             scp: Some(c.clone()),
             cty: Some(t.clone()),
             words: Some(t.clone()),
@@ -109,6 +110,7 @@ fn assets_hostile() {
         let _ = a.word_list();
         let _ = a.model();
         let _ = a.lm();
+        let _ = a.second_lm();
         let _ = a.book();
         let _ = a.cty_table();
     }

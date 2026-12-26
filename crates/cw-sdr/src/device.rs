@@ -48,6 +48,17 @@ pub enum Command {
     Rate(u32),
 }
 
+/// What a device that answers late says between two reads (see [`IqDevice::late_answer`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LateAnswer {
+    /// The settings changed at this place of the stream (the next frame read is on them).
+    Settings(Settings),
+    /// The oldest change not yet answered is done; the settings in force.
+    Applied(Settings),
+    /// The oldest change not yet answered was refused; the settings are as before.
+    Refused(DeviceError),
+}
+
 /// A source of IQ frames. Implementations are used from one thread (the device thread of the receiver).
 pub trait IqDevice: Send {
     /// What the device is and offers.
@@ -57,8 +68,17 @@ pub trait IqDevice: Send {
     /// Fills `out` with up to `out.len()` frames and returns how many (at least 1 on `Ok`). Blocks for at most the
     /// device's time-out, then `Err(Timeout)`. Must not allocate.
     fn read(&mut self, out: &mut [Frame]) -> Result<usize, DeviceError>;
-    /// Applies a change between reads; returns the values in force afterwards.
+    /// Applies a change between reads; returns the values in force afterwards. A device that [answers late](Self::answers_late)
+    /// only asks for the change here and returns the values still in force.
     fn apply(&mut self, command: &Command) -> Result<Settings, DeviceError>;
+    /// Whether `Ok` of `apply` means only "asked for": the outcome then comes from [`Self::late_answer`], in the order asked.
+    fn answers_late(&self) -> bool {
+        false
+    }
+    /// The next answer that has arrived, if any; asked for between reads. `read` returns `Ok(0)` when there is one.
+    fn late_answer(&mut self) -> Option<LateAnswer> {
+        None
+    }
     /// Closes the stream. Safe to call twice.
     fn stop(&mut self);
 }

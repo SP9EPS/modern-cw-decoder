@@ -146,6 +146,8 @@ pub struct BandUi {
     texture_version: u64,
     /// The volume of the sound, 0 to 1.
     pub volume: f32,
+    /// The decoders were started with the second opinion.
+    pub second: bool,
 }
 
 impl CwApp {
@@ -178,6 +180,10 @@ impl CwApp {
                 }
             };
         let device = self.extra.listen_device.clone();
+        let context = self
+            .extra
+            .context_config_band(self.exe_dir.as_deref(), &self.cwd);
+        let second = context.is_some();
         match BandRun::start(
             rx,
             name,
@@ -185,8 +191,10 @@ impl CwApp {
             self.extra.sdr.max_tracks,
             self.extra.sdr.rtty,
             device,
+            context,
         ) {
             Ok(run) => {
+                self.wide_detach();
                 self.input_name = if run.name.is_empty() {
                     txt().sdr_demo.to_string()
                 } else {
@@ -194,10 +202,12 @@ impl CwApp {
                 };
                 self.band_ui = BandUi {
                     volume: 0.5,
+                    second,
                     ..BandUi::default()
                 };
                 run.volume(0.5);
                 self.band = Some(run);
+                self.sdr_ui.refused = None;
                 self.ui_error = None;
             }
             Err(e) => self.ui_error = Some(e),
@@ -217,6 +227,7 @@ impl CwApp {
         };
         let ui = &mut self.band_ui;
         let mut error = None;
+        let mut answers = Vec::new();
         run.with_view(|v| {
             let geometry = v.geometry;
             while let Some(row) = v.rows.pop_front() {
@@ -233,7 +244,25 @@ impl CwApp {
             ui.listening = v.listening;
             ui.sound_error = v.sound_error.clone();
             error = v.error.clone();
+            if v.decoder_failed.is_some() {
+                self.state.decoder_failed.clone_from(&v.decoder_failed);
+            }
+            if let (false, Some(s)) = (v.answers.is_empty(), &v.settings) {
+                answers.push((s.clone(), std::mem::take(&mut v.answers)));
+            }
         });
+        for (settings, list) in answers {
+            for mut a in list {
+                // the centre of the window goes back unless another one was asked for since
+                if let (cw_sdr::Command::Retune(hz), Err(_)) = (a.command.clone(), &a.result) {
+                    crate::sdr_ui::name_frequency(&mut a, hz);
+                    if self.extra.sdr.dial_hz == hz {
+                        self.extra.sdr.dial_hz = settings.center_hz;
+                    }
+                }
+                self.sdr_answer(&a, &settings);
+            }
+        }
         if let Some(e) = error {
             self.ui_error = Some(e);
         }
@@ -288,11 +317,11 @@ impl CwApp {
                 ui.colored_label(self.theme.warn, n);
             }
             ui.separator();
-            let who = if self.input_name.is_empty() {
-                "Demo".to_string()
-            } else {
-                self.input_name.clone()
-            };
+            // the name of the Demo in the language of now: the band can start before the language is set (`--band`)
+            let device = self.band.as_ref().map(|run| run.name.clone());
+            let who = device
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| txt().sdr_demo.to_string());
             let link = self.band_ui.link.unwrap_or(cw_sdr::LinkState::Connecting);
             let colour = crate::sdr_ui::status_colour(&self.theme, link);
             ui.colored_label(
@@ -354,6 +383,11 @@ impl CwApp {
             if let Some(e) = &self.band_ui.sound_error {
                 ui.colored_label(self.theme.warn, e);
             }
+            // last, so that nothing moves aside for it; a long text of a driver goes on in the next row
+            if let Some(n) = &self.sdr_ui.refused {
+                let text = egui::RichText::new(n).color(self.theme.warn);
+                ui.add(egui::Label::new(text).wrap());
+            }
         });
         if let Some(hz) = set {
             self.band_set_centre(hz);
@@ -379,6 +413,9 @@ impl CwApp {
 
     fn band_picture_ui(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
+        self.cq.top = rect.bottom();
+        let marks = self.cq_marks();
+        let mut chosen: Option<f64> = None;
         let axis_h = 18.0;
         let image_rect = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, axis_h), rect.max);
         let style = self.wf_style();
@@ -471,6 +508,56 @@ impl CwApp {
                     egui::Stroke::new(if picked { 3.0 } else { 2.0 }, colour),
                 );
             }
+            // the places to call CQ (FUNC4.3): a bracket over the window that is quiet, dashed or, for the chosen one, whole
+            let mut under: Option<(f64, String)> = None;
+            for (i, (rf, on, words)) in marks.into_iter().enumerate() {
+                let half = crate::cqplace_ui::MARK_HALF_HZ;
+                let (a, b) = (x_of(rf - center - half), x_of(rf - center + half));
+                let mid = 0.5 * (a + b);
+                if mid < image_rect.left() || mid > image_rect.right() {
+                    continue;
+                }
+                let w = (b - a).max(crate::cqplace_ui::MARK_MIN_PT);
+                let area = egui::Rect::from_center_size(
+                    egui::pos2(mid, image_rect.center().y),
+                    egui::vec2(w, image_rect.height()),
+                );
+                let green = self.theme.ok;
+                painter.rect_filled(
+                    area,
+                    0.0,
+                    green.gamma_multiply(if on { 0.25 } else { 0.15 }),
+                );
+                let path = [
+                    area.left_top(),
+                    area.left_bottom() - egui::vec2(0.0, 1.0),
+                    area.right_bottom() - egui::vec2(0.0, 1.0),
+                    area.right_top(),
+                ];
+                if on {
+                    painter.add(egui::Shape::line(
+                        path.to_vec(),
+                        egui::Stroke::new(2.0, green),
+                    ));
+                } else {
+                    let line = egui::Stroke::new(1.0, green);
+                    painter.extend(egui::Shape::dashed_line(&path, line, 5.0, 4.0));
+                }
+                let number = painter.layout_no_wrap(
+                    format!("{}", i + 1),
+                    egui::FontId::monospace(12.0),
+                    self.theme.bg_window,
+                );
+                let at =
+                    egui::pos2(mid, area.bottom() - 3.0) - egui::vec2(0.5, 1.0) * number.size();
+                let ground =
+                    egui::Rect::from_min_size(at, number.size()).expand2(egui::vec2(3.0, 0.0));
+                painter.rect_filled(ground, 3.0, green);
+                painter.galley(at, number, self.theme.bg_window);
+                if response.hover_pos().is_some_and(|p| area.contains(p)) {
+                    under = Some((rf, words));
+                }
+            }
             if let Some(bb) = ui_state.listening {
                 let x = x_of(bb);
                 painter.line_segment(
@@ -484,11 +571,14 @@ impl CwApp {
             // a click listens at that frequency; the nearest signal of the table is picked with it
             if let Some(pos) = response.hover_pos().filter(|p| image_rect.contains(*p)) {
                 let rf = center + bb_at(pos.x);
-                response
-                    .clone()
-                    .on_hover_text(format!("{} kHz", sdr::dial_text(rf, comma)));
+                let words = under.as_ref().map(|u| u.1.clone());
+                response.clone().on_hover_text(
+                    words.unwrap_or_else(|| format!("{} kHz", sdr::dial_text(rf, comma))),
+                );
             }
-            if response.clicked() {
+            if response.clicked() && under.is_some() {
+                chosen = under.map(|u| u.0);
+            } else if response.clicked() {
                 if let Some(pos) = response
                     .interact_pointer_pos()
                     .filter(|p| image_rect.contains(*p))
@@ -508,6 +598,9 @@ impl CwApp {
                     }
                 }
             }
+        }
+        if let Some(hz) = chosen {
+            self.cq_select(hz);
         }
     }
 
@@ -616,7 +709,7 @@ mod tests {
         s.sdr.mode = sdr::MODE_BAND.into();
         s.sdr.dial_hz = 7_048_000.0;
         let mut app = CwApp::with_settings(s, d.join("settings.json"));
-        app.models[0] = Some(
+        app.model = Some(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
@@ -633,9 +726,31 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
+            app.drain_while_hidden(ui.ctx()); // `App::logic`, before every `ui`
             app.main_layout(ui, app.effective_decoder());
         });
         out.textures_delta.clear();
+    }
+
+    /// FUNC7.6: with the window minimized eframe calls only `App::logic`; the band and its readings are taken all the same.
+    #[test]
+    fn the_band_goes_on_without_the_window_being_drawn() {
+        let mut app = band_app("hidden");
+        app.start_band_with(false);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        assert_eq!(
+            app.bar_state_now(),
+            crate::compact::BarState::Running,
+            "the small bar does not say that it is stopped"
+        );
+        let ctx = egui::Context::default();
+        let t0 = std::time::Instant::now();
+        while app.band_ui.tracks.is_empty() && t0.elapsed() < std::time::Duration::from_secs(60) {
+            app.drain_while_hidden(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert!(!app.band_ui.tracks.is_empty() && app.band_ui.picture.len() > 0);
+        app.stop();
     }
 
     #[test]
@@ -691,6 +806,166 @@ mod tests {
         assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
     }
 
+    /// T67.19: the stations of the Demo send texts, so the band mode shows what it is for: a list of callsigns.
+    #[test]
+    fn the_band_reads_the_stations_of_the_demo() {
+        let mut app = band_app("texts");
+        app.start_band_with(false);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let ctx = egui::Context::default();
+        let calls = ["DL1ABC", "SP9ABC", "EA3XYZ", "OK1XYZ", "OH2XYZ", "LA5ABC/B"];
+        let mut read = std::collections::BTreeSet::<&str>::new();
+        let t0 = std::time::Instant::now();
+        while read.len() < calls.len() && t0.elapsed() < std::time::Duration::from_secs(240) {
+            app.drain_while_hidden(&ctx);
+            for t in &app.band_ui.tracks {
+                read.extend(calls.iter().filter(|c| t.text.contains(**c)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert_eq!(read.len(), calls.len(), "{read:?} {:?}", app.band_ui.tracks);
+        app.stop();
+    }
+
+    /// The texts of the status bar.
+    fn status_texts(app: &CwApp) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(2400.0, 60.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.status_bar(ui);
+        });
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
+    }
+
+    /// T67.19: while the band is received the bars speak of the band: its time, "All", its model, no AFC, the rule of the contest about decoding
+    /// every signal and the Assisted tag. What was chosen for one signal (one signal or RTTY, the classic decoder) comes back after it.
+    #[test]
+    fn the_bars_say_what_the_band_mode_does() {
+        use crate::settings::{DecoderChoice, ModeChoice, ProfileChoice};
+        use crate::strings::fill;
+        let mut app = band_app("bars");
+        let entry = cw_lang::contest::ContestEntry {
+            mode: cw_lang::contest::ContestMode::Cw,
+            id: "one".into(),
+            name: "one".into(),
+            exchange: cw_lang::ExchangeFormat::RstAny,
+            source: "https://x".into(),
+            verified: None,
+            notes: String::new(),
+            decoder_rule: cw_lang::contest::DecoderRule::SingleOk,
+            decoder_rule_note: String::new(),
+            decoder_rule_source: String::new(),
+            decoder_rule_kind: None,
+            decoder_rule_date: None,
+        };
+        app.contest_entries = vec![entry];
+        app.switch_workspace(crate::workspace::Workspace::Contest);
+        app.extra.profile = ProfileChoice::Contest;
+        app.extra.contest_id = "one".into();
+        app.decoder_by_mode = [DecoderChoice::Classic; 2];
+        app.mode = ModeChoice::Single;
+        app.extra.afc = true;
+        app.extra.tnc_port = "COM9".into();
+        app.extra.context = true;
+        app.lm_available = true;
+        assert!(
+            app.marks_note().is_some(),
+            "the marks need the neural decoder"
+        );
+        let model = std::path::Path::new(cw_iq::trackdec::DEFAULT_MODEL_DIR)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let has = |texts: &[String], t: &str| texts.iter().any(|x| x == t);
+        let mode = |name: &str| fill(txt().status_mode, &[name]);
+        for rtty in [false, true] {
+            app.extra.rtty_enabled = rtty;
+            let one = if rtty {
+                mode(txt().mode_rtty)
+            } else {
+                mode(txt().mode_single)
+            };
+            let check_one_signal = |app: &CwApp| {
+                let texts = status_texts(app);
+                assert!(has(&texts, &one), "{rtty}: {texts:?}");
+                assert_eq!(has(&texts, txt().afc_on), !rtty, "{texts:?}");
+                let port = app.tnc_state_now().0;
+                assert_eq!(has(&texts, &port), !rtty, "{texts:?}");
+                assert_eq!(app.contest_label("one").contains("[CW]"), rtty);
+                assert_eq!(app.second_off_reason(), Some(txt().second_opinion_cw));
+                assert!(
+                    !texts.iter().any(|t| t.contains(&model)),
+                    "{rtty}: {texts:?}"
+                );
+                assert!(app.rule_warning().is_none() && !app.assisted_tag_shown());
+                assert!(!app.mode_is_fixed());
+            };
+            check_one_signal(&app);
+            app.start_band_with(false);
+            assert!(app.band.is_some(), "{:?}", app.ui_error);
+            let ctx = egui::Context::default();
+            let t0 = std::time::Instant::now();
+            while app.band_ui.time_s < 3.0 && t0.elapsed() < std::time::Duration::from_secs(60) {
+                app.drain_while_hidden(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(app.band_ui.time_s >= 3.0, "{}", app.band_ui.time_s);
+            let texts = status_texts(&app);
+            let time = crate::settings_ui::decimal_text(app.band_ui.time_s, 1);
+            assert!(has(&texts, &fill(txt().time, &[&time])), "{texts:?}");
+            assert!(has(&texts, &mode(txt().sdr_mode_band)), "{texts:?}");
+            assert!(texts.iter().any(|t| t.contains(&model)), "{texts:?}");
+            assert!(!has(&texts, txt().afc_on) && !has(&texts, txt().afc_off));
+            assert!(!has(&texts, &app.rtty_status()), "{texts:?}");
+            let rule = app.rule_warning().expect("every signal is decoded");
+            assert!(has(&texts, rule), "{texts:?}");
+            assert!(app.assisted_tag_shown() && app.mode_is_fixed());
+            // nothing of one signal: the port that gets its text, the marks in it
+            assert!(!has(&texts, &app.tnc_state_now().0), "{texts:?}");
+            assert!(!has(&texts, app.marks_status_text()), "{texts:?}");
+            // the Context tab speaks of the decoder of the band: CW, the neural one, which revises nothing on the way
+            assert!(!app.contest_label("one").contains("[CW]"));
+            assert_eq!(app.second_off_reason(), None);
+            let rolling = app.rolling_off_reason();
+            assert_eq!(rolling, Some(txt().context_rolling_band));
+            app.stop_band();
+            check_one_signal(&app);
+        }
+    }
+
+    #[test]
+    fn a_refused_centre_is_said_and_the_window_shows_the_one_received() {
+        let mut app = band_app("refused");
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let ctx = egui::Context::default();
+        let centre = app.extra.sdr.dial_hz;
+        // the Demo receives up to 30 MHz
+        app.band_set_centre(50.0e6);
+        let t0 = std::time::Instant::now();
+        while app.sdr_ui.refused.is_none() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(20));
+            frame(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(app.extra.sdr.dial_hz, centre);
+        assert!(app.sdr_ui.refused.as_deref().unwrap().contains("range"));
+        app.stop_band();
+    }
+
     #[test]
     fn the_top_bar_button_starts_and_stops_the_band_and_nothing_else_runs() {
         let mut app = band_app("toggle");
@@ -698,6 +973,37 @@ mod tests {
         assert!(app.band.is_some() && app.worker.is_none() && app.sdr.is_none());
         app.toggle_run();
         assert!(app.band.is_none());
+    }
+
+    /// T67.7: the band has its own decoder, so the switch of the second opinion works while it runs whatever is chosen for the single signal;
+    /// a change of the switch waits for the next start, and the window knows it.
+    #[test]
+    fn the_band_keeps_the_second_opinion_it_was_started_with() {
+        let mut app = band_app("second");
+        app.exe_dir = None;
+        app.cwd = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.lm_available = true;
+        app.extra.context = true;
+        app.decoder_by_mode = [crate::settings::DecoderChoice::Classic; 2];
+        assert!(app.second_off_reason().is_some(), "the classic decoder");
+        assert!(!app.band_second_is_old(), "no band runs");
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        assert!(app.band_ui.second, "on by default");
+        assert!(app.second_off_reason().is_none());
+        app.extra.rtty_enabled = true;
+        assert!(app.second_off_reason().is_none());
+        assert!(!app.band_second_is_old());
+        app.extra.second_opinion = false;
+        assert!(app.band_second_is_old());
+        app.stop_band();
+        assert!(!app.band_second_is_old());
+        app.start_band_with(true);
+        assert!(!app.band_ui.second && !app.band_second_is_old());
+        // the context switched off takes it away too: off is what the band was started with
+        app.extra.context = false;
+        assert!(!app.band_second_is_old() && app.second_off_reason().is_some());
+        app.stop_band();
     }
 
     #[test]

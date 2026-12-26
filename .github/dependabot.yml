@@ -1,0 +1,10 @@
+# Keeps the commit hashes of the actions in .github/workflows/ current (each `uses:` is pinned to a full hash).
+# The workflows are written in the source tree and exported here: a pull request from Dependabot is a notice to
+# update them there, not something to merge in this repository.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

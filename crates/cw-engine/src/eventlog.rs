@@ -171,6 +171,9 @@ pub enum LogRecord {
         ctx: String,
         /// Other hypotheses.
         alternatives: Vec<String>,
+        /// `ctx` is the text of the second opinion (T67.7). Written only when true.
+        #[serde(default, skip_serializing_if = "is_false")]
+        second: bool,
     },
     /// The text of a channel before `t` is settled (T48.3; only with the rolling option of the
     /// context, see `EngineEvent::Settled`).
@@ -260,6 +263,51 @@ pub enum LogRecord {
         freq_hz: f64,
         /// The mode (`CW`, `CW-R`, `USB`, `LSB` or empty when other).
         mode: String,
+    },
+    /// What the check after a tuning with the key said (FUNC2.8); a later record of the same tuning replaces an earlier one.
+    Tune {
+        /// Stream time of the result.
+        t: f64,
+        /// The callsign the radio was sent to.
+        call: String,
+        /// The frequency the radio was set to, Hz.
+        freq_hz: f64,
+        /// Why the station was the next one: the group of the proposal (`window`, `prepare`, `watch`).
+        reason: String,
+        /// `target`, `other`, `silence` or `unknown`.
+        result: String,
+        /// The other station that was read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<String>,
+        /// Seconds from the tuning to the result.
+        after_s: f64,
+        /// Seconds from the last contact logged in N1MM to the tuning (FUNC2.4), when there was one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        logged_s: Option<f64>,
+    },
+    /// A contact N1MM has logged or changed (T16.5); a later record with the same `id` replaces an earlier one.
+    Contact {
+        /// Stream time at which the program took it.
+        t: f64,
+        /// The identifier N1MM gives it.
+        id: String,
+        /// The time of the contact in the log, Unix seconds (UTC).
+        unix_s: i64,
+        /// The callsign in the log.
+        call: String,
+        /// The receive frequency in the log, Hz.
+        freq_hz: f64,
+        /// The mode as N1MM writes it.
+        mode: String,
+        /// Whether it was logged on this computer and not passed on from another one.
+        original: bool,
+    },
+    /// A contact was deleted from the log of N1MM (T16.5).
+    ContactDeleted {
+        /// Stream time at which the program took it.
+        t: f64,
+        /// The identifier of the contact.
+        id: String,
     },
     /// Any record of a kind this version does not know (only produced when reading; readers skip
     /// it, so records can be added without a new format version).
@@ -369,6 +417,7 @@ impl LogRecord {
                 raw,
                 ctx,
                 alternatives,
+                second,
                 ..
             } => LogRecord::Revision {
                 channel: *channel,
@@ -377,6 +426,7 @@ impl LogRecord {
                 raw: raw.clone(),
                 ctx: ctx.clone(),
                 alternatives: alternatives.clone(),
+                second: *second,
             },
             EngineEvent::Settled { channel, t, late } => LogRecord::Settled {
                 channel: *channel,
@@ -612,6 +662,8 @@ mod tests {
                 alternatives: vec!["CK".into()],
                 raw_tokens: vec![],
                 ctx_tokens: vec![],
+                ctx_times: vec![],
+                second: false,
             },
             EngineEvent::ZoneWarnings {
                 channel: 1,
@@ -657,6 +709,65 @@ mod tests {
             ch.alt_prob = alt_prob;
         }
         EngineEvent::Char { channel: 1, ch }
+    }
+
+    #[test]
+    fn contacts_are_written_with_their_names_and_read_back() {
+        let recs = [
+            LogRecord::Contact {
+                t: 12.5,
+                id: "a1".into(),
+                unix_s: 1_798_048_840,
+                call: "G3XYZ".into(),
+                freq_hz: 14_028_000.0,
+                mode: "CW".into(),
+                original: true,
+            },
+            LogRecord::ContactDeleted {
+                t: 20.0,
+                id: "a1".into(),
+            },
+        ];
+        let mut log = EventLog::new(Vec::new(), &header()).unwrap();
+        for r in &recs {
+            log.record(r).unwrap();
+        }
+        let bytes = log.finish().unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#"{"ev":"contact","t":12.5,"id":"a1","unix_s":1798048840,"#));
+        assert!(text.contains(r#"{"ev":"contact_deleted","t":20.0,"id":"a1"}"#));
+        assert_eq!(read_log(&bytes[..]).unwrap()[1..], recs);
+    }
+
+    #[test]
+    fn a_tune_record_round_trips_and_leaves_out_what_is_not_there() {
+        let mut r = LogRecord::Tune {
+            t: 12.5,
+            call: "DL1ABC".into(),
+            freq_hz: 7_030_040.0,
+            reason: "window".into(),
+            result: "silence".into(),
+            heard: None,
+            after_s: 10.0,
+            logged_s: None,
+        };
+        let line = serde_json::to_string(&r).unwrap();
+        assert!(
+            line.contains(r#""ev":"tune""#)
+                && !line.contains("heard")
+                && !line.contains("logged_s"),
+            "{line}"
+        );
+        assert_eq!(serde_json::from_str::<LogRecord>(&line).unwrap(), r);
+        if let LogRecord::Tune {
+            heard, logged_s, ..
+        } = &mut r
+        {
+            *heard = Some("S52X".into());
+            *logged_s = Some(4.5);
+        }
+        let line = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<LogRecord>(&line).unwrap(), r);
     }
 
     #[test]

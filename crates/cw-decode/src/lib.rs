@@ -1,12 +1,14 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-//! Neural decoder: ONNX model loading and streaming inference with `tract`.
+//! Neural decoder: ONNX model loading and streaming inference with `tract`; the second reading of a transmission that is over.
 
 pub mod context;
 pub mod error;
 pub mod greedy;
+pub mod jobs;
 pub mod model;
 pub mod neural;
 pub mod parity;
+pub mod second;
 pub mod stream;
 mod vecstate;
 

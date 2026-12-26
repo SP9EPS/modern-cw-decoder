@@ -8,8 +8,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use cw_core::decoder::{chars_to_string, DecodedChar};
 use cw_core::score::{callsign_hits, CerAccum};
 use cw_engine::{
-    effective_lm_path, ContextConfig, ContextProfile, DecoderKind, Engine, EngineConfig,
-    EngineEvent, LmMode, Mode,
+    effective_lm_path, load_context_parts, ContextConfig, ContextProfile, DecoderKind, Engine,
+    EngineConfig, EngineError, EngineEvent, EngineParts, LmMode, Mode,
 };
 use cw_sim::bench::{
     oov_scenario, profile_scenario, seeded_scenario, BenchCond, BENCH_SEED, BENCH_SNRS, BENCH_WPMS,
@@ -27,6 +27,7 @@ use cw_sim::scenario::Scenario;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Tuning grid of T8.6.
 pub(crate) const LM_WEIGHTS: [f32; 4] = [0.1, 0.2, 0.3, 0.5];
@@ -237,6 +238,8 @@ pub(crate) struct ClipRes {
     /// With `--rolling` (and the general profile): the revisions the engine dropped as late in the
     /// clip and the `Settled` events it sent (`None` without the option; no measure reads them).
     rolling: Option<RollingCount>,
+    /// With `--second-lm`: how many revisions have the text of the second opinion (no measure reads it).
+    second: Option<u64>,
 }
 
 /// The counts of the rolling option for one clip.
@@ -758,6 +761,7 @@ fn decode_clip(
     auto_tune: bool,
     decoder: &DecoderKind,
     context: Option<&ContextConfig>,
+    parts: EngineParts,
     timeline: bool,
 ) -> Result<ClipRes> {
     let sc = &clip.sc;
@@ -772,16 +776,19 @@ fn decode_clip(
             freq_hz: sc.primary.tx.freq_hz + sc.tune_err_hz,
         }
     };
-    let mut e = Engine::new(EngineConfig {
-        rtty: None,
-        sample_rate: 8000,
-        mode,
-        decoder: decoder.clone(),
-        afc: true,
-        emit_spectrum: false,
-        capture_features: false,
-        context: context.cloned(),
-    })
+    let mut e = Engine::with_parts(
+        EngineConfig {
+            rtty: None,
+            sample_rate: 8000,
+            mode,
+            decoder: decoder.clone(),
+            afc: true,
+            emit_spectrum: false,
+            capture_features: false,
+            context: context.cloned(),
+        },
+        parts,
+    )
     .map_err(|e| anyhow!("{e}"))?;
     let mut ev = Vec::new();
     // the rolling option (only in a context that has it on): the searches are settled after every
@@ -806,7 +813,7 @@ fn decode_clip(
         emit.resize(ev.len(), audio.len() as f64 / 8000.0);
     }
     let timeline_events = timeline.then(|| (ev.clone(), emit));
-    let mut settled = 0u64;
+    let (mut settled, mut again) = (0u64, 0u64);
     let mut chars: Vec<DecodedChar> = Vec::new();
     let mut revs: Vec<RevOut> = Vec::new();
     for x in ev {
@@ -820,15 +827,19 @@ fn decode_clip(
                 ctx,
                 alternatives,
                 ctx_tokens,
+                second,
                 ..
-            } => revs.push(RevOut {
-                t_start,
-                t_end,
-                raw,
-                ctx,
-                alternatives,
-                ctx_tokens,
-            }),
+            } => {
+                again += u64::from(second);
+                revs.push(RevOut {
+                    t_start,
+                    t_end,
+                    raw,
+                    ctx,
+                    alternatives,
+                    ctx_tokens,
+                });
+            }
             _ => {}
         }
     }
@@ -885,6 +896,7 @@ fn decode_clip(
         }),
         timeline: timeline_rec,
         rolling: rolling_count,
+        second: context.and_then(|c| c.second.as_ref()).map(|_| again),
     })
 }
 
@@ -905,6 +917,58 @@ fn measure(
     )?))
 }
 
+/// The context of `--context` for a suite that takes the callsign book as it is (its own callsigns are not added to it).
+pub(crate) fn context_config(a: &BenchArgs) -> Result<ContextConfig> {
+    let lm_path = a.lm.clone().context("--context needs --lm FILE")?;
+    let profile =
+        ContextProfile::from_options(&a.profile, a.exchange.as_deref(), a.dx_call.as_deref())
+            .map_err(|e| anyhow!("{e}"))?;
+    // `--rolling` acts in the general profile only (a warning otherwise, the run as without)
+    let rolling = a.rolling && crate::engine_args::rolling_applies(&profile);
+    let mut c = ContextConfig {
+        cty_path: None,
+        lm_path,
+        scp_path: a.scp.clone(),
+        lm_weight: a.lm_weight,
+        call_bonus: a.call_bonus,
+        profile,
+        length_bonus: a.length_bonus,
+        beam: a.beam,
+        n_best: a.n_best,
+        lm_mode: a.lm_mode,
+        memory: a.memory,
+        rolling,
+        words_path: None,
+        abbrev_path: None,
+        word_bonus: 0.0,
+        word_letter_bonus: 0.0,
+        second: crate::engine_args::second_opinion(a.second_lm.as_deref(), rolling),
+    };
+    // the word scorer (T48.7) acts in the general profile only (a warning otherwise, the run
+    // as without)
+    a.words.apply(&mut c);
+    c.validate().map_err(|e| anyhow!("{e}"))?;
+    Ok(c)
+}
+
+/// The model and the context data of [`decode_clip`], as `Engine::new` reads them, but once for all the clips.
+pub(crate) fn clip_parts(
+    decoder: &DecoderKind,
+    context: Option<&ContextConfig>,
+) -> Result<EngineParts> {
+    let model = match decoder {
+        DecoderKind::Classic => None,
+        DecoderKind::Neural { model_dir } => Some(Arc::new(
+            cw_decode::Model::load(model_dir).map_err(|e| anyhow!("{}", EngineError::from(e)))?,
+        )),
+    };
+    let parts = match (context, &model) {
+        (Some(c), Some(_)) => load_context_parts(c).map_err(|e| anyhow!("{e}"))?,
+        _ => EngineParts::default(),
+    };
+    Ok(EngineParts { model, ..parts })
+}
+
 /// The result of every clip, in the order of `clips` (for `--clips-out`). Without `context` the
 /// engine has none (only `--timeline-out` runs so); with `timeline` every result holds the clip's
 /// record of the timeline file.
@@ -916,8 +980,16 @@ fn measure_clips(
     timeline: bool,
     threads: usize,
 ) -> Result<Vec<ClipRes>> {
+    let parts = clip_parts(decoder, context)?;
     parallel(clips.len(), threads, |i| {
-        decode_clip(&clips[i], auto_tune, decoder, context, timeline)
+        decode_clip(
+            &clips[i],
+            auto_tune,
+            decoder,
+            context,
+            parts.clone(),
+            timeline,
+        )
     })
 }
 
@@ -939,6 +1011,9 @@ fn clips_json(res: &[ClipRes]) -> serde_json::Value {
             if let (Some(c), Some(o)) = (r.rolling, v.as_object_mut()) {
                 o.insert("rolling_late".to_string(), json!(c.late));
                 o.insert("rolling_settled".to_string(), json!(c.settled));
+            }
+            if let (Some(n), Some(o)) = (r.second, v.as_object_mut()) {
+                o.insert("second".to_string(), json!(n));
             }
             v
         })
@@ -1198,6 +1273,7 @@ pub(crate) fn run(
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: crate::engine_args::second_opinion(a.second_lm.as_deref(), rolling),
         });
         if let Some(c) = cfg.as_mut() {
             a.words.apply(c);
@@ -1263,6 +1339,10 @@ pub(crate) fn run(
         if let Some((late, settled)) = rolling_totals {
             println!("\nrolling: late {late}, settled {settled}");
         }
+        let again: Option<u64> = res.iter().map(|r| r.second).sum();
+        if let Some(n) = again {
+            println!("\nsecond opinion: {n} transmissions or parts of one read again");
+        }
         if let Some(p) = &a.out {
             let mut j = json!({
                 "suite": a.suite, "lm_weight": a.lm_weight, "call_bonus": a.call_bonus,
@@ -1285,6 +1365,9 @@ pub(crate) fn run(
                 o.insert("rolling".to_string(), json!(true));
                 o.insert("rolling_late".to_string(), json!(late));
                 o.insert("rolling_settled".to_string(), json!(settled));
+            }
+            if let (Some(n), Some(o)) = (again, j.as_object_mut()) {
+                o.insert("second".to_string(), json!(n));
             }
             if let Some(o) = j.as_object_mut() {
                 crate::engine_args::words_json(cfg.as_ref(), o);
@@ -1366,6 +1449,7 @@ fn tune(
                 abbrev_path: None,
                 word_bonus: 0.0,
                 word_letter_bonus: 0.0,
+                second: None,
             };
             let ai = measure(
                 &inbook,
@@ -1572,6 +1656,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let one = clips_for(
             Family::InBook,
@@ -1583,7 +1668,15 @@ mod tests {
             &known,
         )
         .unwrap();
-        let r = decode_clip(&one[0], false, &kind, Some(&cfg), false).unwrap();
+        let r = decode_clip(
+            &one[0],
+            false,
+            &kind,
+            Some(&cfg),
+            clip_parts(&kind, Some(&cfg)).unwrap(),
+            false,
+        )
+        .unwrap();
         assert_eq!(r.clip, 1002);
         assert_eq!(r.cond, "awgn");
         assert_eq!(r.wpm, BENCH_WPMS[1]);
@@ -1613,6 +1706,7 @@ mod tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         };
         let one = clips_for(
             Family::InBook,
@@ -1624,8 +1718,24 @@ mod tests {
             &HashSet::new(),
         )
         .unwrap();
-        let plain = decode_clip(&one[0], false, &kind, Some(&cfg(false)), true).unwrap();
-        let rolled = decode_clip(&one[0], false, &kind, Some(&cfg(true)), true).unwrap();
+        let plain = decode_clip(
+            &one[0],
+            false,
+            &kind,
+            Some(&cfg(false)),
+            clip_parts(&kind, Some(&cfg(false))).unwrap(),
+            true,
+        )
+        .unwrap();
+        let rolled = decode_clip(
+            &one[0],
+            false,
+            &kind,
+            Some(&cfg(true)),
+            clip_parts(&kind, Some(&cfg(true))).unwrap(),
+            true,
+        )
+        .unwrap();
         // without the option: no counts, no list in the timeline, nothing in the clip record
         assert!(plain.rolling.is_none());
         let t = plain.timeline.as_ref().unwrap();

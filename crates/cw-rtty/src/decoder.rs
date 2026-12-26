@@ -276,4 +276,17 @@ mod tests {
         };
         assert!(RttyDecoder::new(&cfg, Decision::Atc).is_err());
     }
+
+    #[test]
+    fn level_keeps_the_characters_and_their_times() {
+        let mut sc = RttyScenario::clean("CQ TEST SP9ABC SP9ABC CQ TU 599 14 14", 25);
+        sc.snr_db = Some(0.0);
+        let (audio, labels) = render(&sc).unwrap();
+        let cfg = RttyConfig::default();
+        let (plain, _) = decode_clip(&audio, &cfg, Decision::Plain).unwrap();
+        let (level, _) = decode_clip(&audio, &cfg, Decision::Level).unwrap();
+        let times = |c: &[RttyChar]| c.iter().map(|c| c.time_s.to_bits()).collect::<Vec<_>>();
+        assert_eq!(times(&plain), times(&level));
+        assert_eq!(tokens_of(&level), labels.tokens);
+    }
 }

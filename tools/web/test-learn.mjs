@@ -88,6 +88,16 @@ try {
   await page.click('#ws-learn-btn');
   check('the Learn panel is shown', await page.isVisible('#learn-panel'));
   check('the plain text area is hidden', !(await page.isVisible('#decoded-text')));
+  // the warning of the listening stands in the column of the panel: it takes its own lines and no more of the room of the text
+  const heights = (shown) => page.evaluate((on) => {
+    const note = document.getElementById('learn-monitor-note');
+    note.hidden = !on;
+    return ['learn-rows', 'learn-monitor-note'].map((id) => document.getElementById(id).getBoundingClientRect().height);
+  }, shown);
+  const [free] = await heights(false);
+  const [beside, warning] = await heights(true);
+  await heights(false);
+  check('the warning of the listening takes only its own lines from the text', warning > 10 && warning < 60 && Math.abs(free - warning - beside) <= 1, `${free} px without it, ${beside} px beside ${warning} px`);
   check('the delay is 1 by default', (await page.textContent('#learn-lag-out')) === '1');
   await page.click('#learn-unit-chars');
   check('characters allow up to 20', (await page.getAttribute('#learn-lag', 'max')) === '20');
@@ -138,6 +148,28 @@ try {
     await page.evaluate((s2) => window.__cwTest.workerMessage({ type: 'learn', json: JSON.stringify(s2) }), snap);
     await page.evaluate((s2) => window.__cwTest.workerMessage({ type: 'learn', json: JSON.stringify(s2) }), long);
     check('T61.3: and after End the field follows the newest row again', (await fromEnd()).away < 2);
+    // a line comes under the field right after our own scroll to the end, before the event of that scroll: the learner did not scroll, so the field follows on
+    await page.evaluate((s2) => {
+      window.__cwTest.workerMessage({ type: 'learn', json: JSON.stringify(s2) });
+      document.getElementById('learn-monitor-note').hidden = false;
+    }, { channel: 0, rows: [...long.rows, { ...long.rows[0], t_start: 300 }] });
+    await page.waitForTimeout(100);
+    const f0 = await fromEnd();
+    check('the field follows the newest row when a line under it takes its height', f0.over && f0.away < 2, JSON.stringify(f0));
+    await page.evaluate(() => { document.getElementById('learn-monitor-note').hidden = true; });
+    // a slow move up, a pixel a frame, is the learner's as well: the next row does not pull the text back
+    await endKey();
+    await page.waitForTimeout(100);
+    await page.evaluate(async () => {
+      const e = document.getElementById('learn-rows');
+      for (let i = 0; i < 40; i++) {
+        e.scrollTop -= 1;
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    });
+    const slow = await fromEnd();
+    await page.evaluate((s2) => window.__cwTest.workerMessage({ type: 'learn', json: JSON.stringify(s2) }), { channel: 0, rows: [...long.rows, { ...long.rows[0], t_start: 300 }, { ...long.rows[0], t_start: 400 }] });
+    check('a slow scroll up, a pixel at a time, keeps the place', slow.away > 30 && slow.away < 50 && (await fromEnd()).away > 50, `${JSON.stringify(slow)} then ${JSON.stringify(await fromEnd())}`);
     await page.evaluate((s2) => window.__cwTest.workerMessage({ type: 'learn', json: JSON.stringify(s2) }), snap);
   }
 

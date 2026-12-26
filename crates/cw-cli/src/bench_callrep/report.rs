@@ -2,37 +2,6 @@
 
 use super::*;
 
-/// Reliability table of the best candidate's `p`, 10 bins, for the report.
-pub(super) fn reliability_lines(res: &[ClipRes]) -> Vec<String> {
-    let mut n = [0u64; 10];
-    let mut ok = [0u64; 10];
-    let mut sum_p = [0f64; 10];
-    for p in res
-        .iter()
-        .filter_map(|r| r.post.as_ref())
-        .filter(|p| p.top.is_some())
-    {
-        let b = ((f64::from(p.p) * 10.0) as usize).min(9);
-        n[b] += 1;
-        ok[b] += u64::from(p.correct);
-        sum_p[b] += f64::from(p.p);
-    }
-    let mut v = vec!["| p bin | clips | mean p % | correct % |\n|---|---:|---:|---:|".to_string()];
-    for b in 0..10 {
-        if n[b] > 0 {
-            v.push(format!(
-                "| {:.1}-{:.1} | {} | {:.1} | {:.1} |",
-                b as f64 / 10.0,
-                (b + 1) as f64 / 10.0,
-                n[b],
-                100.0 * sum_p[b] / n[b] as f64,
-                100.0 * ok[b] as f64 / n[b] as f64
-            ));
-        }
-    }
-    v
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn report(
     a: &BenchArgs,
@@ -233,98 +202,6 @@ pub(super) fn report(
     line(format!(
         "\nreplica check: greedy tokens of the replica differ from the engine's characters in {mism} of {ceil_clips} clips"
     ));
-    let mut gate_json = serde_json::Value::Null;
-    if res.iter().any(|r| r.post.is_some()) {
-        line("\n### CallPosterior (T21.7): the gate on these clips\n".to_string());
-        let (lines, gj, _) = gate_report(res, cells);
-        for l in lines {
-            line(l);
-        }
-        gate_json = gj;
-        // accuracy next to raw / tracker / context on the same clips
-        line("\n### accuracy on the same clips: raw / tracker covered / context / posterior (% of clips; book group; trap and random below)\n".to_string());
-        line("| group | SNR | reps | n | raw % | tracker covered % | context % | posterior % | posterior: callsign in the list % | no candidate % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|".to_string());
-        for (gi, g) in CallGroup::ALL.iter().enumerate() {
-            for &s in &CALLREP_SNRS_DB {
-                for rp in 1..=4u32 {
-                    let sel = || {
-                        res.iter().filter(|r| {
-                            r.group == gi && snr(r) == s && reps(r) == rp && r.post.is_some()
-                        })
-                    };
-                    let n = sel().count() as u64;
-                    if n == 0 {
-                        continue;
-                    }
-                    let (rk, _) = count(sel(), |r| Some(r.raw_any));
-                    let (tk, _) = count(sel(), |r| Some(r.tr_covered));
-                    let (ck, cn) = count(sel(), |r| r.ctx_any);
-                    let (pk, _) = count(sel(), |r| r.post.as_ref().map(|p| p.correct));
-                    let (lk, _) = count(sel(), |r| r.post.as_ref().map(|p| p.rank.is_some()));
-                    let (nk, _) = count(sel(), |r| r.post.as_ref().map(|p| p.top.is_none()));
-                    line(format!(
-                        "| {} | {:+.0} | {rp} | {n} | {} | {} | {} | {} | {} | {} |",
-                        g.name(),
-                        s,
-                        share(rk, n),
-                        if rp >= 2 { share(tk, n) } else { "-".into() },
-                        if with_ctx { share(ck, cn) } else { "-".into() },
-                        share_ci(pk, n),
-                        share(lk, n),
-                        share(nk, n)
-                    ));
-                }
-            }
-        }
-        line(
-            "\n### reliability of p of the best candidate (after the calibration, if any)\n"
-                .to_string(),
-        );
-        for l in reliability_lines(res) {
-            line(l);
-        }
-        line("\n### swaps on the trap group, same clips: baseline definition (a book word one edit from the callsign in the text) and the T21.7 false swap\n".to_string());
-        line("| SNR | n | raw swap % | context swap % | posterior false swap % |\n|---|---:|---:|---:|---:|".to_string());
-        for &s in &CALLREP_SNRS_DB {
-            let sel = || {
-                res.iter()
-                    .filter(|r| r.group == 2 && snr(r) == s && r.post.is_some())
-            };
-            let n = sel().count() as u64;
-            if n == 0 {
-                continue;
-            }
-            let (rk, _) = count(sel(), |r| Some(r.raw_swap));
-            let (ck, cn) = count(sel(), |r| r.ctx_any.map(|_| r.ctx_swap));
-            let (fk, _) = count(sel(), |r| Some(is_false_swap(r)));
-            line(format!(
-                "| {:+.0} | {n} | {} | {} | {} |",
-                s,
-                share_ci(rk, n),
-                if with_ctx {
-                    share_ci(ck, cn)
-                } else {
-                    "-".into()
-                },
-                share_ci(fk, n)
-            ));
-        }
-        if let Some(path) = &a.callrep.post_fit_out {
-            let pairs: Vec<(f32, bool)> = res
-                .iter()
-                .filter_map(|r| r.post.as_ref().filter(|p| p.top.is_some()))
-                .map(|p| (p.p_raw, p.correct))
-                .collect();
-            let cal = Calibration::fit(&pairs);
-            std::fs::write(path, serde_json::to_string_pretty(&cal)?)
-                .with_context(|| format!("writing {}", path.display()))?;
-            line(format!(
-                "\ncalibration table of {} pairs written to {}",
-                pairs.len(),
-                path.display()
-            ));
-        }
-    }
     let audio: f64 = res.iter().map(|r| r.audio_s).sum();
     let dec: f64 = res.iter().map(|r| r.decode_s).sum();
     line(format!(
@@ -354,17 +231,6 @@ pub(super) fn report(
                 "words_ok": r.words_ok, "tracker_covered": r.tr_covered,
                 "tracker_wrong": r.tr_wrong, "tracker_any_wrong": r.tr_any_wrong,
                 "context_any": r.ctx_any,
-                "posterior": r.post.as_ref().map(|p| json!({
-                    "top": p.top, "p": p.p, "p_raw": p.p_raw,
-                    "state": p.state.map(|st| match st {
-                        CandState::Heard => "heard",
-                        CandState::Supported => "supported",
-                        CandState::Suggested => "suggested",
-                    }),
-                    "in_book": p.in_book, "correct": p.correct, "rank": p.rank,
-                    "groups": p.groups, "readings": p.readings, "listed": p.listed,
-                    "heard_as": p.heard_as,
-                    "false_swap": is_false_swap(r)})),
                 "ceiling": ceil_on(r).then(|| json!({
                     "beam16": r.ceil[0], "beam64": r.ceil[1], "n": NS,
                     "transmissions": r.transmissions, "replica_mismatch": r.replica_mismatch})),
@@ -372,6 +238,9 @@ pub(super) fn report(
             if let (Some((late, settled)), Some(o)) = (r.rolling, v.as_object_mut()) {
                 o.insert("rolling_late".to_string(), json!(late));
                 o.insert("rolling_settled".to_string(), json!(settled));
+            }
+            if let (Some(n), Some(o)) = (r.second, v.as_object_mut()) {
+                o.insert("second".to_string(), json!(n));
             }
             v
         })
@@ -393,11 +262,7 @@ pub(super) fn report(
         "tracker_config": {"min_conf": a.tracker.tracker_min_conf, "max_freq_diff_hz": a.tracker.tracker_freq_hz,
                            "max_gap_s": a.tracker.tracker_gap_s},
         "primary_tol_hz": PRIMARY_TOL_HZ, "git_commit": git_commit(),
-        "gate_filter": a.callrep.callrep_gate, "cell_filter": a.callrep.callrep_cells,
-        "posterior": a.callrep.posterior.then(|| json!({
-            "beta": a.callrep.post_beta, "gamma": a.callrep.post_gamma, "delta": a.callrep.post_delta,
-            "margin_frames": a.callrep.post_margin, "calibration": a.callrep.post_calibration,
-            "gate": gate_json})),
+        "cell_filter": a.callrep.callrep_cells,
         "cells": cells_json, "clips": clips_json, "wall_s": wall_s,
         "tables_markdown": out,
     });
@@ -405,6 +270,11 @@ pub(super) fn report(
         o.insert("rolling".to_string(), json!(true));
         o.insert("rolling_late".to_string(), json!(late));
         o.insert("rolling_settled".to_string(), json!(settled));
+    }
+    // the second opinion (T67.7): how many transmissions were read again, only when it was asked for
+    let second: Vec<u64> = res.iter().filter_map(|r| r.second).collect();
+    if let (false, Some(o)) = (second.is_empty(), result.as_object_mut()) {
+        o.insert("second".to_string(), json!(second.iter().sum::<u64>()));
     }
     // the word scorer (T48.7): a `words` key only when it is on
     if let Some(o) = result.as_object_mut() {

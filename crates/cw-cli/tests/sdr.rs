@@ -172,13 +172,13 @@ fn the_receiver_mode_decodes_the_signal_at_the_dial() {
 fn helper() -> String {
     // the helper is a binary of cw-sdr: build it, and take its path from the artifact messages of cargo (newer cargo keeps
     // the test programs in `target/debug/build/<package>/<hash>/out`, so the folder of the test program is not the folder of
-    // the other binaries any more)
+    // the other binaries any more). `--workspace` gives the features of `cargo test --workspace`, so its artifacts are used;
+    // with `-p cw-sdr` the dependencies have other features and were compiled a second time inside this test.
     let o = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args([
             "build",
             "-q",
-            "-p",
-            "cw-sdr",
+            "--workspace",
             "--bin",
             "cw-sdr-sim",
             "--message-format=json-render-diagnostics",

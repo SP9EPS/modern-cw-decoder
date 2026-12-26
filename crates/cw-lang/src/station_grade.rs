@@ -190,6 +190,33 @@ pub struct Verdict {
     pub strength: Part,
 }
 
+/// What a station is for the learner, in a word beside the light (M66, T66.8a): within reach, too fast, too weak or both. A part that is
+/// beyond the limit, even slightly, counts; with no reading of either part there is no word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Speed and strength are within the level.
+    InReach,
+    /// The speed is above the limit.
+    TooFast,
+    /// The strength is below the threshold.
+    TooWeak,
+    /// Both.
+    Both,
+}
+
+/// The [`Reach`] of a verdict; `None` while the light is grey (no reading).
+pub fn reach(v: &Verdict) -> Option<Reach> {
+    if v.grade == Grade::Unknown {
+        return None;
+    }
+    Some(match (v.tempo != Part::Ok, v.strength != Part::Ok) {
+        (false, false) => Reach::InReach,
+        (true, false) => Reach::TooFast,
+        (false, true) => Reach::TooWeak,
+        (true, true) => Reach::Both,
+    })
+}
+
 /// The rule: the speed and the strength against the limits, the worse of the two. A reading that is missing or not finite makes the
 /// light grey.
 pub fn assess(limits: &Limits, wpm: Option<f32>, snr_db: Option<f32>) -> Verdict {
@@ -505,5 +532,29 @@ mod tests {
         assert_eq!(b.stations()[1].grade, Grade::Hard);
         b.set_limits(Limits::of_level(Level::Advanced));
         assert_eq!(b.stations()[1].grade, Grade::Ok);
+    }
+
+    #[test]
+    fn the_reach_word_follows_the_two_parts_and_is_none_for_a_grey_light() {
+        let lim = Limits::default();
+        let w = lim.max_wpm;
+        let ok_snr = lim.min_snr_db + 5.0;
+        assert_eq!(
+            reach(&assess(&lim, Some(w - 2.0), Some(ok_snr))),
+            Some(Reach::InReach)
+        );
+        assert_eq!(
+            reach(&assess(&lim, Some(w + 20.0), Some(ok_snr))),
+            Some(Reach::TooFast)
+        );
+        assert_eq!(
+            reach(&assess(&lim, Some(w - 2.0), Some(lim.min_snr_db - 20.0))),
+            Some(Reach::TooWeak)
+        );
+        assert_eq!(
+            reach(&assess(&lim, Some(w + 20.0), Some(lim.min_snr_db - 20.0))),
+            Some(Reach::Both)
+        );
+        assert_eq!(reach(&assess(&lim, None, Some(ok_snr))), None);
     }
 }

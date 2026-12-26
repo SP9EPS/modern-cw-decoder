@@ -64,6 +64,64 @@ export function markingName(uncertain, unreadable) {
   }
   return 'custom';
 }
+
+/** The characters of a text as the decoder sends them: a prosign (`<SK>`) is one. */
+export function signsOf(text) {
+  return text.match(/<[A-Z]+>|[^]/gu) ?? [];
+}
+
+/**
+ * The sign inside a line where a second opinion took a whole text away (T67.7). (`∅` stood there first: an operator writes a zero like that.) A
+ * paragraph of which nothing else is left has a word instead (`drawSign`).
+ */
+export const GONE_SIGN = '…';
+/** The longest line of the tip of a second opinion, characters, and at most this many raw texts in the tip of the sign of a gone text (as the program). */
+export const TIP_LINE_CHARS = 72;
+export const GONE_LINES = 6;
+
+/** The tip of a character that a revision of the context put in, with `words` before it: what stood there before. */
+function revisedTip(texts, was, words = texts.revised) {
+  return `${words}: ${was === '' ? texts.nothing : was}`;
+}
+
+/** The line of a tip that tells what the network read, `raw(text)` of the language of the page around it. */
+export function rawLine(texts, was) {
+  const all = [...(was === '' ? texts.nothing : was)];
+  return texts.raw(all.length > TIP_LINE_CHARS ? `${all.slice(0, TIP_LINE_CHARS).join('')}…` : all.join(''));
+}
+
+/** The tip of a character that a second opinion underlined: its name, then the raw words that stood there (as the program's `SecondMark::Word`). */
+export function secondTip(texts, was) {
+  return `${texts.second}\n${rawLine(texts, was)}`;
+}
+
+/**
+ * The tip that a revision gives the character `c`, `null` when none: that of a callsign which a second opinion changed is on all its letters
+ * (`callWas`) and says that a click copies it, as in the program.
+ */
+function charTip(texts, c) {
+  if (c.callWas !== undefined) return `${secondTip(texts, c.callWas)}\n${texts.call}`;
+  if (c.was === undefined) return null;
+  return c.second ? secondTip(texts, c.was) : revisedTip(texts, c.was);
+}
+
+/**
+ * The sign of the text `raw` that a second opinion took away, at the time `t` of its first letter, `end` that of its last one (`drawSign` writes it).
+ * It is no character: not in the text of the row, the copy, the file or a selection.
+ */
+function goneSign(t, end, raw) {
+  const el = document.createElement('span');
+  el.className = 'gone';
+  el.setAttribute('role', 'img');
+  return { el, t, end, raws: [raw], told: [] };
+}
+
+/** The tip of the sign of the gone texts `raws` (as the program's `SecondMark::Gone`): the newest ones, a line each. */
+function goneTip(texts, raws) {
+  const lines = raws.slice(-GONE_LINES).map((raw) => rawLine(texts, raw));
+  return [texts.nobody, ...(raws.length > GONE_LINES ? ['…'] : []), ...lines].join('\n');
+}
+
 // Where a paragraph (one transmission) starts and its clock text come from the decoder (the
 // `paragraph` event); this file only builds the rows.
 
@@ -93,6 +151,7 @@ export class Transcript {
     this.dimOn = false; // B2: closed transmissions of a low mean confidence are drawn dimmed (the setting is on)
     this.dimApplicable = false; // B2: the receiver is the neural CW decoder in the single-signal mode (rows made now are of it)
     this.dimTip = (mean) => `${mean}`; // the tooltip of the sign of a dimmed row, set by the page (language)
+    this.texts = { call: '', me: 'JA', revised: 'revised', second: 'second opinion', nobody: 'nobody was sending', noise: 'noise', nothing: 'nothing', raw: (text) => `raw: ${text}`, zone: () => '', mark: (clock) => clock }; // the texts of the page in the rows, see setTexts
     this.now = 0; // the stream time of the last status message (a pause makes the newest transmission closed)
     this.settled = new Map(); // channel -> "settled up to" stream time (T48.5): the text after it may still change (class `unsettled`)
     this.rollingActive = false; // "revise as it goes" is in force in the running session: a channel without a time yet is dimmed whole
@@ -150,7 +209,8 @@ export class Transcript {
 
   /** The look of one row by the rule: the class `dim` and the sign in its slot, with the mean in its tooltip. */
   refreshDim(row) {
-    const dim = this.dimOn && this.dimApplicable && row.dimScope && isDimmed(row.rawConfs, row.closed, row.alarm);
+    // (a paragraph of which nothing to read is left is no doubtful transmission: nobody was sending)
+    const dim = this.dimOn && this.dimApplicable && row.dimScope && !row.emptied && isDimmed(row.rawConfs, row.closed, row.alarm);
     row.el.classList.toggle('dim', dim);
     row.dimMark.hidden = !dim;
     if (dim) {
@@ -168,6 +228,7 @@ export class Transcript {
     this.freq.set(channel, hz);
     for (const row of this.rows) {
       if (row.session === this.session && row.channel === channel) {
+        row.hz = hz;
         row.label.textContent = this.freqText(hz);
         this.markListened(row);
       }
@@ -177,6 +238,39 @@ export class Transcript {
   /** The text of the frequency of a row: set by the page (over an IQ file it is kHz with three decimals, as the program); `Hz` of an audio tone by default. */
   freqText(hz) {
     return `${Math.round(hz)} Hz`;
+  }
+
+  /**
+   * The texts that the rows take from the page, in its language: `call` the tip of a callsign, `me` the label of the own transmissions, `revised` the
+   * words before what a revision changed, `second` the first line of the tip of what a second opinion changed, `nobody` that of the sign of a text it took away, `noise` the word that stands for a paragraph
+   * whose whole text went, `raw(text)` the line of these tips with what the network read, `nothing` when it was nothing, `zone(warning)` the tip of the sign of a zone warning, `mark(clock)` the line of a mark of the operator.
+   * What is on the page gets them too, as in the program, which draws every row in the language of now (a divider keeps its text, there too).
+   */
+  setTexts(texts) {
+    const old = this.texts;
+    this.texts = texts;
+    this.relabel(this.rows, this.marks, old);
+  }
+
+  /** Gives `rows` and `marks`, which have the texts `old`, the texts of now; the frequencies over an IQ file get the decimal mark of the language. */
+  relabel(rows, marks, old) {
+    const { texts } = this;
+    for (const row of rows) {
+      if (row.hz !== undefined) row.label.textContent = this.freqText(row.hz);
+      if (row.sender.classList.contains('mine')) row.sender.textContent = texts.me;
+      for (const m of row.zoneMarks ?? []) m.span.title = texts.zone(m.warning);
+      for (const c of row.chars) {
+        const tip = charTip(texts, c);
+        if (tip !== null) c.span.title = tip;
+        else if (old.call !== '' && c.span.title === old.call) c.span.title = texts.call;
+      }
+      for (const s of row.signs ?? []) this.drawSign(row, s);
+    }
+    for (const m of marks) {
+      if (m.ownText) continue;
+      m.text = texts.mark(m.clock);
+      m.el.textContent = this.markLine(m);
+    }
   }
 
   /** The tip of the frequency label of the rows (over an IQ file: how a row is picked and what it does); '' = none. */
@@ -247,7 +341,7 @@ export class Transcript {
     dimSlot.append(dimMark);
     el.append(dimSlot, t, sender, label, body);
     this.container.append(el);
-    const row = { session: this.session, channel, el, body, label, sender, time, clock, lastTime: time, text: '', chars: [], time_el: t, rawConfs: [], lastLetter: time, closed: false, alarm: false, dimSlot, dimMark, dimScope: this.dimApplicable };
+    const row = { session: this.session, channel, el, body, label, hz, sender, time, clock, lastTime: time, text: '', chars: [], time_el: t, rawConfs: [], lastLetter: time, closed: false, alarm: false, dimSlot, dimMark, dimScope: this.dimApplicable };
     el.hidden = this.focus !== null && channel !== this.focus;
     this.rows.push(row);
     this.markListened(row);
@@ -268,14 +362,19 @@ export class Transcript {
   trimDom(stick) {
     // the rows before `this.detachedUpTo` are out of the document already; the others are in it (a row only leaves from the top)
     if (!stick || this.rows.length - this.detachedUpTo <= DOM_ROWS_MAX) return;
+    // (an emptied paragraph that another row stands for takes no room: it counts for nothing)
+    if (this.rows.slice(this.detachedUpTo).filter((row) => !row.lead).length <= DOM_ROWS_MAX) return;
     let left = DOM_ROWS_TRIM;
+    let lost = false;
     while (this.detachedUpTo < this.rows.length && left > 0) {
       const row = this.rows[this.detachedUpTo++];
       if (row.el.isConnected) {
         row.el.remove();
-        left--;
+        lost ||= row.emptied === true;
+        if (!row.lead) left--;
       }
     }
+    if (lost) this.joinEmptied(); // the row that stood for the ones after it may be out
   }
 
   /**
@@ -297,7 +396,7 @@ export class Transcript {
   }
 
   /** The sender of a paragraph is known (the `sender` event): the label of the ragchew column. */
-  setSender(e, meText = 'JA') {
+  setSender(e, meText = this.texts.me) {
     for (let r = this.rows.length - 1; r >= 0; r--) {
       const row = this.rows[r];
       if (row.session === this.session && row.channel === e.channel && Math.abs(row.time - e.t_start) < 1e-6) {
@@ -317,7 +416,7 @@ export class Transcript {
     const cut = this.cut.get(e.channel);
     if (!cut) return null;
     const row = this.newRow(e.channel, cut.time, cut.clock);
-    row.sender.textContent = cut.senderText;
+    row.sender.textContent = cut.mine ? this.texts.me : cut.senderText;
     row.sender.title = cut.senderTitle;
     row.sender.classList.toggle('mine', cut.mine);
     return row;
@@ -326,6 +425,15 @@ export class Transcript {
   /** The decoder says a transmission starts (the `paragraph` event). */
   startParagraph(e) {
     this.newRow(e.channel, e.t_start, e.clock);
+  }
+
+  /** Gives a character the look of its confidence: `?` (`q`) for one that could not be read, grey (`u`) for one the decoder is not sure of. */
+  showConfidence(c) {
+    const unreadable = c.raw !== ' ' && c.conf < this.unreadableBelow;
+    c.shown = unreadable ? '?' : c.raw;
+    c.span.textContent = c.shown;
+    c.span.classList.toggle('q', unreadable);
+    c.span.classList.toggle('u', !unreadable && c.conf < this.uncertainBelow);
   }
 
   /** Adds one decoded character (the `char` event of the decoder). */
@@ -343,16 +451,15 @@ export class Transcript {
       row.closed = false; // a letter after a pause that already closed the row (the status time ran ahead of the decoder)
       this.refreshDim(row);
     }
-    const unreadable = e.text !== ' ' && e.conf < this.unreadableBelow;
-    const shown = unreadable ? '?' : e.text;
-    const span = document.createElement('span');
-    span.textContent = shown;
-    if (unreadable) span.className = 'q';
-    else if (e.conf < this.uncertainBelow) span.className = 'u';
-    row.body.append(span);
-    row.text += shown;
-    const entry = { span, time: e.time_s, raw: e.text, shown, conf: e.conf, alt: e.alt, altProb: e.alt_prob, kind: undefined, sup: null };
+    // `rcs`: the places in `row.rawConfs` of the raw letters this character stands for (a revision keeps them, so that a later second opinion can count them)
+    const entry = { span: document.createElement('span'), time: e.time_s, raw: e.text, conf: e.conf, alt: e.alt, altProb: e.alt_prob, kind: undefined, sup: null, rcs: e.text === ' ' ? [] : [row.rawConfs.length - 1] };
+    this.showConfidence(entry);
+    row.body.append(entry.span);
+    row.text += entry.shown;
     row.chars.push(entry);
+    if (row.gaps) this.placeBorders(row);
+    this.giveRoom(row);
+    this.showEmptied(row);
     // after the push: the newest character counts (it was left out, so that "UV" was judged by "U" alone, RU6-11)
     this.refreshNoise(row);
     this.decorate(entry);
@@ -367,11 +474,18 @@ export class Transcript {
   /**
    * A transmission was revised with context: the characters of the revised stretch are replaced
    * by the context text. Changed characters are underlined and show the raw text under the
-   * mouse. Nothing changes when the characters on the page are not exactly the raw text of the
-   * revision (the page never guesses). Returns whether the revision was applied.
+   * mouse; they are certain, the others keep their confidence (as the program's `display_chars_timed`
+   * and the letters of the waterfall). Nothing changes when the characters on the page are not exactly
+   * the raw text of the revision (the page never guesses). Returns whether the revision was applied.
+   * A revision of the second opinion (`rev.second`, T67.7): every character of it is certain, also one that it left as it was (two decoders
+   * agree on it); what is underlined and what the tip tells is the rule of [secondMarks]. An empty text takes the characters away and
+   * leaves a sign in their place, which is in no copy: a row left with nothing but the sign has no line in the copy and the file.
    */
-  applyRevision(rev, tooltip = 'revised') {
+  applyRevision(rev, tooltip = this.texts.revised) {
+    const second = rev.second === true;
+    const marks = second ? secondMarks(rev.raw, rev.ctx) : null;
     const eps = 1e-6;
+    this.revisedAt = null; // where the words of this revision go (`applyRevisedWords`); none when it is refused
     for (let r = this.rows.length - 1; r >= 0; r--) {
       const row = this.rows[r];
       if (row.session !== this.session || row.channel !== rev.channel) continue;
@@ -382,25 +496,40 @@ export class Transcript {
       if (idx.length === 0) continue;
       const first = idx[0];
       const last = idx[idx.length - 1];
-      const shown = row.chars.slice(first, last + 1);
-      if (shown.map((c) => c.raw).join('') !== rev.raw) return false;
-      const parts = diffText(rev.raw, rev.ctx);
-      const times = shown.map((c) => c.time);
+      // the row has no space before its first letter (`addChar`), the revision may have one: it counts, with the time of that letter
+      const dropped = first === 0 && rev.raw.startsWith(' ') && row.chars[0].raw !== ' ';
+      const old = row.chars.slice(first, last + 1);
+      if (dropped) old.unshift({ raw: ' ', time: old[0].time, conf: 1, rcs: [] });
+      if (old.map((c) => c.raw).join('') !== rev.raw) return false;
       const replacement = [];
-      let k = 0;
-      for (const part of parts) {
-        for (const ch of part.text) {
-          const span = document.createElement('span');
-          span.textContent = ch;
-          if (part.was !== null) {
-            span.className = 'rev';
-            span.title = `${tooltip}: ${part.was === '' ? '∅' : part.was}`;
+      let sign = 0; // of the new text
+      let from = 0; // of the old characters
+      for (const part of diffText(rev.raw, rev.ctx)) {
+        const gone = part.was === null ? 0 : signsOf(part.was).length;
+        const own = part.was === null ? null : old.slice(from, from + gone).flatMap((c) => c.rcs ?? []);
+        let n = 0; // of this part
+        for (const raw of signsOf(part.text)) {
+          // the time of the raw character it stands for: its own, the one it replaces (the last of them when there are more), or the one before it
+          const at = part.was === null ? from : gone > 0 ? from + Math.min(n, gone - 1) : Math.max(from - 1, 0);
+          const kept = part.was === null ? old[from].conf : 1;
+          const was = second ? marks[sign] : part.was; // what stood there, null for a character that is drawn as it is
+          const entry = { span: document.createElement('span'), time: old[at].time, raw, conf: second ? 1 : kept, revised: true, was: was ?? undefined, second: second && was !== null, sup: null, rcs: part.was === null ? old[from].rcs ?? [] : n === 0 ? own : [] };
+          if (part.was === null) from++;
+          n++;
+          sign++;
+          this.showConfidence(entry);
+          if (was !== null) {
+            // a space has no line under it (as the program)
+            if (raw !== ' ') entry.span.classList.add('rev');
+            entry.span.title = second ? secondTip(this.texts, was) : revisedTip(this.texts, was, tooltip);
           }
-          const time = times[Math.min(k, times.length - 1)];
-          replacement.push({ span, time, raw: ch, shown: ch, revised: true, sup: null });
-          k++;
+          // no row begins with a space
+          if (!(first === 0 && replacement.length === 0 && raw === ' ')) replacement.push(entry);
         }
+        if (part.was !== null) from += gone;
       }
+      // the second opinion read these letters from the sound: the raw letters it replaced count as sure for the dimming of the transmission (B2)
+      if (second) for (const c of old) for (const i of c.rcs ?? []) row.rawConfs[i] = 1;
       for (let i = first; i <= last; i++) {
         row.chars[i].span.remove();
         if (row.chars[i].sup) row.chars[i].sup.remove();
@@ -409,14 +538,136 @@ export class Transcript {
       for (const c of replacement) row.body.insertBefore(c.span, after);
       row.chars.splice(first, last - first + 1, ...replacement);
       row.text = row.chars.map((c) => c.shown).join('');
+      if (rev.raw.trim() !== '' && rev.ctx.trim() === '') {
+        row.gaps = [...(row.gaps ?? []), rev.t_start];
+        // the sign stands where the first letter stood, after the space before it
+        const letter = old.find((c) => c.raw !== ' ')?.time ?? rev.t_start;
+        if (second) row.signs = [...(row.signs ?? []), goneSign(letter, rev.t_end, rev.raw.trim())];
+      }
+      if (row.gaps) this.placeBorders(row);
+      this.placeSigns(row);
+      this.showEmptied(row);
       this.refreshNoise(row);
       this.placeZoneMarks(row);
       this.applyHighlights();
+      if (second) this.refreshDim(row);
       // a revised character later than the "settled up to" time stays dimmed: the revision does not settle it (T48.5)
       if (this.settledLimit(rev.channel) !== undefined) this.restyle(rev.channel, row);
+      this.revisedAt = { row, first, dropped: dropped ? 1 : 0 };
       return true;
     }
     return false;
+  }
+
+  /**
+   * Where a revision took a whole text away between two letters (`row.gaps`, its times), a word ends: a space stands there, so that what was sent before
+   * and after it is not one word for a click, the copy and the colours (as the program's `display_chars_timed` and the words of `cw-web`).
+   */
+  placeBorders(row) {
+    for (const c of row.chars) if (c.border) c.span.remove();
+    row.chars = row.chars.filter((c) => !c.border);
+    for (const time of row.gaps.sort((a, b) => b - a)) {
+      const at = row.chars.findIndex((c) => c.time > time);
+      if (at < 1 || row.chars[at].raw === ' ' || row.chars[at - 1].raw === ' ') continue;
+      const entry = { span: document.createElement('span'), time, raw: ' ', conf: 1, revised: true, border: true, sup: null, rcs: [] };
+      this.showConfidence(entry);
+      row.chars[at].span.before(entry.span);
+      row.chars.splice(at, 0, entry);
+    }
+    row.text = row.chars.map((c) => c.shown).join('');
+  }
+
+  /**
+   * Puts the signs of the gone texts (T67.7, [goneSign]) of a row where the texts were: after the last character before each. Signs with nothing but
+   * spaces between them are one (as `join_signs` of the program).
+   */
+  placeSigns(row) {
+    if (!row.signs) return;
+    const signs = row.signs.sort((a, b) => a.t - b.t);
+    row.signs = [];
+    for (const s of signs) {
+      const before = row.signs[row.signs.length - 1];
+      if (before && !row.chars.some((c) => c.raw !== ' ' && c.time >= before.t && c.time < s.t)) {
+        before.raws.push(...s.raws);
+        before.end = Math.max(before.end, s.end);
+        s.el.remove();
+        continue;
+      }
+      row.signs.push(s);
+      // (the space before a text may have the time of its first letter)
+      const at = row.chars[row.chars.findLastIndex((c) => c.time < s.t || (c.time === s.t && c.raw === ' ' && !c.border))];
+      if (at) (at.sup ?? at.span).after(s.el);
+      else row.body.prepend(s.el);
+    }
+    for (const s of row.signs) this.drawSign(row, s);
+    this.giveRoom(row);
+    if (row.emptied) this.joinEmptied();
+  }
+
+  /**
+   * A sign inside a line has the room of one space on each side: a space of the text, of which only the nearest one is drawn (the copy has them all),
+   * or a margin where the text has none (as the program).
+   */
+  giveRoom(row) {
+    for (const { el } of row.signs ?? []) {
+      for (const [room, next] of [['room-before', 'previousElementSibling'], ['room-after', 'nextElementSibling']]) {
+        let [beside, n] = [el[next], 0];
+        for (; beside?.textContent === ' '; beside = beside[next]) beside.classList.toggle('spare', n++ > 0);
+        el.classList.toggle(room, n === 0 && beside !== null);
+      }
+    }
+  }
+
+  /**
+   * Writes a sign and its tip, for its own texts and those of the rows it stands for (`told`): inside a line `GONE_SIGN`, in a row of which nothing
+   * else is left the word "noise", with how many texts it stands for when there are more (as the program's `SecondMark::sign`).
+   */
+  drawSign(row, s) {
+    const raws = [...s.raws, ...s.told];
+    const tip = goneTip(this.texts, raws);
+    const { noise } = this.texts;
+    const text = !row.emptied ? GONE_SIGN : raws.length > 1 ? `${noise} \u00d7${raws.length}` : noise;
+    if (s.el.title === tip && s.el.textContent === text) return;
+    s.el.textContent = text;
+    s.el.title = tip;
+    s.el.setAttribute('aria-label', tip.replaceAll('\n', ', '));
+  }
+
+  /**
+   * A paragraph that a revision left without a letter (the second opinion: nobody sent what the network wrote) shows its time and the word that stands
+   * for the gone text, as small as the time (class `quiet`); `plainText` leaves it out. The letters that are added to it later make it a paragraph as any other.
+   */
+  showEmptied(row) {
+    const emptied = row.chars.every((c) => c.raw === ' ');
+    if (emptied === (row.emptied === true)) return;
+    row.emptied = emptied;
+    row.el.classList.toggle('quiet', emptied);
+    this.joinEmptied();
+    this.refreshDim(row);
+    if (this.onContent) this.onContent();
+  }
+
+  /**
+   * Several emptied paragraphs of a channel one after another on the screen are one row: the first one, whose sign tells the texts of all (as
+   * `paragraph_rows` of the program). The others are not drawn and have it as their `lead`. A row that is out of the document stands for none.
+   */
+  joinEmptied() {
+    let lead = null;
+    const inDocument = this.rows.slice(this.detachedUpTo).filter((row) => row.el.isConnected);
+    for (const row of inDocument) {
+      row.lead = null;
+      for (const s of row.signs ?? []) s.told = [];
+      if (row.el.hidden) continue; // (another channel is chosen: the rows around it are one after another)
+      const sign = row.emptied ? row.signs?.[0] : undefined;
+      if (sign !== undefined && lead !== null && lead.session === row.session && lead.channel === row.channel) {
+        row.lead = lead;
+        lead.signs[0].told.push(...sign.raws);
+      } else {
+        lead = sign === undefined ? null : row;
+      }
+      row.el.classList.toggle('emptied', row.emptied === true && (row.lead !== null || sign === undefined));
+    }
+    for (const row of inDocument) for (const s of row.signs ?? []) this.drawSign(row, s);
   }
 
   /**
@@ -528,18 +779,18 @@ export class Transcript {
 
   /**
    * The zone check found a zone that does not fit its sender (the `zone` event): a red warning sign after the last character of the
-   * transmission, as in the program (L6-P1). `tip` is the text of the warning for the title. The sign follows the characters when
-   * a revision replaces them.
+   * transmission, as in the program (L6-P1). `warning` is what the check found (`{zone, call, allowed}`), its text is the title. The sign
+   * follows the characters when a revision replaces them.
    */
-  addZoneMark(e, tip) {
+  addZoneMark(e, warning) {
     for (let r = this.rows.length - 1; r >= 0; r--) {
       const row = this.rows[r];
       if (row.session !== this.session || row.channel !== e.channel || row.time > e.t_end + 1e-6) continue;
       const span = document.createElement('span');
       span.className = 'zone-mark';
       span.textContent = ' ⚠';
-      span.title = tip;
-      (row.zoneMarks ??= []).push({ span, t: e.t_end });
+      span.title = this.texts.zone(warning);
+      (row.zoneMarks ??= []).push({ span, t: e.t_end, warning });
       this.placeZoneMarks(row);
       return true;
     }
@@ -560,6 +811,7 @@ export class Transcript {
       const c = row.chars[at];
       (c.sup ?? c.span).after(m.span);
     }
+    this.giveRoom(row);
   }
 
   /**
@@ -605,12 +857,13 @@ export class Transcript {
   /**
    * The history of each channel (as on the desktop, where it is the characters of a channel): when the
    * text of a channel is longer than the history length by more than `slack` characters, its oldest rows
-   * go until it fits; the newest row of a channel always stays.
+   * go until it fits; the newest row of a channel always stays. A text that a second opinion took away counts with what the network had read.
    */
   trim(slack = 0) {
     if (this.historyChars === 0) return;
+    const length = (row) => (row.signs ?? []).flatMap((s) => s.raws).reduce((n, raw) => n + raw.length, row.text.length);
     const totals = new Map();
-    for (const row of this.rows) totals.set(row.channel, (totals.get(row.channel) || 0) + row.text.length);
+    for (const row of this.rows) totals.set(row.channel, (totals.get(row.channel) || 0) + length(row));
     const newest = new Set(this.last.values());
     const over = new Set([...totals].filter(([, n]) => n > this.historyChars + slack).map(([channel]) => channel));
     const gone = new Set();
@@ -618,13 +871,14 @@ export class Transcript {
       if (!over.has(row.channel) || newest.has(row)) continue;
       const total = totals.get(row.channel);
       if (total <= this.historyChars) continue;
-      totals.set(row.channel, total - row.text.length);
+      totals.set(row.channel, total - length(row));
       row.el.remove();
       gone.add(row);
     }
     if (gone.size > 0) {
       this.rows = this.rows.filter((row) => !gone.has(row));
       this.detachedUpTo = 0;
+      if ([...gone].some((row) => row.emptied)) this.joinEmptied();
     }
   }
 
@@ -639,12 +893,8 @@ export class Transcript {
     this.altMaxConf = altMax;
     for (const row of this.rows) {
       for (const c of row.chars) {
-        if (c.conf === undefined || c.revised) continue;
-        const unreadableNow = c.raw !== ' ' && c.conf < this.unreadableBelow;
-        c.shown = unreadableNow ? '?' : c.raw;
-        c.span.textContent = c.shown;
-        c.span.classList.toggle('q', unreadableNow);
-        c.span.classList.toggle('u', !unreadableNow && c.conf < this.uncertainBelow);
+        if (c.conf === undefined) continue;
+        this.showConfidence(c);
         this.decorate(c);
       }
       row.text = row.chars.map((c) => c.shown).join('');
@@ -663,29 +913,87 @@ export class Transcript {
    * `k-<kind>`, a callsign also `data-call` (a click copies it). Confidence has priority: the
    * styles of grey and `?` characters win over the colours of the kind.
    */
-  applyWords(words, callTip = '') {
+  applyWords(words, callTip = this.texts.call) {
     const eps = 1e-6;
     for (const w of words) {
       for (let r = this.rows.length - 1; r >= 0; r--) {
         const row = this.rows[r];
         if (row.session !== this.session || row.channel !== w.channel) continue;
-        const hit = row.chars.filter((c) => c.raw !== ' ' && c.time >= w.t_start - eps && c.time <= w.t_end + eps);
-        if (hit.length === 0) continue;
-        for (const c of hit) {
-          c.span.className = c.span.className.replace(/\bk-\w+/g, '').trim();
-          c.span.classList.add(`k-${w.kind}`);
-          c.kind = w.kind;
-          this.decorate(c);
-          if (w.kind === 'call') {
-            c.span.dataset.call = w.text;
-            if (!c.span.title) c.span.title = callTip;
-          } else {
-            delete c.span.dataset.call;
-          }
+        let hit;
+        if (w.n === undefined) {
+          hit = row.chars.filter((c) => c.raw !== ' ' && c.time >= w.t_start - eps && c.time <= w.t_end + eps);
+        } else {
+          // `n` signs up to the time the word ended (the signs a revision put in share the time of a raw one, so the times alone do not tell the word)
+          let end = -1;
+          row.chars.forEach((c, i) => {
+            if (c.raw !== ' ' && c.time <= w.t_end + eps) end = i;
+          });
+          hit = end < 0 ? [] : row.chars.slice(Math.max(0, end + 1 - w.n), end + 1);
+          if (hit.map((c) => c.raw).join('') !== w.text) hit = []; // not the word that is shown (a revision the page refused): the look stays
         }
+        if (hit.length === 0) continue;
+        this.markWord(hit, w, callTip);
         break;
       }
     }
+  }
+
+  /** Gives the characters of a word the look of its kind (`k-<kind>`), a callsign also `data-call`. */
+  markWord(hit, w, callTip = this.texts.call) {
+    const changed = w.kind === 'call' ? hit.find((c) => c.second) : undefined;
+    for (const c of hit) {
+      c.span.className = c.span.className.replace(/\bk-\w+/g, '').trim();
+      c.span.classList.add(`k-${w.kind}`);
+      c.kind = w.kind;
+      this.decorate(c);
+      const was = c.callWas;
+      // (a letter that the context changed keeps the tip of that)
+      c.callWas = changed && (c.second || c.was === undefined) ? changed.was : undefined;
+      if (c.callWas !== was) c.span.title = charTip(this.texts, c) ?? '';
+      if (w.kind === 'call') {
+        c.span.dataset.call = w.text;
+        if (!c.span.title) c.span.title = callTip;
+      } else {
+        delete c.span.dataset.call;
+        if (c.span.title === callTip) c.span.title = ''; // (it was told as a callsign before the turn of the dial was known)
+      }
+    }
+  }
+
+  /**
+   * The words of the revision applied last (the `words` event with `revised`): each by the place of its first sign counted from the first
+   * revised one (`at`, negative for the part before it) and its number of signs. They are used only when the page applied that revision
+   * (after a Clear in the middle of a transmission it refuses it), and only for letters that are the told word.
+   */
+  applyRevisedWords(words, callTip = this.texts.call) {
+    const at = this.revisedAt;
+    this.revisedAt = null;
+    if (!at) return;
+    const { row, first, dropped } = at;
+    for (const w of words) {
+      const from = first - dropped + w.at;
+      if (from < 0) continue;
+      const hit = row.chars.slice(from, from + w.n);
+      if (hit.length !== w.n || hit.map((c) => c.raw).join('') !== w.text) continue;
+      this.markWord(hit, w, callTip);
+    }
+  }
+
+  /**
+   * The word as the eye sees it around the character `span`: the letters of its row between the spaces, as the decoder wrote them (a click on a
+   * callsign copies this, never a text told earlier). Null when the character is no part of the transcript.
+   */
+  shownWord(span) {
+    for (const row of this.rows) {
+      const i = row.chars.findIndex((c) => c.span === span);
+      if (i < 0 || row.chars[i].raw === ' ') continue;
+      let a = i;
+      let b = i;
+      while (a > 0 && row.chars[a - 1].raw !== ' ') a--;
+      while (b + 1 < row.chars.length && row.chars[b + 1].raw !== ' ') b++;
+      return row.chars.slice(a, b + 1).map((c) => c.raw).join('');
+    }
+    return null;
   }
 
   /**
@@ -723,14 +1031,17 @@ export class Transcript {
     }
   }
 
-  /** Scrolls the row that holds stream time `t` of `channel` into view; false when none does. */
+  /** Scrolls the row that holds stream time `t` of `channel` into view, also in a text that a second opinion took away; false when none does. */
   scrollToTime(channel, t) {
     for (let r = this.rows.length - 1; r >= 0; r--) {
       const row = this.rows[r];
-      if (row.channel !== channel || row.chars.length === 0) continue;
-      if (row.chars[0].time - 1 <= t && t <= row.chars[row.chars.length - 1].time + 1) {
+      if (row.channel !== channel) continue;
+      const times = [...row.chars.map((c) => c.time), ...(row.signs ?? []).flatMap((s) => [s.t, s.end])];
+      if (times.length === 0) continue;
+      if (Math.min(...times) - 1 <= t && t <= Math.max(...times) + 1) {
         const c = this.container;
-        c.scrollTop = Math.max(0, row.el.offsetTop - c.offsetTop - (c.clientHeight - row.el.offsetHeight) / 2);
+        const { el } = row.lead ?? row; // (the row that stands for an emptied paragraph)
+        c.scrollTop = Math.max(0, el.offsetTop - c.offsetTop - (c.clientHeight - el.offsetHeight) / 2);
         return true;
       }
     }
@@ -753,6 +1064,7 @@ export class Transcript {
     for (const row of this.rows) {
       row.el.hidden = channel !== null && (row.session !== this.session || row.channel !== channel);
     }
+    this.joinEmptied();
   }
 
   /** A channel was closed: the next text on it starts a new row. */
@@ -779,9 +1091,12 @@ export class Transcript {
    * The operator marked the present moment as decoded wrongly (Ctrl+B): a line in the text and in the copy. A plain mark (`mergeable`: no
    * text typed in the window) within `MARK_MERGE_S` of a plain one before it (same session) is not a new line: that line gets a count
    * ("x3"); a mark with typed text is always a line of its own. The session journal still has every mark (T59.5). The mark carries its session, which orders it after the rows of earlier sessions (T59.1).
+   * A mark without `text` has the line of `setTexts` in the language of the page; a divider brings its own text.
    */
   addMark(mark) {
     mark.session = this.session;
+    mark.ownText = mark.text !== undefined;
+    mark.text ??= this.texts.mark(mark.clock);
     // a divider between two receivers stays where it was put: after the row that was the newest then
     if (mark.divider) mark.after = this.rows[this.rows.length - 1] || null;
     else {
@@ -817,7 +1132,7 @@ export class Transcript {
       // a row that has no clock (nothing to continue from) starts with its text, not with a space
       const head = `${r.clock}${where}`.trim();
       const text = r.text.trim();
-      return { s: r.session, t: r.time, row: r, line: clock && head ? `${head}  ${text}` : text };
+      return { s: r.session, t: r.time, row: r, skip: r.emptied === true, line: clock && head ? `${head}  ${text}` : text };
     });
     // a mark goes after the last paragraph that started before it; the order is (session, stream time), because the stream time of
     // every session starts at 0 (T59.1: the earlier sessions come first, as on the screen)
@@ -834,7 +1149,7 @@ export class Transcript {
       items.splice(row + 1, 0, { s: m.session, t: m.t, line: m.text });
     }
     // no line ends with spaces (the CR and LF of RTTY are spaces in the row): the copy and the .txt are clean
-    return items.map((i) => i.line.replace(/[ \t]+$/u, '')).join('\n');
+    return items.filter((i) => !i.skip).map((i) => i.line.replace(/[ \t]+$/u, '')).join('\n');
   }
 
   /** The start time of the newest row (0 when there is none): a divider goes after it in the copy. */
@@ -848,7 +1163,7 @@ export class Transcript {
 
   /** Empties the text; returns what was taken away, for `restore` ("Undo" after Clear). */
   clear() {
-    const taken = { nodes: [...this.container.childNodes], rows: this.rows, highlights: this.highlights, marks: this.marks };
+    const taken = { nodes: [...this.container.childNodes], rows: this.rows, highlights: this.highlights, marks: this.marks, texts: this.texts };
     this.container.replaceChildren();
     // the row that was open is closed with the text (no letter will come to it), so it is judged when it comes back with `restore`
     this.cut.clear();
@@ -867,30 +1182,107 @@ export class Transcript {
     return taken;
   }
 
-  /** Takes back a `clear`: the old text comes back above what was decoded since. */
+  /** Takes back a `clear`: the old text comes back above what was decoded since, in the language of now. */
   restore(taken) {
+    if (taken.texts !== this.texts) {
+      this.relabel(taken.rows, taken.marks, taken.texts);
+      for (const row of taken.rows) {
+        if (this.labelTip) row.label.title = this.labelTip;
+        this.refreshDim(row);
+      }
+    }
     this.container.prepend(...taken.nodes);
     this.rows = [...taken.rows, ...this.rows];
     this.detachedUpTo = 0;
     this.highlights = [...taken.highlights, ...this.highlights];
     this.marks = [...taken.marks, ...this.marks];
+    this.joinEmptied();
     if (this.onContent) this.onContent();
   }
 
   /** Whether there is anything to copy or download: a row or a mark (what `plainText` would give is not empty). */
   hasText() {
-    return this.rows.length > 0 || this.marks.length > 0;
+    return this.rows.some((r) => r.emptied !== true) || this.marks.length > 0;
   }
 }
 
 /**
- * Character-level difference of `raw` and `ctx` (longest common subsequence). Returns the text of
- * `ctx` as parts: unchanged parts have `was === null`, changed parts carry what the raw text had
- * there (`''` for an insertion). Deleted raw characters are reported on the next kept part.
+ * How each sign of the text `ctx` of a second opinion is drawn (T67.7): `null` as it is, else it is underlined and this is what its tip tells, the whole raw words
+ * that stood where its word stands (`''` when nothing did). Underlined are the letters that were changed or added; where letters are gone and
+ * none came in their place, the nearest letter on each side. A space never is, so a word that was only divided or joined has no mark. The
+ * program has the same rule (`second_marks` of `crates/cw-app/src/revision.rs`), checked against the same vectors (`testdata/ui/second-marks.json`).
+ */
+export function secondMarks(raw, ctx) {
+  const a = signsOf(raw);
+  const b = signsOf(ctx);
+  // the raw sign that each sign of `ctx` is, null for one that was changed or added
+  const map = [];
+  let at = 0;
+  for (const part of diffText(raw, ctx)) {
+    for (let n = signsOf(part.text).length; n > 0; n--) map.push(part.was === null ? at++ : null);
+    if (part.was !== null) at += signsOf(part.was).length;
+  }
+  const letter = (s) => s !== undefined && s !== ' ';
+  const isKept = (i) => i !== null;
+  // the raw signs between the kept ones on both sides of the word that has the sign `j` of `ctx`
+  const word = (j) => {
+    let from = j;
+    let to = j;
+    while (letter(b[from - 1])) from--;
+    while (letter(b[to])) to++;
+    const before = map.slice(0, from).findLast(isKept);
+    const after = map.slice(to).find(isKept);
+    return [before === undefined ? 0 : before + 1, after === undefined ? a.length : after];
+  };
+  const out = b.map(() => null);
+  const mark = (j, [from, to]) => {
+    const old = out[j];
+    if (!old || old[0] === old[1]) out[j] = [from, to];
+    else if (from < to) out[j] = [Math.min(old[0], from), Math.max(old[1], to)];
+  };
+  // the stretches between two signs that were kept
+  let goneFrom = 0;
+  let newFrom = 0;
+  [...map, a.length].forEach((i, j) => {
+    if (i === null) return;
+    const added = b.slice(newFrom, j).some(letter);
+    if (added) {
+      for (let k = newFrom; k < j; k++) if (letter(b[k])) mark(k, word(k));
+    } else if (a.slice(goneFrom, i).some(letter)) {
+      const before = b.slice(0, newFrom).findLastIndex(letter);
+      const after = b.findIndex((s, k) => k >= j && letter(s));
+      for (const k of [before, after]) {
+        if (k < 0) continue;
+        mark(k, word(k));
+        mark(k, [goneFrom, i]);
+      }
+    }
+    goneFrom = i + 1;
+    newFrom = j + 1;
+  });
+  const whole = ([start, end]) => {
+    let from = start;
+    let to = end;
+    while (from < to && !letter(a[from])) from++;
+    while (from < to && !letter(a[to - 1])) to--;
+    // nothing stood there, unless it is a place inside a raw word that was divided
+    const divided = start === end && letter(a[from - 1]) && letter(a[from]);
+    if (from === to && !divided) return '';
+    while (letter(a[from - 1])) from--;
+    while (letter(a[to])) to++;
+    return a.slice(from, to).join('');
+  };
+  return out.map((range) => (range === null ? null : whole(range)));
+}
+
+/**
+ * Character-level difference of `raw` and `ctx` (longest common subsequence; a prosign is one
+ * character). Returns the text of `ctx` as parts: unchanged parts have `was === null`, changed parts
+ * carry what the raw text had there (`''` for an insertion; a deletion has an empty `text`).
  */
 export function diffText(raw, ctx) {
-  const a = [...raw];
-  const b = [...ctx];
+  const a = signsOf(raw);
+  const b = signsOf(ctx);
   const n = a.length;
   const m = b.length;
   const lcs = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));

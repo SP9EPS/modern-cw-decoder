@@ -100,3 +100,51 @@ fn the_listener_gives_a_tone_at_the_pitch_and_a_retune_ends_it() {
     // a bad pitch is an error and leaves the old listener alone
     assert!(b.listen_start(12_000.0, Some(100.0), None).is_err());
 }
+
+#[test]
+fn a_mean_row_has_the_average_power_at_its_frequency_and_changes_nothing_else() {
+    // a tone that is on half of the time; the strongest-row picture would show it at its full level
+    let fs = 96_000;
+    let keyed: Vec<(f32, f32)> = tone(f64::from(fs), 12_000.0, 0.1, 0, 96_000 * 5)
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| if (i / 9600) % 2 == 0 { x } else { (0.0, 0.0) })
+        .collect();
+    let run = |mean_s: f64, chunk: usize| {
+        let model = load_model(&root().join(DEFAULT_MODEL_DIR)).unwrap();
+        let mut cfg = LiveConfig::new(fs, Some(7_000_000.0));
+        cfg.mean_s = mean_s;
+        let mut b = LiveBand::new(cfg, model).unwrap();
+        let (mut out, mut rows) = (Vec::new(), Vec::new());
+        for c in keyed.chunks(chunk) {
+            b.push(c, &mut out).unwrap();
+            rows.extend(b.take_means());
+        }
+        (format!("{out:?}"), rows)
+    };
+    let (events, rows) = run(2.0, 7_001);
+    assert_eq!(rows, run(2.0, 96_000).1, "however the input is cut");
+    let without = run(0.0, 7_001);
+    assert!(without.1.is_empty());
+    assert_eq!(events, without.0, "the decoding is the same");
+    assert_eq!(rows.len(), 2);
+    let r = &rows[1];
+    assert!((r.dt_s - 2.0).abs() < 0.03 && (30.0..50.0).contains(&r.col_hz));
+    let of = |k: usize| r.first_bb_hz + k as f64 * r.col_hz;
+    // a column that is not whole is left out: the middle of the outermost one is at most a column and a half from the edge
+    let near = 1.5 * r.col_hz;
+    assert!((of(0) + 46_080.0).abs() < near && (of(r.db.len() - 1) - 46_080.0).abs() < near);
+    let (k, _) =
+        r.db.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+    assert!((of(k) - 12_000.0).abs() <= r.col_hz, "{}", of(k));
+    // the whole power of the signal: 0.01 in the bins of the tone (Hann: 1.5 bins), half of the time, over the bins of the columns
+    let bins = f64::from(fs) / 16_384.0;
+    let sum: f64 = r.db[k - 1..=k + 1]
+        .iter()
+        .map(|&d| 10f64.powf(f64::from(d) / 10.0) * (r.col_hz / bins).round())
+        .sum();
+    assert!((sum / (0.01 * 1.5 * 0.5) - 1.0).abs() < 0.15, "{sum}");
+}

@@ -16,6 +16,7 @@
 //   {type:'view', view}                      the cards' work area, exchange and DX callsign
 //   {type:'note', field, text} / {type:'newqso'} / {type:'clearcards'} / {type:'undoclear'}   the notes card (the last clear can be taken back)
 //   {type:'learn', learn}                   the settings of the Learn area (M49): {on, unit, lag, channel, clear?}; `{type:'learnshow'}` reveals all text
+//   {type:'letters', ask}                   the speed of the picture and what the letters of the waterfall stand on (FUNC6.2: `Session::set_letters`: {columns_per_s, picture}, a `picture` of null for none); the words come as {type:'letters', json}
 //   {type:'learnat', t} / {type:'learnword', upto}   the text at the stream time of a replay (null = live) / the start of the newest word (answer: {type:'learnword', start})
 //   {type:'forecast', on}                   the forecast of the end of a QSO on the Radar card (M50, T50.5; off by default)
 //   {type:'sap', sap}                       Smart S&P (M50): {own_wpm, strategy}; {type:'sapaction', action, id}: an action on the queue "Next Best Station" (answer: {type:'sapresult', id, result})
@@ -26,7 +27,7 @@
 //   {type:'journal', id}                     the session journal (event log) so far or of the last session, answered by `journal`
 //   {type:'contrast', db}                    dynamic range of the waterfall colours
 //   {type:'tune', id, kind, ...}             tuning arithmetic of the waterfall (click, wheel), answered by `tuned`
-// Messages to the page: journal, journalfull, loaded, contextLoaded, bookLoaded, started, events, spectrum, cards, catalogue, tnc, level, channels, tuned, stopped, error.
+// Messages to the page: journal, journalfull, loaded, contextLoaded, bookLoaded, started, events, spectrum, letters, cards, catalogue, tnc, level, channels, tuned, stopped, error.
 
 // a module with one v128 instruction: valid only where WebAssembly SIMD is supported
 const SIMD_PROBE = new Uint8Array([
@@ -35,6 +36,7 @@ const SIMD_PROBE = new Uint8Array([
 const HEADER = 2; // see capture-processor.js
 const LEVEL_EVERY_MS = 100;
 const CHANNELS_EVERY_MS = 500;
+const LETTERS_EVERY_MS = 100;
 
 let glue = null;
 let assets = null;
@@ -160,9 +162,10 @@ async function fetchModel() {
   assets.set_model(meta, new Uint8Array(onnx));
 }
 
-let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean}
+let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean, second: boolean}
 let lmTexts = { standard: null, ragchew: null }; // the language models once read (the assets hold the one in use)
 let bundledScp = false; // the callsign book in the assets is the bundled one (not a file of the person)
+let secondSet = false; // the character model of the second opinion is in the assets (T67.7)
 let wordsSet = false; // the word lists of the "revise as it goes" configuration are in the assets (T48.10)
 // Fetches a file of the context data; a missing optional file gives null.
 async function fetchOptional(url, as) {
@@ -176,20 +179,25 @@ async function fetchOptional(url, as) {
 }
 
 // The language model and the word lists of the "revise as it goes" configuration (T48.10), when `rolling` is wanted: the ragchew model
-// (3.4 MB) in place of `lm-v1`, and `scowl-60.txt` (0.76 MB) with `cw-abbrev.txt`. A missing file is not an error: without the model the
+// (2.2 MB) in place of `lm-v1`, and `scowl-60.txt` (0.76 MB) with `cw-abbrev.txt`. A missing file is not an error: without the model the
 // page keeps `lm-v1` (and the segments), without the word list the configuration has no word bonus; the page is told what is missing.
-async function loadContext({ scp, rolling }) {
+// With `second` the character model of the second opinion (`lm-v1.json`, T67.7) goes to the assets too, whatever model the context has; the answer says
+// whether it was there (`second`: true or false; absent when it was not asked for). Its text is read once (`lmTexts.standard`).
+async function loadContext({ scp, rolling, second }) {
   if (!assets) throw new Error('the decoder is not loaded');
   const userScp = typeof scp === 'string' && scp.length > 0;
   const wantRolling = rolling === true;
-  if (contextLoaded && contextLoaded.userScp === userScp && !userScp && contextLoaded.rolling === wantRolling) {
-    post({ type: 'contextLoaded', ms: 0, lmBytes: 0, cached: true, rolling: contextLoaded.files });
+  const wantSecond = second === true;
+  // a file that was missing is tried again at the next start (as the word lists are): the cache answers only when everything asked for is there
+  const complete = (!wantSecond || secondSet) && (!wantRolling || (contextLoaded?.files?.lm === true && contextLoaded.files.words === true));
+  if (contextLoaded && complete && contextLoaded.userScp === userScp && !userScp && contextLoaded.rolling === wantRolling && contextLoaded.second === wantSecond) {
+    post({ type: 'contextLoaded', ms: 0, lmBytes: 0, cached: true, rolling: contextLoaded.files, ...(wantSecond ? { second: secondSet } : {}) });
     return;
   }
   const t0 = performance.now();
   let files = null; // {lm: boolean, words: boolean} with `rolling`
   if (wantRolling) {
-    if (lmTexts.ragchew === null) lmTexts.ragchew = await fetchOptional(`${assetBase}models/lm-ragchew-open-v1.json`, 'text');
+    if (lmTexts.ragchew === null) lmTexts.ragchew = await fetchOptional(`${assetBase}models/lm-ragchew-open-v2.json`, 'text');
     // the lists stay in the assets once read (there is no way to take them out), so they are fetched only until they are there: a
     // later failed fetch must not report them missing while the library still uses them
     if (!wordsSet) {
@@ -212,6 +220,15 @@ async function loadContext({ scp, rolling }) {
   }
   const lm = files && files.lm ? lmTexts.ragchew : lmTexts.standard;
   assets.set_lm(lm);
+  const tSecond = performance.now();
+  if (wantSecond && !secondSet) {
+    if (lmTexts.standard === null) lmTexts.standard = await fetchOptional(`${assetBase}models/lm-v1.json`, 'text');
+    if (lmTexts.standard !== null) {
+      assets.set_second_lm(lmTexts.standard);
+      secondSet = true;
+    }
+  }
+  const secondMs = Math.round(performance.now() - tSecond); // the fetch of its character model and `set_second_lm` (0 when it was there already)
   let book = 'none';
   if (userScp) {
     assets.set_scp(new TextEncoder().encode(scp));
@@ -227,11 +244,11 @@ async function loadContext({ scp, rolling }) {
   }
   const cty = await fetchOptional(`${assetBase}data/cty.dat`, 'text');
   if (cty) assets.set_cty(cty);
-  contextLoaded = { userScp, rolling: wantRolling, files };
-  post({ type: 'contextLoaded', ms: Math.round(performance.now() - t0), lmBytes: lm.length, book, cty: !!cty, rolling: files });
+  contextLoaded = { userScp, rolling: wantRolling, second: wantSecond, files };
+  post({ type: 'contextLoaded', ms: Math.round(performance.now() - t0), lmBytes: lm.length, book, cty: !!cty, rolling: files, ...(wantSecond ? { second: secondSet, secondMs } : {}) });
 }
 
-// RTTY has no context (no language model, no revisions) but the callsign book gives its callsign chips the marks √ ≈ (T52.4): the book alone
+// RTTY without its context (T69.2) has no language model and no revisions, but the callsign book gives its callsign chips the marks √ ≈ (T52.4): the book alone
 // is read here, a callsign book of the person or the bundled one, as `loadContext` does, and neither the language model nor `cty.dat`. A missing
 // bundled file is not an error: the chips have no marks.
 async function loadBook({ scp }) {
@@ -278,10 +295,64 @@ function spotsMessage(m) {
   }
 }
 
+// The letters on the waterfall (FUNC6.2). The picture stays on the screen when a session ends and goes on with the next one: between two sessions
+// its letters wait here, and a picture of another size still gets its own list.
+let lettersJson = 'null';
+let oldLetters = null;
+let lettersAt = 0;
+function postLetters(from) {
+  const json = from.take_letters();
+  if (!json) return;
+  lettersAt = performance.now();
+  post({ type: 'letters', json });
+}
+function lettersSettings({ ask }) {
+  lettersJson = JSON.stringify(ask ?? null);
+  const from = session || oldLetters;
+  if (!from) return;
+  from.set_letters(lettersJson);
+  postLetters(from);
+}
+
+/** Sends the films of the contacts that are over (FUNC5.4). */
+function postFilms(from) {
+  for (let film = from.take_film(); film; film = from.take_film()) postFilm({ type: 'film' }, film);
+}
+function postFilm(message, film) {
+  const sound = film.sound();
+  post({ ...message, json: film.json(), sound }, [sound.buffer]);
+  film.free();
+}
+/** The film of the contact going on, or null. */
+function filmNow() {
+  const film = session?.film_now();
+  if (film) postFilm({ type: 'filmnow' }, film);
+  else post({ type: 'filmnow', json: null });
+}
+
+let quietTone = null; // the tone the panel "A place for CQ" asks about (FUNC4.3), null while it is closed
+let quietAt = 0;
+
+/** Twice a second: how long nothing has been heard at that tone. */
+function postQuiet() {
+  if (quietTone === null || performance.now() - quietAt < 500) return;
+  quietAt = performance.now();
+  const json = session.quiet_here(quietTone);
+  post({ type: 'quiet', json: json || null });
+}
+
+function quietSettings({ hz, reset }) {
+  quietTone = Number.isFinite(hz) ? hz : null;
+  quietAt = 0;
+  if (reset && session) session.quiet_reset();
+}
+
 let lastTracks = ''; // the last list of tracks sent to the page (T39.67)
 
-function emit(json, bytes, rows) {
+function emit(json, bytes, rows, times) {
   if (session) {
+    // a channel opened or closed: its list goes with the cards, or the label at its tone would have no callsign until the next list (T39.36)
+    if (json && /"type":"(opened|closed)"/.test(json)) postChannels();
     const cards = session.take_cards();
     if (cards) post({ type: 'cards', json: cards });
     const spots = session.take_spots();
@@ -297,10 +368,14 @@ function emit(json, bytes, rows) {
     if (radar) post({ type: 'radar', json: radar });
     postTrace();
     postHand();
+    postFilms(session);
+    if (performance.now() - lettersAt >= LETTERS_EVERY_MS) postLetters(session);
+    postQuiet();
   }
   if (json && json !== '[]') post({ type: 'events', json });
-  if (rows && rows.length > 0) post({ type: 'spectrum', db: rows }, [rows.buffer]);
-  if (session && rows && rows.length > 0) {
+  const drawn = Boolean(rows && rows.length > 0); // the transfer below empties `rows`
+  if (drawn) post({ type: 'spectrum', db: rows, times }, [rows.buffer, times.buffer]);
+  if (session && drawn) {
     // the confirmed tracks, for the click that snaps to one (T39.67): sent when the list changed
     // the exact frequencies (the program decides the 30 Hz limit with the same numbers); the list is sent when one moved by 0.1 Hz
     const hz = Array.from(session.track_freqs());
@@ -323,6 +398,9 @@ async function start({ config, port: p }) {
     if (learnJson) session.set_learn(learnJson);
     if (sapJson) session.set_sap(sapJson);
     if (forecastOn) session.set_forecast(true);
+    if (oldLetters) session.adopt_letters(oldLetters);
+    oldLetters = null;
+    session.set_letters(lettersJson);
     sessionAnchor = config.anchor_unix_s ?? null;
   } catch (err) {
     p.close();
@@ -371,7 +449,7 @@ function onAudio(e) {
   stats.audioS += (block.length - HEADER) / stats.rate;
   stats.dropped = block[0];
   stats.level = Math.max(stats.level, session.level_dbfs());
-  emit(json, session.take_tnc_bytes(), session.take_spectrum_db());
+  emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
   postLevels(block[0]);
   // the buffer goes back to the pool of the worklet
   port.postMessage(buffer, [buffer]);
@@ -398,10 +476,12 @@ function postLevels(dropped) {
       post({ type: 'journalfull' });
     }
   }
-  if (now - stats.lastChannels >= CHANNELS_EVERY_MS) {
-    stats.lastChannels = now;
-    post({ type: 'channels', json: session.channels_json() });
-  }
+  if (now - stats.lastChannels >= CHANNELS_EVERY_MS) postChannels();
+}
+
+function postChannels() {
+  stats.lastChannels = performance.now();
+  post({ type: 'channels', json: session.channels_json() });
 }
 
 function recordAudio(samples) {
@@ -421,12 +501,12 @@ function endRecording(full = false) {
 
 function mode({ config }) {
   if (!session) throw new Error('no session');
-  emit(session.set_mode(JSON.stringify(config)), session.take_tnc_bytes(), session.take_spectrum_db());
+  emit(session.set_mode(JSON.stringify(config)), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
 }
 
 function contextSettings({ config }) {
   if (!session) throw new Error('no session');
-  emit(session.set_context(JSON.stringify(config), assets), session.take_tnc_bytes(), session.take_spectrum_db());
+  emit(session.set_context(JSON.stringify(config), assets), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
 }
 
 function viewSettings({ view }) {
@@ -576,6 +656,12 @@ function shiftTracks({ delta }) {
   if (session && Number.isFinite(delta)) session.shift_tracks(delta);
 }
 
+/** A new reading of the radio the sound comes from, taken at `at` seconds of the page's clock (T39.36): the channels and the callsigns follow a
+ * dial turned by hand; 'null' = none. */
+function readDial({ radio, at }) {
+  if (session) emit(session.read_dial(radio, at), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+}
+
 /** The radio's PTT (T40.9): the operator transmits (true) or does not; what is decoded in between is the own transmission. */
 function transmitting({ on }) {
   if (session) session.set_transmitting(Boolean(on));
@@ -648,12 +734,18 @@ function stop(keepRecording = false) {
   const s = session;
   session = null;
   if (recordingBytes !== null && !keepRecording) endRecording();
+  const heard = port !== null; // a session of an IQ run has no port: it draws no rows on the picture
   if (port) {
     port.onmessage = null;
     port.close();
     port = null;
   }
-  emit(s.finish(), s.take_tnc_bytes(), s.take_spectrum_db());
+  emit(s.finish(), s.take_tnc_bytes(), s.take_spectrum_db(), s.take_spectrum_times());
+  if (heard) {
+    oldLetters = s.release_letters();
+    postLetters(oldLetters);
+  }
+  postFilms(s);
   lastTracks = '';
   post({ type: 'tracks', hz: [] });
   post({
@@ -715,7 +807,9 @@ async function handle(m) {
     else if (m.type === 'watch') watchSettings(m);
     else if (m.type === 'afc') afcSettings(m);
     else if (m.type === 'shift') shiftTracks(m);
+    else if (m.type === 'dial') readDial(m);
     else if (m.type === 'tx') transmitting(m);
+    else if (m.type === 'quiet') quietSettings(m);
     else if (m.type === 'spots' || m.type === 'spotsradio') spotsMessage(m);
     else if (m.type === 'view') viewSettings(m);
     else if (m.type === 'mark') markSettings(m);
@@ -725,10 +819,12 @@ async function handle(m) {
     else if (m.type === 'sap') sapSettings(m);
     else if (m.type === 'sapaction') sapAction(m);
     else if (m.type === 'learnshow') learnShow();
+    else if (m.type === 'letters') lettersSettings(m);
     else if (m.type === 'learnat') learnAt(m);
     else if (m.type === 'learnword') learnWord(m);
     else if (m.type === 'quizanswer') quizAnswer(m);
     else if (m.type === 'quizdismiss') quizDismiss();
+    else if (m.type === 'filmnow') filmNow(m);
     else if (m.type === 'journal') journalRequest(m);
     else if (m.type === 'note' || m.type === 'newqso' || m.type === 'clearcards' || m.type === 'undoclear') noteSettings(m);
     else if (m.type === 'catalogue') await loadCatalogue(m);
@@ -1043,7 +1139,7 @@ function iqRunWork(r) {
   r.last = now;
   if (now - r.planAt >= IQ_REPLAN_S * 1000 || (r.jobDone && !r.planned)) {
     r.planAt = now;
-    if (r.job.replan(r.config.max_channels || 8)) {
+    if (r.job.replan(r.config.max_channels || 16)) {
       r.span = JSON.parse(r.job.plan_span());
       // a revision that came late has a time the playback has passed: the session starts anew and the plan plays up to the point again
       if (r.job.take_stale()) iqRunResetSession(r);

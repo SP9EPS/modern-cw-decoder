@@ -2,7 +2,7 @@
 //! The job of T43.4a: the scan and the decoding in steps give what `scan_reader` and `decode_tracks` give, whatever the step
 //! size and the number of threads, and hand out the events of the tracks.
 
-use cw_engine::{ContextConfig, ContextProfile, EngineEvent};
+use cw_engine::{ContextConfig, ContextProfile, EngineEvent, SecondOpinion, SECOND_LM_FILE};
 use cw_iq::decode::{decode_tracks, mark_gaps, DecodeOptions, TracksDecoded};
 use cw_iq::iqfile::{IqHeader, IqReader, IqWriter, SampleFormat};
 use cw_iq::job::{IqJob, JobOptions, JobStep};
@@ -33,16 +33,21 @@ fn station(offset: f64, text: &str, start_s: f64) -> IqStation {
 
 /// Three stations in 30 s at 96 kHz, 16-bit, with a hole of 0.3 s of exact zeros in the middle.
 fn write_scene(dir: &Path) -> PathBuf {
+    let stations = vec![
+        station(-20_000.0, "CQ CQ CQ DE DL1ABC DL1ABC K", 1.0),
+        station(5_000.0, "CQ CQ CQ DE SP5XYZ SP5XYZ K", 2.0),
+        station(31_000.0, "CQ CQ DE OK1ABC OK1ABC K", 4.0),
+    ];
+    write(dir, stations)
+}
+
+fn write(dir: &Path, stations: Vec<IqStation>) -> PathBuf {
     let sc = IqScene {
         seed: 7,
         sample_rate: 96_000,
         duration_s: 30.0,
         noise_dbfs: -50.0,
-        stations: vec![
-            station(-20_000.0, "CQ CQ CQ DE DL1ABC DL1ABC K", 1.0),
-            station(5_000.0, "CQ CQ CQ DE SP5XYZ SP5XYZ K", 2.0),
-            station(31_000.0, "CQ CQ DE OK1ABC OK1ABC K", 4.0),
-        ],
+        stations,
     };
     let mut frames = render_iq(&sc);
     let (a, b) = (15 * 96_000, 15 * 96_000 + 28_800);
@@ -274,7 +279,11 @@ fn a_job_that_is_stopped_early_still_finishes() {
 }
 
 fn context(memory: bool) -> Arc<TrackContext> {
-    let cfg = ContextConfig {
+    Arc::new(TrackContext::load(context_config(memory)).unwrap())
+}
+
+fn context_config(memory: bool) -> ContextConfig {
+    ContextConfig {
         lm_path: root().join("models/lm-v1.json"),
         scp_path: Some(root().join("databases/MASTER.SCP")),
         cty_path: None,
@@ -291,8 +300,8 @@ fn context(memory: bool) -> Arc<TrackContext> {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
-    };
-    Arc::new(TrackContext::load(cfg).unwrap())
+        second: None,
+    }
 }
 
 #[test]
@@ -316,6 +325,50 @@ fn the_job_with_the_context_and_with_the_memory_gives_what_decode_gives() {
         let out = job.finish();
         assert_eq!(out, ref_tx, "memory {memory}");
     }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// The tracks of a file know what the others have heard, and still the number of threads does not matter.
+#[test]
+fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads() {
+    let d = std::env::temp_dir().join(format!("cw-iq-job-second-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(&d).unwrap();
+    let mut stations = vec![station(-20_000.0, "TEST SP5XYZ SP5XYZ", 1.0)];
+    for (i, text) in ["SP5XYZ 5NN 15", "DL1ABC 5NN 14", "OK1ABC 5NN 15"]
+        .into_iter()
+        .enumerate()
+    {
+        stations.push(IqStation {
+            snr_db: -10.5,
+            ..station(5_000.0 + 9_000.0 * i as f64, text, 4.0 + i as f64)
+        });
+    }
+    let p = write(&d, stations);
+    let second = Some(SecondOpinion {
+        lm_path: root().join("models").join(SECOND_LM_FILE),
+        at_once: 0,
+        talk: false,
+    });
+    let ctx = ContextConfig {
+        second,
+        ..context_config(false)
+    };
+    let ctx = Arc::new(TrackContext::load(ctx).unwrap());
+    let [one, four] = [1, 4].map(|jobs| {
+        let opts = JobOptions {
+            jobs,
+            context: Some(ctx.clone()),
+            keep_events: true,
+            ..JobOptions::default()
+        };
+        let (mut job, _) = run_job(&p, opts, 1 << 18);
+        let of = |e: &EngineEvent| matches!(e, EngineEvent::Revision { second: true, .. });
+        let again = job.take_events().iter().filter(|e| of(&e.event)).count();
+        (again, job.finish())
+    });
+    assert!(one.0 >= 3, "{} transmissions read a second time", one.0);
+    assert_eq!(one, four);
     std::fs::remove_dir_all(&d).ok();
 }
 

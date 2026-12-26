@@ -1,0 +1,78 @@
+# Sample configuration of `cw-cli skim` (SPEC §32) for the nine CW channels of the recorder's `radiod@cwrec.conf`, read with
+# the helper `cw-sdr-radiod`.
+#
+# NOT RUN ON A REAL radiod: centres and sample rates are copied from that file (a test compares them), the rest is a proposal.
+#
+#   cargo build --release -p cw-cli -p cw-sdr
+#   target/release/cw-cli skim live --config crates/cw-skim/skimmer.toml
+#
+# `owned_hz` is the CW end of the band that the channel holds (true radio frequencies). `ppm` is the error of the receiver's
+# clock as `tools/cqww/match.py` gives it (positive: the receiver reads low); put your own value here.
+
+max_tracks = 226
+workers = 2
+ppm = 0.0
+out_dir = "data/skim"
+
+[[band]]
+name = "160m"
+center_hz = 1_825_000
+sample_rate = 36000
+owned_hz = [1_810_000, 1_840_300]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "80m"
+center_hz = 3_530_000
+sample_rate = 72000
+owned_hz = [3_500_000, 3_560_600]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "40m"
+center_hz = 7_020_000
+sample_rate = 48000
+owned_hz = [7_000_000, 7_040_000]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "30m"
+center_hz = 10_115_000
+sample_rate = 36000
+owned_hz = [10_100_000, 10_130_300]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "20m"
+center_hz = 14_030_000
+sample_rate = 72000
+owned_hz = [14_000_000, 14_060_600]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "17m"
+center_hz = 18_081_500
+sample_rate = 32000
+owned_hz = [18_068_000, 18_095_100]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "15m"
+center_hz = 21_030_000
+sample_rate = 72000
+owned_hz = [21_000_000, 21_060_600]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "12m"
+center_hz = 24_902_500
+sample_rate = 32000
+owned_hz = [24_890_000, 24_916_100]
+device = "helper:target/release/cw-sdr-radiod"
+
+[[band]]
+name = "10m"
+center_hz = 28_030_000
+sample_rate = 72000
+owned_hz = [28_000_000, 28_060_600]
+device = "helper:target/release/cw-sdr-radiod"

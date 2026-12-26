@@ -2,10 +2,11 @@
 // (`cw-cli bridge --spots-port`, docs/web.md), which serves them to a logger over telnet; the page never opens a socket of its own.
 // The rules are the program's (SPEC "Spoty dla loggera"): a spot needs a fresh radio frequency, a live capture and the operator's callsign.
 
-import { STALE_AFTER_S } from './rig.js';
+import { radioJson, STALE_AFTER_S } from './rig.js';
 
 export const POLL_MS = 2000;
 export const RETRY_MS = 4000;
+/** The least time between two posts. */
 export const FLUSH_MS = 1000;
 /** The bridge takes 1-8 spots in one post. */
 export const MAX_BATCH = 8;
@@ -16,8 +17,6 @@ export const KEY_TTL_MS = 8 * 60 * 1000;
 /** A spot older than this is dropped instead of being posted late: the bridge stamps a line with the time of the post, so it would look fresh. */
 export const MAX_AGE_MS = 45 * 1000;
 
-const MODES = { CW: 'cw', 'CW-R': 'cwr', USB: 'usb', LSB: 'lsb' };
-
 /**
  * The radio as the decoder's `set_spots_radio` takes it (a JSON text), or `'null'` while the characters must give no spot: no live capture
  * (a file runs faster than the clock), no fresh reading, the radio being tuned, RTTY. `reading` is `{state, ageS}` or null, `conv`
@@ -25,7 +24,7 @@ const MODES = { CW: 'cw', 'CW-R': 'cwr', USB: 'usb', LSB: 'lsb' };
  */
 export function spotsRadio({ live, reading, conv, tuning = false }) {
   if (!live || tuning || !reading || reading.ageS > STALE_AFTER_S) return 'null';
-  return JSON.stringify({ freq_hz: reading.state.freq_hz, mode: MODES[reading.state.mode] ?? 'other', display: conv.display, pitch_hz: conv.pitchHz });
+  return radioJson(reading.state, conv);
 }
 
 /** The callsign the spots are made for, or null: the decoder's own check (`clean_call`) is the same, this one only keeps the page from sending nonsense. */
@@ -48,6 +47,7 @@ export class SpotsLink {
     this.busy = false;
     this.timer = null;
     this.flushTimer = null;
+    this.postedAt = -Infinity;
     this.stopped = true;
     this.onChange = null;
   }
@@ -73,16 +73,17 @@ export class SpotsLink {
         wait = RETRY_MS;
       }
       this.onChange?.();
+      this.schedule(); // what waited for a lost bridge
       if (!this.stopped) this.timer = setTimeout(poll, wait);
     };
     poll();
-    this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
   }
 
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
-    clearInterval(this.flushTimer);
+    clearTimeout(this.flushTimer);
+    this.flushTimer = null;
     this.queue = [];
     this.key = null;
   }
@@ -93,6 +94,19 @@ export class SpotsLink {
     const at = this.now();
     this.queue.push(...spots.map((spot) => ({ spot, at })));
     if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
+    this.schedule();
+  }
+
+  /**
+   * The next post, at least [FLUSH_MS] after the last one. A single timer set when a spot comes or a post ends, never an interval: with the tab hidden
+   * a browser runs an interval (and a chain of timers) once a minute, and the spots grew older than [MAX_AGE_MS] (FUNC7.12).
+   */
+  schedule() {
+    if (this.stopped || this.flushTimer !== null || this.busy || this.queue.length === 0 || !this.ready()) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush();
+    }, Math.max(0, this.postedAt + FLUSH_MS - this.now()));
   }
 
   async json(path, opts = {}) {
@@ -138,6 +152,8 @@ export class SpotsLink {
       else if (e.status === 401 || e.status === 403) this.key = null;
     } finally {
       this.busy = false;
+      this.postedAt = this.now();
+      this.schedule();
     }
   }
 }

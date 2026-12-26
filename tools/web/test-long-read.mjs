@@ -51,6 +51,8 @@ try {
     { n: ROWS },
   );
   console.log(`INFO appending without the cap (before): ${uncapped.toFixed(3)} ms per row (3200 rows, view at the bottom)`);
+} catch (e) {
+  check('test ran to the end', false, String(e.stack || e));
 } finally {
   await t.finish();
 }

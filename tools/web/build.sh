@@ -66,23 +66,29 @@ build() { # name, rustflags, target dir
 # the default model of the page: the one place that names it (build-id.js passes it on to the
 # service worker and the decoder worker)
 MODEL=cw-v1-s-v7
+# the language model of the "revise as it goes" configuration, on by default (T48.10, T48.13); the page names the same file
+ROLLING_LM=lm-ragchew-open-v2.json
 
 # the default model, next to the wasm (the page fetches it; nothing is embedded in the wasm)
 copy_models() {
-  # the model comes from the zip of the public repository when models/ has no unpacked copy
-  if [ ! -f "models/$MODEL/model.json" ] && [ -f models/v7/modern-cw-model-v7.zip ]; then
+  # the models come from the zip of the public repository when models/ has no unpacked copy, or one of a zip from before T48.13
+  # (without $ROLLING_LM); the files that are there already stay as they are
+  if { [ ! -f "models/$MODEL/model.json" ] || [ ! -f "models/$ROLLING_LM" ]; } && [ -f models/v7/modern-cw-model-v7.zip ]; then
     python3 tools/models/unpack.py
   fi
   if [ ! -f "models/$MODEL/model.json" ]; then
     echo "models/$MODEL/model.json is missing: models/$MODEL is part of the repository (git pull) (or unpack the zip: python3 tools/models/unpack.py; docs/models.md)" >&2
     exit 1
   fi
+  if [ ! -f "models/$ROLLING_LM" ]; then
+    echo "models/$ROLLING_LM is missing: it is part of the repository (git pull), or of the model zip models/v7/modern-cw-model-v7.zip since T48.13 (an older zip does not have it)" >&2
+    exit 1
+  fi
   rm -rf web/dist/models
   mkdir -p "web/dist/models/$MODEL"
   cp "models/$MODEL/model.json" "models/$MODEL/model-stream.onnx" "web/dist/models/$MODEL/"
   cp models/lm-v1.json web/dist/models/
-  # the language model of the "revise as it goes" configuration (T48.10), loaded with the lists below
-  cp models/lm-ragchew-open-v1.json web/dist/models/
+  cp "models/$ROLLING_LM" web/dist/models/
   # context data for the local copy of the page (public lists kept in databases/; check their
   # licences before the page is published anywhere: databases/cty-LICENSE.txt)
   # the contest catalogue and the exchange lists it names (T18.6)

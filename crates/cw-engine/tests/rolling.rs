@@ -74,6 +74,7 @@ fn config(profile: ContextProfile, rolling: bool) -> EngineConfig {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         }),
     }
 }
@@ -112,7 +113,7 @@ fn the_contest_and_dx_profiles_ignore_the_option() {
         },
         ContextProfile::Dx { dx_call: None },
     ];
-    for p in profiles {
+    let check = |p: ContextProfile| {
         let (off, _) = run(config(p.clone(), false), &audio);
         let (on, e) = run(config(p, true), &audio);
         assert_eq!(debug_of(&off), debug_of(&on));
@@ -125,7 +126,13 @@ fn the_contest_and_dx_profiles_ignore_the_option() {
             .iter()
             .any(|(_, x)| matches!(x, EngineEvent::Char { .. })));
         assert_eq!(e.rolling_late(), 0);
-    }
+    };
+    std::thread::scope(|s| {
+        for p in profiles {
+            let check = &check;
+            s.spawn(move || check(p));
+        }
+    });
 }
 
 #[test]

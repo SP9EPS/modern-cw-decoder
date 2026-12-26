@@ -29,17 +29,11 @@ pub enum ContextProfile {
     },
 }
 
-/// Whether `s` has the shape of a callsign: 3-14 characters of `A-Z`, `0-9` and `/`, with at
-/// least one letter and one digit, not starting or ending with `/`.
+/// Whether `s` has the shape of a callsign: [`cw_core::score::has_callsign_form`] (3-14 characters of `A-Z`, `0-9` and
+/// `/`, with at least one letter and one digit), not starting or ending with `/`. A report word (`5NN`) passes, unlike
+/// [`cw_core::score::callsign_shaped`].
 pub fn valid_call(s: &str) -> bool {
-    let n = s.chars().count();
-    (3..=14).contains(&n)
-        && s.chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/')
-        && s.chars().any(|c| c.is_ascii_uppercase())
-        && s.chars().any(|c| c.is_ascii_digit())
-        && !s.starts_with('/')
-        && !s.ends_with('/')
+    cw_core::score::has_callsign_form(s) && !s.starts_with('/') && !s.ends_with('/')
 }
 
 impl ContextProfile {
@@ -158,6 +152,22 @@ impl ContextProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valid_call_differs_from_callsign_shaped_only_where_meant() {
+        use cw_core::score::callsign_shaped;
+        // a report word is a valid typed call shape, but not a callsign in a decoded text
+        for w in ["5NN", "9NN"] {
+            assert!(valid_call(w) && !callsign_shaped(w), "{w}");
+        }
+        // a `/` at an end is not a valid typed call, but a decoded word of callsign shape
+        for w in ["/SP9ABC", "SP9ABC/"] {
+            assert!(!valid_call(w) && callsign_shaped(w), "{w}");
+        }
+        for w in ["SP9ABC", "DL/K1ABC", "K1ABC/P", "AB", "sp9abc", "ENN", ""] {
+            assert_eq!(valid_call(w), callsign_shaped(w), "{w}");
+        }
+    }
 
     #[test]
     fn callsign_shape() {

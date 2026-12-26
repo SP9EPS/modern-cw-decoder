@@ -55,6 +55,16 @@ try {
   await page.click('.note-label >> nth=0');
   check('a click on a label copies the value', (await page.evaluate(() => window.__clip.at(-1))) === 'DL1ABC');
   check('"Nowe QSO" is a button of the card', await page.isVisible('#notes-new'));
+  // a note typed after Stop: there is no session to take it, the card keeps it when it is drawn again
+  const rig = '.note-input[data-note="rig"]';
+  await page.fill(rig, 'ICOM 7300');
+  await page.click('[data-ws="contest"]');
+  await page.click('[data-ws="ragchew"]');
+  const typed = [await page.inputValue(rig)];
+  await page.setLang('en');
+  typed.push(await page.inputValue(rig));
+  await page.setLang('pl');
+  check('a note typed after Stop stays when the area or the language changes', (await page.evaluate(() => window.__cw.state)) === 'idle' && typed.every((x) => x === 'ICOM 7300'), JSON.stringify(typed));
   // V10: a sender that was announced and then turned out to be one of two stations loses its label (an empty label event)
   const lab = await page.evaluate(() => {
     const tr = window.__cw.transcript;
@@ -76,9 +86,12 @@ try {
   await page.waitForTimeout(200);
   await page.shot('t186-ragchew.png');
   check('no page errors (ragchew)', page.errors.length === 0, page.errors.join(' | '));
+  await page.context().close(); await kept.context().close();
 
   // ---- Contest: the catalogue, the rules line, the exchange card ----
   const c = await t.open({ width: 1200, height: 700, init: CLIPBOARD });
+  // the catalogue comes from the decoder a moment after the page is loaded
+  await c.waitForFunction(() => window.__cw.catalogue.length > 0, null, { timeout: 15000 });
   await setMode(c, 'fixed');
   await ws(c, 'contest');
   const options = await c.$$eval('#contest-select option', (os) => os.map((o) => o.value));
@@ -97,8 +110,17 @@ try {
   const src = await c.textContent('#rule-source');
   check('U6: the line under the rule says where it was read (normal size, as in the program)', src.startsWith('Regulamin: https://cqww.com/rules/') && (await c.evaluate(() => parseFloat(getComputedStyle(document.getElementById('rule-source')).fontSize))) >= 12, src);
   check('the manual exchange is not offered while a contest is chosen (as in the program; L6-P4)', await c.isHidden('#exchange-field'));
-  await c.selectOption('#contest-select', 'arrl-dx-cw');
+  await c.selectOption('#contest-select', 'agcw-qrp');
+  const forbidden = await c.evaluate(() => { const el = document.getElementById('rule-text'); return { cls: document.getElementById('contest-rule').className, text: el.textContent, color: getComputedStyle(el).color, plain: getComputedStyle(document.getElementById('rule-name')).color }; });
+  check('a contest that forbids decoders says so, in the colour of an error', forbidden.cls.includes('forbidden') && forbidden.text.includes('zabrania') && forbidden.color !== forbidden.plain, JSON.stringify(forbidden));
   await closeSettings(c);
+  await setMode(c, 'multi');
+  check('and the status bar says it in every mode, without the Assisted tag', (await c.isVisible('#status-rule')) && (await c.textContent('#status-rule')) === 'Regulamin zabrania dekoderów' && (await c.isHidden('#assisted-tag')));
+  await setMode(c, 'fixed');
+  check('also with one signal', (await c.textContent('#status-rule')) === 'Regulamin zabrania dekoderów');
+  const names = await c.$$eval('#contest-select option', (os) => os.slice(1).map((o) => o.textContent.toLowerCase()));
+  check('the contests are listed by name', names.every((n, i) => i === 0 || names[i - 1] <= n), names.slice(0, 5).join('; '));
+  await withSettings(c, 'context', () => c.selectOption('#contest-select', 'arrl-dx-cw'));
   check('arrl-dx-cw (single_ok): no warning with one signal', await c.isHidden('#rule-multi'));
   // T52.8: a contest chosen before the switch of the receiver stays chosen and listed, marked with its mode; nothing is lost
   // (T50.9: a name that already says `(CW)` gets no second mark; a name without it does)
@@ -128,6 +150,16 @@ try {
   // T61.4: the buttons say what they hold, not only the number
   const bigLabels = await c.$$eval('#exchange-fields .xarea.run .big', (els) => els.map((e) => e.getAttribute('aria-label')));
   check('T61.4: an exchange button is named "caption: value"', bigLabels.join() === 'ZNAK: DL1ABC,RST: 5NN,STREFA: 15', JSON.stringify(bigLabels));
+  // M66 (T66.6): the steps of the QSO, the line of the supposed end (there, empty or not), the state of a field as a shape, the bar of "Poprzednie"
+  const m66 = await c.evaluate(() => ({
+    steps: [...document.querySelectorAll('#exchange-fields .xstep')].map((e) => `${e.classList.contains('on') ? 'on' : 'off'}:${e.textContent}`),
+    end: !!document.querySelector('#exchange-fields .xend'),
+    marks: [...document.querySelectorAll('#exchange-fields .xarea.run .cap')].map((e) => e.dataset.mark),
+    states: [...document.querySelectorAll('#exchange-fields .xarea.run .cap')].map((e) => e.title),
+    prev: [...document.querySelectorAll('#exchange-previous .prev-state')].map((e) => e.className),
+  }));
+  check('M66: the steps row has CQ and the call as facts and the line of the end is there', m66.steps.length === 3 && m66.steps[0].startsWith('on:') && m66.end, JSON.stringify(m66));
+  check('M66: every field of the run area has a shape for its state and a tooltip with the word', m66.marks.length === 3 && m66.marks.every((x) => x) && m66.states.every((x) => x), JSON.stringify(m66));
   check('R4-A3: two fixed areas with their captions: the run station and the caller', (await c.$$eval('#exchange-fields .area-cap', (els) => els.map((e) => e.textContent))).join() === 'Stacja prowadząca (CQ),Wywołujący (QSO)');
   check('... a sender that is known has no addressee line', (await c.$$('#exchange-fields .xarea.run .addressee')).length === 0);
   // the field heard four times (the scene gives one hearing per exchange now: the count is set here)
@@ -227,6 +259,7 @@ try {
     return all.map((a) => [a.call || a.sender || null, a.field ?? a.exchange?.field ?? null, (a.alts || a.exchange?.alts || [])]);
   });
   check('T57.3: SP DX, the confirmation R of the answer is no field and no alternative of any exchange on the card', !JSON.stringify(spdxFields).includes('"R"') && JSON.stringify(spdxFields).length > 20, JSON.stringify(spdxFields));
+  await c.context().close();
 
   // ---- DX: the rhythm of the DX station ----
   const d = await t.open({ width: 1200, height: 700, init: CLIPBOARD });
@@ -246,10 +279,11 @@ try {
   // cw-v1-s-v5 reads "UP 2 ZL7DX" of this scene whole (cw-v1-s-v4 glued the "2" to the callsign and
   // the card read "UP", decision of 2026-11-22; expectation back to "UP 2" in T21.15;
   // cw-v1-s-v6 reads it whole as well, T21.28)
-  // T23.7: the caption SŁUCHA stands over the value, the station at 36 px and its age beside it in brackets
-  const listenCap = await d.textContent('#dx-listen-cap');
-  check('T23.7: "SŁUCHA" is the caption and "UP 2 (age)" the value', listenCap === 'SŁUCHA' && /^UP 2 \(\d+ (s|min) temu\)$/.test(listens), `${listenCap} | ${listens}`);
-  check('T23.7: the station is at 36 px', (await d.$eval('#dx-listens .dx-val', (e) => getComputedStyle(e).fontSize)) === '36px');
+  // T23.7: the caption SŁUCHA stands over the value, the station at 36 px and its age beside it (without brackets since FUNC3.4, as the program)
+  const listenCap = await d.$eval('#dx-listen-cap', (e) => e.firstChild?.textContent ?? ''); // the caption without its ⓘ
+  check('T23.7: "SŁUCHA" is the caption and "UP 2 age" the value', listenCap === 'SŁUCHA' && /^UP 2 \d+ (s|min) temu$/.test(listens), `${listenCap} | ${listens}`);
+  // (found and read in one step: the value is drawn again each second, and an element taken out of the page has no style)
+  check('T23.7: the station is at 36 px', (await d.evaluate(() => getComputedStyle(document.querySelector('#dx-listens .dx-val')).fontSize)) === '36px');
   check('M2: the rate is stations per hour (a whole number) or a dash', /^Tempo: (\d+|—) QSO\/h$/.test(await d.textContent('#dx-rate')), await d.textContent('#dx-rate'));
   // T39.54: the caption row under the title holds the DX station's report ("RST 5NN") or is hidden; the program's rule
   const rstHidden = await d.isHidden('#dx-rst');
@@ -274,6 +308,14 @@ try {
   console.log('INFO DX chips:', JSON.stringify(dxChips));
   check('the DX scene has no "TU?" chip and no chip without a known digit', !dxChips.some((c) => /^TU\?/.test(c) || !/[0-9]/.test(c)), JSON.stringify(dxChips));
   check('the SP9XYZ and ZL7DX chips remain', dxChips.some((c) => c.startsWith('SP9XYZ')) && dxChips.some((c) => c.startsWith('ZL7DX')), JSON.stringify(dxChips));
+  // M66 (T66.7): the limits of the card are in the tooltip of ⓘ beside the caption, the rate
+  // (and the report) are tiles, a worked station is a framed chip
+  const m667 = await d.evaluate(() => ({
+    limits: document.getElementById('dx-limits').getBoundingClientRect().height === 0 && (document.querySelector('#dx-listen-cap .dx-info')?.title || '').length > 20 && document.querySelector('#dx-listen-cap .dx-info').getBoundingClientRect().width > 0,
+    tile: getComputedStyle(document.getElementById('dx-rate')).borderTopWidth,
+    chip: getComputedStyle(document.querySelector('#dx-worked li')).borderTopWidth,
+  }));
+  check('M66: the limits are in the tooltip of ⓘ, the rate is a tile and a worked station a framed chip', m667.limits && m667.tile === '1px' && m667.chip === '1px', JSON.stringify(m667));
   // R-J.3: the scrolling list shows whole rows: its height is a multiple of the row height, at least
   // four rows are visible, and the bottom edge of the last visible row is inside the box (1 px slack)
   const rows = await d.evaluate(() => {

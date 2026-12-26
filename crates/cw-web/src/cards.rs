@@ -4,13 +4,18 @@
 //! events and turns their views into JSON. The page only draws.
 
 use cw_core::decoder::DecodedChar;
+use cw_core::token::SPACE;
 use cw_engine::paragraph::clock_for;
+use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_lang::calltracker::{CallCandidate, CallStatus};
 use cw_lang::cty::CtyTable;
+use cw_lang::dxlisten::{DxListenTracker, Trend};
 use cw_lang::dxwatch::{DxView, DxWatch, FREE_SHOWN_S};
 use cw_lang::exchtracker::{display_field, ExchangeView};
+use cw_lang::firstwords::{AreaFirst, First, FirstWords};
 use cw_lang::qso::QsoBank;
 use cw_lang::qsonotes::{NoteField, NotesView, QsoNotes};
+use cw_lang::reread::{Cleared as ClearedText, Judged};
 use cw_lang::ExchangeFormat;
 use serde::Serialize;
 use std::sync::Arc;
@@ -138,6 +143,58 @@ struct AreaJson {
     alts2: Vec<String>,
     zone_ok: Option<bool>,
     zone_note: Option<ZoneNoteJson>,
+    /// What the first reading had in the places of the values that only the second opinion read (T67.16); left out when there is none, so that the
+    /// JSON without a second opinion is as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first: Option<AreaFirstJson>,
+    /// The values ([`VALUES`]) that only the first reading has so far: the second opinion has not judged them (T67.16). Left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unjudged: Vec<&'static str>,
+}
+
+/// The names of the values of an area, in the order of [`cw_lang::qso::Unjudged`].
+const VALUES: [&str; 4] = ["call", "report", "field", "field2"];
+
+/// The marks of the values of an area ([`cw_lang::firstwords::AreaFirst`]), by the names of the values; one without a mark is left out.
+#[derive(Serialize)]
+struct AreaFirstJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<FirstJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<FirstJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<FirstJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field2: Option<FirstJson>,
+}
+
+/// One mark: what the card showed in the place of the value or the first reading had there (empty: nothing), and whether the value is of the second decoder
+/// (else the context changed the first reading).
+#[derive(Serialize)]
+struct FirstJson {
+    text: String,
+    second: bool,
+}
+
+impl AreaFirstJson {
+    /// `None` when no value of the area has a mark.
+    fn of(marks: AreaFirst) -> Option<Self> {
+        if marks == AreaFirst::default() {
+            return None;
+        }
+        let json = |m: Option<First>| {
+            m.map(|m| FirstJson {
+                text: m.text,
+                second: m.second,
+            })
+        };
+        Some(AreaFirstJson {
+            call: json(marks.call),
+            report: json(marks.report),
+            field: json(marks.field),
+            field2: json(marks.field2),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -154,12 +211,32 @@ struct Worked {
     country: Option<String>,
     partial: bool,
     mine: bool,
+    /// Where it called, Hz above the DX station (FUNC3); `None` = unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset_hz: Option<f64>,
 }
 
 #[derive(Serialize)]
 struct Listening {
     text: String,
     t: f64,
+}
+
+#[derive(Serialize)]
+struct ListensAt {
+    /// The caller answered last minus the DX station, Hz; `None` = unknown.
+    offset_hz: Option<f64>,
+    /// Stream time of that answer.
+    t: Option<f64>,
+    /// The places of the last answers, newest first (the marks on the waterfall).
+    places: Vec<f64>,
+    /// The place is from before a change of the tone.
+    moved: bool,
+    /// Answers with a known place among the last `recent`.
+    known: usize,
+    recent: usize,
+    /// `up`, `down`, `steady`; `None` = no direction yet.
+    trend: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -174,6 +251,9 @@ struct DxCard {
     /// The report of the DX station (`5NN`), `None` when it was not heard (T39.54: the card's caption row).
     rst: Option<String>,
     worked: Vec<Worked>,
+    /// Where the station really listens (FUNC3); `None` while the callers are not read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listens_at: Option<ListensAt>,
 }
 
 #[derive(Serialize)]
@@ -196,26 +276,24 @@ struct NotesCard {
 struct Body {
     workspace: Workspace,
     calls: Vec<Chip>,
-    /// The label of the main track in the single mode (T39.36): `CQ <call>` when the station runs, else the caller's call,
-    /// from the exchange bank of every work area (as the program's label); `None` while no call is known.
-    main_call: Option<String>,
-    /// The label of every track in the multi mode (T39.59): the same rule as `main_call` on the card of each channel, so
-    /// the page can label the tones in every work area; empty when no track has a known call or the mode is single.
+    /// The first reading has a callsign that the second opinion has not judged yet: the list may be about to get it (T67.16). Left out when it has not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    calls_wait: bool,
+    /// The labels of the tracks at their tones, in every work area (T39.36, T39.59), as the program's: of every card per channel in the multi
+    /// mode, of the one channel otherwise; empty when no track has a known call.
     channel_calls: Vec<ChannelCallJson>,
     exchange: Option<ExchangeCard>,
     dx: Option<DxCard>,
     notes: Option<NotesCard>,
 }
 
-/// The label of one track of the multi mode (T39.59): its channel and its `main_call`-style label.
+/// The label of one track ([`track_label`]) and its channel.
 #[derive(Serialize)]
 struct ChannelCallJson {
     channel: u32,
     call: String,
 }
 
-/// The label of the main track (T39.36, as `card_label` of the program): `CQ <call>` when the station runs, else the caller's
-/// call; a call with `?` is not known.
 /// The report of the DX station (T39.54): the newest exchange of the area that shows its callsign (the run station first),
 /// `None` while the DX callsign is not set or no report of it was heard. Same rule as the program's DX card.
 fn dx_report(areas: &cw_lang::qso::Areas, dx_call: Option<&str>) -> Option<String> {
@@ -228,19 +306,6 @@ fn dx_report(areas: &cw_lang::qso::Areas, dx_call: Option<&str>) -> Option<Strin
         .find(|a| a.call.as_deref() == Some(dx.as_str()))
         .and_then(|a| a.exchange.as_ref())
         .and_then(|e| e.report.clone())
-}
-
-fn main_call_label(areas: &cw_lang::qso::Areas) -> Option<String> {
-    let known = |c: &str| !c.is_empty() && !c.contains('?');
-    if let Some(r) = areas.run.call.as_deref().filter(|r| known(r)) {
-        return Some(format!("CQ {r}"));
-    }
-    areas
-        .caller
-        .call
-        .as_deref()
-        .filter(|c| known(c))
-        .map(str::to_string)
 }
 
 /// A number rounded to a fixed step (`scale` 1000 = three decimals): the JSON must not depend on the last bits of the model's output.
@@ -303,11 +368,27 @@ pub struct Cards {
     zone_cty: Option<Arc<CtyTable>>,
     calls: Vec<CallCandidate>,
     exch: QsoBank,
+    /// The mode with one signal: its channel is labelled with the station heard on it.
+    one_signal: bool,
+    /// The open channels.
+    open: std::collections::BTreeSet<u32>,
     dx: DxWatch,
+    /// Where the DX station listens (FUNC3); fed only while `dx_listen_on`.
+    dx_listen: DxListenTracker,
+    dx_listen_on: bool,
     notes: QsoNotes,
     last: Option<String>,
+    /// The time of the last letter that the cards were given.
+    last_char_s: Option<f64>,
     /// What the last "clear" took away, for "Undo".
     cleared: Option<Cleared>,
+    /// The final text of what was sent before that "clear", which came since then (T67.16).
+    cleared_text: ClearedText,
+    /// Both readings of the channels with a second opinion, for the marks of the exchange card. A "clear" and the end of a channel leave them: a
+    /// callsign that the first reading had some minutes ago has no mark.
+    first_words: FirstWords,
+    /// See [`Cards::set_calls_wait`].
+    calls_wait: bool,
     /// The zone warnings of the engine (as the page's JSON events) that wait for the evidence of the card (RU5-3).
     zone_hold: cw_lang::qso::ZoneSignHold<String>,
 }
@@ -315,8 +396,11 @@ pub struct Cards {
 /// The text-derived data a "clear" took away.
 struct Cleared {
     calls: Vec<CallCandidate>,
+    /// The channels that were open then.
+    open: std::collections::BTreeSet<u32>,
     exch: QsoBank,
     dx: DxWatch,
+    dx_listen: DxListenTracker,
     notes: QsoNotes,
 }
 
@@ -331,12 +415,17 @@ impl Cards {
         cty: Option<Arc<CtyTable>>,
     ) -> Self {
         let mine = my_call.trim().to_uppercase();
-        let exch = QsoBank::new(format.clone(), &mine);
+        let mut exch = QsoBank::new(format.clone(), &mine);
+        exch.set_zones(cty.as_ref());
         Cards {
             workspace,
             exch,
+            one_signal: false,
+            open: std::collections::BTreeSet::new(),
             format,
             dx: DxWatch::new(dx_call.clone()),
+            dx_listen: DxListenTracker::new(),
+            dx_listen_on: false,
             dx_call,
             notes: QsoNotes::new((!mine.is_empty()).then(|| mine.clone())),
             my_call: mine,
@@ -345,7 +434,11 @@ impl Cards {
             zone_cty: None,
             calls: Vec::new(),
             last: None,
+            last_char_s: None,
             cleared: None,
+            cleared_text: ClearedText::default(),
+            first_words: FirstWords::default(),
+            calls_wait: false,
             zone_hold: cw_lang::qso::ZoneSignHold::new(),
         }
     }
@@ -361,10 +454,36 @@ impl Cards {
         self.exch.set_engine(engine);
     }
 
-    /// The receive frequency changed: the automaton's cards are empty (plan B 2.4, decision 2026-12-04 3). The old card is not
-    /// touched, so the `Legacy` engine has no effect (CRB2-1).
-    pub fn retune(&mut self) {
+    /// The receive frequency changed by `moved_hz`, `stepped_hz` of it with steps of the keys or of the wheel: the automaton's cards are empty (plan
+    /// B 2.4, decision 2026-12-04 3). The old card is not touched, so the `Legacy` engine has no effect on it (CRB2-1). When the mode until now had
+    /// one signal, the callsign at its tone goes unless this was fine tuning (T39.36, [`QsoBank::tune_signal`]).
+    pub fn retune(&mut self, moved_hz: f64, stepped_hz: f64) {
         self.exch.retune();
+        if self.one_signal {
+            self.exch.tune_signal(moved_hz, stepped_hz);
+        }
+    }
+
+    /// The dial of the radio was turned by hand and the band moved by `delta_hz`, read at the stream time `at_s`; `tone_hz` is the one
+    /// tone that is listened to ([`QsoBank::turn_dial`], [`QsoBank::note_turn`]).
+    pub fn turn_dial(&mut self, delta_hz: f64, tone_hz: Option<f64>, at_s: f64) {
+        self.exch.note_turn(delta_hz, at_s);
+        self.exch.turn_dial(delta_hz, tone_hz, TUNE_BAND_HZ);
+    }
+
+    /// The radio hears the band the other way round ([`QsoBank::mirror_freqs`]).
+    pub fn mirror_freqs(&mut self, c_hz: f64) {
+        self.exch.mirror_freqs(c_hz);
+    }
+
+    /// The radio went somewhere else: no callsign heard before names a tone there ([`QsoBank::leave_place`]).
+    pub fn leave_place(&mut self) {
+        self.exch.leave_place();
+    }
+
+    /// The whole spectrum moved by `delta_hz` (the radio was tuned): the cards of the channels move with it ([`QsoBank::shift_freqs`]).
+    pub fn shift_freqs(&mut self, delta_hz: f64) {
+        self.exch.shift_freqs(delta_hz, TUNE_BAND_HZ);
     }
 
     /// Every channel has a card of its own (the multi mode, behind a switch that is off by default).
@@ -372,13 +491,38 @@ impl Cards {
         self.exch.set_per_channel(on);
     }
 
-    /// The models of the channels are fed (the multi mode) whether or not they are drawn (RU5-6).
+    /// The models of the channels are fed (CW in every mode) whether or not they are drawn (RU5-6).
     pub fn set_collect_channels(&mut self, on: bool) {
         self.exch.set_collect_channels(on);
     }
 
-    /// The frequency of a channel (the label of its card, the callsigns that belong to it).
+    /// Whether the mode has one signal: the label of its channel is then in the JSON without the cards per channel (T39.36).
+    pub fn set_one_signal(&mut self, on: bool) {
+        if on && !self.one_signal {
+            self.exch.pick_signal();
+        }
+        self.one_signal = on;
+    }
+
+    /// The callsigns the Radar has for the open channels ([`cw_lang::qso::QsoBank::set_tone_calls`]).
+    pub fn set_tone_calls(&mut self, calls: Vec<(u32, cw_lang::qso::AtTone)>) {
+        self.exch.set_tone_calls(calls, self.one_signal);
+    }
+
+    /// Whether the mode has one signal ([`Cards::set_one_signal`]).
+    pub fn one_signal(&self) -> bool {
+        self.one_signal
+    }
+
+    /// The engine opened `channel` at `hz`. `true`: the dial of the radio brought another station to the one tone ([`QsoBank::open_channel`]).
+    pub fn open_channel(&mut self, channel: u32, hz: f64) -> bool {
+        self.open.insert(channel);
+        self.exch.open_channel(channel, hz)
+    }
+
+    /// The frequency of an open channel (the label of its card, the callsigns that belong to it).
     pub fn set_channel_freq(&mut self, channel: u32, hz: f64) {
+        self.open.insert(channel);
         self.exch.set_channel_freq(channel, hz);
     }
 
@@ -411,6 +555,7 @@ impl Cards {
         }
         if dx_call != self.dx_call {
             self.dx.set_dx_call(dx_call.clone());
+            self.dx_listen.set_dx_call(dx_call.as_deref());
             self.dx_call = dx_call;
         }
         let mine = my_call.trim().to_uppercase();
@@ -418,6 +563,13 @@ impl Cards {
             .set_my_call((!mine.is_empty()).then(|| mine.clone()));
         self.exch.set_own_call(&mine);
         self.my_call = mine;
+    }
+
+    /// One source of the certainty of a callsign: a row of the Radar whose callsign stands on the main card or
+    /// on a card of a channel is as sure as the card shows it (`cw_lang::exch_card::card_certainty`; the program does the same in `radar_frame`).
+    pub fn card_certainty(&self, rows: &mut [cw_lang::radar::RadarRow]) {
+        let cards = self.exch.cards_as_heard(self.zone_cty.as_deref());
+        cw_lang::exch_card::card_certainty(rows, &cards.iter().collect::<Vec<_>>());
     }
 
     /// Changes the own callsign (the notes' "JA" and the DX card's own line).
@@ -429,15 +581,76 @@ impl Cards {
         self.my_call = mine;
     }
 
+    /// Whether the callers of the DX station are read (FUNC3.3). Switched off, what is known of them is forgotten.
+    pub fn set_dx_listen(&mut self, on: bool) {
+        if self.dx_listen_on && !on {
+            self.dx_listen.clear();
+        }
+        self.dx_listen_on = on;
+    }
+
+    /// The offsets read so far no longer hold (another tone).
+    pub fn on_pileup_reset(&mut self) {
+        self.dx_listen.forget_readings();
+    }
+
+    /// A callsign read among the callers.
+    pub fn on_pileup_word(&mut self, w: &cw_engine::PileupWord) {
+        self.dx_listen.heard(&w.word, w.offset_hz);
+    }
+
     /// A decoded character.
     pub fn on_char(&mut self, channel: u32, ch: &DecodedChar) {
-        self.exch.push(channel, ch);
-        self.dx.push(channel, ch);
-        self.notes.push(channel, ch);
+        self.hear(channel, ch, false);
+    }
+
+    /// [`Cards::on_char`] for a character that `waits` for the second opinion (T67.16): the exchange and the DX card show it until
+    /// [`Cards::final_text`] brings the judged text, the notes read only that.
+    pub fn hear(&mut self, channel: u32, ch: &DecodedChar, waits: bool) {
+        if ch.token != SPACE {
+            self.last_char_s = Some(ch.time_s);
+        }
+        self.exch.hear(channel, ch, waits);
+        self.dx.hear(channel, ch, waits);
+        if waits {
+            self.first_words.push(channel, ch);
+        } else {
+            self.notes.push(channel, ch);
+        }
+    }
+
+    /// The second decoder read what `channel` sent between these times (a revision of the second opinion; its text comes with [`Cards::final_text`]).
+    pub fn second_reading(&mut self, channel: u32, t_start: f64, t_end: f64) {
+        self.first_words.second(channel, t_start, t_end);
+    }
+
+    /// The second opinion has judged the text of `channel` up to `t` ([`cw_engine::EngineEvent::FinalText`]): the list of callsigns and the notes read
+    /// it for the first time, the exchange and the DX card in the place of the first reading (from the next [`Cards::on_tick`] on).
+    pub fn final_text(
+        &mut self,
+        channel: u32,
+        t: f64,
+        mut chars: Vec<DecodedChar>,
+        mut calls: Vec<CallCandidate>,
+    ) {
+        self.exch.final_text(channel, t, &chars, &calls);
+        self.dx.final_text(channel, t, &chars);
+        self.first_words.final_text(channel, t, &chars);
+        self.cleared_text
+            .take_out(channel, t, &mut chars, &mut calls);
+        self.notes.final_text(channel, &chars);
+        self.list_final(calls);
+    }
+
+    /// Whether the list of callsigns waits for the second opinion, as [`Cards::json`] says next: `judged` knows what the first reading has that is not
+    /// judged yet at the stream time `now_s`. A callsign from before the "clear" does not count.
+    pub fn set_calls_wait(&mut self, judged: &Judged, now_s: f64) {
+        self.calls_wait = judged.calls_wait(&self.cleared_text, now_s);
     }
 
     /// A channel was closed.
     pub fn on_closed(&mut self, channel: u32) {
+        self.open.remove(&channel);
         self.exch.end_channel(channel);
         self.dx.end_channel(channel);
         self.notes.end_channel(channel);
@@ -447,17 +660,39 @@ impl Cards {
     pub fn on_tick(&mut self, now_s: f64) {
         self.exch.tick(now_s);
         self.dx.tick(now_s);
+        if self.dx_listen_on {
+            self.dx_listen.follow(&self.dx.view(now_s), now_s);
+        }
         self.notes.tick(now_s);
     }
 
     /// The tracker found a callsign (or more evidence for one): the chip and the exchange's call.
     pub fn on_call(&mut self, c: &CallCandidate) {
-        self.exch.set_call_for(&c.text, c.channel);
-        // one chip per callsign: the same reading from an earlier session ("Set", a new file) is the same station (RU5-16)
+        self.candidate(c, false);
+    }
+
+    /// [`Cards::on_call`] for a callsign that `waits` for the second opinion (T67.16): it holds on the exchange until [`Cards::final_text`] says which
+    /// callsigns there were, and makes no chip.
+    pub fn candidate(&mut self, c: &CallCandidate, waits: bool) {
+        self.exch.candidate(c, waits);
+        if !waits {
+            self.list_call(c.clone());
+        }
+    }
+
+    /// Puts a callsign at the top of the list. One chip per callsign: the same reading from an earlier session ("Set", a new file) is the same station
+    /// (RU5-16).
+    fn list_call(&mut self, c: CallCandidate) {
         self.calls
             .retain(|x| x.id != c.id && (x.text != c.text || c.text.contains('?')));
-        self.calls.insert(0, c.clone());
+        self.calls.insert(0, c);
         self.calls.truncate(MAX_CALLS);
+    }
+
+    /// Puts the callsigns of a final text on the list, but for the pieces ([`cw_lang::calltracker::listed`]).
+    fn list_final(&mut self, calls: impl IntoIterator<Item = CallCandidate>) {
+        let whole = calls.into_iter().filter(cw_lang::calltracker::listed);
+        whole.for_each(|c| self.list_call(c));
     }
 
     /// A zone warning of the engine about `call` in the transmission of `channel` from `t_start` to `t_end`: the page's JSON event waits
@@ -489,31 +724,37 @@ impl Cards {
         self.notes.new_qso();
     }
 
-    /// Forgets the text-derived data (the "clear" button); [`Cards::undo_clear`] gets it back.
-    pub fn clear(&mut self) {
+    /// Forgets the text-derived data (the "clear" button); [`Cards::undo_clear`] gets it back. `judged` knows the channels whose text from before is not
+    /// judged yet.
+    pub fn clear(&mut self, judged: &Judged) {
         let fresh = self.exch.fresh();
         self.zone_hold.clear();
+        self.cleared_text.clear(self.last_char_s, judged);
         self.cleared = Some(Cleared {
             calls: std::mem::take(&mut self.calls),
+            open: self.open.clone(),
             exch: std::mem::replace(&mut self.exch, fresh),
             dx: std::mem::replace(&mut self.dx, DxWatch::new(self.dx_call.clone())),
+            dx_listen: std::mem::take(&mut self.dx_listen),
             notes: self.notes.clone(),
         });
         self.notes.new_qso();
     }
 
     /// Takes back the last [`Cards::clear`]: the chips come back (the ones that arrived since stay on
-    /// top), the exchange, the DX rhythm and the notes are the ones from before. Without a clear to take
-    /// back it does nothing and returns false.
+    /// top), the exchange, the DX rhythm and the notes are the ones from before, with what the second opinion has said since then of
+    /// the text from before. Without a clear to take back it does nothing and returns false.
     pub fn undo_clear(&mut self) -> bool {
         let Some(old) = self.cleared.take() else {
             return false;
         };
+        let late = self.cleared_text.undo();
         // the chips that arrived since stay on top; an old chip of the same callsign (or of the same candidate) is dropped, because the
         // newer one has the tracker's whole count (the tracker is not cleared), so there is one chip per callsign as `on_call` keeps it
-        let newer = std::mem::take(&mut self.calls);
-        self.calls = newer;
-        for c in old.calls {
+        let newer = std::mem::replace(&mut self.calls, old.calls);
+        self.list_final(late.iter().flat_map(|x| x.calls.iter().cloned()));
+        let older = std::mem::replace(&mut self.calls, newer);
+        for c in older {
             let same = self
                 .calls
                 .iter()
@@ -523,9 +764,26 @@ impl Cards {
             }
         }
         self.calls.truncate(MAX_CALLS);
-        self.exch = old.exch;
+        self.exch.take_back(old.exch);
+        // the DX station of now: the operator may have changed it since the clear
         self.dx = old.dx;
+        self.dx.set_dx_call(self.dx_call.clone());
+        if self.dx_listen_on {
+            self.dx_listen = old.dx_listen;
+            self.dx_listen.set_dx_call(self.dx_call.as_deref());
+        }
         self.notes = old.notes;
+        for x in late {
+            self.exch.final_text(x.channel, x.t, &x.chars, &x.calls);
+            self.dx.final_text(x.channel, x.t, &x.chars);
+            self.notes.final_text(x.channel, &x.chars);
+        }
+        // the cards from before heard nothing of the channels that closed since the clear
+        for channel in old.open.difference(&self.open) {
+            self.exch.end_channel(*channel);
+            self.dx.end_channel(*channel);
+            self.notes.end_channel(*channel);
+        }
         true
     }
 
@@ -590,13 +848,14 @@ impl Cards {
         all
     }
 
-    fn exchange_card(&self) -> ExchangeCard {
+    fn exchange_card(&mut self) -> ExchangeCard {
         // the zone is checked as the field is read, not when the engine's check of the transmission arrives (L7-U4)
         let view: ExchangeView = self.exch.view(self.zone_cty.as_deref()).unwrap_or_default();
         let fmt = &self.format;
         let areas = self.exch.areas(self.zone_cty.as_deref());
-        let area = |a: &cw_lang::qso::Area| -> AreaJson {
+        let area = |a: &cw_lang::qso::Area, marks: AreaFirst, unjudged: [bool; 4]| -> AreaJson {
             let v = a.exchange.clone().unwrap_or_default();
+            let names = VALUES.into_iter().zip(unjudged);
             AreaJson {
                 call: a.call.clone(),
                 to: a.to.clone(),
@@ -613,6 +872,8 @@ impl Cards {
                     call: n.call.clone(),
                     allowed: n.allowed.clone(),
                 }),
+                first: AreaFirstJson::of(marks),
+                unjudged: names.filter_map(|(name, is)| is.then_some(name)).collect(),
             }
         };
         let previous = |views: Vec<ExchangeView>| -> Vec<Previous> {
@@ -634,6 +895,11 @@ impl Cards {
             .iter()
             .map(|c| {
                 let row = c.row(fmt);
+                let (exch, card) = (&self.exch, Some(c.channel));
+                let own = |id: u32| exch.resolve(id) == c.channel;
+                let put = exch.put_on(card, &c.areas);
+                let [run, caller] = self.first_words.of_card(card, &c.areas, put, own);
+                let [run_first, caller_first] = exch.unjudged(card, &c.areas);
                 ChannelCardJson {
                     channel: c.channel,
                     was: self.exch.was(c.channel),
@@ -647,8 +913,8 @@ impl Cards {
                         run_warn: row.run_warn,
                         caller_warn: row.caller_warn,
                     },
-                    run: area(&c.areas.run),
-                    caller: area(&c.areas.caller),
+                    run: area(&c.areas.run, run, run_first),
+                    caller: area(&c.areas.caller, caller, caller_first),
                     swapped: self.exch.swap_state(Some(c.channel)).swapped,
                     swappable: self.exch.swap_state(Some(c.channel)).swappable,
                     previous: previous(self.exch.channel_previous(
@@ -659,9 +925,12 @@ impl Cards {
                 }
             })
             .collect();
+        let put = self.exch.put_on(None, &areas);
+        let [run, caller] = self.first_words.of_card(None, &areas, put, |_| true);
+        let [run_first, caller_first] = self.exch.unjudged(None, &areas);
         ExchangeCard {
-            run: area(&areas.run),
-            caller: area(&areas.caller),
+            run: area(&areas.run, run, run_first),
+            caller: area(&areas.caller, caller, caller_first),
             swapped: self.exch.roles_swapped(),
             swappable: self.exch.can_swap(),
             channels,
@@ -692,6 +961,7 @@ impl Cards {
     fn dx_card(&self, now_s: f64) -> DxCard {
         let v: DxView = self.dx.view(now_s);
         let per_hour = v.rate_per_hour();
+        let at = self.dx_listen.view(now_s);
         let rst = dx_report(
             &self.exch.areas(self.zone_cty.as_deref()),
             self.dx_call.as_deref(),
@@ -718,9 +988,28 @@ impl Cards {
                     country: self.country(&w.call).map(|c| c.0),
                     mine: !self.my_call.is_empty() && w.call == self.my_call,
                     partial: w.partial,
+                    offset_hz: at
+                        .links
+                        .iter()
+                        .find(|l| l.call == w.call && l.t == w.t)
+                        .and_then(|l| l.offset_hz)
+                        .map(f64::round),
                     call: w.call.clone(),
                 })
                 .collect(),
+            listens_at: self.dx_listen_on.then_some(ListensAt {
+                offset_hz: at.offset_hz.map(f64::round),
+                t: at.offset_t,
+                moved: at.moved,
+                places: at.places.iter().map(|p| p.round()).collect(),
+                known: at.known,
+                recent: at.recent,
+                trend: at.trend.map(|t| match t {
+                    Trend::Up => "up",
+                    Trend::Down => "down",
+                    Trend::Steady => "steady",
+                }),
+            }),
         }
     }
 
@@ -752,29 +1041,36 @@ impl Cards {
         }
     }
 
-    /// The label of every track of the multi mode (T39.59), in the order of the channel cards; a track without a known call
-    /// is left out.
-    fn channel_calls(&self) -> Vec<ChannelCallJson> {
-        self.exch
-            .channel_cards(self.zone_cty.as_deref())
+    /// The label of every track: in the multi mode in the order of the channel cards (T39.59), with one signal the call heard on its channel
+    /// (T39.36), not the one of the exchange card, which keeps the last QSO of any station. In the DX area the DX station has its label by its
+    /// callsign (T66.7). A track without a known call is left out.
+    fn channel_calls(&self, now_s: f64) -> Vec<ChannelCallJson> {
+        let (exch, zones) = (&self.exch, self.zone_cty.as_deref());
+        let dx = (self.workspace == Workspace::Dx)
+            .then(|| self.dx.station(now_s))
+            .flatten();
+        let named = |channel: u32, call: String| ChannelCallJson { channel, call };
+        if self.one_signal {
+            return self
+                .open
+                .iter()
+                .filter_map(|c| Some(named(*c, exch.channel_label(*c, zones, dx)?)))
+                .collect();
+        }
+        exch.channel_cards(zones)
             .iter()
-            .filter_map(|c| {
-                main_call_label(&c.areas).map(|call| ChannelCallJson {
-                    channel: c.channel,
-                    call,
-                })
-            })
+            .filter_map(|c| Some(named(c.channel, exch.card_label(c.channel, &c.areas, dx)?)))
             .collect()
     }
 
     /// The JSON of the cards at stream time `now_s`: the chips and the card of the active work
     /// area (the others are `null` and are not computed).
-    pub fn json(&self, now_s: f64) -> String {
+    pub fn json(&mut self, now_s: f64) -> String {
         let body = Body {
             workspace: self.workspace,
             calls: self.chips(),
-            main_call: main_call_label(&self.exch.areas(self.zone_cty.as_deref())),
-            channel_calls: self.channel_calls(),
+            calls_wait: self.calls_wait,
+            channel_calls: self.channel_calls(now_s),
             exchange: (self.workspace == Workspace::Contest).then(|| self.exchange_card()),
             dx: (self.workspace == Workspace::Dx).then(|| self.dx_card(now_s)),
             notes: (self.workspace == Workspace::Ragchew).then(|| self.notes_card()),
@@ -809,6 +1105,58 @@ mod tests {
                 c.on_char(0, &DecodedChar::new(tok, t0 + 0.1 * i as f64, 0.9));
             }
         }
+    }
+
+    /// The labels of the tracks in the JSON of the cards.
+    fn labels(c: &mut Cards, now_s: f64) -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(&c.json(now_s)).unwrap();
+        v["channel_calls"].clone()
+    }
+
+    /// Review T66.12: a callsign on the card is as sure on the Radar as on the card; one off the card keeps the tracker's flag.
+    #[test]
+    fn t6612_the_radar_takes_the_certainty_of_a_callsign_from_the_card() {
+        let mut c = Cards::new(
+            Workspace::Contest,
+            ExchangeFormat::RstZone,
+            None,
+            "SP9XYZ",
+            None,
+            None,
+        );
+        type_text(&mut c, "CQ TEST DL1ABC TEST ", 1.0);
+        c.on_tick(4.0);
+        let row = |channel: u32, text: &str| cw_lang::radar::RadarRow {
+            channel,
+            mode: cw_lang::radar::RadarMode::Cw,
+            freq_hz: 700.0,
+            call: Some(cw_lang::radar::RadarCall {
+                text: text.into(),
+                uncertain: true,
+                in_book: true,
+            }),
+            first_call: false,
+            last_read_s: None,
+            age_s: None,
+            freshness: cw_lang::radar::Freshness::Live,
+            closed_for_s: None,
+            wpm: None,
+            baud: None,
+            shift_hz: None,
+            snr_db: None,
+            doubt: None,
+            tail: String::new(),
+            phase: None,
+            cq_count: 0,
+            events: Vec::new(),
+        };
+        let mut rows = vec![row(1, "DL1ABC"), row(2, "G4AAA")];
+        c.card_certainty(&mut rows);
+        let unsure: Vec<bool> = rows
+            .iter()
+            .map(|r| r.call.as_ref().is_some_and(|x| x.uncertain))
+            .collect();
+        assert_eq!(unsure, [false, true]);
     }
 
     #[test]
@@ -856,6 +1204,32 @@ mod tests {
             !text.contains("field2") && !text.contains("alts2"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_card_knows_the_countries_also_without_the_zone_list() {
+        // T67.18: both stations are in zone 14, so only their countries tell that the second 14 is the number of DK5AB and not the
+        // repeat of the first
+        let table = "Fed. Rep. of Germany: 14: 28: EU: 51: -10: -1.0: DL:\n    DL,DK;\n";
+        let table = CtyTable::parse(table).expect("a table");
+        for (cty, want) in [
+            (None, serde_json::Value::Null),
+            (Some(Arc::new(table)), serde_json::json!("14")),
+        ] {
+            let mut c = Cards::new(
+                Workspace::Contest,
+                ExchangeFormat::RstZone,
+                None,
+                "",
+                None,
+                cty,
+            );
+            type_text(&mut c, "CQ TEST DL1ABC TEST ", 1.0);
+            type_text(&mut c, "DK5AB DK5AB 5NN 14 5NN 14 TU ", 8.0);
+            let v: serde_json::Value = serde_json::from_str(&c.json(12.0)).expect("json");
+            assert_eq!(v["exchange"]["caller"]["call"], "DK5AB", "{v}");
+            assert_eq!(v["exchange"]["caller"]["field"], want, "{v}");
+        }
     }
 
     #[test]
@@ -965,7 +1339,7 @@ mod tests {
             serde_json::json!("DL1ABC")
         );
         assert_eq!(before["exchange"]["swappable"], serde_json::json!(true));
-        c.retune();
+        c.retune(50.0, 0.0);
         let after: serde_json::Value = serde_json::from_str(&c.json(10.0)).expect("json");
         assert!(
             after["exchange"]["run"]["call"].is_null(),
@@ -986,6 +1360,32 @@ mod tests {
                 c.on_char(channel, &DecodedChar::new(tok, t0 + 0.1 * i as f64, 0.9));
             }
         }
+    }
+
+    #[test]
+    fn an_undone_clear_keeps_the_dx_callsign_of_now() {
+        let mut c = Cards::new(
+            Workspace::Dx,
+            ExchangeFormat::RstAny,
+            Some("ZL7DX".into()),
+            "",
+            None,
+            None,
+        );
+        c.set_collect_channels(true);
+        c.set_one_signal(true);
+        c.set_channel_freq(0, 600.0);
+        c.clear(&Judged::default());
+        c.set_view(
+            Workspace::Dx,
+            ExchangeFormat::RstAny,
+            Some("VK9DX".into()),
+            "",
+        );
+        assert!(c.undo_clear());
+        type_on(&mut c, 0, "TU VK9DX UP ", 1.0);
+        let named = serde_json::json!([{"channel": 0, "call": "VK9DX"}]);
+        assert_eq!(labels(&mut c, 5.0), named);
     }
 
     fn candidate(id: u32, text: &str) -> CallCandidate {
@@ -1024,7 +1424,7 @@ mod tests {
         g3.seen = 2;
         c.on_call(&g3);
         c.on_call(&candidate(2, "DL1ABC"));
-        c.clear();
+        c.clear(&Judged::default());
         // heard again after the Clear: the tracker keeps counting (seen 3), the id is the old one
         let mut again = candidate(1, "G3XYZ");
         again.seen = 3;
@@ -1047,6 +1447,42 @@ mod tests {
         );
     }
 
+    /// T67.16: `DL6` of the second opinion is most often a piece of a callsign: it gets a chip when it was heard again. The first reading alone gives it one as
+    /// before, and the undo of a Clear brings none either.
+    #[test]
+    fn a_piece_of_a_callsign_gets_a_chip_when_the_second_opinion_reads_it_again() {
+        let list = |c: &Cards| -> Vec<String> { c.chips().into_iter().map(|x| x.call).collect() };
+        let at = |id: u32, text: &str, seen: u32, t: f64| CallCandidate {
+            seen,
+            t_first: t - 0.3,
+            t_last: t,
+            ..candidate(id, text)
+        };
+        let cards = || {
+            let zone = ExchangeFormat::RstZone;
+            Cards::new(Workspace::Contest, zone, None, "SP9XYZ", None, None)
+        };
+        let mut c = cards();
+        c.on_call(&at(9, "OK1", 1, 1.0));
+        assert_eq!(list(&c), ["OK1"], "no second opinion");
+        let mut c = cards();
+        let both = vec![at(0, "DL6", 1, 1.0), at(1, "DL1ABC", 1, 2.0)];
+        c.final_text(0, 3.0, Vec::new(), both);
+        assert_eq!(list(&c), ["DL1ABC"]);
+        c.final_text(0, 5.0, Vec::new(), vec![at(0, "DL6", 2, 4.0)]);
+        assert_eq!(list(&c), ["DL6", "DL1ABC"]);
+        let mut judged = Judged::default();
+        judged.open(0);
+        judged.final_text(0, 5.0, &mut Vec::new(), &mut Vec::new());
+        type_on(&mut c, 0, "TEST RA3 OK1ABC ", 6.0);
+        c.clear(&judged);
+        let both = vec![at(2, "RA3", 1, 6.8), at(3, "OK1ABC", 1, 7.4)];
+        c.final_text(0, 8.0, Vec::new(), both);
+        assert!(list(&c).is_empty());
+        assert!(c.undo_clear());
+        assert_eq!(list(&c), ["OK1ABC", "DL6", "DL1ABC"]);
+    }
+
     #[test]
     fn the_swap_of_the_roles_is_in_the_json_and_a_second_one_takes_it_back() {
         // T38.19: the run and the caller areas of the card trade places (words included); a second swap is the first undone
@@ -1062,17 +1498,17 @@ mod tests {
         c.on_tick(4.0);
         type_text(&mut c, "S52AB 5NN 15 ", 6.0);
         c.on_tick(12.0);
-        let areas = |c: &Cards| {
+        let areas = |c: &mut Cards| {
             let v: serde_json::Value = serde_json::from_str(&c.json(12.0)).expect("json");
             (
                 v["exchange"]["run"].clone(),
                 v["exchange"]["caller"].clone(),
             )
         };
-        let (run, caller) = areas(&c);
+        let (run, caller) = areas(&mut c);
         assert_ne!(run, caller, "two areas with their own words");
         c.swap_roles(None);
-        let (run2, caller2) = areas(&c);
+        let (run2, caller2) = areas(&mut c);
         assert_eq!((run2, caller2), (caller.clone(), run.clone()));
         let v: serde_json::Value = serde_json::from_str(&c.json(12.0)).expect("json");
         assert_eq!(
@@ -1080,16 +1516,16 @@ mod tests {
             "the card says the roles are swapped"
         );
         c.swap_roles(None);
-        assert_eq!(areas(&c), (run, caller));
+        assert_eq!(areas(&mut c), (run, caller));
         // UX38-6, UX38-10: the card says the roles are swapped while they are, and the swap is on only with a current exchange
-        let flags = |c: &Cards| {
+        let flags = |c: &mut Cards| {
             let v: serde_json::Value = serde_json::from_str(&c.json(12.0)).expect("json");
             (
                 v["exchange"]["swapped"].as_bool(),
                 v["exchange"]["swappable"].as_bool(),
             )
         };
-        assert_eq!(flags(&c), (Some(false), Some(true)));
+        assert_eq!(flags(&mut c), (Some(false), Some(true)));
     }
 
     #[test]
@@ -1203,8 +1639,7 @@ mod tests {
 
     #[test]
     fn the_main_track_label_is_the_call_it_heard_in_every_work_area() {
-        // T39.36: `main_call` is the label of the single mode (as the program's): `CQ <call>` from the exchange bank, whatever the
-        // work area; null while no call is known
+        // T39.36: the label of the single mode (as the program's): `CQ <call>` of its channel, whatever the work area; none while no call is known
         let mut c = Cards::new(
             Workspace::Ragchew,
             ExchangeFormat::RstZone,
@@ -1213,11 +1648,162 @@ mod tests {
             None,
             None,
         );
-        let before: serde_json::Value = serde_json::from_str(&c.json(0.0)).unwrap();
-        assert!(before["main_call"].is_null(), "{before}");
+        c.set_collect_channels(true);
+        c.set_one_signal(true);
+        c.set_channel_freq(0, 600.0);
+        assert_eq!(labels(&mut c, 0.0), serde_json::json!([]));
         type_text(&mut c, "CQ CQ DE SP9ABC SP9ABC K ", 1.0);
-        let v: serde_json::Value = serde_json::from_str(&c.json(9.0)).unwrap();
-        assert_eq!(v["main_call"], "CQ SP9ABC", "{v}");
+        assert_eq!(
+            labels(&mut c, 9.0),
+            serde_json::json!([{"channel": 0, "call": "CQ SP9ABC"}])
+        );
+    }
+
+    #[test]
+    fn the_label_of_one_signal_is_the_call_heard_on_its_channel() {
+        // found in FUNC6.3: after a click on one of many stations the exchange card still shows the last QSO heard, of another station, and its
+        // callsign stood at the tone of the station that was clicked
+        let mut c = Cards::new(
+            Workspace::Contest,
+            ExchangeFormat::RstZone,
+            None,
+            "",
+            None,
+            None,
+        );
+        c.set_collect_channels(true);
+        c.set_per_channel(true);
+        c.set_channel_freq(0, 460.0);
+        c.set_channel_freq(1, 820.0);
+        type_on(&mut c, 0, "CQ TEST DL5QSL TEST ", 1.0);
+        type_on(&mut c, 1, "CQ TEST G4QRN TEST ", 5.0);
+        // the page tells the switch of the cards later or never: the labels follow the mode, not the switch
+        for switch in [true, false] {
+            c.set_per_channel(switch);
+            c.set_one_signal(true);
+            assert_eq!(
+                labels(&mut c, 8.0),
+                serde_json::json!([
+                    {"channel": 0, "call": "CQ DL5QSL"},
+                    {"channel": 1, "call": "CQ G4QRN"},
+                ]),
+                "before the channels close"
+            );
+        }
+        c.on_closed(0);
+        c.on_closed(1);
+        c.set_channel_freq(2, 455.0);
+        let v: serde_json::Value = serde_json::from_str(&c.json(8.0)).unwrap();
+        assert_eq!(v["exchange"]["run"]["call"], "G4QRN", "the card keeps it");
+        let clicked = serde_json::json!([{"channel": 2, "call": "CQ DL5QSL"}]);
+        assert_eq!(v["channel_calls"], clicked, "at once");
+        type_on(&mut c, 2, "TEST ", 9.0);
+        assert_eq!(labels(&mut c, 10.0), clicked, "and after its next words");
+        // a tone where nothing was read has no callsign
+        c.on_closed(2);
+        c.set_channel_freq(3, 640.0);
+        assert_eq!(labels(&mut c, 11.0), serde_json::json!([]));
+    }
+
+    #[test]
+    fn the_dx_station_that_works_split_has_its_label_without_a_cq() {
+        // the UX review of T66.7: it names itself after `TU` and before `UP`; its tone had no callsign or that of the station it worked
+        for (one_signal, own, signed) in [
+            (true, "TU ZL7DX UP ", true),
+            (false, "TU ZL7DX UP ", true),
+            (true, "TU ZL7DX ", false),
+            (false, "TU ZL7DX ", false),
+        ] {
+            let dx = Some("ZL7DX".to_string());
+            let mut c = Cards::new(Workspace::Dx, ExchangeFormat::RstAny, dx, "", None, None);
+            c.set_collect_channels(true);
+            c.set_per_channel(!one_signal);
+            c.set_one_signal(one_signal);
+            c.set_channel_freq(0, 600.0);
+            let split = |c: &mut Cards, channel: u32, t0: f64| {
+                type_on(c, channel, "SP9QSO 5NN ", t0);
+                let before = labels(c, t0 + 3.0);
+                type_on(c, channel, own, t0 + 4.0);
+                type_on(c, channel, "DL5QSL 5NN ", t0 + 10.0);
+                before
+            };
+            let named = |call: &str| serde_json::json!([{"channel": 0, "call": call}]);
+            assert_eq!(
+                split(&mut c, 0, 1.0),
+                serde_json::json!([]),
+                "the one it works"
+            );
+            assert_eq!(
+                labels(&mut c, 13.0),
+                named("ZL7DX"),
+                "one signal: {one_signal}"
+            );
+            // the other areas do not know the DX station, only the callsign that a station signs with (`TU ZL7DX UP`), in doubt until it signs again
+            c.set_view(
+                Workspace::Ragchew,
+                ExchangeFormat::RstAny,
+                Some("ZL7DX".into()),
+                "",
+            );
+            let elsewhere = match signed {
+                true => named("ZL7DX?"),
+                false => serde_json::json!([]),
+            };
+            assert_eq!(labels(&mut c, 13.0), elsewhere, "{own:?}");
+            c.set_view(
+                Workspace::Dx,
+                ExchangeFormat::RstAny,
+                Some("ZL7DX".into()),
+                "",
+            );
+            if one_signal {
+                // a click on a caller and back: the callsign is there at once, in doubt until the station names itself again
+                c.retune(975.0, 0.0);
+                c.retune(-975.0, 0.0);
+                c.on_closed(0);
+                c.set_channel_freq(1, 605.0);
+                let back = serde_json::json!([{"channel": 1, "call": "ZL7DX?"}]);
+                assert_eq!(labels(&mut c, 14.0), back);
+                assert_eq!(split(&mut c, 1, 15.0), back);
+                let again = serde_json::json!([{"channel": 1, "call": "ZL7DX"}]);
+                assert_eq!(labels(&mut c, 28.0), again);
+            }
+        }
+    }
+
+    #[test]
+    fn an_undone_clear_ends_the_channels_that_closed_in_the_meantime() {
+        // the review of T39.36: Clear, a click on one of many stations, Undo: the old channels came back as open ones and stayed for good, and
+        // the clicked station had no callsign
+        let mut c = Cards::new(
+            Workspace::Contest,
+            ExchangeFormat::RstZone,
+            None,
+            "",
+            None,
+            None,
+        );
+        c.set_collect_channels(true);
+        c.set_per_channel(true);
+        c.set_channel_freq(0, 460.0);
+        c.set_channel_freq(1, 820.0);
+        type_on(&mut c, 0, "CQ TEST DL5QSL TEST ", 1.0);
+        type_on(&mut c, 1, "CQ TEST G4QRN TEST ", 5.0);
+        c.clear(&Judged::default());
+        c.on_closed(0);
+        c.set_per_channel(false);
+        c.set_one_signal(true);
+        c.set_channel_freq(2, 460.0);
+        assert!(c.undo_clear());
+        assert_eq!(
+            labels(&mut c, 8.0),
+            serde_json::json!([
+                {"channel": 1, "call": "CQ G4QRN"},
+                {"channel": 2, "call": "CQ DL5QSL"},
+            ])
+        );
+        assert!(c.exch.closed_for(0).is_some());
+        assert!(c.exch.closed_for(1).is_none(), "still open");
     }
 
     #[test]

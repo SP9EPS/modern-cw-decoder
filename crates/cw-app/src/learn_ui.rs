@@ -28,6 +28,7 @@ fn plain_span(text: String, low_confidence: bool) -> Span {
         unsettled: false,
         alt_mark: None,
         sup: false,
+        gone: false,
     }
 }
 
@@ -77,7 +78,9 @@ pub fn learn_spans(items: &[LearnItem], policy: &Policy, glossary: &str) -> Vec<
                 mark: None,
                 alarm: None,
                 unsettled: false,
+                turned: false,
                 alt: it.alt.clone(),
+                second: None,
             });
             // the last item of a term: its spans carry the explanation
             if let Some((to, tip)) = &term_end {
@@ -172,6 +175,8 @@ pub struct LearnExtra<'a> {
     pub repeats: Option<&'a cw_lang::repeat::RepeatTracker>,
     /// Stream times of the operator's "decoded wrongly" marks (T59.5): a row they cover has a line "✎ marked as decoded wrongly" under it.
     pub marks: &'a [f64],
+    /// The controls stand in the side column of the new look ([`learn_side`]), not above the rows (M66).
+    pub side: bool,
 }
 
 /// Which rows a mark covers (T59.5): a row lasts from its first letter to the first letter of the next one (the last one to the end of the
@@ -710,26 +715,111 @@ fn row_margin() -> egui::Frame {
 /// The second row of the Learn controls: the aids under the text, each a switch.
 fn learn_aids_row(ui: &mut egui::Ui, controls: &mut LearnControls, blind: bool) {
     row_margin().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut controls.keybar, txt().learn_keybar)
-                .on_hover_text(txt().learn_keybar_tip);
-            ui.checkbox(&mut controls.origin, txt().learn_origin)
-                .on_hover_text(txt().learn_origin_tip);
-            ui.add_enabled(
-                controls.origin && !blind,
-                egui::Checkbox::new(&mut controls.origin_hint, txt().learn_origin_hint),
-            )
-            .on_hover_text(txt().learn_origin_hint_tip);
-            ui.checkbox(&mut controls.repeats, txt().learn_repeats)
-                .on_hover_text(txt().learn_repeats_tip);
-            ui.checkbox(&mut controls.trace, txt().learn_trace)
-                .on_hover_text(txt().learn_trace_tip);
-            ui.checkbox(&mut controls.hand, txt().learn_hand)
-                .on_hover_text(txt().learn_hand_tip);
-            ui.checkbox(&mut controls.quiz, txt().learn_quiz)
-                .on_hover_text(txt().learn_quiz_tip);
-        })
+        // M66 (T66.8a): the hints are chips (a framed button with a mark of its state), in a frame of their own
+        egui::Frame::new()
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(egui::CornerRadius::same(crate::theme::WIDGET_RADIUS))
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| aid_chips(ui, controls, blind));
+            });
     });
+}
+
+/// The chips of the hints (the panel "Hints", or the card of the side column).
+fn aid_chips(ui: &mut egui::Ui, controls: &mut LearnControls, blind: bool) {
+    chip(
+        ui,
+        &mut controls.keybar,
+        txt().learn_keybar,
+        txt().learn_keybar_tip,
+        true,
+    );
+    chip(
+        ui,
+        &mut controls.origin,
+        txt().learn_origin,
+        txt().learn_origin_tip,
+        true,
+    );
+    let enabled = controls.origin && !blind;
+    chip(
+        ui,
+        &mut controls.origin_hint,
+        txt().learn_origin_hint,
+        txt().learn_origin_hint_tip,
+        enabled,
+    );
+    chip(
+        ui,
+        &mut controls.repeats,
+        txt().learn_repeats,
+        txt().learn_repeats_tip,
+        true,
+    );
+    chip(
+        ui,
+        &mut controls.trace,
+        txt().learn_trace,
+        txt().learn_trace_tip,
+        true,
+    );
+    chip(
+        ui,
+        &mut controls.hand,
+        txt().learn_hand,
+        txt().learn_hand_tip,
+        true,
+    );
+    chip(
+        ui,
+        &mut controls.quiz,
+        txt().learn_quiz,
+        txt().learn_quiz_tip,
+        true,
+    );
+}
+
+/// A chip: a framed button that switches `on`, with a shape for the state (a check mark when on, so the state is not the colour alone).
+fn chip(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str, enabled: bool) {
+    // the mark is the shortcut text of the button, a text of its own: the label stays what it is
+    let r = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new(label)
+                .shortcut_text(if *on { "\u{2713}" } else { "" })
+                .selected(*on),
+        )
+        .on_hover_text(tip);
+    if r.clicked() {
+        *on = !*on;
+    }
+}
+
+/// The transport under the text (M66, T66.8b): the warning about the feedback, the replay row and the notes about the sound. The height it took is kept for
+/// the next frame, so that the rows leave room for it.
+fn learn_transport(
+    ui: &mut egui::Ui,
+    controls: &mut LearnControls,
+    mon: &MonitorUi,
+    theme: &Theme,
+    acts: &mut Vec<LearnAct>,
+) {
+    let top = ui.cursor().min.y;
+    if mon.available && controls.monitor {
+        // the warning about the feedback stays on the screen while the monitor is on, in the colour of a warning, panel open or folded (T49.19)
+        ui.colored_label(theme.warn, format!("\u{26a0} {}", txt().learn_monitor_tip));
+    }
+    replay_row(ui, controls, mon, acts);
+    // a file has no sound to listen to: say so where the greyed row is, since the mask hides text the learner cannot hear (T56.5)
+    if mon.file_run {
+        ui.colored_label(theme.warn, format!("\u{26a0} {}", txt().learn_file_nosound));
+    } else if mon.available && !controls.monitor && mon.view.heard_s.is_some() {
+        // a replay with the monitor off moves the text back but plays nothing (T56.6)
+        ui.weak(txt().learn_replay_quiet);
+    }
+    let h = ui.cursor().min.y - top;
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("learn-transport-h"), h));
 }
 
 /// The mark of the button of a panel of the Learn area ("Sound", "Hints") and its tooltip for the state (T56.7): `▸` while it is folded (a click
@@ -768,6 +858,147 @@ pub(crate) fn sound_content() -> [&'static str; 3] {
     [txt().learn_volume, txt().learn_tone, txt().learn_farns]
 }
 
+/// The delay of the mask: its label, the slider and the number (the first row, or the card "Learn on Air" of the side column).
+fn lag_control(ui: &mut egui::Ui, controls: &mut LearnControls, blind: bool) {
+    ui.label(txt().learn_lag);
+    let mut lag = i32::from(controls.lag.min(controls.unit.max_lag()));
+    // the blind mode has no delay and no mask: the text is hidden until "Show all"; the number says so (as on the page)
+    if ui
+        .add_enabled(
+            !blind,
+            egui::Slider::new(&mut lag, 0..=i32::from(controls.unit.max_lag())).show_value(false),
+        )
+        .on_hover_text(txt().learn_tip)
+        .changed()
+    {
+        controls.lag = u8::try_from(lag).unwrap_or(1);
+    }
+    ui.label(lag_text(controls)).on_hover_text(txt().learn_tip);
+}
+
+/// The unit of the revealing: words, characters, blind.
+fn unit_buttons(ui: &mut egui::Ui, controls: &mut LearnControls) {
+    for (u, name, tip) in [
+        (RevealUnit::Words, txt().learn_unit_words, txt().learn_tip),
+        (RevealUnit::Chars, txt().learn_unit_chars, txt().learn_tip),
+        (
+            RevealUnit::Blind,
+            txt().learn_unit_blind,
+            txt().learn_unit_blind_tip,
+        ),
+    ] {
+        if ui
+            .selectable_label(controls.unit == u, name)
+            .on_hover_text(tip)
+            .clicked()
+            && controls.unit != u
+        {
+            controls.unit = u;
+            controls.lag = controls.lag.min(u.stored_max_lag());
+        }
+    }
+}
+
+/// The mask switch and "Show all".
+fn mask_and_show(
+    ui: &mut egui::Ui,
+    controls: &mut LearnControls,
+    blind: bool,
+    acts: &mut Vec<LearnAct>,
+) {
+    ui.add_enabled(
+        !blind,
+        egui::Checkbox::new(&mut controls.mask, txt().learn_mask),
+    );
+    if ui
+        .button(txt().learn_show_all)
+        .on_hover_text(txt().learn_tip)
+        .clicked()
+    {
+        acts.push(LearnAct::ShowAll);
+    }
+}
+
+/// A window at least this wide (points), and not lower than [`SIDE_MIN_H`], puts the controls of the Learn area in a column of cards on
+/// the right in the new look (M66; the page's `@media (min-width: 1200px) and (min-height: 640px)`).
+pub const SIDE_MIN_W: f32 = 1200.0;
+
+/// The lowest window (points) with the side column of the Learn area: a browser on a 1366 x 768 laptop has about 650 px of the page, the column
+/// scrolls on its own (UX review of M66, 2026-12-21; it was [`LEARN_LOW_H`]).
+pub const SIDE_MIN_H: f32 = 640.0;
+
+/// The width of the side column of the Learn area, points (the page's `--learn-side-w`).
+pub const SIDE_W: f32 = 340.0;
+
+/// What the side column hands back: the acts of its controls and what the stations card did.
+#[derive(Default)]
+pub struct SideOut {
+    /// The acts of the controls of the column (show all, the output, Farnsworth).
+    pub acts: Vec<LearnAct>,
+    /// The clicks of the stations card.
+    pub stations: StationsOut,
+}
+
+/// The heading of a card of the side column: bold, 15 points.
+fn side_heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).strong().size(15.0));
+    ui.add_space(2.0);
+}
+
+/// The side column of the Learn area in the new look (M66, the mockup "Nauka"): the cards "Learn on Air" (unit, delay, mask, show all),
+/// "Hints", "Sound" and "Stations", each always open, so that the panel buttons of the first row are not needed.
+#[allow(clippy::too_many_arguments)]
+pub fn learn_side(
+    ui: &mut egui::Ui,
+    controls: &mut LearnControls,
+    mon: &MonitorUi,
+    theme: &Theme,
+    stations: &[cw_lang::station_grade::Station],
+    limits: cw_lang::station_grade::Limits,
+    selected: Option<u32>,
+    collapsed: bool,
+) -> SideOut {
+    let mut out = SideOut::default();
+    let blind = controls.unit == RevealUnit::Blind;
+    egui::ScrollArea::vertical()
+        .id_salt("learn-side")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let card = crate::card_kit::card_frame(theme);
+            // the stations first: which one is too hard or too fast is what the learner looks at most (UX review of M66, 2026-12-21)
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                out.stations = if collapsed {
+                    show_stations_folded(ui, stations, &limits, selected, theme)
+                } else {
+                    show_stations(ui, stations, limits, selected, theme)
+                };
+            });
+            ui.add_space(4.0);
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                side_heading(ui, txt().ws_learn_name);
+                ui.horizontal(|ui| unit_buttons(ui, controls));
+                ui.horizontal(|ui| lag_control(ui, controls, blind));
+                ui.horizontal_wrapped(|ui| mask_and_show(ui, controls, blind, &mut out.acts));
+            });
+            ui.add_space(4.0);
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                side_heading(ui, txt().learn_aids);
+                ui.horizontal_wrapped(|ui| aid_chips(ui, controls, blind));
+            });
+            ui.add_space(4.0);
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                side_heading(ui, txt().learn_panel_sound);
+                sound_panel(ui, controls, mon, &mut out.acts);
+            });
+        });
+    out
+}
+
 /// The controls (delay, unit, mask, show all) and the rows of the Learn area for `channel`.
 #[allow(clippy::too_many_arguments)]
 pub fn show_learn(
@@ -790,89 +1021,50 @@ pub fn show_learn(
     if low && controls.aids_open && controls.sound_open {
         controls.sound_open = false;
     }
-    // the first row: how the text is revealed (T49.19: the aids are a row of their own, so that neither row wraps on a laptop)
-    row_margin().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            // a narrow window (the page's `@media (max-width: 860px)`): tighter spacing and a shorter slider, so that the second panel button does not
-            // fall to a line of its own (Spanish, Dutch at 800 points; T56.7 review)
-            if ui.ctx().content_rect().width() < NARROW_W {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.spacing_mut().slider_width = 64.0;
-            }
-            // in a low window the title goes (the button of the area says it), so that the button of the folded rows fits the row (T51.9)
-            if !low {
-                ui.strong(txt().ws_learn_name);
+    // the first row: how the text is revealed (T49.19: the aids are a row of their own, so that neither row wraps on a laptop); with the side
+    // column of the new look (M66) these controls are its cards and the area starts with the bar of the keys
+    if !extra.side {
+        row_margin().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                // a narrow window (the page's `@media (max-width: 860px)`): tighter spacing and a shorter slider, so that the second panel button does not
+                // fall to a line of its own (Spanish, Dutch at 800 points; T56.7 review)
+                if ui.ctx().content_rect().width() < NARROW_W {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().slider_width = 64.0;
+                }
+                // in a low window the title goes (the button of the area says it), so that the button of the folded rows fits the row (T51.9)
+                if !low {
+                    ui.strong(txt().ws_learn_name);
+                    ui.separator();
+                }
+                lag_control(ui, controls, blind);
                 ui.separator();
-            }
-            ui.label(txt().learn_lag);
-            let mut lag = i32::from(controls.lag.min(controls.unit.max_lag()));
-            // the blind mode has no delay and no mask: the text is hidden until "Show all"; the number says so (as on the page)
-            if ui
-                .add_enabled(
-                    !blind,
-                    egui::Slider::new(&mut lag, 0..=i32::from(controls.unit.max_lag()))
-                        .show_value(false),
-                )
-                .on_hover_text(txt().learn_tip)
-                .changed()
-            {
-                controls.lag = u8::try_from(lag).unwrap_or(1);
-            }
-            ui.label(lag_text(controls)).on_hover_text(txt().learn_tip);
-            ui.separator();
-            for (u, name, tip) in [
-                (RevealUnit::Words, txt().learn_unit_words, txt().learn_tip),
-                (RevealUnit::Chars, txt().learn_unit_chars, txt().learn_tip),
-                (
-                    RevealUnit::Blind,
-                    txt().learn_unit_blind,
-                    txt().learn_unit_blind_tip,
-                ),
-            ] {
-                if ui
-                    .selectable_label(controls.unit == u, name)
-                    .on_hover_text(tip)
-                    .clicked()
-                    && controls.unit != u
-                {
-                    controls.unit = u;
-                    controls.lag = controls.lag.min(u.stored_max_lag());
+                unit_buttons(ui, controls);
+                ui.separator();
+                mask_and_show(ui, controls, blind, &mut acts);
+                // the panels that the learner opens now and then (T56.7): the aids under the text, the sound; folded by default
+                ui.separator();
+                // a low window has room for one panel only: opening one folds the other (T56.7 review; the page does the same)
+                if panel_button(ui, controls.aids_open, txt().learn_aids, &aids_content()) {
+                    controls.aids_open = !controls.aids_open;
+                    if controls.aids_open && low {
+                        controls.sound_open = false;
+                    }
                 }
-            }
-            ui.separator();
-            ui.add_enabled(
-                !blind,
-                egui::Checkbox::new(&mut controls.mask, txt().learn_mask),
-            );
-            if ui
-                .button(txt().learn_show_all)
-                .on_hover_text(txt().learn_tip)
-                .clicked()
-            {
-                acts.push(LearnAct::ShowAll);
-            }
-            // the panels that the learner opens now and then (T56.7): the aids under the text, the sound; folded by default
-            ui.separator();
-            // a low window has room for one panel only: opening one folds the other (T56.7 review; the page does the same)
-            if panel_button(ui, controls.aids_open, txt().learn_aids, &aids_content()) {
-                controls.aids_open = !controls.aids_open;
-                if controls.aids_open && low {
-                    controls.sound_open = false;
+                if panel_button(
+                    ui,
+                    controls.sound_open,
+                    txt().learn_panel_sound,
+                    &sound_content(),
+                ) {
+                    controls.sound_open = !controls.sound_open;
+                    if controls.sound_open && low {
+                        controls.aids_open = false;
+                    }
                 }
-            }
-            if panel_button(
-                ui,
-                controls.sound_open,
-                txt().learn_panel_sound,
-                &sound_content(),
-            ) {
-                controls.sound_open = !controls.sound_open;
-                if controls.sound_open && low {
-                    controls.aids_open = false;
-                }
-            }
-        })
-    });
+            })
+        });
+    }
     // in a low window the rows keep less (T56.1 with a question of the quiz, T57.1 D2 always: the status bar stays free beside a playing file)
     let min_rows = min_rows_for(ui.ctx().content_rect().height());
     // the open panels may take what the rows and the lines that stay (the warning, the replays, the bar, the question) can spare, no more: when they do
@@ -880,43 +1072,34 @@ pub fn show_learn(
     // rows). The height of the lines that stay is the one of the last frame.
     let lower_id = egui::Id::unique("learn-lower-h");
     let lower_h: f32 = ui.data(|d| d.get_temp(lower_id)).unwrap_or(70.0);
+    // M66 (T66.8b): the transport (the warning, the replays, the notes) stands under the text; its height is the one of the last frame
+    let transport_id = egui::Id::unique("learn-transport-h");
+    let transport_h: f32 = ui.data(|d| d.get_temp(transport_id)).unwrap_or(30.0);
     let above_cap = (ui.available_height()
         - min_rows
         - lower_h
+        - transport_h
         - 2.0 * ui.spacing().item_spacing.y
         - SEPARATOR_H)
         .max(0.0);
-    egui::ScrollArea::vertical()
-        .id_salt("learn-panels")
-        .max_height(above_cap)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            if controls.aids_open {
-                learn_aids_row(ui, controls, blind);
-            }
-            if controls.sound_open {
-                sound_panel(ui, controls, mon, &mut acts);
-            }
-        });
+    if !extra.side {
+        egui::ScrollArea::vertical()
+            .id_salt("learn-panels")
+            .max_height(above_cap)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if controls.aids_open {
+                    learn_aids_row(ui, controls, blind);
+                }
+                if controls.sound_open {
+                    sound_panel(ui, controls, mon, &mut acts);
+                }
+            });
+    }
     let lower_top = ui.cursor().min.y;
-    if mon.available && controls.monitor {
-        // the warning about the feedback stays on the screen while the monitor is on, in the colour of a warning, panel open or folded (T49.19)
-        ui.colored_label(theme.warn, format!("\u{26a0} {}", txt().learn_monitor_tip));
-    }
-    replay_row(ui, controls, mon, &mut acts);
-    // a file has no sound to listen to: say so where the greyed row is, since the mask hides text the learner cannot hear (T56.5)
-    if mon.file_run {
-        ui.colored_label(theme.warn, format!("\u{26a0} {}", txt().learn_file_nosound));
-    } else if mon.available && !controls.monitor && mon.view.heard_s.is_some() {
-        // a replay with the monitor off moves the text back but plays nothing (T56.6)
-        ui.weak(txt().learn_replay_quiet);
-    }
     if controls.keybar {
         key_bar(ui, theme, mon);
-    }
-    if let Some(q) = &mon.quiz {
-        quiz_panel(ui, q, &mut acts);
     }
     let lower_now = ui.cursor().min.y - lower_top;
     ui.data_mut(|d| d.insert_temp(lower_id, lower_now));
@@ -930,10 +1113,12 @@ pub fn show_learn(
         .filter(|s| !s.rows.is_empty());
     if mon.hide_text && snapshot.is_some() {
         ui.weak(txt().learn_loop_hidden);
+        learn_transport(ui, controls, mon, theme, &mut acts);
         return acts;
     }
     let Some(mut snap) = snapshot else {
         ui.weak(txt().no_text);
+        learn_transport(ui, controls, mon, theme, &mut acts);
         return acts;
     };
     // the question comes before the callsign: while it is open the callsign stays masked (T56.3, as on the page)
@@ -965,7 +1150,7 @@ pub fn show_learn(
     // the lines under the rows (the hand, the trace) get their height first: the area of the rows would take all that is left
     let gap = ui.spacing().item_spacing.y;
     let (show_hand, show_trace) = fit_below(
-        ui.available_height(),
+        ui.available_height() - transport_h,
         mon.hand.is_some().then_some(size * 0.7 * 1.6 + gap),
         mon.trace.is_some().then_some(TRACE_H + gap),
         min_rows,
@@ -977,9 +1162,17 @@ pub fn show_learn(
     } + if show_trace { TRACE_H + gap } else { 0.0 };
     // `End` (T61.3): the field of the rows goes to the newest row and follows it again
     let jump_rows = take_rows_jump(ui.ctx());
+    // the question of the quiz lies over the lower edge of the rows (M66, T66.8c): the field keeps its height, and the rows get room
+    // under the newest one, as high as the question was in the last frame, so that the newest row stays above it
+    let quiz_id = egui::Id::unique("learn-quiz-h");
+    let quiz_h: f32 = if mon.quiz.is_some() {
+        ui.data(|d| d.get_temp(quiz_id)).unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let rows_out = egui::ScrollArea::vertical()
         .id_salt("learn-rows")
-        .max_height((ui.available_height() - below).max(min_rows))
+        .max_height((ui.available_height() - below - transport_h).max(min_rows))
         .min_scrolled_height(min_rows)
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -1032,6 +1225,7 @@ pub fn show_learn(
                 }
                 ui.add_space(size * 0.5);
             }
+            ui.add_space(quiz_h);
             if jump_rows {
                 ui.scroll_to_cursor_animation(
                     Some(egui::Align::BOTTOM),
@@ -1039,6 +1233,26 @@ pub fn show_learn(
                 );
             }
         });
+    if let Some(q) = &mon.quiz {
+        let field = rows_out.inner_rect;
+        let top = (field.bottom() - quiz_h.max(1.0)).max(field.top());
+        let area = egui::Rect::from_min_max(egui::pos2(field.left(), top), field.right_bottom());
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        );
+        let used = egui::Frame::new()
+            .fill(theme.bg_panel)
+            .show(&mut child, |ui| {
+                ui.set_width(area.width() - 12.0);
+                quiz_panel(ui, q, &mut acts)
+            })
+            .response
+            .rect
+            .height();
+        ui.data_mut(|d| d.insert_temp(quiz_id, used));
+    }
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(egui::Id::unique("learn-rows"), rows_out.inner_rect);
@@ -1068,6 +1282,7 @@ pub fn show_learn(
             acts.push(LearnAct::SeekTime(t));
         }
     }
+    learn_transport(ui, controls, mon, theme, &mut acts);
     acts
 }
 
@@ -1196,6 +1411,24 @@ fn trace_strip(ui: &mut egui::Ui, theme: &Theme, tr: &cw_lang::trace::Trace) -> 
             theme.text_faint,
         );
     }
+    // the time axis (M66, T66.8b): a tick and its distance from now along the lower edge
+    for back in cw_lang::trace::axis_ticks(span) {
+        let x = rect.right() - (back / span) as f32 * rect.width();
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.bottom() - 8.0),
+                egui::pos2(x, rect.bottom() - 1.0),
+            ],
+            egui::Stroke::new(1.0, theme.text_dim),
+        );
+        painter.text(
+            egui::pos2(x - 3.0, rect.bottom() - 2.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("\u{2212}{back:.0} s"),
+            egui::FontId::proportional(11.0),
+            theme.text_dim,
+        );
+    }
     let at = |pos: egui::Pos2| tr.time_at(f64::from((pos.x - rect.left()) / rect.width().max(1.0)));
     let resp = if let Some(pos) = resp.hover_pos() {
         let t = at(pos);
@@ -1298,6 +1531,17 @@ fn grade_mark(g: cw_lang::station_grade::Grade) -> (&'static str, &'static str) 
         Grade::Hard => ("\u{25a0}", txt().stations_hard),
         Grade::Unknown => ("?", ""),
     }
+}
+
+/// The word of the class of a station (M66, T66.8a): within reach, too fast, too weak, or both; none while the light is grey.
+pub fn reach_word(v: &cw_lang::station_grade::Verdict) -> Option<&'static str> {
+    use cw_lang::station_grade::{reach, Reach};
+    reach(v).map(|r| match r {
+        Reach::InReach => txt().stations_reach_ok,
+        Reach::TooFast => txt().stations_reach_fast,
+        Reach::TooWeak => txt().stations_reach_weak,
+        Reach::Both => txt().stations_reach_both,
+    })
 }
 
 /// The reason of a light as the tooltip says it, e.g. "42 WPM at a limit of 18" (`limits` give the numbers).
@@ -1439,6 +1683,15 @@ fn station_job(
         0.0,
         fmt(theme.text),
     );
+    // M66 (T66.8a): the class of the station in a word, after the numbers
+    if let Some(r) = reach_word(&st.verdict) {
+        // the word is whole on its line (`слишком быстрая` does not break in the middle, T66.10)
+        job.append(
+            &format!("  {}", r.replace(' ', "\u{a0}")),
+            0.0,
+            fmt(theme.text_dim),
+        );
+    }
     job
 }
 

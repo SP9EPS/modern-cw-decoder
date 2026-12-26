@@ -148,7 +148,7 @@
  },
  {
   "id": "zone-doubled-callsign-is-a-quiet-note",
-  "source": "owner decision 2026-12-01 (strong evidence narrower): RC-5 probe q2, the run station repeats the weak caller's callsign (was a warning)",
+  "source": "owner decision 2026-12-01 (strong evidence narrower): RC-5 probe q2, the run station repeats the weak caller's callsign (was a warning). T67.18: S52AB calls and DL1ABC answers on the same tone, so the 14 is DL1ABC's own zone: no note either",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [
@@ -174,10 +174,9 @@
   ],
   "expect": {
    "card": {
-    "sender": "S52AB",
-    "evidence": "doubled",
+    "sender": "DL1ABC",
     "zone": "-",
-    "hint": true
+    "hint": false
    }
   },
   "forbid": [

@@ -1,6 +1,7 @@
 //! `cw-cli sdr`: live IQ reception from the command line (M44, T44.7): `list`, `info`, `watch`, `record` and `decode`.
-//! A device is a spec: `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200]` (tones at `center + offset` Hz, amplitude,
-//! optionally on/off in ms), `file:PATH` (a recording, played as fast as it is read, or in real time with `--realtime`) or
+//! A device is a spec: `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200,cw=700/0.3/20/CQ DE DL1ABC K]` (tones at `center + offset` Hz,
+//! amplitude, optionally on/off in ms; stations with their speed in WPM and their text, which holds no comma and no plus), `file:PATH` (a
+//! recording, played as fast as it is read, or in real time with `--realtime`) or
 //! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, e.g. `cw-sdr-sim --realtime` or, later, `cw-sdr-soapy`).
 //! Lengths (`--secs`) are seconds of the stream, not of the clock.
 
@@ -211,7 +212,7 @@ pub fn run(args: &SdrArgs) -> Result<()> {
 }
 
 fn list(a: &ListArgs) -> Result<()> {
-    println!("kinds: sim[:noise=,seed=,tone=OFFSET/AMP[/ON_MS/OFF_MS][+...]]  file:PATH  helper:PROGRAM [ARGS]");
+    println!("kinds: sim[:noise=,seed=,tone=OFFSET/AMP[/ON_MS/OFF_MS][+...],cw=OFFSET/AMP/WPM/TEXT[+...]]  file:PATH  helper:PROGRAM [ARGS]");
     if let Some(d) = &a.device {
         let spec = d
             .strip_prefix("helper:")

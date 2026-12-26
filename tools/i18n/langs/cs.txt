@@ -13,10 +13,17 @@ context_rolling_general_only | funguje jen v oblasti Ragchew; v Contest a DX vyp
 context_rolling_needs_context | nejdřív zapněte kontext
 context_rolling_inactive | funguje jen při aktivním kontextu (viz výše)
 context_rolling_iq | nepoužívá se při dekódování souboru IQ
+context_rolling_band | nepoužívá se v režimu Pásmo
 context_rolling_hint | Ztlumený konec textu se ještě může změnit.
-context_rolling_weight_fixed | pevná (0,3), dokud je zapnuto Opravovat průběžně
+context_rolling_fixed | pevné, dokud je zapnuto Opravovat průběžně
 context_rolling_no_lm | Soubor {} nenalezen: průběžné opravy s obvyklým jazykovým modelem a bez bonusu za slova.
 context_rolling_no_words | Soubor {} nenalezen: průběžné opravy bez bonusu za slova.
+second_opinion | Druhý názor
+second_opinion_tip | Druhý dekodér přečte text ještě jednou ze zvuku, když si první nebyl jistý, a dosadí své čtení. Dělá to po konci relace, a při „Opravovat průběžně“ každých pár sekund; v tom případě čte znovu i každý text z ručního klíče a bugu, protože v něm často nesedí mezery. Změněná písmena a číslice jsou podtržené, posunutá mezera označená není. Kde nikdo nevysílal, zůstane malé „šum“. Pozor: změnit se může i značka, hlavně taková, která není v databázi. Jen CW. Potřebuje víc času procesoru.
+second_opinion_cw | jen pro CW, s neuronovým dekodérem (karta Dekodér)
+second_opinion_hint | Seznam značek, poznámky a spoty čekají na druhý názor: několik sekund po konci vysílání, bez přestávek až minutu. Karty a alarm začínají prvním čtením. N1MM dostává jen první čtení.
+second_opinion_no_lm | Soubor {} nenalezen: druhý názor nefunguje.
+second_opinion_band | Pásmo se dekóduje s nastavením, s nímž bylo spuštěno. Změna začne platit po novém spuštění pásma.
 context_missing_file | {} chybí vedle programu i v pracovní složce
 tnc_port | Port TNC
 tnc_hint | např. COM16
@@ -36,13 +43,14 @@ tut_areas_head | Pracovní oblasti
 tut_areas_text | Ragchew, Contest a DX jsou tři pracovní oblasti. Každá má vlastní nastavení (kontext, velikost textu, boční kartu, výšku vodopádu) a přepnutí text nemaže. Vyberte níže nebo stiskněte Ctrl+1, Ctrl+2 nebo Ctrl+3.
 tut_area_ragchew | Ragchew je rozhovor. Kontext používá jazykový model a knihu volacích znaků. Boční karta ukazuje poznámky QSO (jméno, QTH, reporty); zde jsou ve výchozím stavu zapnuté.
 tut_area_contest | Contest slouží k výměně v závodech. Vyberte závod z katalogu nebo vlastní formát výměny (zóna, pořadové číslo, libovolná nebo seznam ze souboru). Boční karta ukazuje výměnu (CALL, RST, ZONE, NR, FIELD) a kontext upřednostňuje pole výměny.
-tut_area_dx | DX je pro stanici na expedici. Zadejte její znak (nepovinné): kontext pak upřednostní tento znak, pevné fráze a „UP n“. Boční karta sleduje vlastní signál stanice DX: tempo QSO za hodinu a stanice, se kterými už pracovala. Pile-up nedekóduje.
+tut_area_dx | DX je pro stanici na expedici. Zadejte její znak (nepovinné): kontext pak upřednostní tento znak, pevné fráze a „UP n“. Boční karta sleduje vlastní signál stanice DX: tempo QSO za hodinu a stanice, se kterými už pracovala. Se zapnutým „Číst volající“ ukazuje i to, kde stanice opravdu poslouchá.
 tut_marks_head | Čtení nejistých znaků
 tut_marks_text | Dekodér označuje, jak si je jistý každým znakem; jistý znak je obyčejný. Řádek níže má všechna označení; čtěte jej zleva.
 tut_marks_example | Příklad, vymyšlený, aby ukázal každé označení: v CQ DE SP9ABC? bylo 9 přečteno s jistotou 45 % (šedě); A je oprava kontextu místo H (oranžové podtržení, první čtení je v bublině); B bylo přečteno s 58 % a jeho druhá možnost 8 s 37 % (fialové podtržení, malá horní 8); ? nešlo přečíst (jistota pod 30 %).
 tut_marks_grey | Šedá (9): dekodér si znakem není jist, jistota je pod prahem šedi (výchozí 60 %).
 tut_marks_q | ? : jistota je pod prahem otazníku (výchozí 30 %), znak je nečitelný a program nehádá.
-tut_marks_orange | Oranžové podtržení (A): kontext tento znak změnil poté, co vysílání skončilo. Najetím myší uvidíte první čtení.
+tut_marks_orange | Oranžové podtržení (A): kontext nebo druhý názor tento znak změnil poté, co vysílání skončilo. Najetím myší uvidíte první čtení.
+tut_marks_noise | … v řádku nebo malé „šum“ místo celého textu: podle druhého názoru tam nikdo nevysílal. Najetím myší uvidíte první čtení.
 tut_marks_purple | Fialové podtržení s malým horním znakem (B a 8): druhá volba dekodéru. Při „v textu“ je malý znak vidět; při „při najetí“ jen v bublině („B 58 % · 8 37 %“); při „vypnuto“ se nezobrazí.
 tut_next | Další
 tut_back | Zpět
@@ -65,11 +73,12 @@ catalogue_error | Katalog závodů není dostupný: {}
 list_file_hint | soubor se seznamem
 dx_call_hint | volací znak DX
 profile_reminder | profil: {}
-settings_unreadable | nastavení: {}; použity výchozí hodnoty{}
+settings_unreadable | Nastavení nelze přečíst, platí výchozí hodnoty: zkontrolujte svou značku a vstup{}
+settings_held | Soubor nastavení nelze přečíst ani přejmenovat: platí výchozí hodnoty a změny se neukládají. Zavřete program, který soubor drží.
 settings_backup_note | \s(starý soubor: settings.json.bak)
 settings_save_error | ukládání nastavení: {}
 time | Čas: {} s
-overruns | přetečení: {}
+overruns | ztracený zvuk: {} s
 clear | Vymazat
 uncertain_lt | nejisté <
 unreadable_for | „?“ pro
@@ -88,6 +97,7 @@ on_top_label | Vždy navrchu
 on_top_tip | Celé okno zůstává nad ostatními (Ctrl+T). Ne lišta: lišta je vždy nahoře.
 on_top_bar_tip | Lišta je vždy nahoře; Ctrl+. vrátí celé okno
 calls_header | Volací znaky
+calls_wait | čekám na druhý názor…
 none | žádné
 call_matches | shody: {}
 col_hz | =
@@ -98,7 +108,9 @@ alert_exact | ⚑ VÁŠ VOLACÍ ZNAK
 alert_near | ⚑ Možná váš volací znak
 alert_partial | ⚑ Část vašeho volacího znaku
 alert_dismiss | zavřít
+alert_show | Ukázat
 alert_line | =
+quoted | „{}“
 alerts_header | Alarmy
 alert_hist_tip | klikněte pro posun přepisu na toto místo
 tab_mycall | Můj znak a alarm
@@ -172,7 +184,7 @@ card_dx_worked | Navázaná QSO
 card_dx_free | volej
 card_dx_suggest | Nastavit {} jako stanici DX?
 card_dx_suggest_btn | Nastavit
-card_dx_tip | Pracuje s vlastním signálem stanice DX (její vysílací frekvencí). Nedekóduje pile-up a neví, na které frekvenci stanice poslouchá.
+card_dx_tip | Pracuje s vlastním signálem stanice DX (její vysílací frekvencí). Se zapnutým „Číst volající“ ukazuje i to, kde stanice opravdu poslouchá.
 ago_s | před {} s
 ago_min | před {} min
 card_notes | Poznámky k QSO
@@ -301,7 +313,7 @@ rig_display_signal | signál slyšený na tónu
 rig_display_carrier | nosnou (BFO)
 rig_pitch | Poslechový tón rádia
 rig_tune | Klepnutí smí ladit rádio
-rig_tune_tip | Jen na výslovný příkaz operátora; ladění z vodopádu přijde později.
+rig_tune_tip | Jen na výslovný příkaz operátora: nabídka vodopádu, Ctrl+Enter nebo Ctrl+R.
 rig_axis_rf | Osa vodopádu v kHz rádia
 rig_status_qrg | =
 rig_status_stale | {} (zastaralé)
@@ -310,7 +322,7 @@ rig_status_error | Rádio: bez spojení
 menu_tune_radio | Naladit rádio sem
 menu_tune_sdr | Naladit přijímač sem
 rig_tuning | Ladění rádia…
-rig_refuse_off | Ladění z vodopádu je vypnuto (Nastavení, Rádio)
+rig_refuse_off | Ladění rádia je vypnuto (Nastavení, Rádio)
 rig_refuse_source | Rádio není připojeno (Nastavení, Rádio)
 rig_refuse_stale | Žádný čerstvý kmitočet z rádia
 rig_refuse_tx | Rádio vysílá: neladím
@@ -350,6 +362,9 @@ rtty_baud | Rychlost (Bd)
 rtty_reverse | Prohodit mark a space
 rtty_usos | Návrat na písmena po mezeře (USOS)
 rtty_usos_tip | po mezeře se přijímač vrátí na písmena; vypněte pro vysílače, které posílají přepnutí na písmena výslovně
+rtty_context | Opravit text po konci vysílání (na zkoušku)
+rtty_context_tip | po konci vysílání je program přečte ještě jednou a opraví text se znalostí jazyka a značek z databáze. Pozor: značka, která v databázi není, se může změnit na podobnou z databáze. Změněná písmena jsou podtržená, předchozí jsou v nápovědě. Seznam značek, karty a alarmy zůstávají u prvního čtení. Výměna pomáhá jen po výběru závodu RTTY v oblasti Contest (karta Kontext)
+rtty_context_error | Text RTTY nebude opravován: jazykový model se nepodařilo načíst. Příjem pokračuje. ({})
 status_rtty_baud | =
 afc | Automatické doladění (AFC)
 capture_range | Rozsah zachycení
@@ -394,6 +409,7 @@ tnc_disconnect | Odpojit
 tnc_button_tip | Odpojit port ihned zavře a znovu ho neotevře, dokud neklepnete na Připojit
 app:tnc_help | Program zapisuje dekódovaný text na sériový port, který N1MM čte jako TNC. Vytvořte dvojici virtuálních portů (com0com), jeden zadejte sem a druhý dejte N1MM jako port CW Reader.
 web:tnc_help | Stránka zapisuje dekódovaný text na sériový port, který N1MM čte jako TNC (dvojice virtuálních portů, např. com0com). Z portu se nic nečte.
+tnc_second | N1MM dostává první čtení; druhý názor opravuje text jen zde.
 input_label | Vstup: {} {} Hz
 input_file | soubor
 model_label | Model: {}
@@ -401,6 +417,9 @@ model_classic | klasický
 tnc_status | =
 interface_error | rozhraní
 engine_error | jádro
+decoder_failed_note | Dekodér přestal pracovat a nepíše další text: stiskněte Stop, potom Start
+state_decoder_failed | porucha dekodéru
+sound_lost_note | Žádný zvukový výstup: alarm není slyšet. Program to zkusí znovu při dalším alarmu.
 no_wpm | =
 wpm_unit | =
 profile_tip | Profil kontextu; kliknutím změníte
@@ -422,7 +441,6 @@ exch_list | seznam ze souboru
 exch_any | libovolná
 dec_classic | Klasický
 dec_small | Neuronový (doporučeno)
-dec_large | Neuronový (velký)
 language_label | Jazyk
 about_btn | O programu
 about_tip | informace o programu, autorovi a licenci (Ctrl+F1)
@@ -457,7 +475,7 @@ dim_hint | Ztlumený řádek má vlevo kroužek vyplněný z poloviny.
 dim_multi_tip | V režimu "Všechny" se nic neztlumuje: ukazuje kanály, ne vysílání.
 marks_off_status | značky √ ≈ nečinné
 tnc_port_list_tip | Nalezené sériové porty (obnoví se při otevření). Název lze také zadat.
-ctx_area_general | Oblast Ragchew používá obecný jazykový model a seznam volacích znaků. Závod (Contest) a volací znak DX se nastavují po přepnutí oblasti v liště.
+ctx_area_general | Oblast Ragchew používá jazykový model a seznam volacích znaků. Závod (Contest) a volací znak DX se nastavují po přepnutí oblasti v liště.
 tune_step_label | Krok ladění šipek a kolečka
 tune_step_tip | Shift se šipkou nebo kolečkem je pět kroků.
 open_wav | Otevřít WAV…
@@ -655,6 +673,7 @@ alert_none | žádné alarmy
 mycall_title_mark | =
 call_tip | klik: kopírovat
 copied_call | zkopírováno {}
+first_reading | první čtení
 new_tip | posun na konec (klávesa End)
 wf_aria | Vodopád: klik ladí, kolečko mění frekvenci o {} Hz ({} Hz se Shiftem)
 tnc_test | Poslat zkoušku
@@ -698,6 +717,8 @@ rule_assisted | Dekodér CW se počítá jako pomoc; závoďte v kategorii Assis
 rule_multi_forbidden | Vícekanálové dekodéry jsou mimo kategorii Unlimited zakázány; program, který ukazuje několik signálů současně (režim více signálů), je vícekanálový.
 rule_allowed_all | Pomoc je povolena ve všech kategoriích.
 rule_allowed_no_classic | Pomoc je povolena ve všech kategoriích kromě překryvu Classic, kde je zakázána.
+rule_forbidden | Propozice zakazují dekodéry; v tomto závodě přijímejte sluchem.
+rule_forbidden_status | Propozice zakazují dekodéry
 state_file | Přehrává soubor
 state_capture_stopped | Příjem ze zvukové karty zastaven; Start jej obnoví
 zone_hint | {}: zóna CQ {}?
@@ -705,11 +726,18 @@ area_run | Stanice CQ (run)
 area_caller | Volající (QSO)
 per_channel_cards | Karta pro každý kanál (Všechny)
 per_channel_cards_tip | režim více signálů: každý kanál má vlastní výměnnou kartu, slova různých kanálů se na jedné kartě nikdy nemíchají; vypnuto: jedna karta jako dosud. Vodorovný vodopád ukazuje volačky u kanálů jen při zapnutém přepínači
+dx_listen_label | Číst i volající (oblast DX)
+dx_listen_tip | Vedle DX stanice se čte až 32 volajících, aby se zjistilo, kde opravdu poslouchá. Jen v režimu „Jeden“, CW, s neuronovým dekodérem a širokým filtrem v rádiu. Více zatěžuje procesor.
+dx_listen_off | Teď nefunguje: zvolte „Jeden“ a neuronový dekodér.
 card_channels | Karty kanálů
 card_follow | Sledovat poslední
 card_follow_tip | Karta sleduje kanál, který vysílal naposledy (kliknutí na řádek ponechá jeho kartu)
 rev_raw | surově: {}
 rev_other | jiné: {}
+rev_second | druhý názor
+rev_nobody | druhý názor: nikdo nevysílal
+rev_noise | šum
+rev_nothing | nic
 listen_only | Nemám značku (jen poslouchám)
 listen_only_tip | Vypne výzvu „Moje značka“ v liště a nápovědu u karty výměny
 wf_look_label | Vzhled vodopádu
@@ -751,6 +779,8 @@ tut_about | Verze, autor a licence jsou na poslední záložce Nastavení: O pro
 tut_panel_esc | Panel se zavře křížkem (✕) v jeho záhlaví nebo klávesou Esc, dokud je klávesnice v panelu.
 tut_rtty_head | RTTY (dálnopis)
 tut_rtty_text | Program přijímá také RTTY (dálnopis). Zapnete ho tlačítkem „RTTY“ na liště nebo klávesou Ctrl+Y.
+tut_learn_head | Učení v éteru
+tut_learn_text | Oblast Výuka (Ctrl+4) učí číst CW poslechem na živo: dekodér je klíč k odpovědím. Zapněte Poslech, nasaďte si sluchátka, poslouchejte a čtěte sami. Text se odkryje se zpožděním (do té doby jsou to tečky •), R ukáže vše, « 5 s zopakuje posledních pár sekund. Potřebujete živý zdroj (zvukovou kartu nebo SDR); soubory poslech nemají.
 sc_copy_call | Ctrl+Shift+C kopírovat nejnovější volací znak
 pick_input_btn | Vybrat vstup
 audio_settings_btn | Nastavení zvuku
@@ -773,6 +803,14 @@ bar_stopped | ■ ZASTAVENO · Ctrl+Shift+Enter
 bar_no_input | žádný vstupní signál
 bar_keyboard | klávesnice: dekodér
 card_dx_listen_caption | POSLOUCHÁ
+card_dx_read | Číst volající
+card_dx_measured | změřeno
+card_dx_unknown | není známo
+card_dx_count | nalezeno: {} z {}
+card_dx_up | jde nahoru
+card_dx_down | jde dolů
+card_dx_steady | stojí na místě
+card_dx_measured_tip | Kde volala stanice, které DX odpověděl, vůči frekvenci DX (s přesností asi 100 Hz). Je třeba slyšet obě stanice, v rozsahu asi 2,5 kHz. V silném pile-upu nastavte v rádiu pomalé AGC, nebo je vypněte. Počítadlo: kolik z posledních 4 odpovědí DX se podařilo umístit. Trojúhelníky na vodopádu ukazují tato místa, nejnovější je nejjasnější.
 new_paragraphs | ↓ nové: {}
 copy_all_tip | zkopíruje celý text s časy, jeden odstavec na řádek
 uncertain_tip | znaky s jistotou pod touto hodnotou jsou šedé
@@ -795,6 +833,8 @@ wf_speed_tip | + a − mění rychlost, dokud je vidět vodopád
 card_swap | Prohodit
 card_swap_tip | Prohodí stanici vedoucí a volajícího v této výměně (klávesa X)
 card_swapped | prohozeno ručně (X vrátí)
+card_first | 1. čtení
+card_first_tip | první čtení; druhý názor za chvíli
 card_swapped_touch | prohozeno ručně (⇄ vrátí)
 sc_swap | X prohodit stanici vedoucí a volajícího (Závod)
 wav_why_empty | soubor je prázdný (0 B)
@@ -932,7 +972,7 @@ sdr_mode_band | Pásmo (všechny signály)
 sdr_mode_tip | Přijímač dekóduje jeden signál na nastavené frekvenci jako rádio. Pásmo prohledává celý proud, najde signály a dekóduje každý; kliknutím na signál ho uslyšíte.
 sdr_max_tracks | Současně dekódovaných signálů
 sdr_rtty | Dekódovat i RTTY
-sdr_rtty_tip | Dvojice tónů vzdálené 170 Hz (mark = nižší tón, bez automatického obrácení) se dekódují jako RTTY (45,45, 50, 75 Bd) místo CW a jejich spoty uvádějí RTTY. Platí od dalšího startu; vyžaduje trochu víc výkonu.
+sdr_rtty_tip | Dvojice tónů vzdálené 170 Hz (mark = vyšší tón, bez automatického obrácení) se dekódují jako RTTY (45,45, 50, 75 Bd) místo CW a jejich spoty uvádějí RTTY. Platí od dalšího startu; vyžaduje trochu víc výkonu.
 band_centre | Střed (kHz)
 band_centre_tip | Střed proudu, který přijímač pokrývá. Při 96 kS/s jsou vidět signály přibližně do 45 kHz na každou stranu.
 band_status | nalezeno {} · dekódováno {}
@@ -1033,17 +1073,8 @@ sap_strategy_tip | Co záleží nejvíc: snadné = tempo blízké vašemu, rychl
 sap_group_window | okno k volání
 sap_group_prepare | připravte se
 sap_group_watch | sledujte
-sap_points | {} b.
-sap_no_points | bez hodnocení
 sap_why | Důvody
 sap_care | Pozor
-sap_note | Body ukazují vaši preferenci, ne šanci na spojení. Okno je CQ, které skončilo nejpozději před 8 s; konec spojení je domněnka.
-sap_parts | Složky (váha × hodnota)
-sap_c_phase | fáze
-sap_c_tempo | tempo
-sap_c_quality | příjem
-sap_c_cq | opakované CQ
-sap_c_call | značka
 sap_r_cq_ended | CQ právě skončilo
 sap_r_cq_going | vysílá CQ
 sap_r_ending | pravděpodobně končí spojení
@@ -1061,9 +1092,6 @@ sap_r_call_unsure | značka nejistá
 sap_r_call_none | zatím bez značky
 sap_r_doubt | {} nejistých znaků
 sap_r_no_data | příliš málo měření
-sap_q_title | Další stanice
-sap_q_empty | Teď žádný návrh
-sap_q_pinned | připnutá
 sap_q_lost | připnutá stanice zmizela
 sap_q_next | Další
 sap_q_pin | Připnout
@@ -1071,7 +1099,7 @@ sap_q_unpin | Odepnout
 sap_q_skip | Přeskočit
 sap_q_listen | Poslouchat
 sap_q_back | Zpět
-sap_q_tip | Tři nejlepší návrhy podle bodů níže. Připnutá stanice zůstane, dokud nezmizí. Do rádia ani deníku nic nejde; Poslouchat jen přeladí tón tohoto programu.
+sap_q_tip | Tři nejlepší návrhy podle hodnocení stanic (nastavení bodování níže). Připnutá stanice zůstane, dokud nezmizí. Tato tlačítka nic neposílají do rádia ani deníku; Poslouchat jen přeladí tón tohoto programu.
 sc_sap_next | N další návrh (Závod)
 sc_sap_pin | F připnout nebo odepnout vybranou stanici (Závod)
 sc_sap_skip | K přeskočit vybranou stanici do jejího dalšího CQ (Závod)
@@ -1124,3 +1152,198 @@ learn_panel_show | Zobrazit panel (volba se pamatuje)
 learn_panel_hide | Skrýt panel
 transcript_label | Přepis
 learn_rows_label | Řádky učení
+wf_labels_off | Vypnuto
+wf_labels_call | Značka
+wf_labels_full | Úplné (+ zbývající čas)
+wf_letters_label | Písmena na vodopádu
+wf_letters_tip | Ve vodorovném zobrazení leží přijatá písmena na signálu, ze kterého pocházejí, ve svislém stojí celá slova vedle stopy stanice. V oblasti Výuka, v RTTY a ve svislém vzhledu „Hřbety“ nejsou.
+qso_steps_label | Kroky QSO
+qso_step_call | volání
+role_cq | CQ
+role_caller | VOLÁ
+field_sure | jisté
+field_unsure | nejisté
+field_missing | neslyšeno
+prev_complete | úplné
+prev_partial | neúplné
+stations_reach_ok | v dosahu
+stations_reach_fast | příliš rychlá
+stations_reach_weak | příliš slabá
+stations_reach_both | příliš rychlá a slabá
+exchange_collapse | Sbalit kartu Výměna
+exchange_expand | Rozbalit kartu Výměna
+radar_map_label | Mapa stanic (šipky: další stanice)
+wf_labels_sr | Popisky stanic ve vodopádu
+sc_tune_next | Ctrl+Enter naladit rádio na další stanici z fronty (Závod)
+sc_tune_back | Ctrl+R vrátit rádio na frekvenci před Ctrl+Enter (Závod)
+rig_refuse_home | Žádná frekvence, na kterou se lze vrátit
+rig_refuse_home_band | Frekvence návratu je na jiném pásmu: neladím
+rig_refuse_home_hidden | Ctrl+R funguje, když je vidět ↩ s frekvencí (Contest)
+rig_refuse_target | Žádná stanice, na kterou lze rádio naladit
+rig_refuse_heard | Tato stanice teď není slyšet: neladím
+rig_refuse_hidden | Ctrl+Enter ladí rádio, když je vidět další stanice (Contest)
+rig_refuse_file | Přehrává se soubor: neladím
+rig_refuse_changed | Cíl se změnil: stiskněte znovu
+rig_source_n1mm | =
+rig_tune_n1mm | N1MM nepotvrdil přeladění: zkontrolujte kmitočet rádia
+rig_refuse_n1mm_radio | N1MM nemá spojení s rádiem: neladím
+rig_n1mm_changed | Aktivní rádio v N1MM se změnilo: zkontrolujte kmitočet
+rig_tune_n1mm_note | Když vysíláte klíčem nebo PTT připojeným k rádiu, program o tom neví a může rádio přeladit. Klávesy fungují v okně tohoto programu; v N1MM Ctrl+Enter zapíše spojení.
+n1mm_enable | Přijímat data z N1MM (UDP)
+n1mm_tip | Kmitočet, druh provozu a zda N1MM vysílá. Také zapsaná spojení. Jen z tohoto počítače. Přes UDP program do N1MM posílá jen přeladění rádia, a to jen na váš příkaz.
+n1mm_port | Port UDP
+n1mm_howto | V N1MM: Config, Config Ports, Broadcast Data: zaškrtněte Radio + Contacts a přidejte adresu 127.0.0.1:{}. Ostatní adresy nechte.
+n1mm_key_note | N1MM hlásí jen to, co samo vysílá. Klíč ani PTT připojené k rádiu nevidí.
+n1mm_waiting | Čekám na N1MM (port {})
+n1mm_no_radio | N1MM: pakety přicházejí, ale bez kmitočtu. Zaškrtněte Radio v Broadcast Data.
+n1mm_unreadable | N1MM: nečitelné pakety ({})
+n1mm_busy_help | Zavřete onen program, nebo zde zadejte jiný port a přidejte ho i v N1MM. Program to zkouší znovu sám.
+n1mm_use | Brát kmitočet z N1MM
+n1mm_ok | N1MM: paketů {}, odmítnuto {}
+n1mm_busy | N1MM: port {} používá jiný program
+n1mm_failed | N1MM: na portu {} nelze naslouchat ({})
+n1mm_follow | Nastavovat mou značku a závod podle N1MM
+n1mm_follow_tip | Jen když N1MM ohlásí novou hodnotu; co tu změníte později, zůstane. Závod je známý po prvním zapsaném spojení.
+n1mm_close | Zavřít kartu výměny po zapsání spojení
+n1mm_close_tip | Vypnuto: stanice dostane jen značku B4 (už udělaná).
+n1mm_no_rig | N1MM nemá spojení s rádiem: kmitočet je ten zadaný v N1MM.
+n1mm_log | Log N1MM: {}, spojení od spuštění programu: {}
+worked_tip | Udělaná na tomto pásmu v {} UTC (log N1MM)
+logged_second | druhý názor: {}
+logged_second_tip | V logu je {}, ale druhý názor čte {}. Zkontrolujte záznam v N1MM.
+next_worked | Přečtené stanice už jsou udělané (B4).
+n1mm_contest_unknown | Tento závod program nezná: vyberte závod ručně.
+check_target | Je to {}
+check_other | Jiná stanice: {} (měla být {})
+check_silence | Nic nepřečteno: {}
+check_unknown | Nevím, zda je to {}
+rig_refuse_band | Stanice je mimo amatérská pásma: neladím
+rig_refuse_other_band | Stanice je na jiném pásmu než rádio: neladím
+rig_refuse_soon | Rádio se ladilo před chvílí: stiskněte znovu
+next_title | Další stanice
+next_none | Teď žádný cíl. Objeví se, až přečtu stanici.
+next_heard | slyším {} dB
+next_free_waiting | skončila CQ, čeká
+next_free_cq | volá CQ
+next_free_repeats | opakuje CQ
+next_free_ending | asi končí spojení
+next_free_busy | ve spojení
+next_free_unknown | nevím, zda je volná
+bar_free | volná
+bar_busy | obsazená
+next_away | Odložené:
+next_away_cq | do nového CQ
+next_away_tip | Vrátit do fronty
+next_tune | Naladit: {}
+here_radio | Rádio:
+here_checking | ověřuji…
+here_target | je to ona
+here_other | jiná stanice
+here_other_who | je tu {}
+here_busy | odpověděla jiným: {}
+here_silence | nic nepřečteno
+ears_title | SDR na pozadí
+ears_enable | SDR poslouchá celé pásmo, zatímco dekódujete zvuk rádia
+ears_tip | Stanice mimo slyšený úsek jdou do karty „Další stanice“ (oblast Contest, CW). Program sám přeladí SDR na pásmo rádia. Rádia se nedotkne. Hledá i tichá místa pro CQ (Ragchew, Contest, DX).
+ears_main | SDR je hlavním zdrojem signálu (Nastavení, SDR), proto neposlouchá na pozadí.
+ears_pick | stiskněte „{}“ a vyberte přijímač (simulovaný tu nefunguje)
+ears_wait | čeká na kmitočet rádia
+ears_wait_rx | začne s příjmem CW (Ragchew, Contest, DX)
+ears_run | {}–{} kHz
+ears_clock | Hodiny SDR: oprava {} ppm
+ears_clock_new | Hodiny SDR ještě nejsou ověřené: kmitočty stanic mohou být posunuté o několik set Hz. Opravu dá první stanice, kterou slyší rádio i SDR.
+ears_clock_forget | Zapomenout korekci
+ears_clock_forget_tip | Smaže korekci hodin SDR. Použijte, když „Naladit“ mine stanici. Se zapnutým RIT může být kmitočet z rádia chybný: vypněte RIT.
+ears_listen | Tuto stanici slyší jen SDR. Ctrl+Enter na ni naladí rádio.
+ears_off | nefunguje
+ears_fail | nefunguje, zkouším každých 15 s: {}
+ears_card_off | SDR nefunguje
+ears_card_off_tip | V seznamu jsou jen stanice, které slyší rádio.
+ears_unchecked | hodiny neověřeny
+ears_quiet | nic nepřečteno; hodiny SDR neověřeny, hledejte vedle
+ears_category | SDR na pozadí funguje jako skimmer: v závodech ho používejte jen v kategorii Assisted, pokud pravidla neříkají jinak.
+ears_rig | potřebuje spojení s rádiem: Hamlib nebo flrig (výše)
+ears_row_tip | Slyší ji SDR, rádio zatím ne. Úroveň platí pro anténu SDR.
+ears_signals | dekódované stanice: {}
+ears_over | SDR přebuzené
+ears_locked | Chcete-li změnit přijímač, vypněte na chvíli SDR na pozadí.
+here_unknown | nevím, zda je to ona
+film_calling | {} volá…
+film_callers | Volajících: {}+
+film_will_answer | Odpoví {}?
+film_answers | odpovídá…
+film_you | TOBĚ!
+film_sends | ZNAČKA, KTEROU DÁVÁ {}
+film_own_call | TVOJE ZNAČKA
+film_on_air | VYSÍLÁŠ
+film_others | Další volající: nejméně {}
+film_try | Otevřete v prohlížeči, bez instalace:
+replay_btn | Záznam
+replay_tip | Krátký film z tohoto spojení: zvuk, vodopád a písmena
+replay_title | Záznam DX spojení
+replay_list | Spojení (posledních 10, jen do zavření)
+replay_my_call | Vaše značka
+replay_english | Texty v angličtině
+replay_play | Přehrát
+replay_stop | Zastavit
+replay_save | Uložit film
+replay_cancel | Přerušit
+replay_share | Sdílet
+replay_progress | Průběh
+replay_recording | Nahrávám: {} z {} s. Nechte tuto kartu viditelnou.
+replay_saved | Uloženo jako {}
+replay_cancelled | Nahrávání přerušeno, soubor nevznikl.
+replay_hidden | Nahrávání skončilo, protože karta nebyla vidět. Uložte znovu.
+replay_error | Film se nepodařilo nahrát: {}
+replay_webm | Tento prohlížeč ukládá WebM, ne MP4. Některé telefony a komunikátory ho neotevřou.
+replay_no_format | Tento prohlížeč neumí nahrávat filmy.
+replay_none | Z tohoto spojení film není: vaše značka nebyla přečtena celá, nebo už chybí zvuk.
+replay_live | Spojení ještě probíhá. Po skončení se tu objeví celý film.
+replay_local | Film vzniká v tomto zařízení. Program ho nikam neposílá.
+replay_open | Otevřít film v prohlížeči
+replay_open_hint | Program uloží soubor do složky nahrávek a otevře ho v prohlížeči. Tam si film přehrajete, opravíte značky a uložíte video.
+replay_file | Uloženo: {}
+replay_write_failed | Soubor se nepodařilo zapsat: {}
+replay_file_hint | Pokud se prohlížeč neotevřel, otevřete tento soubor.
+replay_copy_path | Kopírovat cestu
+replay_going_on | probíhá
+replay_partial | Film není úplný: spojení ještě probíhalo.
+replay_takes | Uložení potrvá asi {} s. Karta musí zůstat viditelná.
+sc_replay | V Záznam DX spojení: nejnovější film ze spojení
+cq_title | Místo pro CQ
+cq_tip | Je ticho tam, kde chcete volat CQ (Q)
+cq_quiet | ticho {}
+cq_up | Nejbližší signál: o {} výš, {}
+cq_down | Nejbližší signál: o {} níž, {}
+cq_beside | Nejbližší signál: {} vedle, {}
+cq_no_near | V okolí není slyšet žádný signál
+cq_weak | slabý
+cq_strong | silný
+cq_ask | „Ticho“ znamená, že tady není nic slyšet. Před CQ poslouchejte a zeptejte se QRL?
+cq_early | Poslouchám pásmo: {} z {}
+cq_early_why | Kratší poslech nerozliší tiché místo od stanice, která zrovna mlčí.
+cq_crowd | Tiché místo není vidět
+cq_crowd_why | Seznam se objeví sám, až se někde ztiší. Poslouchám {}–{} kHz.
+cq_no_segment | SDR slyší {}–{} kHz, kde není segment CW. Přelaďte SDR.
+cq_here | Tam, kde stojí rádio{}: ticho {}
+cq_here_busy | Tam, kde stojí rádio{}: je slyšet signál
+app:cq_here_sdr | Tichá místa na celém pásmu ukáže SDR: Nastavení, SDR.
+web:cq_here_sdr | Tichá místa na celém pásmu ukazuje program pro Windows s přijímačem SDR.
+cq_tuned | naladěno
+cq_tuned_ask | Poslouchejte a zeptejte se QRL?, než zavoláte CQ.
+cq_back | Zpět na {}
+cq_more | Ukázat jiná místa
+cq_live | Spusťte živý příjem: ze souboru nelze poznat, zda je na kmitočtu ticho.
+cq_unsure | ≈ hodiny SDR nejsou ověřené, kmitočet může být posunutý.
+cq_changed | Místo se právě změnilo: stiskněte znovu
+cq_here_none | Tam, kde stojí rádio{}: poslouchám…
+cq_here_early | Tam, kde stojí rádio{}: zatím ticho, {}
+cq_here_tx | Rádio vysílá: neposlouchám
+cq_here_no_near | Ve filtru rádia není slyšet žádný jiný signál
+cq_filter | Úzký filtr skrývá sousedy: na chvíli ho rozšiřte.
+cq_ask_rtty | „Ticho“ znamená, že tady není nic slyšet. Před CQ poslouchejte a zeptejte se, zda je kmitočet obsazený.
+cq_tuned_busy | Je slyšet signál: poslouchejte, než zavoláte
+cq_quiet_least | ticho nejméně {}
+cq_refuse_segment | Toto místo je mimo segment CW: neladím
+cq_refuse_band | SDR poslouchá jiné pásmo než rádio: neladím
+sc_cq | Q Místo pro CQ: je ticho tam, kde chcete volat CQ

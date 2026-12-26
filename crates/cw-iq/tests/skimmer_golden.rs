@@ -157,5 +157,7 @@ fn the_skimmer_events_are_the_same() {
         ev.len()
     );
     assert!(closed > 20, "only {closed} tracks closed");
-    assert_eq!(h, 0x2355_f968_e86e_797b);
+    // up to T44.31 it was 0x2355_f968_e86e_797b: two tracks (20 characters) were opened and lost their decoder in the same step;
+    // they are not opened any more, everything else is the same (`docs/results/t4431-skimmer-tracone-tory.md`)
+    assert_eq!(h, 0xe7b0_e6be_edee_fa29);
 }

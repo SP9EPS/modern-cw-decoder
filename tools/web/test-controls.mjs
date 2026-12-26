@@ -109,6 +109,7 @@ try {
   for (const [saved, want] of [['abc', '600'], ['', '600'], ['9000', '3500'], ['50', '200'], ['1800', '1800']]) {
     const p2 = await t.open({ width: 1200, height: 700, init: `localStorage.setItem('cw.freq', ${JSON.stringify(saved)}); localStorage.setItem('cw.setup', '1');` });
     check(`tone: a saved tuning "${saved}" shows as ${want}`, (await p2.inputValue('#freq-input')) === want, await p2.inputValue('#freq-input'));
+    await p2.context().close();
   }
   // the dimmed part of the picture and the note of a tuning beyond the narrow view
   const geo = await page.evaluate(() => window.__cwTest.waterfallInfo()?.geometry);
@@ -166,6 +167,7 @@ try {
   check('a disabled select disables its buttons, and enabled again frees them', true);
   await closeSettings(page);
   check('no page errors', page.errors.length === 0, page.errors.join('|'));
+  await page.context().close();
 
   // a phone: the groups wrap, nothing scrolls sideways
   const phone = await t.open({ width: 360, height: 740 });

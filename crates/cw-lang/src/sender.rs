@@ -8,9 +8,12 @@
 //! 2. `<from> <report>` where `<from>` is the sender named before: the other station answers; it is not the sender
 //!    named before, and rule 3 applies.
 //! 3. `<CALL> <report>` with CALL not the CQ station: the CQ station (the first callsign after `CQ`, or after
-//!    `CQ ... DE`, within [`CQ_CALL_MEMORY_S`]) sends; CALL becomes the addressee.
-//! 4. `TU <report>`, `R <report>`, `<report>` or `<CQ station> <report>`: the addressee of rule 3 (within
-//!    [`ADDRESSEE_MEMORY_S`]) sends and is forgotten.
+//!    `CQ ... DE`, within [`CQ_CALL_MEMORY_S`]) sends; CALL becomes the called station. The callsign sent twice is no other case but in rule 7.
+//! 4. `TU <report>`, `R <report>`, `<report>` or `<CQ station> <report>` after that, within [`ADDRESSEE_MEMORY_S`]: the called station sends when a pause was
+//!    in between. In the same transmission, and once it has answered, the number of the report tells (T67.18): another number than the called station got
+//!    is its own; the same number is the CQ station's, which repeats, unless it is a zone of the called station's country ([`SenderRule::set_zones`]).
+//!    `<called station> <report>` with another number than it got is its own too, in every transmission, when the CQ station is known. All this ends with a
+//!    report to another callsign, with a `CQ`, and with a `TU` after the answer. When the operator runs, every such report is the called station's.
 //! 5. `TU <CALL>` with no CQ station heard: CALL becomes the CQ station once the same callsign follows `TU` in at
 //!    least two separate overs ([`SenderRule::new_over`] starts one). One over is not enough, and a `TU` that answers
 //!    a caller (a caller is pending, rule 3) is not taken.
@@ -19,13 +22,22 @@
 //!    2026-11-30); the caller is still waited for. Limit (typical cases only): a caller who repeats his own bare report after
 //!    his own `AGN` is taken for the run station's repeat as well, and a repeat that comes with a callsign in front is not
 //!    this rule's.
+//! 7. `<CALL> <CALL> <report>` (T67.18): mostly CALL calls and the CQ station answers it on the same tone, which is rule 3. It is the report of CALL itself when
+//!    the CQ station is not known, when CALL was sent a report in this contact (it corrects its callsign), or when the number is a zone of CALL's country and not
+//!    of the CQ station's.
+//!
+//! [`SenderRule::frozen`] is the rule without the numbers, as it was before T67.18.
 //!
 //! No callsign to attribute: no sender. The memory of the run station (the CQ station) and rule 5 live in [`crate::roles`]; each
 //! attribution also says by what [`Evidence`] it knows the sender and in which [`Role`] the sender is.
 
+use crate::cty::CtyTable;
+use crate::exchtracker::expand_cut_numbers;
+use crate::over::PARAGRAPH_GAP_S;
 use crate::profile::valid_call;
 use crate::roles::RunStation;
 pub use crate::roles::{Evidence, Role};
+use std::sync::Arc;
 
 /// The CQ station's callsign is remembered this long without hearing it again (seconds of stream time). Hearing the
 /// callsign again (a runner's `TU <CALL>`, a new `CQ`) renews the time.
@@ -37,7 +49,7 @@ pub const CQ_LOOK_S: f64 = 6.0;
 /// (seconds): the pause after `CQ TEST` before the callsign is often longer than [`crate::over::OVER_GAP_S`] at slow keying
 /// by hand (T38.6b). Longer than this pause, the transmission is over and the window closes (L8-a4).
 pub const RUN_KEEP_GAP_S: f64 = 3.0;
-/// The addressee of `<CALL> 5NN` is remembered this long (seconds).
+/// The called station of `<CALL> 5NN` is remembered this long (seconds).
 pub const ADDRESSEE_MEMORY_S: f64 = 30.0;
 /// A sender named by `DE` and the callsign it was answered by count for this long (seconds).
 pub const EXCHANGE_WINDOW_S: f64 = 30.0;
@@ -53,19 +65,27 @@ const QSO_SPELLINGS_KEPT: usize = 32;
 
 /// Two readings of a callsign that differ by at most one character (one replaced or one missing).
 pub fn same_station(a: &str, b: &str) -> bool {
+    one_off(a, b, |x, y| x == y)
+}
+
+/// [`same_station`] for readings with doubtful letters: a `?` may stand for any letter, so `DL5??L` may be `DL5QSL`.
+pub fn may_be_station(a: &str, b: &str) -> bool {
+    one_off(a, b, |x, y| x == y || x == '?' || y == '?')
+}
+
+/// Whether `a` and `b` differ by at most one character (one replaced or one missing), the letters compared by `same`.
+fn one_off(a: &str, b: &str, same: fn(char, char) -> bool) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    match a.len().cmp(&b.len()) {
-        std::cmp::Ordering::Equal => a.iter().zip(&b).filter(|(x, y)| x != y).count() <= 1,
-        std::cmp::Ordering::Greater => (0..a.len()).any(|i| {
-            let mut v = a.clone();
-            v.remove(i);
-            v == b
-        }),
-        std::cmp::Ordering::Less => (0..b.len()).any(|i| {
-            let mut v = b.clone();
-            v.remove(i);
-            v == a
-        }),
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let fits = |x: &[char], y: &[char]| x.iter().zip(y).all(|(x, y)| same(*x, *y));
+    match long.len() - short.len() {
+        0 => {
+            let differ = long.iter().zip(&short).filter(|(x, y)| !same(**x, **y));
+            differ.count() <= 1
+        }
+        1 => (0..long.len())
+            .any(|i| fits(&long[..i], &short[..i]) && fits(&long[i + 1..], &short[i..])),
+        _ => false,
     }
 }
 
@@ -121,20 +141,85 @@ pub struct Attribution {
     pub answers: bool,
     /// The callsign that stood directly in front of the report, if one did (as received).
     pub lead: Option<String>,
+    /// That callsign was sent in an earlier transmission than the report (`DL1ABC`, a pause, `5NN 14`): most likely the sender's own. The pause is
+    /// longer than [`PARAGRAPH_GAP_S`]: at 12 WPM the stamps of `L` and `5` in `DL5QSL 5NN` are 1.6 s apart, more than [`crate::over::OVER_GAP_S`].
+    pub lead_apart: bool,
     /// By what the sender is known ([`Evidence::None`] when no sender is named).
     pub evidence: Evidence,
     /// The role of the sender: the run station, a caller, or unknown (the operator's own role is the model's to say).
     pub role: Role,
 }
 
+/// How far the contact with the called station is (rule 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Contact {
+    /// Its answer is awaited.
+    Awaited,
+    /// It has answered, and may send its report again.
+    Answered,
+    /// A `TU` came after the answer, or a `CQ`: what follows belongs to another contact.
+    Over,
+}
+
+/// The called station: the one that a report was sent to last (rule 3).
+#[derive(Clone, Debug)]
+struct Called {
+    /// The callsign in front of that report.
+    call: String,
+    /// When that report began.
+    t: f64,
+    /// The callsign was heard at least twice by then.
+    twice: bool,
+    /// The over of that report.
+    over: u32,
+    /// The number of that report as it was [`meant`], when it was read.
+    sent: Option<String>,
+    contact: Contact,
+    /// Only a pause tells its answer, and it answers once: the operator was called, or the rule is the [`SenderRule::frozen`] one.
+    by_pause: bool,
+    /// A report came after that one that is not its own: a `TU` does not answer it any more (rule 5).
+    passed: bool,
+}
+
+impl Called {
+    /// Within [`ADDRESSEE_MEMORY_S`] of the report that was sent to it.
+    fn in_time(&self, t: f64) -> bool {
+        (0.0..=ADDRESSEE_MEMORY_S).contains(&(t - self.t))
+    }
+}
+
+/// Whose the report is that comes after the one sent to the called station (rule 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// The called station's.
+    Called,
+    /// The CQ station's, which sends its report again.
+    Run,
+    /// Nothing tells.
+    Unknown,
+}
+
+/// A number as it was meant: the cut numbers in digits, without zeros in front (`A4` is `14`, `T5` is `5`).
+fn meant(number: &str) -> String {
+    let digits = expand_cut_numbers(number).unwrap_or_else(|| number.to_string());
+    match digits.trim_start_matches('0') {
+        "" => "0".to_string(),
+        short => short.to_string(),
+    }
+}
+
 /// Follows the words of one text stream and says who sent each report.
 #[derive(Clone, Debug, Default)]
 pub struct SenderRule {
     run: RunStation,
-    addressee: Option<(String, f64, bool)>,
-    /// The over the addressee was named in: the caller answers in a later one, a second report in the same over is the same
-    /// station's repeat (`S52AB 5NN 001 5NN 001`, RC-8).
-    addressee_over: u32,
+    called: Option<Called>,
+    /// The previous word was a report to the called station: the number after it is the one that station got.
+    to_called: bool,
+    /// The previous word was a report.
+    after_report: bool,
+    /// The countries of the callsigns ([`SenderRule::set_zones`]).
+    zones: Option<Arc<CtyTable>>,
+    frozen: bool,
     /// The sender named by `<to> DE <from>` and when it ended.
     named: Option<(String, f64)>,
     after_de: bool,
@@ -178,16 +263,34 @@ impl SenderRule {
         SenderRule::default()
     }
 
+    /// The rule as it was before T67.18, for the frozen automaton ([`crate::qsofsm`]): it looks at no number. The called station answers once, after a pause,
+    /// and `<CALL> <CALL> <report>` is always the report of CALL.
+    pub fn frozen() -> Self {
+        SenderRule {
+            frozen: true,
+            ..SenderRule::default()
+        }
+    }
+
+    /// The countries of the callsigns, for exchanges with the CQ zone: they tell whose a zone is when the numbers alone do not (rules 4 and 7).
+    pub fn set_zones(&mut self, zones: Option<Arc<CtyTable>>) {
+        self.zones = zones;
+    }
+
     /// A prosign (`<AR>`, `<KN>`...): the over is ending, a callsign after it is not a repeat of the sender.
     pub fn prosign(&mut self) {
         self.sender_end = None;
     }
 
-    /// Forgets everything: the CQ station, the addressee and the sender named by `DE` (a retune, Clear, a new file). The
-    /// operator's own callsign is a setting, not a memory: it stays.
+    /// Forgets everything: the CQ station, the called station and the sender named by `DE` (a retune, Clear, a new file). The
+    /// operator's own callsign and the countries are settings, not a memory: they stay.
     pub fn reset(&mut self) {
         let own = self.run.own().map(str::to_string);
-        *self = SenderRule::new();
+        *self = SenderRule {
+            zones: self.zones.take(),
+            frozen: self.frozen,
+            ..SenderRule::default()
+        };
         self.set_own_call(own.as_deref());
     }
 
@@ -204,6 +307,11 @@ impl SenderRule {
     /// [`CQ_CALL_MEMORY_S`]), `None` when no CQ was heard or it is too old.
     pub fn cq_station(&self, t_s: f64) -> Option<&str> {
         self.run.station(t_s)
+    }
+
+    /// Whether [`SenderRule::cq_station`] is known only from `TU <CALL>` in two transmissions (rule 5), not from its `CQ`.
+    pub fn cq_station_by_tu(&self, t_s: f64) -> bool {
+        self.run.known_by_tu(t_s)
     }
 
     /// A new transmission begins (a pause that the text stream knows of): nothing repeats the sender, and the
@@ -228,6 +336,24 @@ impl SenderRule {
         self.over_no = self.over_no.wrapping_add(1);
     }
 
+    /// Whether it takes the number of the report that begins at `t` to say who sends it. The word after the report is read first then, and the report goes
+    /// to [`SenderRule::feed_with`] with its number. To be asked before the report is fed.
+    pub fn needs_number(&self, t: f64) -> bool {
+        let cq = self.run.station(t);
+        let called = self.expected(t);
+        match &self.bare_call {
+            Some((l, _, doubled)) if cq.is_none_or(|c| !same_station(c, l)) => {
+                if *doubled {
+                    self.zones.is_some() && !self.is_own(l) && !self.own_report(l, cq, None, t)
+                } else {
+                    cq.is_some()
+                        && called.is_some_and(|c| c.sent.is_some() && same_station(&c.call, l))
+                }
+            }
+            _ => called.is_some_and(|c| self.number_tells(c, cq)),
+        }
+    }
+
     /// One word (not a prosign). `is_report` says it is a report (or one glued to its field); the answer
     /// then names who sent it.
     pub fn feed(
@@ -237,6 +363,28 @@ impl SenderRule {
         t_end: f64,
         is_report: bool,
     ) -> Option<Attribution> {
+        self.feed_with(text, t_start, t_end, is_report, None)
+    }
+
+    /// [`SenderRule::feed`] with a number (as received): the number of the report, when it is known already, or the word itself, when it is a number.
+    pub fn feed_with(
+        &mut self,
+        text: &str,
+        t_start: f64,
+        t_end: f64,
+        is_report: bool,
+        number: Option<&str>,
+    ) -> Option<Attribution> {
+        let after_report = std::mem::replace(&mut self.after_report, is_report);
+        if !is_report {
+            self.sent_to_called(number);
+        }
+        // (a `TU` in front of the answer belongs to it: `TU 5NN 15`)
+        if let Some(c) = self.called.as_mut().filter(|c| !c.by_pause) {
+            if text == "CQ" || text == "TU" && c.contact == Contact::Answered {
+                c.contact = Contact::Over;
+            }
+        }
         let lead = self.bare_call.take();
         let lead_over = self.bare_call_over;
         let after_de = std::mem::replace(&mut self.after_de, text == "DE");
@@ -251,7 +399,7 @@ impl SenderRule {
             self.asked_repeat = Some(t_end);
         }
         // the run station: the callsign after `CQ`, rule 5 (`TU <CALL>`), its renewal when heard again
-        let tu_free = after_tu && !self.caller_pending(t_start);
+        let tu_free = after_tu && !self.tu_answers(t_start);
         // (T38.20 step A2) a QSO begins with `CQ` or with a `TEST` that begins an over, and ends with `TU`: the readings of its
         // callsigns are compared only within it
         let test_first = self.run.test_would_open(text);
@@ -261,6 +409,9 @@ impl SenderRule {
         }
         if call {
             self.count_spelling(text);
+        }
+        if is_report {
+            self.run.report();
         }
         self.run
             .word(text, t_start, t_end, call, tu_free, self.over_no);
@@ -316,7 +467,41 @@ impl SenderRule {
             self.bare_call = Some((text.to_string(), t_end, doubled));
             self.bare_call_over = self.over_no;
         }
-        is_report.then(|| self.attribute(t_start, lead, after_ack))
+        let lead_apart = lead.as_ref().is_some_and(|(_, end, _)| {
+            lead_over != self.over_no && t_start - end > PARAGRAPH_GAP_S
+        });
+        is_report.then(|| {
+            let meant = number.map(meant);
+            let attribution =
+                self.attribute(t_start, lead, (after_ack, after_report), meant.as_deref());
+            if number.is_some() {
+                self.sent_to_called(number);
+            }
+            Attribution {
+                lead_apart,
+                ..attribution
+            }
+        })
+    }
+
+    /// Keeps the number (as received) of the report to the called station: the next report is told by it. With `None` that report had none.
+    fn sent_to_called(&mut self, number: Option<&str>) {
+        if std::mem::take(&mut self.to_called) {
+            let called = self.called.as_mut().filter(|c| !c.by_pause);
+            if let Some((c, n)) = called.zip(number) {
+                c.sent = Some(meant(n));
+            }
+        }
+    }
+
+    /// The called station sent its report with its callsign `call` in front: that is how it is spelled from now on.
+    fn answered_as(&mut self, call: &str) {
+        self.called
+            .take_if(|c| c.by_pause || !same_station(&c.call, call));
+        if let Some(c) = self.called.as_mut() {
+            c.contact = Contact::Answered;
+            c.call = call.to_string();
+        }
     }
 
     /// Whether the word `text` opens a QSO of the run station without a `CQ`: a `TEST` that begins an over (T38.20 step A1). The
@@ -397,17 +582,83 @@ impl SenderRule {
 
     /// A caller answered the station before (rule 3) and its answer is still expected.
     fn caller_pending(&self, t: f64) -> bool {
-        self.addressee
+        self.called
             .as_ref()
-            .is_some_and(|(_, t0, _)| t >= *t0 && t - t0 <= ADDRESSEE_MEMORY_S)
+            .is_some_and(|c| c.contact == Contact::Awaited && c.in_time(t))
+    }
+
+    /// Whether a `TU` at `t` answers a caller (rule 5): its report is expected, and no other one came since the caller was called.
+    fn tu_answers(&self, t: f64) -> bool {
+        self.caller_pending(t) && self.called.as_ref().is_some_and(|c| !c.passed)
+    }
+
+    /// The called station, while a report at `t` may be its own (rule 4).
+    fn expected(&self, t: f64) -> Option<&Called> {
+        self.called
+            .as_ref()
+            .filter(|c| c.contact != Contact::Over && c.in_time(t))
+    }
+
+    /// Whether `zone` is a CQ zone of the country of `call`; `None` when that is not known.
+    fn fits(&self, call: &str, zone: &str) -> Option<bool> {
+        let zones = self.zones.as_ref()?.allowed_zones(call)?;
+        Some(zones.contains(&zone.parse().ok()?))
+    }
+
+    /// Whether `<call> <call> <report>` at `t` is the report of `call` itself (rule 7) and not the CQ station's to it.
+    fn own_report(&self, call: &str, cq: Option<&str>, number: Option<&str>, t: f64) -> bool {
+        let Some(cq) = cq.filter(|_| !self.frozen) else {
+            return true;
+        };
+        // it corrects its callsign, or its zone is not one of the CQ station's
+        self.expected(t)
+            .is_some_and(|c| same_station(&c.call, call))
+            || number.is_some_and(|n| {
+                self.fits(call, n) == Some(true) && self.fits(cq, n) == Some(false)
+            })
+    }
+
+    /// Whether the number tells whose the next report is after the one sent to the called station `c` (rule 4), and not the pause or that the operator runs.
+    fn number_tells(&self, c: &Called, cq: Option<&str>) -> bool {
+        let first_of_later_over = c.contact == Contact::Awaited && c.over != self.over_no;
+        !first_of_later_over && !c.by_pause && !cq.is_some_and(|cq| self.is_own(cq))
+    }
+
+    /// Whose the next report is after the one sent to the called station `c`, with the callsign of the CQ station `cq` in front of it or none (rule 4).
+    fn whose(
+        &self,
+        c: &Called,
+        cq: Option<&str>,
+        number: Option<&str>,
+        after_report: bool,
+    ) -> Whose {
+        let same_over = c.over == self.over_no;
+        match (c.sent.as_deref(), number) {
+            _ if !self.number_tells(c, cq) => {
+                if c.by_pause && same_over {
+                    Whose::Unknown
+                } else {
+                    Whose::Called
+                }
+            }
+            (Some(sent), Some(n)) if sent == n => match self.fits(&c.call, n) {
+                Some(true) => Whose::Called,
+                _ => Whose::Run,
+            },
+            // `5NN 5NN 14` is one report, and with no number there is nothing to tell the two by
+            (None, n) if same_over && (after_report || n.is_none()) => Whose::Unknown,
+            _ => Whose::Called,
+        }
     }
 
     fn attribute(
         &mut self,
         t_start: f64,
         lead: Option<(String, f64, bool)>,
-        after_ack: bool,
+        (after_ack, after_report): (bool, bool),
+        number: Option<&str>,
     ) -> Attribution {
+        self.to_called = false;
         // (T38.11) the operator was sent a report in front of this one (see `to_operator`), and this one is no later than the window
         let to_operator = self
             .to_operator
@@ -448,12 +699,32 @@ impl SenderRule {
             let is_cq = |l: &str| cq.as_deref().is_some_and(|c| same_station(c, l));
             match lead {
                 // (T38.11) the operator's own callsign sent twice in front of the report is the callsign the report is sent to, not
-                // its sender: the station that runs answers the operator (`SP9XYZ`, `SP9XYZ 5NN 14`); the next arm takes it as addressee
-                Some((l, _, true)) if !is_cq(&l) && !self.is_own(&l) => {
+                // its sender: the station that runs answers the operator (`SP9XYZ`, `SP9XYZ 5NN 14`); rule 3 takes it as addressee
+                Some((l, _, true))
+                    if !is_cq(&l)
+                        && !self.is_own(&l)
+                        && self.own_report(&l, cq.as_deref(), number, t_start) =>
+                {
                     // a caller sends his own callsign twice before his exchange (a busted call corrected): he is the sender
-                    self.addressee = None;
+                    self.answered_as(&l);
                     sender = Some(l);
                     evidence = Evidence::Doubled;
+                }
+                // `S52AB 5NN 14`, `S52AB 5NN 15`: the called station sends its callsign and another number than it got (with no CQ station known S52AB may
+                // be the CQ station itself, which was sent the first of the two)
+                Some((l, _, _))
+                    if cq.is_some()
+                        && !is_cq(&l)
+                        && number.is_some()
+                        && self.expected(t_start).is_some_and(|c| {
+                            same_station(&c.call, &l)
+                                && c.sent.is_some()
+                                && c.sent.as_deref() != number
+                        }) =>
+                {
+                    self.answered_as(&l);
+                    sender = Some(l);
+                    evidence = Evidence::Addressee;
                 }
                 Some((l, _, _)) if !is_cq(&l) => {
                     // the CQ station answers a caller; the caller is known the better the oftener he was heard
@@ -463,8 +734,17 @@ impl SenderRule {
                         .filter(|(c, t)| t_start - t <= EXCHANGE_WINDOW_S && same_station(c, &l))
                         .count()
                         >= 2;
-                    self.addressee = Some((l.clone(), t_start, twice));
-                    self.addressee_over = self.over_no;
+                    self.called = Some(Called {
+                        call: l.clone(),
+                        t: t_start,
+                        twice,
+                        over: self.over_no,
+                        sent: None,
+                        contact: Contact::Awaited,
+                        by_pause: self.frozen || self.is_own(&l),
+                        passed: false,
+                    });
+                    self.to_called = true;
                     // the caller of the QSO so far is closed: the run station addressed another station (T38.20 CRA-1)
                     self.qso_caller = None;
                     // (T38.11) a report to the operator: an acknowledgement and a bare report after it are his own over
@@ -478,6 +758,7 @@ impl SenderRule {
                 _ if asked && bare && !after_ack && cq.is_some() => {
                     // the run station repeats its report after `AGN` (rule 6); the caller is still waited for. Who said `AGN` is
                     // a guess (the run station asks just as often as the caller), so the attribution is weak: no warning (RC-2)
+                    self.to_called = true;
                     sender = cq;
                     evidence = if run_evidence == Evidence::RunStale {
                         run_evidence
@@ -491,24 +772,31 @@ impl SenderRule {
                     sender = self.run.own().map(str::to_string);
                 }
                 _ => {
-                    // the caller sends its exchange
-                    let waiting = self
-                        .addressee
-                        .take()
-                        .filter(|(_, t, _)| t_start - t <= ADDRESSEE_MEMORY_S && t_start >= *t)
-                        .filter(|_| self.addressee_over != self.over_no);
-                    if let Some((c, _, twice)) = waiting {
-                        sender = Some(c);
-                        evidence = if twice {
-                            Evidence::Addressee
-                        } else {
-                            Evidence::AddresseeOnce
-                        };
+                    // the called station sends its exchange, or the CQ station repeats its own
+                    let whose = self.expected(t_start).map_or(Whose::Unknown, |c| {
+                        self.whose(c, cq.as_deref(), number, after_report)
+                    });
+                    if let Some(c) = self.called.as_mut().filter(|_| whose != Whose::Called) {
+                        c.passed = true;
                     }
-                    // else the run station's own bare report, or nobody
-                    if sender.is_none() {
-                        evidence = Evidence::None;
+                    match (whose, self.called.as_mut()) {
+                        (Whose::Called, Some(c)) => {
+                            c.contact = Contact::Answered;
+                            sender = Some(c.call.clone());
+                            evidence = if c.twice {
+                                Evidence::Addressee
+                            } else {
+                                Evidence::AddresseeOnce
+                            };
+                        }
+                        (Whose::Run, _) => {
+                            sender = cq;
+                            evidence = run_evidence;
+                        }
+                        // (the number after `5NN 5NN` is the one the called station got)
+                        _ => self.to_called = after_report,
                     }
+                    self.called.take_if(|c| c.by_pause);
                 }
             }
         } else if let Some((l, _, _)) = lead {
@@ -549,6 +837,7 @@ impl SenderRule {
             addressee,
             answers,
             lead: lead_call,
+            lead_apart: false,
             evidence,
             role,
         }
@@ -558,6 +847,8 @@ impl SenderRule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exchange::{cut_number, is_report};
+    use cw_core::rng::{mix, Rng};
 
     fn feed(r: &mut SenderRule, t: f64, text: &str, report: bool) -> Option<Attribution> {
         r.feed(text, t, t + 0.3, report)
@@ -841,15 +1132,18 @@ mod tests {
         feed(&mut r, 0.0, "TU", false);
         feed(&mut r, 0.5, "DL1ABC", false);
         assert_eq!(r.cq_station(1.0), None, "one over is not enough");
+        assert!(!r.cq_station_by_tu(1.0));
         r.new_over();
         feed(&mut r, 20.0, "TU", false);
         feed(&mut r, 20.5, "DL1ABC", false);
         assert_eq!(r.cq_station(21.0), Some("DL1ABC"));
+        assert!(r.cq_station_by_tu(21.0));
         // the memory of a CQ station applies: 120 s without its callsign, it is forgotten
         assert_eq!(r.cq_station(20.5 + CQ_CALL_MEMORY_S + 1.0), None);
         // a retune forgets it
         r.reset();
         assert_eq!(r.cq_station(21.0), None);
+        assert!(!r.cq_station_by_tu(21.0));
     }
 
     #[test]
@@ -1364,5 +1658,472 @@ mod tests {
         );
         words(&mut r, &[(8.5, "DL1ABC")]);
         assert_eq!(r.cq_station(9.0), Some("DL1ABC"));
+    }
+
+    /// Zone 14 (DL1ABC, DK5AB) and zone 15 (S52AB, OK1ABC).
+    fn countries() -> Arc<CtyTable> {
+        let table = "Fed. Rep. of Germany: 14: 28: EU: 51: -10: -1.0: DL:\n    DL,DK;\nSlovenia: 15: 28: EU: 46: -14: -1.0: S5:\n    S5;\nCzech Republic: 15: 28: EU: 50: -15: -1.0: OK:\n    OK;\n";
+        Arc::new(CtyTable::parse(table).expect("a table"))
+    }
+
+    /// The rule of a card with the countries, where DL1ABC called CQ.
+    fn after_cq() -> SenderRule {
+        let mut r = SenderRule::new();
+        r.set_zones(Some(countries()));
+        words(&mut r, &[(0.0, "CQ"), (0.5, "TEST"), (1.0, "DL1ABC")]);
+        r
+    }
+
+    /// The word, if it is a number.
+    fn number(w: &str) -> Option<&str> {
+        (!is_report(w) && cut_number(w).is_some()).then_some(w)
+    }
+
+    /// Reads one word at `t`, before `next` in the same transmission. A report is given with its number, as the zone check gives it, or with `asked` only
+    /// when the rule needs that, as the card gives it.
+    fn read_word(
+        r: &mut SenderRule,
+        t: f64,
+        w: &str,
+        next: Option<&str>,
+        asked: bool,
+    ) -> Option<Attribution> {
+        let report = is_report(w);
+        let n = match report {
+            true => next
+                .and_then(number)
+                .filter(|_| !asked || r.needs_number(t)),
+            false => number(w),
+        };
+        r.feed_with(w, t, t + 0.3, report, n)
+    }
+
+    /// Reads the transmissions of `text`, with `|` for the pause between two (2 s, a word takes half a second).
+    fn read(r: &mut SenderRule, t0: f64, text: &str, asked: bool) -> Vec<Attribution> {
+        let (mut t, mut found) = (t0, Vec::new());
+        for over in text.split('|') {
+            r.new_over_after(2.0);
+            t += 2.0;
+            let list: Vec<&str> = over.split_whitespace().collect();
+            for (i, w) in list.iter().enumerate() {
+                found.extend(read_word(r, t, w, list.get(i + 1).copied(), asked));
+                t += 0.5;
+            }
+        }
+        found
+    }
+
+    /// Who sent each report of `text`, read after `r` (`?`: nobody is named). The card and the zone check must agree.
+    fn senders(r: &SenderRule, text: &str) -> String {
+        let [card, check] = [true, false].map(|asked| read(&mut r.clone(), 2.0, text, asked));
+        assert_eq!(card, check, "{text}");
+        let of = |a: &Attribution| a.sender.clone().unwrap_or("?".into());
+        card.iter().map(of).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn another_number_is_the_called_stations_in_the_same_transmission_too() {
+        // T67.18, rule 4: both stations are heard on one tone, and the called station answers before the pause that ends a transmission
+        let r = after_cq();
+        for text in [
+            "S52AB 5NN 14 5NN 15",
+            "S52AB 5NN 14 TU 5NN 15",
+            "S52AB 5NN 14 R 5NN 15",
+            "S52AB 5NN 14 DL1ABC 5NN 15",
+            "S52AB 5NN 14 S52AB 5NN 15",
+            "S52AB 5NN 14 14 K 5NN 15",
+            // the pause does not count
+            "S52AB 5NN 14 | 5NN 15",
+            "S52AB 5NN 14 | TU 5NN 15",
+            "S52AB 5NN 14 | S52AB 5NN 15",
+        ] {
+            assert_eq!(senders(&r, text), "DL1ABC S52AB", "{text}");
+        }
+        // also when nobody heard who called CQ
+        let mut nobody = SenderRule::new();
+        nobody.set_zones(Some(countries()));
+        assert_eq!(senders(&nobody, "S52AB 5NN 14 5NN 15"), "? S52AB");
+        // but not with its callsign in front: it may be the CQ station, which was sent the first report
+        assert_eq!(senders(&nobody, "S52AB 5NN 14 S52AB 5NN 15"), "? ?");
+        assert_eq!(senders(&nobody, "S52AB 5NN 14 | S52AB 5NN 15"), "? ?");
+        nobody.set_own_call(Some("SP9XYZ"));
+        let text = "SP9XYZ 5NN 14 | DL1ABC 5NN 15 | DL1ABC 5NN 14";
+        assert_eq!(senders(&nobody, text), "? ? ?");
+    }
+
+    #[test]
+    fn the_same_number_is_the_repeat_of_the_cq_station_and_the_answer_is_awaited() {
+        let r = after_cq();
+        for (text, want) in [
+            ("S52AB 5NN 14 5NN 14", "DL1ABC DL1ABC"),
+            ("S52AB 5NN 14 DL1ABC 5NN 14", "DL1ABC DL1ABC"),
+            ("S52AB 5NN 14 S52AB 5NN 14", "DL1ABC DL1ABC"),
+            ("S52AB 5NN 14 5NN 14 | TU 5NN 15", "DL1ABC DL1ABC S52AB"),
+            ("S52AB 5NN 14 5NN 14 5NN 15", "DL1ABC DL1ABC S52AB"),
+            // as they were meant: cut numbers, zeros in front
+            ("S52AB 5NN A4 5NN 14", "DL1ABC DL1ABC"),
+            ("S52AB 5NN 5 5NN T5 5NN 05", "DL1ABC DL1ABC DL1ABC"),
+            ("S52AB 5NN T 5NN 0 5NN TT", "DL1ABC DL1ABC DL1ABC"),
+            // the zone of the country of the called station: its own, but not with its callsign in front
+            ("DK5AB 5NN 14 5NN 14", "DL1ABC DK5AB"),
+            ("DK5AB 5NN 14 TU 5NN 14", "DL1ABC DK5AB"),
+            ("DK5AB 5NN 14 DK5AB 5NN 14", "DL1ABC DL1ABC"),
+        ] {
+            assert_eq!(senders(&r, text), want, "{text}");
+        }
+        // without the countries the zone tells nothing
+        let mut r = after_cq();
+        r.set_zones(None);
+        assert_eq!(senders(&r, "DK5AB 5NN 14 5NN 14"), "DL1ABC DL1ABC");
+        assert_eq!(senders(&r, "DK5AB 5NN 14 | 5NN 14"), "DL1ABC DK5AB");
+    }
+
+    #[test]
+    fn the_first_report_of_a_later_transmission_is_the_called_stations_whatever_its_number() {
+        let r = after_cq();
+        for text in [
+            "S52AB 5NN 14 | 5NN 14",
+            "S52AB 5NN 14 | TU 5NN 14",
+            "S52AB 5NN 14 | DL1ABC 5NN 14",
+            "S52AB 5NN | 5NN",
+            "S52AB 5NN 14 14 | 5NN K",
+        ] {
+            assert_eq!(senders(&r, text), "DL1ABC S52AB", "{text}");
+        }
+        // once it has answered the number tells again
+        let text = "S52AB 5NN 14 | 5NN 15 | 5NN 15 | 5NN 14 | S52AB 5NN 14";
+        assert_eq!(senders(&r, text), "DL1ABC S52AB S52AB DL1ABC DL1ABC");
+    }
+
+    #[test]
+    fn a_report_without_a_number_is_the_called_stations_when_one_number_is_known() {
+        let r = after_cq();
+        for (text, want) in [
+            ("S52AB 5NN 14 5NN", "DL1ABC S52AB"),
+            ("S52AB 5NN 14 5NN K", "DL1ABC S52AB"),
+            ("S52AB 5NN K 5NN 15", "DL1ABC S52AB"),
+            ("S52AB 5NN K 5NN K", "DL1ABC ?"),
+            // with its callsign in front it takes two numbers to tell
+            ("S52AB 5NN 14 S52AB 5NN", "DL1ABC DL1ABC"),
+            ("S52AB 5NN K S52AB 5NN 15", "DL1ABC DL1ABC"),
+            // one report, sent twice before its number, which is the one the called station got
+            ("S52AB 5NN 5NN 14 5NN 14", "DL1ABC ? DL1ABC"),
+            ("S52AB 5NN 5NN 14 5NN 15", "DL1ABC ? S52AB"),
+        ] {
+            assert_eq!(senders(&r, text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_called_station_is_forgotten_after_a_while_and_at_the_end_of_the_contact() {
+        let r = after_cq();
+        for (text, want) in [
+            // another station is called
+            ("S52AB 5NN 14 OK1ABC 5NN 14 5NN 15", "DL1ABC DL1ABC OK1ABC"),
+            (
+                "S52AB 5NN 14 | OK1ABC 5NN 14 | S52AB 5NN 15",
+                "DL1ABC DL1ABC DL1ABC",
+            ),
+            // a `TU` after the answer, and a `CQ`
+            ("S52AB 5NN 14 5NN 15 TU 5NN 15", "DL1ABC S52AB ?"),
+            ("S52AB 5NN 14 | 5NN 15 TU | 5NN 15", "DL1ABC S52AB ?"),
+            ("S52AB 5NN 14 5NN 15 5NN 15", "DL1ABC S52AB S52AB"),
+            ("S52AB 5NN 14 CQ 5NN 15", "DL1ABC ?"),
+            // the next caller has a similar callsign: the contact before is over, so it corrects nothing
+            (
+                "S52AB 5NN 14 5NN 15 TU S52AG S52AG 5NN 14",
+                "DL1ABC S52AB DL1ABC",
+            ),
+            (
+                "S52AB 5NN 14 | 5NN 15 | CQ DL1ABC | S52AG S52AG 5NN 14",
+                "DL1ABC S52AB DL1ABC",
+            ),
+        ] {
+            assert_eq!(senders(&r, text), want, "{text}");
+        }
+        for (gap, want) in [
+            (ADDRESSEE_MEMORY_S - 1.0, "S52AB"),
+            (ADDRESSEE_MEMORY_S + 1.0, "?"),
+        ] {
+            let mut r = after_cq();
+            // (the report is the second word)
+            read(&mut r, 0.0, "S52AB 5NN 14", true);
+            r.new_over();
+            let a = r.feed("5NN", 2.5 + gap, 2.8 + gap, true).expect("a report");
+            assert_eq!(a.sender.as_deref().unwrap_or("?"), want, "{gap} s");
+        }
+    }
+
+    #[test]
+    fn a_tu_after_a_report_that_is_nobodys_names_the_cq_station() {
+        // rule 5 without a `CQ` and without numbers, as in a pile-up: `TU DL1ABC` in two transmissions
+        for (text, want) in [
+            (
+                "S52AB 5NN 5NN TU DL1ABC | OK1ABC 5NN 5NN TU DL1ABC",
+                Some("DL1ABC"),
+            ),
+            // here the `TU` answers the caller, who has sent no report yet
+            ("S52AB 5NN TU DL1ABC | OK1ABC 5NN TU DL1ABC", None),
+        ] {
+            let mut r = SenderRule::new();
+            read(&mut r, 0.0, text, true);
+            assert_eq!(r.cq_station(12.0), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_callsign_sent_twice_is_the_answer_of_the_cq_station_but_in_three_cases() {
+        // T67.18, rule 7: S52AB calls, DL1ABC answers it, S52AB sends its report
+        let r = after_cq();
+        assert_eq!(senders(&r, "S52AB S52AB 5NN 14 5NN 15"), "DL1ABC S52AB");
+        assert_eq!(
+            senders(&r, "S52AB S52AB 5NN 14 | TU 5NN 15"),
+            "DL1ABC S52AB"
+        );
+        assert_eq!(senders(&r, "S52AB S52AB 5NN"), "DL1ABC");
+        // it corrects its callsign, and is known by the new one
+        let text = "S52AG 5NN 14 | S52AB S52AB 5NN 15 | 5NN 15 | 5NN 14";
+        assert_eq!(senders(&r, text), "DL1ABC S52AB S52AB DL1ABC");
+        // the report of the CQ station was not read: the number is of the country of S52AB, not of DL1ABC
+        assert_eq!(senders(&r, "S52AB S52AB 5NN 15"), "S52AB");
+        assert_eq!(senders(&r, "DK5AB DK5AB 5NN 14"), "DL1ABC");
+        assert_eq!(senders(&r, "S52AB S52AB 5NN 16"), "DL1ABC");
+        let mut no_table = after_cq();
+        no_table.set_zones(None);
+        assert_eq!(senders(&no_table, "S52AB S52AB 5NN 15"), "DL1ABC");
+        // the CQ station is not known
+        assert_eq!(senders(&SenderRule::new(), "S52AB S52AB 5NN 15"), "S52AB");
+        for (r, text) in [
+            (&r, "S52AG 5NN 14 | S52AB S52AB 5NN 15"),
+            (&r, "S52AB S52AB 5NN 15"),
+            (&SenderRule::new(), "S52AB S52AB 5NN 15"),
+        ] {
+            let last = read(&mut r.clone(), 2.0, text, true)
+                .pop()
+                .expect("a report");
+            assert_eq!(last.evidence, Evidence::Doubled, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sender_told_by_the_number_has_weak_evidence() {
+        for (text, evidence) in [
+            ("S52AB 5NN 14 5NN 15", Evidence::AddresseeOnce),
+            ("S52AB S52AB 5NN 14 5NN 15", Evidence::Addressee),
+            ("S52AB 5NN 14 S52AB 5NN 15", Evidence::Addressee),
+        ] {
+            let last = read(&mut after_cq(), 2.0, text, true)
+                .pop()
+                .expect("a report");
+            assert_eq!(
+                (last.role, last.evidence),
+                (Role::Caller, evidence),
+                "{text}"
+            );
+            assert!(!evidence.is_strong());
+        }
+        // the CQ station that repeats its report is known as before
+        let last = read(&mut after_cq(), 2.0, "S52AB 5NN 14 5NN 14", true).pop();
+        let last = last.expect("a report");
+        assert_eq!((last.role, last.evidence), (Role::Run, Evidence::RunCq));
+    }
+
+    #[test]
+    fn the_operator_who_runs_needs_no_number_and_the_one_who_calls_is_told_by_the_pause() {
+        let mut runs = after_cq();
+        runs.set_own_call(Some("DL1ABC"));
+        for text in [
+            "S52AB 5NN 14 5NN 14",
+            "S52AB 5NN 14 5NN 15",
+            "S52AB 5NN 5NN",
+        ] {
+            assert_eq!(senders(&runs, text), "DL1ABC S52AB", "{text}");
+        }
+        assert_eq!(senders(&runs, "S52AB S52AB 5NN 14 5NN 14"), "DL1ABC S52AB");
+        assert_eq!(senders(&runs, "S52AB S52AB 5NN 15"), "S52AB");
+        let mut calls = after_cq();
+        calls.set_own_call(Some("S52AB"));
+        for (text, want) in [
+            ("S52AB 5NN 14 5NN 15", "DL1ABC ?"),
+            ("S52AB 5NN 14 | 5NN 14", "DL1ABC S52AB"),
+            // T38.11
+            ("S52AB 5NN 14 TU 5NN 15", "DL1ABC S52AB"),
+            // once
+            ("S52AB 5NN 14 | 5NN 15 | 5NN 15", "DL1ABC S52AB ?"),
+        ] {
+            assert_eq!(senders(&calls, text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_rule_asks_for_the_number_only_when_it_tells() {
+        let asks = |r: &SenderRule, text: &str| {
+            let mut r = r.clone();
+            read(&mut r, 2.0, text, true);
+            // (the next word of the last transmission)
+            r.needs_number(20.0)
+        };
+        let r = after_cq();
+        for (text, want) in [
+            ("", false),
+            ("S52AB", false),
+            ("S52AB S52AB", true),
+            ("S52AB 5NN 14", true),
+            ("S52AB 5NN 14 TU", true),
+            ("S52AB 5NN 14 DL1ABC", true),
+            ("S52AB 5NN 14 S52AB", true),
+            ("S52AB 5NN 14 OK1ABC", false),
+            ("S52AB 5NN S52AB", false),
+            ("S52AB 5NN 14 |", false),
+            ("S52AB 5NN 14 | TU", false),
+            ("S52AB 5NN 14 | 5NN 15 |", true),
+            ("S52AB 5NN 14 5NN 15 TU", false),
+            ("S52AB 5NN 14 CQ", false),
+            // it corrects its callsign
+            ("S52AG 5NN 14 | S52AB S52AB", false),
+        ] {
+            assert_eq!(asks(&r, text), want, "{text}");
+        }
+        let mut nobody = SenderRule::new();
+        nobody.set_zones(Some(countries()));
+        for (text, want) in [
+            ("S52AB 5NN 14", true),
+            ("S52AB 5NN 14 S52AB", false),
+            ("S52AB S52AB", false),
+        ] {
+            assert_eq!(asks(&nobody, text), want, "no CQ station: {text}");
+        }
+        let mut no_table = after_cq();
+        no_table.set_zones(None);
+        assert!(!asks(&no_table, "S52AB S52AB"));
+        assert!(asks(&no_table, "S52AB 5NN 14"));
+        for own in ["DL1ABC", "S52AB"] {
+            let mut r = after_cq();
+            r.set_own_call(Some(own));
+            assert!(!asks(&r, "S52AB 5NN 14"), "the operator is {own}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_compared_as_they_were_meant() {
+        for (a, b) in [
+            ("A4", "14"),
+            ("T5", "5"),
+            ("05", "5"),
+            ("TT1", "1"),
+            ("T", "0"),
+            ("CA", "CA"),
+        ] {
+            assert_eq!(meant(a), meant(b), "{a} {b}");
+        }
+        assert_ne!(meant("14"), meant("15"));
+        assert_ne!(meant("T"), meant("5"));
+    }
+
+    #[test]
+    fn a_new_station_forgets_the_called_one_and_not_the_countries() {
+        let mut r = after_cq();
+        read(&mut r, 2.0, "S52AB 5NN 14", true);
+        r.reset();
+        assert_eq!(senders(&r, "5NN 15"), "?");
+        let text = "CQ DL1ABC | S52AB S52AB 5NN 15";
+        assert_eq!(senders(&r, text), "S52AB", "by its country");
+        assert!(SenderRule::frozen().frozen);
+        let mut old = SenderRule::frozen();
+        old.reset();
+        assert!(old.frozen, "it is a setting");
+    }
+
+    /// 4000 words put together at random, with pauses and the operator's callsign of three kinds, and what the rule `r` says of each report. `asked`: as in
+    /// [`read_word`]; without it no number is given.
+    fn random_words(r: &mut SenderRule, seed: u64, asked: Option<bool>) -> Vec<Attribution> {
+        const WORDS: [(f64, &str); 25] = [
+            (5.0, "DL1ABC"),
+            (2.0, "DL1ABD"),
+            (6.0, "S52AB"),
+            (2.0, "S52AG"),
+            (3.0, "DK5AB"),
+            (2.0, "SP9XYZ"),
+            (1.0, "SP9XYZ/P"),
+            (2.0, "CQ"),
+            (2.0, "TEST"),
+            (3.0, "TU"),
+            (1.0, "R"),
+            (0.5, "QSL"),
+            (1.5, "DE"),
+            (0.7, "AGN"),
+            (0.7, "?"),
+            (0.7, "K"),
+            (0.3, "UP"),
+            (0.3, "QRZ"),
+            (12.0, "5NN"),
+            (2.0, "599"),
+            (6.0, "14"),
+            (6.0, "15"),
+            (1.0, "A4"),
+            (0.5, "<AR>"),
+            (0.1, "<reset>"),
+        ];
+        let mut rng = Rng::from_seed(seed);
+        let mut word = || {
+            let pause = rng.bool(0.2).then(|| rng.range(1.6, 12.0));
+            (*rng.pick_weighted(&WORDS), pause)
+        };
+        let text: Vec<(&str, Option<f64>)> = (0..4000).map(|_| word()).collect();
+        let (mut t, mut found) = (0.0, Vec::new());
+        for (i, (w, pause)) in text.iter().enumerate() {
+            if i % 400 == 0 {
+                r.set_own_call([None, Some("SP9XYZ"), Some("DL1ABC")][i / 400 % 3]);
+            }
+            t += pause.unwrap_or(0.5);
+            if let Some(pause) = pause {
+                r.new_over_after(*pause);
+            }
+            let next = text.get(i + 1).filter(|n| n.1.is_none()).map(|n| n.0);
+            match (*w, asked) {
+                ("<AR>", _) => r.prosign(),
+                ("<reset>", _) => r.reset(),
+                (w, Some(asked)) => found.extend(read_word(r, t, w, next, asked)),
+                (w, None) => found.extend(r.feed(w, t, t + 0.3, is_report(w))),
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_card_and_the_zone_check_name_the_same_senders_whatever_comes() {
+        for seed in 0..8 {
+            let [card, check] = [true, false].map(|asked| {
+                let mut r = SenderRule::new();
+                r.set_zones(Some(countries()));
+                random_words(&mut r, seed, Some(asked))
+            });
+            assert_eq!(card, check, "seed {seed}");
+            let named = card.iter().filter(|a| a.sender.is_some());
+            assert!(named.count() > 100, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn the_frozen_rule_says_of_every_report_what_the_rule_said_before_it_looked_at_the_numbers() {
+        // T67.18: the hash was taken from the rule as it was before (32d70795), of the same words
+        let read = |r: SenderRule| -> Vec<Attribution> {
+            (0..8)
+                .flat_map(|seed| random_words(&mut r.clone(), seed, None))
+                .collect()
+        };
+        let old = read(SenderRule::frozen());
+        let hash = format!("{old:?}")
+            .bytes()
+            .fold(0, |h, b| mix(h ^ u64::from(b)));
+        assert_eq!((old.len(), hash), (7317, 0x1f19_bb48_3bc6_82f8));
+        assert_ne!(old, read(SenderRule::new()), "the words tell the two apart");
+        // the numbers and the countries change nothing
+        let mut told = SenderRule::frozen();
+        told.set_zones(Some(countries()));
+        for (seed, asked) in [(0, true), (1, false)] {
+            let with = random_words(&mut told.clone(), seed, Some(asked));
+            assert_eq!(with, random_words(&mut SenderRule::frozen(), seed, None));
+        }
     }
 }

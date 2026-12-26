@@ -68,6 +68,23 @@ try {
   await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 3, t_start: 100, t_end: 100.4, raw: 'QRZ', ctx: 'QRX' }]));
   await page.evaluate(() => window.__cw.transcript.refreshAllDim());
   check('after a revision the first row is still dimmed (the raw confidences count)', (await state())[0].dim);
+  // T67.7: the letters a second opinion replaced count as sure (two decoders agree on them); a revision of the network does not change the raw mean
+  await send(8, 300, 'QRMX', 0.5);
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'closed', channel: 8 }]));
+  const dimOf = () => page.$$eval('#decoded-text .row', (els) => els.at(-1).classList.contains('dim'));
+  check('a closed transmission of a low mean is dimmed', await dimOf());
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 8, t_start: 300, t_end: 300.6, raw: 'QRMX', ctx: 'QRMY' }]));
+  check('a revision of the network leaves it dimmed', await dimOf());
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 8, t_start: 300, t_end: 300.6, raw: 'QRMY', ctx: 'QRMY', second: true }]));
+  check('the second opinion that confirms the text takes the dimming away (its letters count 1.0)', !(await dimOf()));
+  await send(9, 310, 'QRMX', 0.5);
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'closed', channel: 9 }]));
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 9, t_start: 310, t_end: 310.6, raw: 'QRMX', ctx: 'QR', second: true }]));
+  check('letters the second opinion took away count 1.0 too, and its text is that of the row', !(await dimOf()) && (await page.evaluate(() => window.__cw.transcript.rows.at(-1).text)) === 'QR');
+  await send(10, 320, 'QRMX', 0.5);
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'closed', channel: 10 }]));
+  await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 10, t_start: 320, t_end: 320.6, raw: 'QRMX', ctx: 'QRMXZZZZ', second: true }]));
+  check('letters the second opinion added have no raw confidence: the row of the changed one is judged by the replaced ones', !(await dimOf()));
   // the alarm: a transmission with a highlight is never dimmed, and is dimmed again when it goes
   await send(4, 120, 'SP9XYZ', 0.4);
   await page.evaluate(() => window.__cwTest.inject([{ type: 'closed', channel: 4 }]));

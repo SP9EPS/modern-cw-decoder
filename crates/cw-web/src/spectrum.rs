@@ -22,11 +22,13 @@ pub struct SpectrumRows {
     finder: TrackFinder,
     pending: Vec<u8>,
     pending_db: Vec<u8>,
+    /// The time of the middle of each row of `pending_db`, stream seconds.
+    pending_times: Vec<f64>,
 }
 
 impl SpectrumRows {
-    /// Adds one spectrum row (513 linear power bins); a short row is ignored.
-    pub fn push(&mut self, power: &[f32]) {
+    /// Adds one spectrum row (513 linear power bins) whose middle is at the stream time `time_s`; a short row is ignored.
+    pub fn push(&mut self, power: &[f32], time_s: f64) {
         self.finder.push_row(power);
         let before = self.wf.version();
         self.wf.push_row(power);
@@ -49,6 +51,16 @@ impl SpectrumRows {
             let cut = self.pending_db.len() - max_db;
             self.pending_db.drain(..cut);
         }
+        if self.pending_times.len() >= MAX_PENDING_ROWS {
+            self.pending_times.remove(0);
+        }
+        self.pending_times.push(time_s);
+    }
+
+    /// The times of the rows of [`SpectrumRows::take_db`] since the last call, stream seconds (FUNC6.2): the letters find their place on the
+    /// picture by them.
+    pub fn take_times(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.pending_times)
     }
 
     /// The dB values of the picture's bins since the last call: `COLS` little-endian `f32` per row, oldest first.
@@ -59,6 +71,21 @@ impl SpectrumRows {
     /// The RGBA rows since the last call, oldest first, `COLS * 4` bytes per row.
     pub fn take(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)
+    }
+
+    /// The tones moved by `delta_hz` ([`TrackFinder::shift`]).
+    pub fn shift(&mut self, delta_hz: f64) {
+        self.finder.shift(delta_hz);
+    }
+
+    /// The radio is somewhere else ([`TrackFinder::leave`]).
+    pub fn leave(&mut self) {
+        self.finder.leave();
+    }
+
+    /// Frequencies (Hz) of the tracks that are heard now, ascending ([`TrackFinder::heard_hz`]): the words beside the traces keep clear of them.
+    pub fn heard_freqs(&self) -> Vec<f64> {
+        self.finder.heard_hz()
     }
 
     /// Frequencies (Hz) of the confirmed tracks seen in the rows so far, ascending (T39.67): the page snaps a click to one.
@@ -149,7 +176,7 @@ mod tests {
     #[test]
     fn a_flat_row_is_dark_blue_and_a_strong_bin_is_yellow_in_its_column() {
         let mut s = SpectrumRows::default();
-        s.push(&row(None));
+        s.push(&row(None), 0.0);
         let flat = s.take();
         assert_eq!(flat.len(), COLS * 4);
         // the floor is the median: 5 dB margin over a 45 dB range = 0.111 of the scale
@@ -159,7 +186,7 @@ mod tests {
             &flat[..8]
         );
         // bin 128 (1000 Hz): (30 + 5) / 45 = 0.778 -> 255, 255, 28
-        s.push(&row(Some(128)));
+        s.push(&row(Some(128)), 0.0);
         let hot = s.take();
         let col = 128 - 26;
         assert_eq!(&hot[col * 4..col * 4 + 4], [255, 255, 28, 255]);
@@ -170,10 +197,10 @@ mod tests {
     #[test]
     fn short_rows_make_no_pixels_and_old_rows_are_dropped() {
         let mut s = SpectrumRows::default();
-        s.push(&[1.0; 10]);
+        s.push(&[1.0; 10], 0.0);
         assert!(s.take().is_empty());
         for _ in 0..MAX_PENDING_ROWS + 20 {
-            s.push(&row(None));
+            s.push(&row(None), 0.0);
         }
         assert_eq!(s.take().len(), MAX_PENDING_ROWS * COLS * 4);
     }
@@ -182,7 +209,7 @@ mod tests {
     fn a_steady_tone_becomes_a_track_the_page_can_snap_to() {
         let mut s = SpectrumRows::default();
         for _ in 0..140 {
-            s.push(&row(Some(90)));
+            s.push(&row(Some(90)), 0.0);
         }
         let t = s.track_freqs();
         assert_eq!(t.len(), 1, "{t:?}");
@@ -194,8 +221,8 @@ mod tests {
         let (mut narrow, mut wide) = (SpectrumRows::default(), SpectrumRows::default());
         narrow.set_contrast_db(25.0);
         wide.set_contrast_db(70.0);
-        narrow.push(&row(Some(128)));
-        wide.push(&row(Some(128)));
+        narrow.push(&row(Some(128)), 0.0);
+        wide.push(&row(Some(128)), 0.0);
         let (a, b) = (narrow.take(), wide.take());
         let col = (128 - 26) * 4;
         let sum = |x: &[u8]| u32::from(x[col]) + u32::from(x[col + 1]) + u32::from(x[col + 2]);
@@ -205,7 +232,7 @@ mod tests {
     #[test]
     fn the_db_rows_hold_the_picture_bins_and_are_handed_out_once() {
         let mut s = SpectrumRows::default();
-        s.push(&row(Some(128)));
+        s.push(&row(Some(128)), 0.0);
         let db = s.take_db();
         assert_eq!(db.len(), COLS * 4);
         let at =
@@ -215,8 +242,26 @@ mod tests {
         assert!((at(128 - 26) + 30.0).abs() < 1e-2, "{}", at(128 - 26));
         assert!(s.take_db().is_empty(), "handed out once");
         // a short row adds nothing
-        s.push(&[1.0; 10]);
+        s.push(&[1.0; 10], 0.0);
         assert!(s.take_db().is_empty());
+    }
+
+    #[test]
+    fn every_row_of_the_picture_comes_with_its_time() {
+        let mut s = SpectrumRows::default();
+        s.push(&row(None), 0.016);
+        s.push(&[1.0; 10], 0.030);
+        s.push(&row(None), 0.048);
+        assert_eq!(s.take_times(), [0.016, 0.048], "a short row has none");
+        assert!(s.take_times().is_empty(), "handed out once");
+        s.take_db();
+        // the rows nobody takes are dropped with their times
+        for k in 0..MAX_PENDING_ROWS + 3 {
+            s.push(&row(None), k as f64);
+        }
+        let (rows, times) = (s.take_db().len() / (COLS * 4), s.take_times());
+        assert_eq!((rows, times.len()), (MAX_PENDING_ROWS, MAX_PENDING_ROWS));
+        assert_eq!(times[0], 3.0);
     }
 
     #[test]

@@ -19,6 +19,7 @@ fn scene() -> SimScene {
             amp: 0.5,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         }],
         rates: vec![48_000, 96_000],
     }
@@ -305,7 +306,7 @@ fn commands_retune_and_refusals_are_counted() {
     }
     assert!(matches!(
         rx2.command(Command::Gain(1.0)),
-        Ok(()) | Err(cw_sdr::SdrError::QueueFull)
+        Ok(_) | Err(cw_sdr::SdrError::QueueFull)
     ));
 }
 
@@ -423,5 +424,32 @@ fn the_crate_has_no_unsafe_and_no_transmit_path() {
             .join("\n");
         assert!(!code.contains("unsafe"), "{name}");
         assert!(!code.to_lowercase().contains("tx_stream"), "{name}");
+    }
+}
+
+#[test]
+fn the_runner_of_the_band_says_the_centre_of_the_frames_it_has_taken() {
+    let rx = Receiver::spawn(sim_factory(vec![]), settings(), fast_cfg()).unwrap();
+    let first = settings().center_hz;
+    let model = cw_iq::trackdec::load_model(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
+    )
+    .unwrap();
+    let cfg = cw_iq::live::LiveConfig::new(96_000, Some(first));
+    let mut runner = cw_sdr::band::BandRunner::new(rx, cfg, model).unwrap();
+    assert!((runner.center_hz() - first).abs() < 1e-6);
+    runner
+        .receiver()
+        .command(Command::Retune(7_020_000.0))
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut events = Vec::new();
+    while (runner.center_hz() - 7_020_000.0).abs() > 1e-6 {
+        assert!(std::time::Instant::now() < end, "{}", runner.center_hz());
+        if runner.pump(4096, &mut events) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 }

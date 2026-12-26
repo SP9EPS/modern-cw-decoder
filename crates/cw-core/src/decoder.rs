@@ -88,6 +88,12 @@ pub struct Revision {
     pub raw_tokens: Vec<u8>,
     /// Tokens of `ctx`.
     pub ctx_tokens: Vec<u8>,
+    /// The time (decoder time, seconds) of each of `ctx_tokens`, the one the network would give it, a little after the end of the
+    /// character. Known only for the second opinion (`second`), empty otherwise.
+    pub ctx_times: Vec<f64>,
+    /// Whether `ctx` is the text of the second opinion, read from the sound (SPEC §35), and not the one of the context. It may be
+    /// empty (nobody sent what the network wrote) and the same as `raw` (both decoders read the same).
+    pub second: bool,
 }
 
 /// A finished transmission of a decoder with context, revised or not (T10.4): its final text
@@ -127,6 +133,16 @@ impl ChannelMemory {
     }
 }
 
+/// How far the text of a channel is judged ([`ChannelDecoder::take_judged`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JudgedTo {
+    /// The channel time (seconds) up to which every transmission is finished with.
+    pub upto_s: f64,
+    /// The ends of transmissions up to there that end a word too, the oldest first; each is told once. A transmission is over after 1.5 s without a
+    /// letter, and a long sign of a slow station takes more than that. Only a decoder that reads a second time tells them.
+    pub over_s: Vec<f64>,
+}
+
 /// One stretch of key-down of a decoder's key mask (T49.6), in the channel's own frame time (the time base of the decoded
 /// characters before the channel's start is added).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,6 +169,14 @@ pub trait ChannelDecoder: Send {
     /// [`ChannelDecoder::take_revisions`]. Only a neural decoder whose context cuts transmissions
     /// into segments (`ContextBuf::rolling`) has such a time; the default is `None` always.
     fn take_settled(&mut self) -> Option<f64> {
+        None
+    }
+    /// The channel time (seconds) up to which every transmission is finished with: searched by the context, read a second time
+    /// when it needs that (SPEC §35), and its revision handed out by [`ChannelDecoder::take_revisions`]; `Some` when it has moved since the last
+    /// call, `None` otherwise (T67.16). Call it after `take_revisions`. Unlike [`ChannelDecoder::take_settled`] a decoder with a context has it
+    /// also when it does not cut transmissions into segments; the default is `None` always. The end of a transmission is told when it is known
+    /// whether its last word ended there too ([`JudgedTo::over_s`]).
+    fn take_judged(&mut self) -> Option<JudgedTo> {
         None
     }
     /// Waits for the context searches that have already started, so that their revisions and
@@ -205,6 +229,17 @@ pub trait ChannelDecoder: Send {
     /// Hands out the rows of the transmissions finished since the last call, oldest first
     /// (none unless [`ChannelDecoder::set_keep_rows`] turned the keeping on).
     fn take_rows(&mut self, _out: &mut Vec<TransmissionRows>) {}
+    /// The sound (8 kHz) from which the frames that come next are made, without gaps from the start of the channel on, and the
+    /// tone the channel listens at (Hz). Only a decoder that reads its transmissions a second time from the sound needs it
+    /// (SPEC §35).
+    fn push_sound(&mut self, _audio: &[f32], _tone_hz: f64) {}
+    /// The sound is cut here (the dial of the radio was turned, samples are missing): the sound before and after does not belong
+    /// together, so a transmission that is going on is not read a second time.
+    fn sound_cut(&mut self) {}
+    /// Why the decoder stopped for good (the model failed on a frame), handed out once; `None` while it works.
+    fn take_error(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// The log-probability rows of one finished transmission of the neural decoder (T21.7, P2): what
@@ -261,6 +296,7 @@ mod tests {
         let mut d: Box<dyn ChannelDecoder> = Box::new(Dummy { n: 0 });
         d.push_frame(0, &[0.0; N_FEAT], &mut Vec::new());
         assert_eq!(d.take_settled(), None);
+        assert_eq!(d.take_judged(), None);
     }
 
     #[test]

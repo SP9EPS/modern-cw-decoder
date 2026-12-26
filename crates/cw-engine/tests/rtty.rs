@@ -4,7 +4,7 @@
 use cw_core::decoder::chars_to_string;
 use cw_core::token;
 use cw_engine::{DecoderKind, Engine, EngineConfig, EngineEvent, Mode};
-use cw_rtty::RttyConfig;
+use cw_rtty::{decode_clip, Decision, RttyConfig};
 use cw_sim::rtty::{render, RttyScenario};
 use cw_testkit::blocks;
 
@@ -230,4 +230,58 @@ fn carriage_return_and_line_feed_are_spaces_that_break_the_line() {
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("CQ TEST DE SP9ABC SP9ABC K"), "{text:?}");
     assert!(text.ends_with("\r\n"), "{text:?}");
+}
+
+/// The receiver reads by the default tone rule, `set_rtty_decision` changes it, also for the channels opened by a later tuning.
+#[test]
+fn tone_rule_is_the_default_until_it_is_set() {
+    let mut sc = RttyScenario::clean(TEXT, 5);
+    sc.snr_db = Some(-6.0);
+    let (audio, _) = render(&sc).unwrap();
+    let config = RttyConfig::default();
+    let read = |rule: Option<Decision>, tune: bool| {
+        let mut e = Engine::new(rtty_cfg(config.clone())).unwrap();
+        if let Some(rule) = rule {
+            e.set_rtty_decision(rule).unwrap();
+        }
+        let mut ev = Vec::new();
+        if tune {
+            e.tune_rtty(config.clone(), &mut ev).unwrap();
+        }
+        for b in blocks(&audio) {
+            e.push_audio(b, &mut ev);
+        }
+        e.finish(&mut ev);
+        ev.iter()
+            .filter_map(|e| match e {
+                EngineEvent::Char { ch, .. } => Some(ch.confidence.to_bits()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let direct = |rule| {
+        let (chars, _) = decode_clip(&audio, &config, rule).unwrap();
+        chars
+            .iter()
+            .filter_map(|c| c.decoded())
+            .map(|c| c.confidence.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(direct(Decision::Level), direct(Decision::Plain));
+    assert_eq!(read(None, false), direct(Decision::Level));
+    for tune in [false, true] {
+        assert_eq!(
+            read(Some(Decision::Plain), tune),
+            direct(Decision::Plain),
+            "tuned: {tune}"
+        );
+    }
+}
+
+#[test]
+fn tone_rule_needs_the_rtty_receiver() {
+    let mut cfg = rtty_cfg(RttyConfig::default());
+    cfg.rtty = None;
+    let mut e = Engine::new(cfg).unwrap();
+    assert!(e.set_rtty_decision(Decision::Plain).is_err());
 }

@@ -8,6 +8,7 @@ pub mod error;
 pub mod ita2;
 pub mod limits;
 pub mod morse;
+pub mod pcm;
 pub mod rng;
 pub mod safe_name;
 pub mod score;

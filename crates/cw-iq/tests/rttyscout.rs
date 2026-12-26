@@ -47,16 +47,12 @@ fn rtty_iq(stations: &[Rtty], secs: f64, spec: &WideSpectrum, seed: u64) -> Vec<
 }
 
 fn run(iq: &[(f32, f32)]) -> Vec<cw_iq::rttyscout::RttyFind> {
-    let mut spec = WideSpectrum::new(RATE).unwrap();
-    let mut sc = RttyScout::new(
-        f64::from(RATE),
-        spec.n,
-        spec.hop,
-        USABLE_FRACTION * f64::from(RATE),
-        &[170.0],
-    );
+    let mut spec = RttyScout::spectrum(RATE).unwrap();
+    let mut sc = RttyScout::new(&spec, USABLE_FRACTION * f64::from(RATE));
     for c in iq.chunks(16_384) {
-        spec.process(c, &mut |start, row| sc.push_row(start, row));
+        spec.process(c, &mut |start, row| {
+            sc.push_row(start, row);
+        });
     }
     sc.finds()
 }
@@ -88,10 +84,10 @@ fn r2_once(seed: u64) {
         }) {
             hit += 1;
             println!(
-                "found {:+9.1} Hz ({:.2} Bd) at {:.1} s, corr {:.2}, snr {:.1}",
-                s.offset_hz, s.baud, f.t_first_s, f.corr, f.snr_db
+                "found {:+9.1} Hz ({:.2} Bd) at {:.1} s, snr {:.1}",
+                s.offset_hz, s.baud, f.t_found_s, f.snr_db
             );
-            if f.t_first_s > 10.0 {
+            if f.t_found_s > 10.0 {
                 late += 1;
             }
         } else {
@@ -148,7 +144,7 @@ fn r3_no_rtty_among_cw_stations_or_in_noise() {
     assert!(finds.len() <= 1);
 }
 
-/// What the scout adds to the spectrum of one window, in cores of a real-time stream.
+/// What the search costs one window, in cores of a real-time stream: its rows and the scout.
 #[test]
 #[ignore = "measurement"]
 fn scout_cost() {
@@ -156,14 +152,8 @@ fn scout_cost() {
     let iq = rtty_iq(&[], 40.0, &spec0, 9);
     let secs = iq.len() as f64 / f64::from(RATE);
     let time = |with: bool| {
-        let mut spec = WideSpectrum::new(RATE).unwrap();
-        let mut sc = RttyScout::new(
-            f64::from(RATE),
-            spec.n,
-            spec.hop,
-            USABLE_FRACTION * f64::from(RATE),
-            &[170.0],
-        );
+        let mut spec = RttyScout::spectrum(RATE).unwrap();
+        let mut sc = RttyScout::new(&spec, USABLE_FRACTION * f64::from(RATE));
         let t = std::time::Instant::now();
         for c in iq.chunks(16_384) {
             spec.process(c, &mut |start, row| {
@@ -176,7 +166,7 @@ fn scout_cost() {
     };
     let (a, b) = (time(false), time(true));
     println!(
-        "scout cost: spectrum {a:.4} core, spectrum + scout {b:.4} core, scout {:.4} core",
+        "search cost: rows {a:.4} core, scout {:.4} core, together {b:.4} core",
         b - a
     );
 }

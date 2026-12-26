@@ -9,6 +9,7 @@ use cw_sim::scenario::{Scenario, Station};
 use cw_sim::tx::TxParams;
 use cw_web::{parse_config, Assets, Session};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -73,43 +74,56 @@ fn scene(wpm: f64) -> Vec<f32> {
     out.iter().flat_map(|&x| [x; 6]).collect()
 }
 
-#[test]
-fn the_contest_scene_has_its_run_station_at_14_to_35_wpm() {
-    let mut bad = Vec::new();
-    for decoder in ["neural", "classic"] {
-        // the word feed ends a word on the key silence of the neural decoder (T38.6), so it keeps `DL1ABC` whole down to
-        // 14 WPM; the classic decoder has no key mask and keeps the stamp rule of T21.15, which splits it below 20 WPM
-        let speeds: &[f64] = if decoder == "neural" {
-            &[35.0, 30.0, 25.0, 22.0, 20.0, 18.0, 14.0]
-        } else {
-            &[35.0, 30.0, 25.0, 22.0, 20.0]
-        };
-        for &wpm in speeds {
-            let config = format!(
-                r#"{{"mode":"fixed","anchor_unix_s":1700000000,"workspace":"contest","exchange":"RstZone","decoder":"{decoder}"}}"#
-            );
-            let mut s = Session::new(&parse_config(&config).unwrap(), &assets()).unwrap();
-            let mut last = String::new();
-            for b in scene(wpm).chunks(2048) {
-                s.push_audio(b);
-                if let Some(c) = s.take_cards() {
-                    last = c;
-                }
-            }
-            s.finish();
-            if let Some(c) = s.take_cards() {
-                last = c;
-            }
-            let v: serde_json::Value = serde_json::from_str(&last).unwrap();
-            let x = &v["exchange"];
-            if x["run"]["call"] != "DL1ABC" {
-                bad.push(format!(
-                    "{decoder} {wpm} WPM: run {} {} caller {}",
-                    x["run"]["call"], x["run"]["field"], x["caller"]["call"]
-                ));
-            }
+/// Decodes the scene at `wpm`; what the exchange card says when its run station is not `DL1ABC`.
+fn run_station_missing(decoder: &str, wpm: f64) -> Option<String> {
+    let config = format!(
+        r#"{{"mode":"fixed","anchor_unix_s":1700000000,"workspace":"contest","exchange":"RstZone","decoder":"{decoder}"}}"#
+    );
+    let mut s = Session::new(&parse_config(&config).unwrap(), &assets()).unwrap();
+    let mut last = String::new();
+    for b in scene(wpm).chunks(2048) {
+        s.push_audio(b);
+        if let Some(c) = s.take_cards() {
+            last = c;
         }
     }
+    s.finish();
+    if let Some(c) = s.take_cards() {
+        last = c;
+    }
+    let v: serde_json::Value = serde_json::from_str(&last).unwrap();
+    let x = &v["exchange"];
+    (x["run"]["call"] != "DL1ABC").then(|| {
+        format!(
+            "{decoder} {wpm} WPM: run {} {} caller {}",
+            x["run"]["call"], x["run"]["field"], x["caller"]["call"]
+        )
+    })
+}
+
+#[test]
+fn the_contest_scene_has_its_run_station_at_14_to_35_wpm() {
+    // the word feed ends a word on the key silence of the neural decoder (T38.6), so it keeps `DL1ABC` whole down to
+    // 14 WPM; the classic decoder has no key mask and keeps the stamp rule of T21.15, which splits it below 20 WPM
+    let neural = [35.0, 30.0, 25.0, 22.0, 20.0, 18.0, 14.0].map(|wpm| ("neural", wpm));
+    let classic = [35.0, 30.0, 25.0, 22.0, 20.0].map(|wpm| ("classic", wpm));
+    let runs = [&neural[..], &classic[..]].concat();
+    // every run is a session of its own: four at a time
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut bad = Vec::new();
+        while let Some(&(decoder, wpm)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            bad.extend(run_station_missing(decoder, wpm));
+        }
+        bad
+    };
+    let bad: Vec<String> = std::thread::scope(|s| {
+        let workers = [(); 4].map(|()| s.spawn(worker));
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
     assert!(bad.is_empty(), "no run station: {bad:?}");
 }
 

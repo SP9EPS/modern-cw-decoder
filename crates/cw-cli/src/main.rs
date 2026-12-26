@@ -14,10 +14,11 @@ mod cmd_rtty;
 mod cmd_rtty_cmp;
 mod cmd_sdr;
 mod cmd_selftest;
+mod cmd_skim;
 mod cmd_vocab;
 
 use clap::{Parser, Subcommand};
-use cw_cli::{cmd_bench, cmd_contests, cmd_decode};
+use cw_cli::{cmd_bench, cmd_contests, cmd_decode, cmd_log_check};
 
 #[derive(Parser)]
 #[command(name = "cw-cli", version, about = "CW decoder tools")]
@@ -51,12 +52,16 @@ enum Command {
     Record(cmd_record::RecordArgs),
     /// Print the contest catalogue.
     Contests(cmd_contests::ContestsArgs),
+    /// After a contest: the callsigns logged in N1MM against the ones the program read (session logs).
+    LogCheck(cmd_log_check::LogCheckArgs),
     /// Radio: read the frequency, mode and PTT, or set the frequency (M40).
     Rig(cmd_rig::RigArgs),
     /// The bridge between the web page and the radio (M40, T40.11c): `/api/rig/*` on 127.0.0.1.
     Bridge(cmd_bridge::BridgeArgs),
     /// Live IQ reception: list, info, watch, record, decode (M44).
     Sdr(cmd_sdr::SdrArgs),
+    /// Skimmer: many bands into daily files of spots, from IQ files or live sources.
+    Skim(cmd_skim::SkimArgs),
     /// RTTY: decode a WAV file, measure on the draft sets (M36).
     Rtty(cmd_rtty::RttyArgs),
     /// Print the token table.
@@ -102,9 +107,11 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "audio")]
         Command::Record(args) => cmd_record::run(&args),
         Command::Contests(args) => cmd_contests::run(&args),
+        Command::LogCheck(args) => cmd_log_check::run(&args),
         Command::Rig(args) => cmd_rig::run(&args),
         Command::Bridge(args) => cmd_bridge::run(&args),
         Command::Sdr(args) => cmd_sdr::run(&args),
+        Command::Skim(args) => cmd_skim::run(&args),
         Command::Rtty(args) => cmd_rtty::run(&args),
         Command::Vocab => cmd_vocab::run(),
     }

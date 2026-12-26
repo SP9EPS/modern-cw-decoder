@@ -13,10 +13,17 @@ context_rolling_general_only | wirkt nur im Bereich Ragchew; in Contest und DX a
 context_rolling_needs_context | schalte zuerst den Kontext ein
 context_rolling_inactive | wirkt nur bei aktivem Kontext (siehe oben)
 context_rolling_iq | wird beim Dekodieren einer IQ-Datei nicht verwendet
+context_rolling_band | wird im Modus Band nicht verwendet
 context_rolling_hint | Das abgedunkelte Textende kann sich noch ändern.
-context_rolling_weight_fixed | fest bei 0,3, solange Laufend korrigieren eingeschaltet ist
+context_rolling_fixed | fest, solange Laufend korrigieren eingeschaltet ist
 context_rolling_no_lm | {} nicht gefunden: Laufend korrigieren mit dem üblichen Sprachmodell und ohne Wortbonus.
 context_rolling_no_words | {} nicht gefunden: Laufend korrigieren ohne Wortbonus.
+second_opinion | Zweite Meinung
+second_opinion_tip | Ein zweiter Dekoder liest den Text noch einmal aus dem Ton, wenn sich der erste nicht sicher war, und setzt seine Lesart ein. Das geschieht nach dem Ende der Sendung, bei „Laufend korrigieren“ alle paar Sekunden; dann liest er auch jeden Text von Handtasten und Bugs noch einmal, weil darin oft die Abstände nicht stimmen. Geänderte Buchstaben und Ziffern sind unterstrichen, ein verschobener Abstand ist nicht markiert. Wo niemand gesendet hat, bleibt ein kleines „Rauschen“ stehen. Achtung: Auch ein Rufzeichen kann sich dabei ändern, vor allem eines, das nicht in der Datenbank steht. Nur CW. Braucht mehr Rechenzeit.
+second_opinion_cw | nur CW, mit dem neuronalen Dekoder (Reiter Dekoder)
+second_opinion_hint | Rufzeichenliste, Notizen und Spots warten auf die zweite Meinung: ein paar Sekunden nach dem Ende einer Sendung, ohne Pausen bis zu einer Minute. Karten und Alarm beginnen mit dem ersten Text. N1MM bekommt nur den ersten Text.
+second_opinion_no_lm | {} nicht gefunden: keine zweite Meinung.
+second_opinion_band | Das Band wird mit der Einstellung vom Start dekodiert. Eine Änderung gilt, wenn das Band neu gestartet wird.
 context_missing_file | {} fehlt neben dem Programm und im Arbeitsordner
 tnc_port | TNC-Port
 tnc_hint | z. B. COM16
@@ -36,13 +43,14 @@ tut_areas_head | Arbeitsbereiche
 tut_areas_text | Ragchew, Contest und DX sind drei Arbeitsbereiche. Jeder behält eigene Einstellungen (Kontext, Textgröße, Seitenkarte, Wasserfallhöhe), und beim Wechseln bleibt der Text erhalten. Unten wählen oder Strg+1, Strg+2 oder Strg+3 drücken.
 tut_area_ragchew | Ragchew ist ein Gespräch. Der Kontext nutzt das Sprachmodell und das Rufzeichenbuch. Die Seitenkarte zeigt die QSO-Notizen (Name, QTH, Rapporte); hier sind sie standardmäßig eingeschaltet.
 tut_area_contest | Contest dient dem Austausch in Wettbewerben. Einen Wettbewerb aus dem Katalog wählen oder ein eigenes Austauschformat (Zone, laufende Nummer, beliebig oder Liste aus einer Datei). Die Seitenkarte zeigt den Austausch (CALL, RST, ZONE, NR, FIELD), der Kontext bevorzugt die Austauschfelder.
-tut_area_dx | DX ist für eine Station auf einer Expedition. Ihr Rufzeichen (optional) eingeben: Der Kontext bevorzugt dann dieses Rufzeichen, feste Floskeln und „UP n“. Die Seitenkarte folgt dem eigenen Signal der DX-Station: ihre Rate in QSO pro Stunde und die Stationen, mit denen sie gearbeitet hat. Das Pile-up dekodiert sie nicht.
+tut_area_dx | DX ist für eine Station auf einer Expedition. Ihr Rufzeichen (optional) eingeben: Der Kontext bevorzugt dann dieses Rufzeichen, feste Floskeln und „UP n“. Die Seitenkarte folgt dem eigenen Signal der DX-Station: ihre Rate in QSO pro Stunde und die Stationen, mit denen sie gearbeitet hat. Mit „Anrufer lesen“ zeigt sie auch, wo die Station wirklich hört.
 tut_marks_head | Unsichere Zeichen lesen
 tut_marks_text | Der Dekoder zeigt, wie sicher er bei jedem Zeichen ist; ein sicheres Zeichen steht normal da. Die Zeile unten enthält alle Markierungen; von links lesen.
 tut_marks_example | Beispiel, ausgedacht, um jede Markierung zu zeigen: In CQ DE SP9ABC? wurde die 9 mit 45 % Sicherheit gelesen (grau); das A ist die Korrektur des Kontexts für ein H (orange Unterstreichung, der erste Lesewert steht im Tooltip); das B wurde mit 58 % gelesen, die zweite Wahl 8 mit 37 % (lila Unterstreichung, hochgestellte 8); das ? ließ sich nicht lesen (Sicherheit unter 30 %).
 tut_marks_grey | Grau (9): Der Dekoder ist beim Zeichen nicht sicher; die Sicherheit liegt unter der Grauschwelle (standardmäßig 60 %).
 tut_marks_q | ? : Die Sicherheit liegt unter der Fragezeichen-Schwelle (standardmäßig 30 %); das Zeichen ist unlesbar, das Programm rät nicht.
-tut_marks_orange | Orange Unterstreichung (A): Der Kontext hat dieses Zeichen nach dem Ende der Aussendung geändert. Mit der Maus darüberfahren, um den ersten Lesewert zu sehen.
+tut_marks_orange | Orange Unterstreichung (A): Der Kontext oder die zweite Meinung hat dieses Zeichen nach dem Ende der Aussendung geändert. Mit der Maus darüberfahren, um den ersten Lesewert zu sehen.
+tut_marks_noise | … in einer Zeile oder ein kleines „Rauschen“ anstelle eines ganzen Textes: Die zweite Meinung hat festgestellt, dass dort niemand gesendet hat. Mit der Maus darüberfahren, um den ersten Lesewert zu sehen.
 tut_marks_purple | Lila Unterstreichung mit einem kleinen hochgestellten Zeichen (B und 8): die zweite Wahl des Dekoders. Bei „im Text“ wird das hochgestellte Zeichen gezeigt; bei „beim Überfahren“ nur im Tooltip („B 58 % · 8 37 %“); bei „aus“ gar nicht.
 tut_next | Weiter
 tut_back | Zurück
@@ -65,11 +73,12 @@ catalogue_error | Contest-Katalog nicht verfügbar: {}
 list_file_hint | Datei mit der Liste
 dx_call_hint | DX-Rufzeichen
 profile_reminder | Profil: {}
-settings_unreadable | Einstellungen: {}; Standardwerte verwendet{}
+settings_unreadable | Die Einstellungen konnten nicht gelesen werden, es gelten die Standardwerte: Rufzeichen und Eingang prüfen{}
+settings_held | Die Einstellungsdatei lässt sich weder lesen noch umbenennen: Es gelten die Standardwerte, Änderungen werden nicht gespeichert. Das Programm schließen, das die Datei festhält.
 settings_backup_note | \s(alte Datei: settings.json.bak)
 settings_save_error | Speichern der Einstellungen: {}
 time | Zeit: {} s
-overruns | Überläufe: {}
+overruns | verlorener Ton: {} s
 clear | Löschen
 uncertain_lt | unsicher <
 unreadable_for | „?“ für
@@ -88,6 +97,7 @@ on_top_label | Im Vordergrund
 on_top_tip | Das volle Fenster bleibt über anderen Fenstern (Strg+T). Nicht die Leiste: Die Leiste ist immer im Vordergrund.
 on_top_bar_tip | Die Leiste ist immer im Vordergrund; Strg+. führt zum vollen Fenster zurück
 calls_header | Rufzeichen
+calls_wait | warte auf die zweite Meinung…
 none | keine
 call_matches | Treffer: {}
 col_hz | Hz
@@ -98,7 +108,9 @@ alert_exact | ⚑ DEIN RUFZEICHEN
 alert_near | ⚑ Vielleicht dein Rufzeichen
 alert_partial | ⚑ Teil deines Rufzeichens
 alert_dismiss | schließen
+alert_show | Zeigen
 alert_line | "{}"   {}   {} Hz
+quoted | „{}“
 alerts_header | Alarme
 alert_hist_tip | klicken, um das Transkript an diese Stelle zu scrollen
 tab_mycall | Mein Rufzeichen und Alarm
@@ -172,7 +184,7 @@ card_dx_worked | Gearbeitet
 card_dx_free | jetzt rufen
 card_dx_suggest | {} als DX-Station setzen?
 card_dx_suggest_btn | Setzen
-card_dx_tip | Arbeitet mit dem eigenen Signal der DX-Station (ihrer Sendefrequenz). Es dekodiert kein Pile-up und weiß nicht, auf welcher Frequenz die Station hört.
+card_dx_tip | Arbeitet mit dem eigenen Signal der DX-Station (ihrer Sendefrequenz). Mit „Anrufer lesen“ zeigt sie auch, wo die Station wirklich hört.
 ago_s | vor {} s
 ago_min | vor {} min
 card_notes | QSO-Notizen
@@ -301,7 +313,7 @@ rig_display_signal | das beim Hörton gehörte Signal
 rig_display_carrier | die Trägerfrequenz (BFO)
 rig_pitch | Hörton des Funkgeräts
 rig_tune | Ein Klick darf das Funkgerät abstimmen
-rig_tune_tip | Nur auf ausdrücklichen Befehl des Bedieners; das Abstimmen aus dem Wasserfall folgt in einem späteren Schritt.
+rig_tune_tip | Nur auf ausdrücklichen Befehl des Operators: Menü des Wasserfalls, Ctrl+Enter oder Ctrl+R.
 rig_axis_rf | Wasserfall-Achse in Funk-kHz
 rig_status_qrg | =
 rig_status_stale | {} (veraltet)
@@ -310,7 +322,7 @@ rig_status_error | Funkgerät: keine Verbindung
 menu_tune_radio | Funkgerät hier abstimmen
 menu_tune_sdr | Empfänger hier abstimmen
 rig_tuning | Funkgerät wird abgestimmt …
-rig_refuse_off | Abstimmen aus dem Wasserfall ist aus (Einstellungen, Funkgerät)
+rig_refuse_off | Abstimmen des Funkgeräts ist aus (Einstellungen, Funkgerät)
 rig_refuse_source | Kein Funkgerät verbunden (Einstellungen, Funkgerät)
 rig_refuse_stale | Keine aktuelle Frequenz vom Funkgerät
 rig_refuse_tx | Das Funkgerät sendet: keine Abstimmung
@@ -350,6 +362,9 @@ rtty_baud | Baudrate
 rtty_reverse | Mark und Space vertauschen
 rtty_usos | Unshift bei Leerzeichen (USOS)
 rtty_usos_tip | nach einem Leerzeichen kehrt der Empfänger zu Buchstaben zurück; ausschalten bei Sendern, die die Buchstabenumschaltung ausdrücklich senden
+rtty_context | Text nach Ende der Aussendung korrigieren (Test)
+rtty_context_tip | nach dem Ende einer Aussendung liest das Programm sie noch einmal und korrigiert den Text, mit Kenntnis der Sprache und der Rufzeichen der Datenbank. Achtung: Ein Rufzeichen, das nicht in der Datenbank steht, kann zu einem ähnlichen aus der Datenbank werden. Geänderte Buchstaben sind unterstrichen, die vorherigen stehen im Tooltip. Rufzeichenliste, Karten und Alarme bleiben bei der ersten Lesung. Der Austausch hilft nur, wenn im Bereich Contest ein RTTY-Contest gewählt ist (Karte Kontext)
+rtty_context_error | Der RTTY-Text wird nicht korrigiert: Das Sprachmodell konnte nicht geladen werden. Der Empfang läuft weiter. ({})
 status_rtty_baud | =
 afc | Automatische Abstimmung (AFC)
 capture_range | Fangbereich
@@ -394,6 +409,7 @@ tnc_disconnect | Trennen
 tnc_button_tip | Trennen schließt den Port sofort und öffnet ihn erst wieder nach einem Klick auf Verbinden
 app:tnc_help | Das Programm schreibt den dekodierten Text auf einen seriellen Port, den N1MM als TNC liest. Lege ein Paar virtueller Ports an (com0com), trage einen hier ein und gib den anderen N1MM als CW-Reader-Port.
 web:tnc_help | Die Seite schreibt den dekodierten Text auf einen seriellen Port, den N1MM als TNC liest (ein Paar virtueller Ports, z. B. com0com). Vom Port wird nichts gelesen.
+tnc_second | N1MM bekommt den ersten Text; die zweite Meinung korrigiert ihn nur hier.
 input_label | Eingang: {} {} Hz
 input_file | Datei
 model_label | Modell: {}
@@ -401,6 +417,9 @@ model_classic | klassisch
 tnc_status | =
 interface_error | Oberfläche
 engine_error | Engine
+decoder_failed_note | Der Dekoder arbeitet nicht mehr und schreibt keinen Text: Stopp drücken, dann Start
+state_decoder_failed | Dekoder ausgefallen
+sound_lost_note | Keine Tonausgabe: Der Alarm ist nicht zu hören. Das Programm versucht es beim nächsten Alarm erneut.
 no_wpm | =
 wpm_unit | =
 profile_tip | Kontextprofil; klicken zum Ändern
@@ -422,7 +441,6 @@ exch_list | Liste aus einer Datei
 exch_any | beliebig
 dec_classic | Klassisch
 dec_small | Neuronal (empfohlen)
-dec_large | Neuronal (groß)
 language_label | Sprache
 about_btn | Info
 about_tip | Informationen zum Programm, zum Autor und zur Lizenz (Strg+F1)
@@ -457,7 +475,7 @@ dim_hint | Eine abgedunkelte Zeile ist links mit einem halb gefüllten Kreis mar
 dim_multi_tip | Im Modus "Alle" wird nichts abgedunkelt: Er zeigt Kanäle, keine Sendungen.
 marks_off_status | Marken √ ≈ inaktiv
 tnc_port_list_tip | Die erkannten seriellen Ports (beim Öffnen aktualisiert). Du kannst den Namen auch eintippen.
-ctx_area_general | Der Bereich Ragchew nutzt das allgemeine Sprachmodell und das Rufzeichenbuch. Der Contest (Contest) und das DX-Rufzeichen werden nach dem Umschalten des Bereichs in der Leiste eingestellt.
+ctx_area_general | Der Bereich Ragchew nutzt das Sprachmodell und das Rufzeichenbuch. Der Contest (Contest) und das DX-Rufzeichen werden nach dem Umschalten des Bereichs in der Leiste eingestellt.
 tune_step_label | Abstimmschritt der Pfeiltasten und des Rads
 tune_step_tip | Umschalt mit einem Pfeil oder dem Rad sind fünf Schritte.
 open_wav | WAV öffnen…
@@ -655,6 +673,7 @@ alert_none | keine Alarme
 mycall_title_mark | =
 call_tip | klicken: kopieren
 copied_call | kopiert {}
+first_reading | erster Text
 new_tip | ans Ende scrollen (Taste Ende)
 wf_aria | Wasserfall: Klick stimmt ab, das Rad ändert die Frequenz um {} Hz ({} Hz mit Umschalt)
 tnc_test | Test senden
@@ -698,6 +717,8 @@ rule_assisted | Ein CW-Dekoder gilt als Hilfsmittel; starte in der Kategorie Ass
 rule_multi_forbidden | Mehrkanal-Dekoder sind außerhalb der Kategorie Unlimited verboten; ein Programm, das mehrere Signale gleichzeitig zeigt (der Modus für viele Signale), ist ein Mehrkanal-Dekoder.
 rule_allowed_all | Hilfsmittel sind in allen Kategorien erlaubt.
 rule_allowed_no_classic | Hilfsmittel sind in allen Kategorien erlaubt, außer im Classic-Overlay (dort verboten).
+rule_forbidden | Die Regeln verbieten Dekoder; in diesem Contest nach Gehör aufnehmen.
+rule_forbidden_status | Dekoder laut Regeln verboten
 state_file | Spielt eine Datei
 state_capture_stopped | Aufnahme von der Soundkarte gestoppt; Start setzt sie fort
 zone_hint | {}: CQ-Zone {}?
@@ -705,11 +726,18 @@ area_run | CQ-Station (Run)
 area_caller | Anrufer (QSO)
 per_channel_cards | Eine Karte pro Kanal (Alle)
 per_channel_cards_tip | Mehrkanalmodus: jeder Kanal hat eine eigene Austauschkarte, Wörter verschiedener Kanäle vermischen sich nie auf einer Karte; aus: eine Karte wie bisher. Der waagerechte Wasserfall zeigt die Rufzeichen an den Kanälen nur, wenn das eingeschaltet ist
+dx_listen_label | Auch die Anrufer lesen (Bereich DX)
+dx_listen_tip | Neben der DX-Station werden bis zu 32 Anrufer gelesen, um zu finden, wo sie wirklich hört. Nur im Modus „Eins“, CW, mit neuronalem Dekoder und breitem Empfängerfilter. Belastet den Prozessor stärker.
+dx_listen_off | Wirkt jetzt nicht: „Eins“ und den neuronalen Dekoder wählen.
 card_channels | Kanalkarten
 card_follow | Neuester folgen
 card_follow_tip | Die Karte folgt dem Kanal, der zuletzt gesendet hat (ein Klick auf eine Zeile behält deren Karte)
 rev_raw | roh: {}
 rev_other | andere: {}
+rev_second | zweite Meinung
+rev_nobody | zweite Meinung: niemand hat gesendet
+rev_noise | Rauschen
+rev_nothing | nichts
 listen_only | Ich habe kein Rufzeichen (nur Hören)
 listen_only_tip | Schaltet die Aufforderung „Mein Rufzeichen“ in der Leiste und den Hinweis an der Austauschkarte ab
 wf_look_label | Wasserfall-Darstellung
@@ -751,6 +779,8 @@ tut_about | Version, Autor und Lizenz stehen auf dem letzten Reiter der Einstell
 tut_panel_esc | Das Panel schließt sich mit dem Kreuz (✕) in seiner Kopfzeile oder mit Esc, solange die Tastatur im Panel ist.
 tut_rtty_head | RTTY (Funkfernschreiben)
 tut_rtty_text | Das Programm empfängt auch RTTY (Funkfernschreiben). Einschalten mit der Schaltfläche „RTTY“ in der Leiste oder mit Strg+Y.
+tut_learn_head | Live lernen
+tut_learn_text | Der Bereich Lernen (Strg+4) übt das Lesen von CW nach Gehör live: der Decoder ist der Lösungsschlüssel. Mithören einschalten, Kopfhörer aufsetzen, zuhören und selbst lesen. Der Text wird mit Verzögerung aufgedeckt (bis dahin Punkte •), R zeigt alles, « 5 s wiederholt die letzten Sekunden. Nötig ist eine Live-Quelle (Soundkarte oder SDR); Dateien haben keinen Mithörton.
 sc_copy_call | Strg+Umschalt+C neuestes Rufzeichen kopieren
 pick_input_btn | Eingang wählen
 audio_settings_btn | Audioeinstellungen
@@ -773,6 +803,14 @@ bar_stopped | ■ GESTOPPT · Strg+Umschalt+Enter
 bar_no_input | kein Eingangssignal
 bar_keyboard | Tastatur: Decoder
 card_dx_listen_caption | HÖRT
+card_dx_read | Anrufer lesen
+card_dx_measured | gemessen
+card_dx_unknown | nicht bekannt
+card_dx_count | gefunden: {} von {}
+card_dx_up | wandert nach oben
+card_dx_down | wandert nach unten
+card_dx_steady | bleibt gleich
+card_dx_measured_tip | Wo die Station rief, der die DX-Station geantwortet hat, bezogen auf die DX-Frequenz (auf etwa 100 Hz). Beide Stationen müssen hörbar sein, im Bereich von etwa 2,5 kHz. Bei starkem Pile-up am Empfänger langsame AGC wählen oder sie abschalten. Der Zähler: wie viele der letzten 4 DX-Antworten zugeordnet werden konnten. Die Dreiecke im Wasserfall zeigen diese Stellen, die neueste ist am hellsten.
 new_paragraphs | ↓ neu: {}
 copy_all_tip | kopiert den ganzen Text mit Zeiten, ein Absatz pro Zeile
 uncertain_tip | Zeichen mit einer Sicherheit unter diesem Wert sind grau
@@ -795,6 +833,8 @@ wf_speed_tip | + und − ändern das Tempo, solange der Wasserfall zu sehen ist
 card_swap | Tauschen
 card_swap_tip | Tauscht Rufstation und Anrufer in diesem Austausch (Taste X)
 card_swapped | von Hand getauscht (X macht es rückgängig)
+card_first | 1. Text
+card_first_tip | erster Text; die zweite Meinung kommt gleich
 card_swapped_touch | von Hand getauscht (⇄ macht es rückgängig)
 sc_swap | X Rufstation und Anrufer tauschen (Contest)
 wav_why_empty | die Datei ist leer (0 B)
@@ -932,7 +972,7 @@ sdr_mode_band | Band (alle Signale)
 sdr_mode_tip | Empfänger dekodiert ein Signal bei der eingestellten Frequenz, wie ein Funkgerät. Band durchsucht den ganzen Strom, findet die Signale und dekodiert jedes; ein Klick darauf lässt es hören.
 sdr_max_tracks | Gleichzeitig dekodierte Signale
 sdr_rtty | Auch RTTY dekodieren
-sdr_rtty_tip | Tonpaare im Abstand von 170 Hz (Mark = der tiefere Ton, keine automatische Umkehr) werden statt als CW als RTTY (45,45, 50, 75 Bd) dekodiert; ihre Spots tragen RTTY. Gilt ab dem nächsten Start; braucht etwas mehr Rechenleistung.
+sdr_rtty_tip | Tonpaare im Abstand von 170 Hz (Mark = der höhere Ton, keine automatische Umkehr) werden statt als CW als RTTY (45,45, 50, 75 Bd) dekodiert; ihre Spots tragen RTTY. Gilt ab dem nächsten Start; braucht etwas mehr Rechenleistung.
 band_centre | Mitte (kHz)
 band_centre_tip | Die Mitte des Stroms, den der Empfänger abdeckt. Bei 96 kS/s sieht man Signale bis etwa 45 kHz zu beiden Seiten.
 band_status | {} gefunden · {} dekodiert
@@ -1030,20 +1070,11 @@ sap_strategy_easy | leichtes QSO
 sap_strategy_fast | schnelles QSO
 sap_strategy_quiet | wenig Konkurrenz
 sap_strategy_tip | Was am meisten zählt: leicht = ein Tempo nahe deinem, schnell = ein CQ, das gerade endete, wenig Konkurrenz = ein CQ, das ohne gehörte Antwort wiederholt wird.
-sap_group_window | Zeitfenster zum Rufen
+sap_group_window | jetzt rufen
 sap_group_prepare | mach dich bereit
 sap_group_watch | beobachten
-sap_points | {} Pkt.
-sap_no_points | keine Bewertung
 sap_why | Gründe
 sap_care | Hinweis
-sap_note | Die Punkte zeigen deine Vorliebe, nicht die Chance auf ein QSO. Ein Fenster ist ein CQ, das vor höchstens 8 s endete; das Ende eines QSOs ist eine Vermutung.
-sap_parts | Bestandteile (Gewicht × Wert)
-sap_c_phase | Phase
-sap_c_tempo | Tempo
-sap_c_quality | Empfang
-sap_c_cq | wiederholtes CQ
-sap_c_call | Rufzeichen
 sap_r_cq_ended | CQ ist gerade zu Ende
 sap_r_cq_going | sendet CQ
 sap_r_ending | beendet das QSO wahrscheinlich
@@ -1061,17 +1092,14 @@ sap_r_call_unsure | Rufzeichen unsicher
 sap_r_call_none | noch kein Rufzeichen
 sap_r_doubt | {} unsichere Zeichen
 sap_r_no_data | zu wenige Messwerte
-sap_q_title | Nächste Stationen
-sap_q_empty | Gerade kein Vorschlag
-sap_q_pinned | angeheftet
 sap_q_lost | angeheftete Station ist weg
 sap_q_next | Weiter
 sap_q_pin | Anheften
 sap_q_unpin | Lösen
 sap_q_skip | Überspringen
 sap_q_listen | Hören
-sap_q_back | Zurück
-sap_q_tip | Die drei besten Vorschläge nach den Punkten unten. Eine angeheftete Station bleibt, bis sie verschwindet. Nichts geht an das Funkgerät oder das Log; Hören verstellt nur den Ton dieses Programms.
+sap_q_back | Undo
+sap_q_tip | Die drei besten Vorschläge nach der Bewertung der Stationen (Einstellungen der Bewertung unten). Eine angeheftete Station bleibt, bis sie verschwindet. Diese Tasten senden nichts an das Funkgerät oder das Log; Hören verstellt nur den Ton dieses Programms.
 sc_sap_next | N nächster Vorschlag (Contest)
 sc_sap_pin | F gewählte Station anheften oder lösen (Contest)
 sc_sap_skip | K gewählte Station bis zu ihrem nächsten CQ überspringen (Contest)
@@ -1124,3 +1152,198 @@ learn_panel_show | Bereich einblenden (die Wahl wird gemerkt)
 learn_panel_hide | Bereich ausblenden
 transcript_label | Transkript
 learn_rows_label | Lernzeilen
+wf_labels_off | Aus
+wf_labels_call | Rufzeichen
+wf_labels_full | Voll (+ Restzeit)
+wf_letters_label | Buchstaben auf dem Wasserfall
+wf_letters_tip | In der waagerechten Ansicht liegen die dekodierten Buchstaben auf dem Signal, aus dem sie stammen, in der senkrechten stehen ganze Wörter neben der Spur der Station. Nicht im Bereich Lernen, nicht bei RTTY und nicht in der senkrechten Darstellung „Grate“.
+qso_steps_label | QSO-Schritte
+qso_step_call | Anruf
+role_cq | CQ
+role_caller | RUFT
+field_sure | sicher
+field_unsure | unsicher
+field_missing | nicht gehört
+prev_complete | vollständig
+prev_partial | unvollständig
+stations_reach_ok | in Reichweite
+stations_reach_fast | zu schnell
+stations_reach_weak | zu schwach
+stations_reach_both | zu schnell und schwach
+exchange_collapse | Karte Austausch einklappen
+exchange_expand | Karte Austausch ausklappen
+radar_map_label | Stationskarte (Pfeiltasten: nächste Station)
+wf_labels_sr | Stationsbeschriftungen im Wasserfall
+sc_tune_next | Ctrl+Enter Funkgerät auf die nächste Station der Liste abstimmen (Contest)
+sc_tune_back | Ctrl+R Funkgerät zurück auf die Frequenz vor Ctrl+Enter (Contest)
+rig_refuse_home | Keine Frequenz zum Zurückkehren
+rig_refuse_home_band | Die Rückkehrfrequenz liegt auf einem anderen Band: keine Abstimmung
+rig_refuse_home_hidden | Ctrl+R wirkt, wenn ↩ mit einer Frequenz zu sehen ist (Contest)
+rig_refuse_target | Keine Station zum Abstimmen
+rig_refuse_heard | Diese Station ist jetzt nicht zu hören: keine Abstimmung
+rig_refuse_hidden | Ctrl+Enter stimmt ab, wenn die nächste Station zu sehen ist (Contest)
+rig_refuse_file | Eine Datei wird abgespielt: keine Abstimmung
+rig_refuse_changed | Ziel gewechselt: nochmal drücken
+rig_source_n1mm | =
+rig_tune_n1mm | Keine Bestätigung von N1MM: Frequenz des Funkgeräts prüfen
+rig_refuse_n1mm_radio | N1MM hat keine Verbindung zum Funkgerät: keine Abstimmung
+rig_n1mm_changed | Das aktive Funkgerät in N1MM hat gewechselt: Frequenz prüfen
+rig_tune_n1mm_note | Wenn Sie mit einer Taste oder PTT am Funkgerät senden, weiß das Programm es nicht und kann das Funkgerät verstimmen. Die Tasten wirken im Fenster dieses Programms; in N1MM loggt Ctrl+Enter das QSO.
+n1mm_enable | Daten von N1MM übernehmen (UDP)
+n1mm_tip | Frequenz, Betriebsart und ob N1MM sendet. Auch geloggte QSOs. Nur von diesem Computer. Über UDP sendet das Programm an N1MM nur den Befehl zum Abstimmen des Funkgeräts, und nur auf Ihren Befehl.
+n1mm_port | UDP-Port
+n1mm_howto | In N1MM: Config, Config Ports, Broadcast Data: Radio + Contacts ankreuzen und die Adresse 127.0.0.1:{} hinzufügen. Andere Adressen dort lassen.
+n1mm_key_note | N1MM meldet nur, was es selbst sendet. Eine Morsetaste oder PTT am Funkgerät sieht es nicht.
+n1mm_waiting | Warte auf N1MM (Port {})
+n1mm_no_radio | N1MM: Pakete kommen, aber ohne Frequenz. Radio in Broadcast Data ankreuzen.
+n1mm_unreadable | N1MM: unlesbare Pakete ({})
+n1mm_busy_help | Jenes Programm schließen oder hier einen anderen Port eintragen und ihn auch in N1MM hinzufügen. Das Programm versucht es von selbst erneut.
+n1mm_use | Frequenz von N1MM übernehmen
+n1mm_ok | N1MM: {} Pakete, {} abgelehnt
+n1mm_busy | N1MM: Port {} wird von einem anderen Programm benutzt
+n1mm_failed | N1MM: Port {} nicht erreichbar ({})
+n1mm_follow | Mein Rufzeichen und den Contest nach N1MM setzen
+n1mm_follow_tip | Nur wenn N1MM einen neuen Wert meldet; was hier später geändert wird, bleibt. Der Contest ist nach dem ersten geloggten QSO bekannt.
+n1mm_close | Austauschkarte schließen, wenn das QSO geloggt ist
+n1mm_close_tip | Aus: Die Station bekommt nur die Marke B4 (schon gearbeitet).
+n1mm_no_rig | N1MM hat keine Verbindung zum Funkgerät: Die Frequenz ist die in N1MM eingetippte.
+n1mm_log | N1MM-Log: {}, QSOs seit Programmstart: {}
+worked_tip | Auf diesem Band um {} UTC gearbeitet (N1MM-Log)
+logged_second | zweite Meinung: {}
+logged_second_tip | Im Log steht {}, aber die zweite Meinung liest {}. Bitte den Eintrag in N1MM prüfen.
+next_worked | Die gelesenen Stationen sind schon gearbeitet (B4).
+n1mm_contest_unknown | Diesen Contest kennt das Programm nicht: bitte von Hand wählen.
+check_target | Es ist {}
+check_other | Andere Station: {} (erwartet {})
+check_silence | Nichts gelesen: {}
+check_unknown | Unklar, ob das {} ist
+rig_refuse_band | Die Station liegt außerhalb der Amateurfunkbänder: keine Abstimmung
+rig_refuse_other_band | Die Station ist auf einem anderen Band als das Funkgerät: keine Abstimmung
+rig_refuse_soon | Das Funkgerät wurde gerade abgestimmt: noch einmal drücken
+next_title | Nächste Stationen
+next_none | Jetzt kein Ziel. Es kommt, sobald ich eine Station lese.
+next_heard | gehört {} dB
+next_free_waiting | CQ beendet, wartet
+next_free_cq | ruft CQ
+next_free_repeats | wiederholt CQ
+next_free_ending | QSO endet wohl
+next_free_busy | im QSO
+next_free_unknown | unklar, ob frei
+bar_free | frei
+bar_busy | besetzt
+next_away | Zurückgestellt:
+next_away_cq | bis zum neuen CQ
+next_away_tip | Zurück in die Liste
+next_tune | Abstimmen: {}
+here_radio | Funkgerät:
+here_checking | prüfe…
+here_target | sie ist es
+here_other | andere Station
+here_other_who | hier ist {}
+here_busy | antwortete anderen: {}
+here_silence | nichts gelesen
+ears_title | SDR im Hintergrund
+ears_enable | Das SDR hört das ganze Band, während du den Ton des Funkgeräts dekodierst
+ears_tip | Stationen außerhalb des gehörten Bereichs kommen in die Karte „Nächste Stationen“ (Bereich Contest, CW). Das Programm stellt das SDR auf das Band des Funkgeräts. Das Funkgerät bleibt unberührt. Es sucht auch ruhige Plätze für CQ (Ragchew, Contest, DX).
+ears_main | Das SDR ist die Hauptquelle (Einstellungen, SDR) und hört deshalb nicht im Hintergrund.
+ears_pick | „{}“ drücken und Empfänger wählen (der simulierte geht hier nicht)
+ears_wait | wartet auf die Frequenz des Funkgeräts
+ears_wait_rx | beginnt mit dem CW-Empfang (Ragchew, Contest, DX)
+ears_run | {}–{} kHz
+ears_clock | SDR-Takt: Korrektur {} ppm
+ears_clock_new | SDR-Takt noch nicht geprüft: Die Frequenzen der Stationen können um einige hundert Hz falsch sein. Die erste Station, die Funkgerät und SDR hören, liefert die Korrektur.
+ears_clock_forget | Korrektur verwerfen
+ears_clock_forget_tip | Löscht die Korrektur des SDR-Takts. Nützlich, wenn „Abstimmen“ die Station verfehlt. Mit RIT kann die gemeldete Frequenz des Funkgeräts falsch sein: RIT ausschalten.
+ears_listen | Diese Station hört nur das SDR. Ctrl+Enter stimmt das Funkgerät darauf ab.
+ears_off | läuft nicht
+ears_fail | läuft nicht, neuer Versuch alle 15 s: {}
+ears_card_off | SDR läuft nicht
+ears_card_off_tip | In der Liste stehen nur Stationen, die das Funkgerät hört.
+ears_unchecked | Takt nicht geprüft
+ears_quiet | nichts gelesen; SDR-Takt nicht geprüft, daneben suchen
+ears_category | Das SDR im Hintergrund wirkt wie ein Skimmer: In Contesten nur in einer Assisted-Kategorie nutzen, sofern die Regeln nichts anderes sagen.
+ears_rig | braucht eine Verbindung zum Funkgerät: Hamlib oder flrig (oben)
+ears_row_tip | Das SDR hört sie, das Funkgerät noch nicht. Der Pegel gilt für die SDR-Antenne.
+ears_signals | dekodierte Stationen: {}
+ears_over | SDR übersteuert
+ears_locked | Zum Wechsel des Empfängers das SDR im Hintergrund kurz ausschalten.
+here_unknown | unklar, ob sie es ist
+film_calling | {} ruft…
+film_callers | Anrufer: {}+
+film_will_answer | Antwortet {}?
+film_answers | antwortet…
+film_you | DIR!
+film_sends | DAS RUFZEICHEN, DAS {} GIBT
+film_own_call | DEIN RUFZEICHEN
+film_on_air | DU SENDEST
+film_others | Andere Anrufer: mindestens {}
+film_try | Im Browser öffnen, ohne Installation:
+replay_btn | Replay
+replay_tip | Ein kurzer Film dieser Verbindung: Ton, Wasserfall und Buchstaben
+replay_title | Replay vom DX
+replay_list | Verbindungen (die letzten 10, nur bis zum Schließen)
+replay_my_call | Dein Rufzeichen
+replay_english | Texte auf Englisch
+replay_play | Abspielen
+replay_stop | Anhalten
+replay_save | Film speichern
+replay_cancel | Abbrechen
+replay_share | Teilen
+replay_progress | Fortschritt
+replay_recording | Aufnahme: {} von {} s. Diesen Tab sichtbar lassen.
+replay_saved | Gespeichert als {}
+replay_cancelled | Aufnahme abgebrochen, keine Datei erstellt.
+replay_hidden | Aufnahme beendet, weil der Tab nicht mehr sichtbar war. Bitte erneut speichern.
+replay_error | Der Film konnte nicht aufgenommen werden: {}
+replay_webm | Dieser Browser speichert WebM, nicht MP4. Manche Handys und Messenger öffnen es nicht.
+replay_no_format | Dieser Browser kann keine Filme aufnehmen.
+replay_none | Kein Film von dieser Verbindung: Dein Rufzeichen wurde nicht ganz gelesen, oder der Ton ist weg.
+replay_live | Die Verbindung läuft noch. Danach erscheint hier der ganze Film.
+replay_local | Der Film entsteht auf diesem Gerät. Das Programm sendet ihn nirgendwohin.
+replay_open | Film im Browser öffnen
+replay_open_hint | Das Programm speichert eine Datei im Aufnahmeordner und öffnet sie im Browser. Dort kannst du den Film ansehen, die Rufzeichen korrigieren und ein Video speichern.
+replay_file | Gespeichert: {}
+replay_write_failed | Die Datei konnte nicht geschrieben werden: {}
+replay_file_hint | Falls sich der Browser nicht geöffnet hat, öffne diese Datei selbst.
+replay_copy_path | Pfad kopieren
+replay_going_on | läuft noch
+replay_partial | Der Film ist nicht vollständig: Die Verbindung lief noch.
+replay_takes | Das Speichern dauert etwa {} s. Dieser Tab muss dabei sichtbar bleiben.
+sc_replay | V Replay vom DX: der neueste Film einer Verbindung
+cq_title | Platz für CQ
+cq_tip | Ist es dort ruhig, wo du CQ rufen willst (Q)
+cq_quiet | ruhig seit {}
+cq_up | Nächstes Signal: {} höher, {}
+cq_down | Nächstes Signal: {} tiefer, {}
+cq_beside | Nächstes Signal: {} daneben, {}
+cq_no_near | In der Nähe ist kein Signal zu hören
+cq_weak | schwach
+cq_strong | stark
+cq_ask | „Ruhig“ heißt: Hier ist nichts zu hören. Vor dem CQ zuhören und QRL? fragen.
+cq_early | Das Band wird abgehört: {} von {}
+cq_early_why | Kürzeres Zuhören unterscheidet einen ruhigen Platz nicht von einer Station, die gerade pausiert.
+cq_crowd | Kein ruhiger Platz in Sicht
+cq_crowd_why | Die Liste erscheint von selbst, wenn ein Platz ruhig wird. Abgehört wird {}–{} kHz.
+cq_no_segment | Das SDR hört {}–{} kHz, dort gibt es kein CW-Segment. Stimme das SDR anders ab.
+cq_here | Wo das Funkgerät steht{}: ruhig seit {}
+cq_here_busy | Wo das Funkgerät steht{}: ein Signal ist zu hören
+app:cq_here_sdr | Ruhige Plätze auf dem ganzen Band zeigt ein SDR: Einstellungen, SDR.
+web:cq_here_sdr | Ruhige Plätze auf dem ganzen Band zeigt das Windows-Programm mit einem SDR-Empfänger.
+cq_tuned | abgestimmt
+cq_tuned_ask | Hör zu und frage QRL?, bevor du CQ rufst.
+cq_back | Zurück auf {}
+cq_more | Andere Plätze zeigen
+cq_live | Starte den Live-Empfang: Aus einer Datei lässt sich ein Platz für CQ nicht beurteilen.
+cq_unsure | ≈ die SDR-Uhr ist nicht geprüft, die Frequenz kann abweichen.
+cq_changed | Der Platz hat gerade gewechselt: noch einmal drücken
+cq_here_none | Wo das Funkgerät steht{}: ich höre zu…
+cq_here_early | Wo das Funkgerät steht{}: bisher ruhig, seit {}
+cq_here_tx | Das Funkgerät sendet: kein Zuhören
+cq_here_no_near | Im Filter des Funkgeräts sind keine anderen Signale zu hören
+cq_filter | Ein schmales Filter verbirgt die Nachbarn: Stelle es kurz breiter.
+cq_ask_rtty | „Ruhig“ heißt: Hier ist nichts zu hören. Vor dem CQ zuhören und fragen, ob die Frequenz belegt ist.
+cq_tuned_busy | Ein Signal ist zu hören: Hör zu, bevor du rufst
+cq_quiet_least | ruhig seit mindestens {}
+cq_refuse_segment | Dieser Platz liegt außerhalb des CW-Segments: keine Abstimmung
+cq_refuse_band | Das SDR hört ein anderes Band als das Funkgerät: keine Abstimmung
+sc_cq | Q Platz für CQ: Ist es dort ruhig, wo du CQ rufen willst

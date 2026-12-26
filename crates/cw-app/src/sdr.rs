@@ -8,7 +8,7 @@
 use cw_engine::AudioSource;
 use cw_iq::info::{parse_center_input, CenterInput};
 use cw_sdr::rx::{SdrAudioSource, SdrHandle, SdrStatus};
-use cw_sdr::spec::{open_source, spawn_program, SpecError};
+use cw_sdr::spec::{demo_receiver, open_source, spawn_program, SpecError, DEMO_BAND};
 use cw_sdr::{Receiver, ReceiverConfig};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -40,7 +40,7 @@ pub const MODE_BAND: &str = "band";
 pub const RATES: [u32; 3] = [96_000, 192_000, 384_000];
 /// The dial frequency a new installation starts with, Hz (the CW segment of 40 m).
 pub const DEFAULT_DIAL_HZ: f64 = 7_030_000.0;
-pub use cw_sdr::rx::{center_for, CENTER_BELOW_DIAL_HZ};
+pub use cw_sdr::rx::center_for;
 /// The centre of the stream in the band mode is this far above the dial of a CW segment: the segment is in the lower half of the
 /// picture and the digital segment and the beacons above it are in view too.
 pub const BAND_CENTRE_ABOVE_DIAL_HZ: f64 = 20_000.0;
@@ -92,6 +92,12 @@ pub struct SdrSettings {
     /// Band mode: also decode RTTY (pairs of tones 170 Hz apart) next to CW (T44.20).
     #[serde(default)]
     pub rtty: bool,
+    /// The SDR listens to the whole band in the background while the audio of the radio is decoded (FUNC2.12).
+    #[serde(default)]
+    pub ears: bool,
+    /// The correction of the clock of the SDR, ppm, learnt from the stations the radio hears too; `None` before the first one.
+    #[serde(default)]
+    pub ears_ppm: Option<f64>,
 }
 
 impl Default for SdrSettings {
@@ -111,6 +117,8 @@ impl Default for SdrSettings {
             max_tracks: 32,
             follow_rig: false,
             rtty: false,
+            ears: false,
+            ears_ppm: None,
         }
     }
 }
@@ -135,6 +143,9 @@ impl SdrSettings {
             self.mode = MODE_RECEIVER.into();
         }
         self.max_tracks = self.max_tracks.clamp(1, 32);
+        self.ears_ppm = self
+            .ears_ppm
+            .filter(|p| p.is_finite() && p.abs() <= crate::ears::PPM_MAX);
         self.helper_path = if cfg!(debug_assertions) {
             self.helper_path.trim().to_string()
         } else {
@@ -257,6 +268,12 @@ pub struct SdrRun {
     pub rec: Option<cw_sdr::record::RecorderView>,
     /// Rows left out of the picture because a change of the axis fell in them.
     pub rows_dropped: u64,
+    /// The number of the last answer taken from the receiver.
+    answered: u64,
+    /// The retune the receiver has not answered yet.
+    retune: Option<u64>,
+    /// The last moves of the dial: where to, and by how much the tones of the decoder were moved with it (0 for a typed dial).
+    moves: Vec<(f64, f64)>,
 }
 
 /// How often the state is read (seconds): the overload light is meant to show within a second.
@@ -275,6 +292,9 @@ impl SdrRun {
             polled: None,
             rec: None,
             rows_dropped: 0,
+            answered: 0,
+            retune: None,
+            moves: Vec::new(),
         }
     }
 
@@ -319,14 +339,50 @@ impl SdrRun {
         self.picture_dial
     }
 
-    /// Moves the dial; retunes the SDR first when the window would leave the band the stream covers.
-    pub fn set_dial(&mut self, dial_hz: f64) {
-        self.handle.move_dial(dial_hz, self.rate);
+    /// Moves the dial; retunes the SDR first when the window would leave the band the stream covers. `shift` is
+    /// how far the caller moves the tones of the decoder down with it.
+    pub fn set_dial(&mut self, dial_hz: f64, shift: f64) {
+        if self.retune.is_none() {
+            // nothing on its way: no refusal can go back further than the last move
+            let old = self.moves.len().saturating_sub(1);
+            self.moves.drain(..old);
+        }
+        self.moves.push((dial_hz, shift));
+        if let Some(id) = self.handle.move_dial(dial_hz, self.rate) {
+            self.retune = Some(id);
+        }
+    }
+
+    /// The answers of the receiver that have come since the last call.
+    pub fn take_answers(&mut self) -> Vec<cw_sdr::CommandAnswer> {
+        let new = self.handle.answers_after(self.answered);
+        if let Some(last) = new.last() {
+            self.answered = last.id;
+        }
+        if new.iter().any(|a| Some(a.id) == self.retune) {
+            self.retune = None;
+        }
+        new
+    }
+
+    /// Whether a retune has not been answered yet.
+    pub fn retunes(&self) -> bool {
+        self.retune.is_some()
+    }
+
+    /// After a refused retune: how far the tones of the decoder have to go up again, because the dial went back to the one received.
+    pub fn undo_moves(&mut self) -> f64 {
+        let dial = self.handle.dial_hz();
+        let mut up = 0.0;
+        while let Some((_, shift)) = self.moves.pop_if(|(to, _)| (*to - dial).abs() > 0.5) {
+            up += shift;
+        }
+        up
     }
 }
 
 /// A receiver of the settings with the centre `center` and what is known of it: the name of the device (empty for the Demo) and the
-/// rate. In the band mode the Demo has keyed tones all over the band (`band_demo`), in the receiver mode three above the dial.
+/// rate. In the band mode the Demo has stations all over the band (`band_demo`), in the receiver mode three above the dial.
 fn make_receiver(
     s: &SdrSettings,
     exe_dir: Option<&Path>,
@@ -364,16 +420,9 @@ fn make_receiver(
         }
         _ => {
             let spec = if band_demo {
-                BAND_DEMO.to_string()
+                DEMO_BAND.to_string()
             } else {
-                // keyed tones at 700, 1200 and 1900 Hz above the dial (the offsets of `sim` count from the centre)
-                let up = CENTER_BELOW_DIAL_HZ;
-                format!(
-                    "sim:noise=0.02,seed=7,tone={}/0.30/180/120+{}/0.22/90/110+{}/0.26/300/200",
-                    up + 700.0,
-                    up + 1200.0,
-                    up + 1900.0
-                )
+                demo_receiver()
             };
             let src = open_source(&spec, center, s.rate, s.gain_db, realtime, None)
                 .map(|o| (o.factory, o.settings.sample_rate, o.settings.center_hz));
@@ -397,10 +446,6 @@ fn make_receiver(
     Ok((rx, name, rate))
 }
 
-/// The tones of the Demo in the band mode: offsets from the centre, amplitude, key down and key up in milliseconds (every one a
-/// different rhythm, so that each is a track of its own).
-const BAND_DEMO: &str = "sim:noise=0.02,seed=11,tone=-31000/0.14/110/130+-17500/0.10/180/120+-4000/0.12/90/110+6500/0.13/240/160+14000/0.09/130/90+27000/0.11/200/140";
-
 /// Opens the source of the settings: what the engine reads and the run the window keeps. An error is the text for the person
 /// (`"helper"` when there is no helper to start).
 pub fn open(
@@ -423,6 +468,17 @@ pub fn open_band(
     realtime: bool,
 ) -> Result<(Receiver, String, u32), String> {
     make_receiver(s, exe_dir, realtime, s.dial_hz, true)
+}
+
+/// Opens an IQ recording as the receiver of the band, in real time (`--ears`, for the screenshots, and the tests).
+pub fn open_file(path: &Path) -> Result<Receiver, String> {
+    let spec = format!("file:{}", path.display());
+    let o = open_source(&spec, DEFAULT_DIAL_HZ, RATES[0], None, true, None).map_err(|e| e.0)?;
+    let cfg = ReceiverConfig {
+        ring_frames: 1 << 19,
+        ..ReceiverConfig::default()
+    };
+    Receiver::spawn(o.factory, o.settings, cfg).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -544,7 +600,7 @@ mod tests {
                 fresh: false
             }
         );
-        run.set_dial(7_031_000.0);
+        run.set_dial(7_031_000.0, 0.0);
         let moved = |r: &SdrRun| {
             r.handle
                 .axis_log()

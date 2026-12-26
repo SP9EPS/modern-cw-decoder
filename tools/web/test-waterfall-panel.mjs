@@ -100,7 +100,7 @@ try {
   await page.click('#wf-settings [data-wf-preset="crt"]');
   await page.waitForTimeout(150);
   check('a preset in the panel sets the animation (stepped scrolling, glow, labels stay on: T39.26)', (await page.evaluate(() => [localStorage.getItem('cw.wfscroll'), localStorage.getItem('cw.wfbloom'), localStorage.getItem('cw.wflabels')].join(','))) === 'stepped,1,1');
-  check('the copies follow the originals after a preset', (await page.inputValue('#wfp-wf-look')) === 'neon' && (await page.isChecked('#wfp-wf-labels')) === true);
+  check('the copies follow the originals after a preset', (await page.inputValue('#wfp-wf-look')) === 'neon' && (await page.inputValue('#wfp-wf-labels')) !== 'off');
 
   await page.check('#wfp-wf-edge');
   await page.waitForTimeout(100);
@@ -144,6 +144,7 @@ try {
   check('the button of the picture opens it again', (await hidden()) === false);
   await page.click('#wf-panel-btn');
   check('and closes it', (await hidden()) === true);
+  await page.context().close();
 
   // T39.28: on the small window (1024x600) the panel stays inside it, and the cross closes it
   const small = await t.open({ width: 1024, height: 600 });

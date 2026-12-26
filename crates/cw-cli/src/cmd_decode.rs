@@ -7,7 +7,7 @@ use clap::Args;
 use cw_core::decoder::{chars_to_string, DecodedChar};
 use cw_core::score::{callsign_hits, CerAccum};
 use cw_core::token::decode as tokens_to_text;
-use cw_core::token::token_str;
+use cw_core::token::{token_str, SPACE};
 use cw_engine::text_sink::{check_tnc_port, tnc_port_path};
 use cw_engine::utc::utc_parse;
 use cw_engine::wav::{read_wav_channel, WavChannel};
@@ -16,6 +16,7 @@ use cw_engine::{EventLog, LogHeader, EVENTLOG_VERSION};
 use cw_engine::{TncLink, TncNotice, TncTiming};
 use cw_iq::info::iq_marks;
 use cw_iq::iqfile::{IqReader, SampleFormat};
+use cw_lang::revised::{takes_all, WordBorders};
 use cw_sim::scenario::Labels;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -64,13 +65,19 @@ struct ChanOut {
 }
 
 /// A revision of one transmission as the engine reported it.
-pub(crate) struct RevOut {
+pub struct RevOut {
+    /// Stream time of the first frame.
     pub t_start: f64,
+    /// Stream time of the last frame.
     pub t_end: f64,
+    /// The text decoded live.
     pub raw: String,
+    /// The text with context.
     pub ctx: String,
-    pub(crate) alternatives: Vec<String>,
-    pub(crate) ctx_tokens: Vec<u8>,
+    /// The other hypotheses.
+    pub alternatives: Vec<String>,
+    /// Tokens of `ctx`.
+    pub ctx_tokens: Vec<u8>,
 }
 
 /// Text of the characters with the revised transmissions in place of the raw ones.
@@ -78,26 +85,62 @@ pub(crate) fn revised_text(chars: &[DecodedChar], revs: &[&RevOut]) -> String {
     tokens_to_text(&revised_tokens(chars, revs))
 }
 
-/// Tokens of the characters with the revised transmissions in place of the raw ones.
-pub(crate) fn revised_tokens(chars: &[DecodedChar], revs: &[&RevOut]) -> Vec<u8> {
-    const EPS: f64 = 1e-9;
-    let inside = |t: f64| {
-        revs.iter()
-            .any(|r| t >= r.t_start - EPS && t <= r.t_end + EPS)
-    };
-    // (time, order, tokens): a revision comes before the characters of the same instant
-    let mut items: Vec<(f64, u8, Vec<u8>)> = revs
-        .iter()
-        .map(|r| (r.t_start, 0, r.ctx_tokens.clone()))
-        .collect();
-    items.extend(
-        chars
-            .iter()
-            .filter(|c| !inside(c.time_s))
-            .map(|c| (c.time_s, 1, vec![c.token])),
-    );
+/// Tokens of the characters (in the order of time) with the revised transmissions in place of the raw ones; a space stands where one of them took a
+/// whole text away between two letters, as on the screen ([`WordBorders`]).
+pub fn revised_tokens(chars: &[DecodedChar], revs: &[&RevOut]) -> Vec<u8> {
+    let mut taken = vec![false; chars.len()];
+    // (time, order, whether a whole text is gone here, tokens): a revision comes before the characters of the same instant
+    let mut items: Vec<(f64, u8, bool, Vec<u8>)> = Vec::new();
+    for r in revs {
+        let (before, replaced) = stretch_of(r, chars);
+        let mut text: Vec<u8> = before.iter().map(|&i| chars[i].token).collect();
+        text.extend(&r.ctx_tokens);
+        items.push((r.t_start, 0, takes_all(&r.raw, &r.ctx), text));
+        for i in before.into_iter().chain(replaced) {
+            taken[i] = true;
+        }
+    }
+    let left = chars.iter().zip(&taken).filter(|(_, taken)| !**taken);
+    items.extend(left.map(|(c, _)| (c.time_s, 1, false, vec![c.token])));
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    items.into_iter().flat_map(|i| i.2).collect()
+    let mut borders = WordBorders::default();
+    let mut out = Vec::with_capacity(chars.len());
+    for (_, _, gone, tokens) in items {
+        if gone {
+            borders.gone();
+        }
+        for token in tokens {
+            if borders.missing_before(token == SPACE) {
+                out.push(SPACE);
+            }
+            out.push(token);
+        }
+    }
+    out
+}
+
+/// The characters (their numbers; they are in the order of time) that stand before the text of a revision, and those that it replaces.
+/// The space of a long pause has the time of the letter after it (T14.14) and is no part of the text that was revised: it stays, as in
+/// the program and on the page.
+pub(crate) fn stretch_of<'a>(
+    r: &RevOut,
+    chars: impl IntoIterator<Item = &'a DecodedChar>,
+) -> (Vec<usize>, Vec<usize>) {
+    const EPS: f64 = 1e-9;
+    let mut pause = !r.raw.starts_with(' ');
+    let (mut before, mut replaced) = (Vec::new(), Vec::new());
+    for (i, c) in chars.into_iter().enumerate() {
+        if c.time_s < r.t_start - EPS || c.time_s > r.t_end + EPS {
+            continue;
+        }
+        pause &= c.token == SPACE;
+        if pause {
+            before.push(i);
+        } else {
+            replaced.push(i);
+        }
+    }
+    (before, replaced)
 }
 
 impl ChanOut {
@@ -336,6 +379,10 @@ fn decode(a: &DecodeArgs, mut tnc: Option<&mut TncOut>) -> Result<Vec<ChanOut>> 
     for block in audio.chunks(1024) {
         let first_new = events.len();
         engine.push_audio(block, &mut events);
+        if rolling {
+            // a file runs faster than the clock: what comes too late must not depend on the load of the machine
+            engine.settle_context(&mut events);
+        }
         if let Some(sp) = spots.as_mut() {
             sp.block(
                 &events[first_new..],
@@ -644,6 +691,41 @@ mod tests {
         );
         // only the first one: the second stretch stays raw
         assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&r1])), "AB XDEFGH");
+    }
+
+    #[test]
+    fn the_space_of_a_long_pause_stays_before_a_revised_text() {
+        let t = |s: &str| encode(s).unwrap()[0];
+        // the decoder gives the space the time of the letter after the pause; the stretch begins with the first row of that letter
+        let chars = [
+            ch(t("A"), 1.0),
+            ch(SPACE, 9.02),
+            ch(t("B"), 9.02),
+            ch(t("C"), 9.3),
+        ];
+        let mut r = rev(9.0, 11.0, "XY");
+        r.raw = "BC".into();
+        assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&r])), "A XY");
+        assert_eq!(stretch_of(&r, &chars), (vec![1], vec![2, 3]));
+        // a space of the transmission itself goes with its text
+        r.raw = " BC".into();
+        assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&r])), "AXY");
+        // nobody sent anything after the pause
+        r.raw = "BC".into();
+        (r.ctx, r.ctx_tokens) = (String::new(), Vec::new());
+        assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&r])), "A ");
+    }
+
+    #[test]
+    fn a_text_that_nobody_sent_leaves_two_words() {
+        let t = |s: &str| encode(s).unwrap()[0];
+        let chars = [ch(t("A"), 1.0), ch(t("E"), 3.3), ch(t("K"), 5.4)];
+        let mut r = rev(3.3, 4.8, "");
+        r.raw = "E".into();
+        assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&r])), "A K");
+        assert_eq!(tokens_to_text(&revised_tokens(&chars[..2], &[&r])), "A");
+        let first = rev(1.0, 2.5, "");
+        assert_eq!(tokens_to_text(&revised_tokens(&chars, &[&first, &r])), "K");
     }
 
     #[test]

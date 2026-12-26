@@ -1,0 +1,6 @@
+# European HF Championship: the two digits of a first licence of the year 2000 (`age` reads 01 to 99), also as cut numbers.
+# Source: https://euhf.s5cc.eu/rules/euhfc_rules_latest.pdf, read 2026-12-23.
+00
+TT
+T0
+0T

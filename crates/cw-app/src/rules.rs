@@ -14,6 +14,7 @@ pub fn kind_text(kind: RuleKind) -> String {
         RuleKind::MultiForbidden => txt().rule_multi_forbidden,
         RuleKind::AllowedAll => txt().rule_allowed_all,
         RuleKind::AllowedNoClassic => txt().rule_allowed_no_classic,
+        RuleKind::Forbidden => txt().rule_forbidden,
     }
     .to_string()
 }
@@ -28,13 +29,14 @@ pub fn rule_text(e: &ContestEntry) -> String {
     }
 }
 
-/// The colour of the sentence: `assisted` warns, `single_ok` is plain text, `allowed` is good,
+/// The colour of the sentence: `forbidden` is an error, `assisted` warns, `single_ok` is plain text, `allowed` is good,
 /// `unknown` is dim.
 pub fn rule_color(rule: DecoderRule, theme: &Theme) -> Color32 {
     match rule {
         DecoderRule::Assisted => theme.warn,
         DecoderRule::SingleOk => theme.text,
         DecoderRule::Allowed => theme.ok,
+        DecoderRule::Forbidden => theme.error,
         DecoderRule::Unknown => theme.text_dim,
     }
 }
@@ -108,25 +110,27 @@ mod tests {
             with_lang(Lang::Pl, || rule_text(&u)),
             "Sprawdź w regulaminie, czy dekoder CW zmienia kategorię"
         );
-        // the four kinds are four different texts
+        // the five kinds are five different texts
         let all: std::collections::BTreeSet<String> = [
             RuleKind::Assisted,
             RuleKind::MultiForbidden,
             RuleKind::AllowedAll,
             RuleKind::AllowedNoClassic,
+            RuleKind::Forbidden,
         ]
         .into_iter()
         .map(|k| with_lang(Lang::En, || kind_text(k)))
         .collect();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 5);
     }
 
     #[test]
-    fn the_four_values_have_their_colours() {
+    fn the_values_have_their_colours() {
         let t = Theme::dark();
         assert_eq!(rule_color(DecoderRule::Assisted, &t), t.warn);
         assert_eq!(rule_color(DecoderRule::SingleOk, &t), t.text);
         assert_eq!(rule_color(DecoderRule::Allowed, &t), t.ok);
+        assert_eq!(rule_color(DecoderRule::Forbidden, &t), t.error);
         assert_eq!(rule_color(DecoderRule::Unknown, &t), t.text_dim);
     }
 
@@ -158,6 +162,7 @@ mod tests {
         for r in [
             DecoderRule::Assisted,
             DecoderRule::Allowed,
+            DecoderRule::Forbidden,
             DecoderRule::Unknown,
         ] {
             assert_eq!(multi_mode_warning(r, true), None);

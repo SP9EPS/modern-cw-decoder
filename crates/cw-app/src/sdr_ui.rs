@@ -20,6 +20,8 @@ pub struct SdrUi {
     pub dial_edit: Option<String>,
     /// What is wrong with the typed dial, or what to confirm.
     pub dial_note: Option<String>,
+    /// Why the receiver refused the last change of its settings, until the next change.
+    pub refused: Option<String>,
     /// The devices the helper listed at the last refresh.
     pub devices: Vec<DeviceLine>,
     /// Why the helper could not list them (the text for the person), or why the last start failed.
@@ -63,6 +65,14 @@ pub fn status_colour(theme: &crate::theme::Theme, link: LinkState) -> egui::Colo
     }
 }
 
+/// Puts the frequency the person asked for before the reason of a refusal: a driver names the centre of the stream, which is another one.
+pub fn name_frequency(a: &mut cw_sdr::CommandAnswer, asked_hz: f64) {
+    if let Err(why) = &mut a.result {
+        let comma = crate::strings::lang().decimal_comma();
+        *why = format!("{} kHz: {why}", sdr::dial_text(asked_hz, comma));
+    }
+}
+
 /// What a typed dial means, or the note to show.
 pub fn read_dial(text: &str) -> Result<f64, String> {
     sdr::parse_dial(text).map_err(|e| match e {
@@ -81,7 +91,17 @@ fn megabytes(frames: u64) -> u64 {
 impl CwApp {
     /// Whether the signal comes live from a receiver (the sound card or the SDR) and not from a file.
     pub(crate) fn live_source(&self) -> bool {
+        #[cfg(test)]
+        if self.test_live {
+            return true;
+        }
         self.capture.is_some() || self.sdr.is_some()
+    }
+
+    /// Whether what is received is the Demo (T67.19): its stations are not on the air, so none of them is a spot.
+    pub(crate) fn demo_receives(&self) -> bool {
+        self.sdr.as_ref().is_some_and(|r| r.name.is_empty())
+            || self.band.as_ref().is_some_and(|r| r.name.is_empty())
     }
 
     /// Opens the SDR source of the settings and starts the engine on it. A failure is the banner; nothing is left running.
@@ -107,14 +127,16 @@ impl CwApp {
         self.rtty_sent = cfg.rtty.clone();
         self.afc_sent = cfg.afc;
         self.keyruns_sent = false;
+        self.pileup_sent = false;
         let source = self.tap_source(source, rate);
         match Worker::spawn(cfg, source) {
             Ok((worker, events)) => {
                 self.wide_detach();
                 self.state = self.fresh_state();
+                self.replay.new_times();
                 self.configure_alerts();
                 self.utc_anchor = crate::app::system_unix_s();
-                self.sent_freq_hz = self.freq_hz;
+                self.note_sent_mode();
                 self.worker = Some(worker);
                 self.events = Some(events);
                 self.source_rate = Some(rate);
@@ -123,6 +145,7 @@ impl CwApp {
                 self.sdr = Some(run);
                 self.sdr_ui.dial_edit = None;
                 self.sdr_ui.note = None;
+                self.sdr_ui.refused = None;
                 self.iq_offer = None;
                 self.ui_error = None;
             }
@@ -154,6 +177,7 @@ impl CwApp {
 
     /// Once per frame: reads the state of the receiver four times a second and asks for the next frame in time.
     pub(crate) fn sdr_tick(&mut self, ctx: &egui::Context) {
+        self.sdr_answers();
         let Some(run) = self.sdr.as_mut() else { return };
         run.poll(Instant::now(), false);
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(sdr::POLL_S));
@@ -166,6 +190,52 @@ impl CwApp {
                 run.handle.record_stop();
             }
         }
+    }
+
+    /// Takes the answers of the receiver to the changes asked for. After a refused jump of the dial the dial of the window and the tones of
+    /// the decoder go back to where the receiver is.
+    fn sdr_answers(&mut self) {
+        let Some(run) = self.sdr.as_mut() else { return };
+        for mut a in run.take_answers() {
+            let Some(run) = self.sdr.as_mut() else { return };
+            let settings = run.handle.settings();
+            if matches!(a.command, cw_sdr::Command::Retune(_)) && a.result.is_err() {
+                let dial = run.handle.dial_hz();
+                if dial == self.extra.sdr.dial_hz {
+                    // received on the old centre after all, or a later jump is on its way with an answer of its own
+                    continue;
+                }
+                name_frequency(&mut a, self.extra.sdr.dial_hz);
+                self.extra.sdr.dial_hz = dial;
+                let up = run.undo_moves();
+                if up != 0.0 {
+                    self.shift_spectrum(up);
+                }
+            }
+            self.sdr_answer(&a, &settings);
+        }
+        // a retune carried out after it had been given up moves the dial without an answer
+        if let Some(run) = self.sdr.as_ref().filter(|r| !r.retunes()) {
+            self.extra.sdr.dial_hz = run.handle.dial_hz();
+        }
+    }
+
+    /// One answer of the receiver, in both modes: a refusal is said to the person, and a control that still shows what was asked for
+    /// shows what is in force (a driver may also take another gain than asked).
+    pub(crate) fn sdr_answer(&mut self, a: &cw_sdr::CommandAnswer, now: &cw_sdr::Settings) {
+        match a.command {
+            cw_sdr::Command::Gain(g) if self.extra.sdr.gain_db == Some(g) => {
+                self.extra.sdr.gain_db = now.gain_db;
+            }
+            cw_sdr::Command::Agc(on) if self.extra.sdr.device_agc == on => {
+                self.extra.sdr.device_agc = now.agc;
+            }
+            _ => {}
+        }
+        self.sdr_ui.refused = match &a.result {
+            Ok(()) => None,
+            Err(why) => Some(fill(txt().sdr_page_failed, &[why])),
+        };
     }
 
     /// Whether a row of the engine's spectrum goes to the picture. With an SDR a row whose audio is not entirely on one axis is left
@@ -192,6 +262,11 @@ impl CwApp {
 
     /// Moves the dial (the strip, the band buttons, the field).
     pub(crate) fn sdr_set_dial(&mut self, dial_hz: f64) {
+        self.sdr_move_dial(dial_hz, 0.0);
+    }
+
+    /// [`CwApp::sdr_set_dial`] by a caller that moves the tones of the decoder down by `shift` with it.
+    pub(crate) fn sdr_move_dial(&mut self, dial_hz: f64, shift: f64) {
         if self.extra.sdr.mode == sdr::MODE_BAND {
             self.band_set_centre(dial_hz);
             self.sdr_ui.dial_edit = None;
@@ -200,7 +275,11 @@ impl CwApp {
         }
         self.extra.sdr.dial_hz = dial_hz;
         if let Some(run) = self.sdr.as_mut() {
-            run.set_dial(dial_hz);
+            run.set_dial(dial_hz, shift);
+            if !run.retunes() {
+                // done at once; otherwise the words of an older refusal stay until the answer, so that the strip does not jump
+                self.sdr_ui.refused = None;
+            }
         }
         self.sdr_ui.dial_edit = None;
         self.sdr_ui.dial_note = None;
@@ -219,12 +298,8 @@ impl CwApp {
             self.rig_note = Some((txt().rig_refuse_range.to_string(), Instant::now()));
             return;
         }
-        self.sdr_set_dial(target);
-        if self.worker.is_some() {
-            self.send(cw_engine::worker::Command::ShiftTracks(-step));
-        }
-        self.freq_hz -= step;
-        self.sent_freq_hz -= step;
+        self.sdr_move_dial(target, step);
+        self.shift_spectrum(-step);
     }
 
     /// Starts or stops the recording of the raw IQ stream.
@@ -366,6 +441,11 @@ impl CwApp {
                     &[&megabytes(r.frames).to_string()],
                 ));
             }
+            // last, so that nothing moves aside for it; a long text of a driver goes on in the next row
+            if let Some(n) = &self.sdr_ui.refused {
+                let text = egui::RichText::new(n).color(self.theme.warn);
+                ui.add(egui::Label::new(text).wrap());
+            }
         });
         if let Some(hz) = set {
             self.sdr_set_dial(hz);
@@ -375,42 +455,9 @@ impl CwApp {
         }
     }
 
-    /// The tab "SDR" of the settings.
-    pub(crate) fn tab_sdr(&mut self, ui: &mut egui::Ui) {
-        let locked = self.worker.is_some() || self.band.is_some();
-        let before = self.extra.sdr.clone();
-        ui.horizontal(|ui| {
-            field_label(ui, txt().sdr_source);
-            let mut on = self.extra.sdr.use_sdr;
-            ui.add_enabled_ui(!locked, |ui| {
-                ui.selectable_value(&mut on, false, txt().sdr_src_card);
-                ui.selectable_value(&mut on, true, txt().sdr_src_sdr);
-            });
-            self.extra.sdr.use_sdr = on;
-        });
-        if locked {
-            ui.weak(txt().device_locked_tip);
-        }
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                field_label(ui, txt().sdr_mode).on_hover_text(txt().sdr_mode_tip);
-                let mode = &mut self.extra.sdr.mode;
-                ui.selectable_value(
-                    mode,
-                    sdr::MODE_RECEIVER.to_string(),
-                    txt().sdr_mode_receiver,
-                );
-                ui.selectable_value(mode, sdr::MODE_BAND.to_string(), txt().sdr_mode_band);
-            });
-            if self.extra.sdr.mode == sdr::MODE_BAND {
-                ui.horizontal(|ui| {
-                    field_label(ui, txt().sdr_max_tracks);
-                    ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
-                });
-                ui.checkbox(&mut self.extra.sdr.rtty, txt().sdr_rtty)
-                    .on_hover_text(txt().sdr_rtty_tip);
-            }
-        });
+    /// The choice of the receiver with the button that looks for them again, and why that failed.
+    fn sdr_device_row(&mut self, ui: &mut egui::Ui, locked: bool) {
+        let before = (self.extra.sdr.device.clone(), self.extra.sdr.label.clone());
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, txt().sdr_receiver);
@@ -468,6 +515,155 @@ impl CwApp {
         if let Some(n) = &self.sdr_ui.note {
             ui.colored_label(self.theme.warn, n);
         }
+        if before != (self.extra.sdr.device.clone(), self.extra.sdr.label.clone()) {
+            self.ears_forget_clock();
+        }
+    }
+
+    /// The sample rate and the gain.
+    fn sdr_rate_gain_rows(&mut self, ui: &mut egui::Ui, locked: bool) {
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_rate).on_hover_text(txt().sdr_rate_tip);
+                for r in sdr::RATES {
+                    ui.selectable_value(&mut self.extra.sdr.rate, r, format!("{}", r / 1000));
+                }
+                ui.label("kS/s");
+            });
+        });
+        ui.horizontal(|ui| {
+            field_label(ui, txt().sdr_gain);
+            let mut set = self.extra.sdr.gain_db.is_some();
+            if ui.checkbox(&mut set, "").changed() {
+                self.extra.sdr.gain_db = set.then_some(30.0);
+            }
+            match self.extra.sdr.gain_db.as_mut() {
+                Some(g) => {
+                    ui.add(egui::Slider::new(g, 0.0..=60.0));
+                }
+                None => {
+                    ui.weak(txt().sdr_gain_keep);
+                }
+            }
+        });
+    }
+
+    /// The section of the SDR in the background on the tab "Radio" (FUNC2.12): the switch, the receiver, the state and its clock.
+    pub(crate) fn ears_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong(txt().ears_title);
+        let before = self.extra.sdr.clone();
+        ui.checkbox(&mut self.extra.sdr.ears, txt().ears_enable)
+            .on_hover_text(txt().ears_tip);
+        let ink = |bad: bool| {
+            if bad {
+                self.theme.warn
+            } else {
+                self.theme.text_dim
+            }
+        };
+        // a receiver of the whole band is a help in most contests: said beside the switch, as with the spots
+        ui.colored_label(ink(self.extra.sdr.ears), txt().ears_category);
+        let state = self.ears_state();
+        if let Some(e) = &state {
+            ui.colored_label(ink(e.bad), &e.text);
+        }
+        if self.extra.sdr.use_sdr {
+            return;
+        }
+        // the receiver is open while it listens: a second helper on it would fight for it
+        let locked = self.ears.run.is_some();
+        if locked {
+            ui.weak(txt().ears_locked);
+        }
+        self.sdr_device_row(ui, locked);
+        self.sdr_rate_gain_rows(ui, locked);
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_max_tracks);
+                ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
+            });
+        });
+        // nothing of the clock before there is something to compare
+        let (clock, new) = self.ears_clock_text();
+        if !new || self.ears.view.heard.is_some() {
+            let ink = if new {
+                self.theme.warn
+            } else {
+                self.theme.text_dim
+            };
+            ui.colored_label(ink, clock);
+        }
+        let forget = !new && {
+            let b = ui.button(txt().ears_clock_forget);
+            b.on_hover_text(txt().ears_clock_forget_tip).clicked()
+        };
+        if forget {
+            self.ears_forget_clock();
+        }
+        if self.extra.sdr != before {
+            self.extra.sdr = self.extra.sdr.clone().sanitized();
+            self.sdr_send_gain(&before);
+        }
+    }
+
+    /// A change of the gain or the AGC reaches the receiver that runs in the band mode or in the background.
+    fn sdr_send_gain(&mut self, before: &SdrSettings) {
+        let now = &self.extra.sdr;
+        let gain = now
+            .gain_db
+            .filter(|_| now.gain_db != before.gain_db)
+            .map(cw_sdr::Command::Gain);
+        let agc =
+            (now.device_agc != before.device_agc).then_some(cw_sdr::Command::Agc(now.device_agc));
+        for c in gain.into_iter().chain(agc) {
+            if let Some(run) = &self.band {
+                run.command(c.clone());
+            }
+            if let Some(run) = &self.ears.run {
+                run.command(c);
+            }
+        }
+    }
+
+    /// The tab "SDR" of the settings.
+    pub(crate) fn tab_sdr(&mut self, ui: &mut egui::Ui) {
+        let locked = self.worker.is_some() || self.band.is_some();
+        let before = self.extra.sdr.clone();
+        ui.horizontal(|ui| {
+            field_label(ui, txt().sdr_source);
+            let mut on = self.extra.sdr.use_sdr;
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.selectable_value(&mut on, false, txt().sdr_src_card);
+                ui.selectable_value(&mut on, true, txt().sdr_src_sdr);
+            });
+            self.extra.sdr.use_sdr = on;
+        });
+        if locked {
+            ui.weak(txt().device_locked_tip);
+        }
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                field_label(ui, txt().sdr_mode).on_hover_text(txt().sdr_mode_tip);
+                let mode = &mut self.extra.sdr.mode;
+                ui.selectable_value(
+                    mode,
+                    sdr::MODE_RECEIVER.to_string(),
+                    txt().sdr_mode_receiver,
+                );
+                ui.selectable_value(mode, sdr::MODE_BAND.to_string(), txt().sdr_mode_band);
+            });
+            if self.extra.sdr.mode == sdr::MODE_BAND {
+                ui.horizontal(|ui| {
+                    field_label(ui, txt().sdr_max_tracks);
+                    ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
+                });
+                ui.checkbox(&mut self.extra.sdr.rtty, txt().sdr_rtty)
+                    .on_hover_text(txt().sdr_rtty_tip);
+            }
+        });
+        self.sdr_device_row(ui, locked);
         // the dial
         ui.horizontal(|ui| {
             let band = self.extra.sdr.mode == sdr::MODE_BAND;
@@ -501,30 +697,7 @@ impl CwApp {
                 ui.colored_label(self.theme.warn, n);
             }
         });
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                field_label(ui, txt().sdr_rate).on_hover_text(txt().sdr_rate_tip);
-                for r in sdr::RATES {
-                    ui.selectable_value(&mut self.extra.sdr.rate, r, format!("{}", r / 1000));
-                }
-                ui.label("kS/s");
-            });
-        });
-        ui.horizontal(|ui| {
-            field_label(ui, txt().sdr_gain);
-            let mut set = self.extra.sdr.gain_db.is_some();
-            if ui.checkbox(&mut set, "").changed() {
-                self.extra.sdr.gain_db = set.then_some(30.0);
-            }
-            match self.extra.sdr.gain_db.as_mut() {
-                Some(g) => {
-                    ui.add(egui::Slider::new(g, 0.0..=60.0));
-                }
-                None => {
-                    ui.weak(txt().sdr_gain_keep);
-                }
-            }
-        });
+        self.sdr_rate_gain_rows(ui, locked);
         // a live preference (not a change of the input device): it can be switched while the SDR runs, as on the page
         if self.extra.sdr.mode != sdr::MODE_BAND {
             // it needs a link to a radio: without one the box is greyed (the hover text says what it needs)
@@ -538,6 +711,9 @@ impl CwApp {
         }
         ui.checkbox(&mut self.extra.sdr.device_agc, txt().sdr_device_agc);
         ui.checkbox(&mut self.extra.sdr.audio_agc, txt().sdr_audio_agc);
+        if let Some(n) = &self.sdr_ui.refused {
+            ui.colored_label(self.theme.warn, n);
+        }
         egui::CollapsingHeader::new(txt().advanced)
             .id_salt("sdr-advanced")
             .default_open(self.advanced_open)
@@ -579,16 +755,7 @@ impl CwApp {
             self.extra.sdr = self.extra.sdr.clone().sanitized();
         }
         // a change of the gain or the AGC reaches a running receiver
-        if let Some(run) = &self.band {
-            if self.extra.sdr.gain_db != before.gain_db {
-                if let Some(g) = self.extra.sdr.gain_db {
-                    run.command(cw_sdr::Command::Gain(g));
-                }
-            }
-            if self.extra.sdr.device_agc != before.device_agc {
-                run.command(cw_sdr::Command::Agc(self.extra.sdr.device_agc));
-            }
-        }
+        self.sdr_send_gain(&before);
         if let Some(run) = &self.sdr {
             if self.extra.sdr.gain_db != before.gain_db {
                 if let Some(g) = self.extra.sdr.gain_db {
@@ -705,6 +872,100 @@ mod tests {
         assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
     }
 
+    /// Runs frames of the window until the receiver has answered `n` changes (the answers are taken in `sdr_tick`).
+    fn answered(app: &mut CwApp, n: usize) {
+        let ctx = egui::Context::default();
+        let t0 = Instant::now();
+        while app.sdr.as_ref().unwrap().handle.answers_after(0).len() < n {
+            assert!(t0.elapsed() < Duration::from_secs(10), "no answer");
+            pump(app, 20);
+        }
+        app.sdr_tick(&ctx);
+    }
+
+    #[test]
+    fn a_refused_dial_is_said_and_the_window_goes_back_to_the_one_received() {
+        let mut app = app_in("refused", sdr_settings());
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        let dial = app.extra.sdr.dial_hz;
+        let tone = app.freq_hz;
+        // a station heard before the jump: the engine closes its channel when the tones leave the band, and finds it again after the refusal
+        let (channel, freq_hz, time_s) = (900, 700.0, 0.0);
+        app.apply_event(EngineEvent::ChannelOpened {
+            channel,
+            freq_hz,
+            time_s,
+        });
+        let mut said = cw_core::token::encode("CQ CQ DE DL5QSL DL5QSL K").unwrap();
+        said.push(cw_core::token::SPACE);
+        for (i, token) in said.into_iter().enumerate() {
+            let ch = cw_core::decoder::DecodedChar::new(token, 1.0 + 0.1 * i as f64, 0.9);
+            app.apply_event(EngineEvent::Char { channel, ch });
+        }
+        // the Demo receives up to 30 MHz: a jump that takes the tones along, as "Tune radio here" does
+        let step = 50.0e6 - dial;
+        app.sdr_tune_here(step + SDR_LISTEN_TONE_HZ);
+        assert_eq!(app.extra.sdr.dial_hz, 50.0e6);
+        let time_s = 5.0;
+        app.apply_event(EngineEvent::ChannelClosed { channel, time_s });
+        answered(&mut app, 1);
+        app.apply_event(EngineEvent::ChannelOpened {
+            channel: 901,
+            freq_hz,
+            time_s,
+        });
+        let labels = app.channel_call_labels();
+        assert!(
+            labels.contains(&(901, "CQ DL5QSL".to_string())),
+            "{labels:?}"
+        );
+        assert_eq!(app.extra.sdr.dial_hz, dial);
+        assert_eq!(app.sdr.as_ref().unwrap().handle.dial_hz(), dial);
+        assert!((app.freq_hz - tone).abs() < 1e-3 && (app.sent_freq_hz - tone).abs() < 1e-3);
+        let said = app.sdr_ui.refused.clone().expect("the refusal is said");
+        assert!(said.contains("out of range"), "{said}");
+        assert!(said.contains("50000"), "the frequency asked for: {said}");
+        // a change that is accepted takes the words away, not before its answer
+        app.sdr_set_dial(14_030_000.0);
+        assert!(app.sdr_ui.refused.is_some());
+        answered(&mut app, 2);
+        assert!(app.sdr_ui.refused.is_none());
+        assert_eq!(app.extra.sdr.dial_hz, 14_030_000.0);
+        app.stop();
+        // a refusal is not why the receiver ended
+        assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
+    }
+
+    #[test]
+    fn the_gain_and_the_agc_of_the_window_become_those_in_force() {
+        let mut app = app_in("inforce", sdr_settings());
+        let now = cw_sdr::Settings {
+            center_hz: 7.0e6,
+            sample_rate: 96_000,
+            gain_db: Some(20.0),
+            agc: false,
+            antenna: None,
+        };
+        let answer = |command, result: Result<(), &str>| cw_sdr::CommandAnswer {
+            id: 1,
+            command,
+            result: result.map_err(str::to_string),
+        };
+        // refused, or taken with another value: the slider shows what the receiver has
+        app.extra.sdr.gain_db = Some(35.0);
+        app.sdr_answer(&answer(cw_sdr::Command::Gain(35.0), Ok(())), &now);
+        assert_eq!(app.extra.sdr.gain_db, Some(20.0));
+        app.extra.sdr.device_agc = true;
+        app.sdr_answer(&answer(cw_sdr::Command::Agc(true), Err("none")), &now);
+        assert!(!app.extra.sdr.device_agc);
+        assert!(app.sdr_ui.refused.as_deref().unwrap().ends_with("none"));
+        // an answer to an older position of a slider that is still moving does not pull it back
+        app.extra.sdr.gain_db = Some(31.0);
+        app.sdr_answer(&answer(cw_sdr::Command::Gain(30.0), Ok(())), &now);
+        assert_eq!(app.extra.sdr.gain_db, Some(31.0));
+    }
+
     /// A rigctld stand-in: the frequency (the answer to `f`) can be changed through the shared cell, the PTT is off.
     fn radio_stand_in(freq: std::sync::Arc<std::sync::Mutex<String>>) -> String {
         use std::io::{BufRead, BufReader, Write};
@@ -793,6 +1054,19 @@ mod tests {
             pump(&mut app, 50);
         }
         assert!((want(&app) - 7_030_900.0).abs() < 0.5, "{}", want(&app));
+        // back from a station (FUNC2.13): in the mode "One" the window listens at the listening tone, not where the station went
+        app.freq_hz = 900.0;
+        app.sent_freq_hz = 900.0;
+        app.mode = crate::settings::ModeChoice::Single;
+        *freq.lock().unwrap() = "7031000".to_string();
+        app.arrived_home(7_031_000.0);
+        assert!(app.relisten);
+        let t0 = Instant::now();
+        while app.relisten && t0.elapsed() < Duration::from_secs(10) {
+            app.sync_rig(&ctx);
+            pump(&mut app, 50);
+        }
+        assert!((app.freq_hz - SDR_LISTEN_TONE_HZ).abs() < 1e-9);
         // between two moves of the radio the operator's own dial stays
         app.sdr_set_dial(7_033_000.0);
         pump(&mut app, 600);
@@ -804,6 +1078,61 @@ mod tests {
         pump(&mut app, 600);
         app.sync_rig(&ctx);
         assert!((want(&app) - 7_033_000.0).abs() < 0.5);
+        app.stop();
+    }
+
+    /// FUNC2.7: the dial of the SDR moves under a station that was read: the key does not send the radio to where the station is not.
+    #[test]
+    fn the_key_does_not_go_by_a_dial_that_moved_after_the_station_was_read() {
+        let freq = std::sync::Arc::new(std::sync::Mutex::new("7030000".to_string()));
+        let mut s = sdr_settings();
+        s.rig_source = "rigctld".into();
+        s.rig_addr = radio_stand_in(freq);
+        s.rig_tune = true;
+        let mut app = app_in("tune-next-sdr", s);
+        let ctx = egui::Context::default();
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        app.sdr_set_dial(7_029_400.0);
+        let t0 = Instant::now();
+        while app.radio_reading().is_none() && t0.elapsed() < Duration::from_secs(5) {
+            app.sync_rig(&ctx);
+            pump(&mut app, 50);
+        }
+        // the engine of the simulated receiver writes to the board too: only the station of the test is asked for
+        app.state.radar_on = true;
+        app.state
+            .radar
+            .on_opened(900, 640.0, app.state.stream_time_s);
+        let mut t = app.state.stream_time_s;
+        for c in "CQ TEST DL1ABC TEST ".chars() {
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            let ch = crate::state::tests::ch(token, t);
+            app.state.radar.on_char(900, &ch);
+            t += 0.05;
+        }
+        app.state.stream_time_s = t;
+        app.radar_frame();
+        app.next_drawn = None; // it is on the screen for a while
+        assert_eq!(app.state.sap.queue().view().next_station(), Some(900));
+        let why = |app: &mut CwApp| {
+            app.rig_tune_next(true);
+            app.rig_note.take().map(|n| n.0)
+        };
+        app.sdr_set_dial(7_030_400.0);
+        assert_eq!(why(&mut app).as_deref(), Some(txt().rig_refuse_heard));
+        // back where it was read: 7029.4 + 0.64 kHz
+        app.sdr_set_dial(7_029_400.0);
+        assert_eq!(why(&mut app), None);
+        let p = app.rig_pending.expect("asked for");
+        assert!((p.plan.target_hz - 7_030_040.0).abs() < 1e-6, "{p:?}");
+        assert!(
+            p.plan.shift_audio_hz.abs() < 1e-9,
+            "the tones are the SDR's"
+        );
         app.stop();
     }
 

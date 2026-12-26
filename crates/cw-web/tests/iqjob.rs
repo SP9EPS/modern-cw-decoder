@@ -125,7 +125,9 @@ fn the_web_job_gives_the_tracks_and_events_of_the_native_job_and_plays_text() {
     let (a, b) = job.plan_span().unwrap();
     assert!(a < b);
     let mut session = Session::new(&config, &assets()).unwrap();
-    let json = job.play_into(&mut session, 1e9);
+    // a minute past the end of the plan is enough: the session ticks every 0.5 s of its clock, so a time of 1e9 s made this
+    // test count two thousand million empty ticks (over four minutes)
+    let json = job.play_into(&mut session, b + 60.0);
     assert!(job.finished());
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let text: String = v

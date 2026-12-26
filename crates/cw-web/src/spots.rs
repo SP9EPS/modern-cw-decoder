@@ -21,14 +21,56 @@ struct SpotsConfig {
     start_unix: f64,
 }
 
-/// What `set_spots_radio` takes: `{"freq_hz":7030000,"mode":"cw","display":"signal","pitch_hz":600}`.
+/// What `set_spots_radio` and `read_dial` take: `{"freq_hz":7030000,"mode":"cw","ptt":false,"display":"signal","pitch_hz":600}`; without `ptt` (or
+/// with `null`) the radio does not say whether it transmits.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RadioJson {
     freq_hz: f64,
     mode: String,
+    #[serde(default)]
+    ptt: Option<bool>,
     display: String,
     pitch_hz: f64,
+}
+
+/// The reading of the radio in the JSON of the page, `None` for an empty string or `"null"`.
+pub(crate) fn parse_radio(json: &str) -> Result<Option<(RigState, Convention)>, WebError> {
+    let json = json.trim();
+    if json.is_empty() || json == "null" {
+        return Ok(None);
+    }
+    let r: RadioJson =
+        serde_json::from_str(json).map_err(|e| WebError::Config(format!("radio: {e}")))?;
+    let mode = match r.mode.as_str() {
+        "cw" => RigMode::Cw,
+        "cwr" => RigMode::CwR,
+        "usb" => RigMode::Usb,
+        "lsb" => RigMode::Lsb,
+        _ => RigMode::Other,
+    };
+    let display = match r.display.as_str() {
+        "signal" => DisplayKind::Signal,
+        "carrier" => DisplayKind::Carrier,
+        _ => return Err(WebError::Config("radio: display".into())),
+    };
+    if !r.freq_hz.is_finite()
+        || r.freq_hz <= 0.0
+        || !r.pitch_hz.is_finite()
+        || !(0.0..=5000.0).contains(&r.pitch_hz)
+    {
+        return Err(WebError::Config("radio: range".into()));
+    }
+    let state = RigState {
+        freq_hz: r.freq_hz,
+        mode,
+        ptt: r.ptt,
+    };
+    let conv = Convention {
+        display,
+        pitch_hz: r.pitch_hz,
+    };
+    Ok(Some((state, conv)))
 }
 
 /// The feed of one session and what it has made.
@@ -58,43 +100,7 @@ impl WebSpots {
 
     /// Sets the radio the characters are given frequencies from (`"null"` or an empty string: none, so characters give no spot).
     pub fn set_radio(&mut self, json: &str) -> Result<(), WebError> {
-        let json = json.trim();
-        if json.is_empty() || json == "null" {
-            self.radio = None;
-            return Ok(());
-        }
-        let r: RadioJson = serde_json::from_str(json)
-            .map_err(|e| WebError::Config(format!("spots radio: {e}")))?;
-        let mode = match r.mode.as_str() {
-            "cw" => RigMode::Cw,
-            "cwr" => RigMode::CwR,
-            "usb" => RigMode::Usb,
-            "lsb" => RigMode::Lsb,
-            _ => RigMode::Other,
-        };
-        let display = match r.display.as_str() {
-            "signal" => DisplayKind::Signal,
-            "carrier" => DisplayKind::Carrier,
-            _ => return Err(WebError::Config("spots radio: display".into())),
-        };
-        if !r.freq_hz.is_finite()
-            || r.freq_hz <= 0.0
-            || !r.pitch_hz.is_finite()
-            || !(0.0..=5000.0).contains(&r.pitch_hz)
-        {
-            return Err(WebError::Config("spots radio: range".into()));
-        }
-        self.radio = Some((
-            RigState {
-                freq_hz: r.freq_hz,
-                mode,
-                ptt: None,
-            },
-            Convention {
-                display,
-                pitch_hz: r.pitch_hz,
-            },
-        ));
+        self.radio = parse_radio(json)?;
         Ok(())
     }
 

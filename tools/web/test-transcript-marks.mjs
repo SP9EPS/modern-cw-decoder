@@ -61,6 +61,44 @@ try {
   got = await lines(page);
   check('T59.3: a row that has no time (nothing to continue) has no leading space either', got.every((l) => l === l.trimStart()) && got.some((l) => l.includes('XY')), JSON.stringify(got));
 
+  // FUNC6.3: a correction by the context takes the marks only from the letters it changed (as the program and the letters of the waterfall)
+  /** Reads `signs` ([text, confidence], every 0.1 s from `t0`) in a new row, applies the correction and gives the row: text, the marks of each letter. */
+  const correct = (signs, raw, ctx, { t0 = 20, words = [], limits = null } = {}) =>
+    page.evaluate(
+      ({ signs, raw, ctx, t0, words, limits }) => {
+        const tr = window.__cw.transcript;
+        tr.beginSession();
+        const chars = signs.map(([text, conf], i) => ({ type: 'char', channel: 5, time_s: t0 + i * 0.1, text, conf, alt: null, alt_prob: 0 }));
+        window.__cwTest.inject([{ type: 'paragraph', channel: 5, t_start: t0, clock: '12:00:00' }, ...chars]);
+        const before = tr.rows.at(-1).text;
+        const ok = tr.applyRevision({ channel: 5, t_start: t0, t_end: t0 + 0.1 * (signs.length - 1), raw, ctx, alternatives: [] });
+        if (words.length) tr.applyWords(words.map((w) => ({ channel: 5, ...w })));
+        if (limits) tr.setThresholds(limits);
+        const row = tr.rows.at(-1);
+        const marks = row.chars.map((c) => c.span.textContent + [...c.span.classList].filter((k) => ['q', 'u', 'rev', 'k-call'].includes(k)).sort().map((k) => `.${k}`).join('')).join(' ');
+        return { ok, before, text: row.text, marks };
+      },
+      { signs, raw, ctx, t0, words, limits },
+    );
+  const unsure = [['S', 0.9], ['P', 0.5], ['9', 0.2], ['A', 0.9], ['8', 0.4], ['C', 0.9]];
+  let c = await correct(unsure, 'SP9A8C', 'SP9ABC');
+  check('FUNC6.3: a corrected letter is certain, the others keep their marks', c.ok && c.before === 'SP?A8C' && c.text === 'SP?ABC' && c.marks === 'S P.u ?.q A B.rev C', JSON.stringify(c));
+  c = await correct(unsure, 'SP9A8C', 'SP9ABC', { limits: { uncertain: 0, unreadable: 0 } });
+  check('FUNC6.3: they follow the limits of the setting', c.text === 'SP9ABC' && c.marks === 'S P 9 A B.rev C', JSON.stringify(c));
+  await page.evaluate(() => window.__cw.transcript.setThresholds({ uncertain: 0.6, unreadable: 0.3 }));
+  c = await correct([...'TU '].map((x) => [x, 0.9]).concat([['<SK>', 0.5], [' ', 1]], [...'DL1AB8'].map((x) => [x, 0.9])), 'TU <SK> DL1AB8', 'TU <SK> DL1ABC', { words: [{ t_start: 20.5, t_end: 21, text: 'DL1ABC', kind: 'call' }] });
+  check('FUNC6.3: a prosign is one letter, and the callsign after it has its colour', c.ok && c.marks === 'T U   <SK>.u   D.k-call L.k-call 1.k-call A.k-call B.k-call C.k-call.rev', JSON.stringify(c));
+  // the decoder may begin a transmission with the space of the pause: the text has no such space, the correction does
+  const late = [[' ', 1], ...[...'DL1AB8'].map((x) => [x, 0.9])];
+  for (const ctx of [' DL1ABC', 'DL1ABC']) {
+    c = await correct(late, ' DL1AB8', ctx);
+    check(`FUNC6.3: a correction that begins with a space is applied (${JSON.stringify(ctx)})`, c.ok && c.before === 'DL1AB8' && c.text === 'DL1ABC' && c.marks === 'D L 1 A B C.rev', JSON.stringify(c));
+  }
+  c = await correct([['K', 0.9], ...late], 'K DL1AB8', 'K DL1ABC');
+  check('FUNC6.3: a space inside the text stays', c.ok && c.text === 'K DL1ABC', JSON.stringify(c));
+  c = await correct(late, ' DL1XYZ', ' DL1ABC');
+  check('FUNC6.3: a correction of another text is not applied', !c.ok && c.text === 'DL1AB8', JSON.stringify(c));
+
   // T59.5: twelve marks within a second are one line with a count; a mark later is a new line
   await page.click('#clear-btn');
   await page.evaluate(() => window.__cw.transcript.beginSession());
@@ -142,12 +180,12 @@ try {
 
   // T59.4: the label and the tooltip in 16 languages, the target of 44 px on 360 px
   const bad = [];
-  for (const lang of LANGS) {
+  await t.each(LANGS, async (lang) => {
     const pg = await t.open({ width: 360, height: 740, lang, touch: true });
     const r = await pg.evaluate(() => { const b = document.getElementById('mark-btn'); const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), title: b.title, w: r.width, h: r.height, scrollX: document.documentElement.scrollWidth > innerWidth }; });
     if (!r.text || r.text.startsWith('mark_') || r.title.length < 20 || r.w < 43.5 || r.h < 43.5 || r.scrollX) bad.push(`${lang}: ${JSON.stringify(r)}`);
     await pg.close();
-  }
+  });
   check('T59.4: the label, the tooltip and the 44 px target in 16 languages (no sideways scrolling)', bad.length === 0, bad.join(' | '));
 
   // T59.5: the Learn area shows a mark in the rows it covers
@@ -158,6 +196,9 @@ try {
   await learn.evaluate(() => { window.__cw.transcript.addMark({ t: 45, clock: '12:00:00', text: 'M' }); window.__cw.learnView.render(); });
   const markedRows = await learn.$$eval('.learn-row', (els) => els.map((e) => !!e.querySelector('.learn-mark')));
   check('T59.5: a mark shows in the rows of the Learn area that it covers', markedRows.join() === 'true,true,false', markedRows.join());
+  // the line says what the mark is in words (the page showed the raw key "mark_margin_tip", which was in the program's table only)
+  const markText = await learn.$eval('.learn-row .learn-mark', (e) => e.textContent);
+  check('T59.5: the mark line under a row says it was decoded wrongly', /decoded wrongly|źle zdekodowane/.test(markText) && !markText.includes('_'), markText);
   await learn.close();
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

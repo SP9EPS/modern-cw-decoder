@@ -7,9 +7,11 @@
 
 use cw_audio::Playback;
 use cw_core::decoder::chars_to_string;
+use cw_core::token::SPACE;
 use cw_decode::Model;
-use cw_engine::EngineEvent;
+use cw_engine::{ContextConfig, EngineEvent};
 use cw_iq::live::{CloseReason, LiveConfig, LiveEvent, WaterRow};
+use cw_iq::trackdec::TrackContext;
 use cw_sdr::band::BandRunner;
 use cw_sdr::rx::{OVERLOAD_HOLD, OVERLOAD_PEAK};
 use cw_sdr::{Command, CountersSnapshot, LinkState, Receiver, Settings};
@@ -74,9 +76,19 @@ pub struct TrackEntry {
 #[derive(Default)]
 pub struct TrackTable {
     entries: BTreeMap<u32, TrackEntry>,
+    /// The end of the text of each track, character by character with its time: what a revision replaces. The text of the entry ends
+    /// with it (it is empty after the finished text took the place of the live one).
+    tails: BTreeMap<u32, Vec<(f64, String)>>,
+    /// The first error of a decoder that stopped (FUNC7.8): every track has its own engine, one message is enough for all of them.
+    failed: Option<String>,
 }
 
 impl TrackTable {
+    /// Why a decoder of a track stopped (its model failed), the first such error since the start.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
     /// Takes one event of the decoder into the table.
     pub fn apply(&mut self, ev: &LiveEvent) {
         match ev {
@@ -103,11 +115,37 @@ impl TrackTable {
                 e.snr_db = *snr_db;
             }
             LiveEvent::Engine(t) => {
-                if let EngineEvent::Char { ch, .. } = &t.event {
-                    if let Some(e) = self.entries.get_mut(&t.track) {
-                        e.text.push_str(&chars_to_string(std::slice::from_ref(ch)));
-                        cut_front(&mut e.text, KEEP_TEXT);
+                match &t.event {
+                    EngineEvent::Char { ch, .. } => {
+                        if let Some(e) = self.entries.get_mut(&t.track) {
+                            let text = chars_to_string(std::slice::from_ref(ch));
+                            e.text.push_str(&text);
+                            cut_front(&mut e.text, KEEP_TEXT);
+                            let tail = self.tails.entry(t.track).or_default();
+                            tail.push((ch.time_s, text));
+                            if tail.len() > KEEP_TEXT {
+                                tail.drain(..tail.len() - KEEP_TEXT);
+                            }
+                        }
                     }
+                    // the text of a revision (the context, the second opinion) takes the place of the characters it covers
+                    EngineEvent::Revision {
+                        t_start,
+                        t_end,
+                        raw_tokens,
+                        ctx_tokens,
+                        ..
+                    } => {
+                        if let Some(e) = self.entries.get_mut(&t.track) {
+                            let tail = self.tails.entry(t.track).or_default();
+                            let spaced = raw_tokens.first() == Some(&SPACE);
+                            revise_tail(e, tail, (*t_start, *t_end), spaced, ctx_tokens);
+                        }
+                    }
+                    EngineEvent::DecoderStopped(e) => {
+                        self.failed.get_or_insert_with(|| e.clone());
+                    }
+                    _ => {}
                 }
             }
             LiveEvent::Closed { track, reason, tx } => {
@@ -124,6 +162,7 @@ impl TrackTable {
                         if !last.text.trim().is_empty() {
                             e.text = last.text.trim().to_string();
                             cut_front(&mut e.text, KEEP_TEXT);
+                            self.tails.remove(track);
                         }
                     }
                 }
@@ -163,6 +202,7 @@ impl TrackTable {
             match victim {
                 Some(id) => {
                     self.entries.remove(&id);
+                    self.tails.remove(&id);
                 }
                 None => break,
             }
@@ -202,6 +242,48 @@ impl TrackTable {
     }
 }
 
+/// The text of a revision in the end of the text of a track: the characters of `tail` from `t_start` to `t_end` are replaced by
+/// `tokens`, each with the time of the character it replaces (the last one's when the text got longer, `t_start` when nothing stood
+/// there); the characters before and after keep theirs. A space in front that is no part of the revised text (`spaced` is false) stays: it is the
+/// one of the long pause before, with the time of the first letter. An empty text takes the characters away. The text of `e` is what stood before
+/// the tail and the new tail. Nothing happens when the text of `e` and the tail do not end the same (a finished text took the place of the live one).
+fn revise_tail(
+    e: &mut TrackEntry,
+    tail: &mut Vec<(f64, String)>,
+    (t_start, t_end): (f64, f64),
+    spaced: bool,
+    tokens: &[u8],
+) {
+    const EPS: f64 = 1e-6;
+    let old: String = tail.iter().map(|(_, c)| c.as_str()).collect();
+    // the text is cut from the front at [`KEEP_TEXT`] characters and the tail may be longer than that: then nothing stands before it
+    let head = match e.text.strip_suffix(old.as_str()) {
+        Some(head) => head,
+        None if old.ends_with(e.text.as_str()) => "",
+        None => return,
+    };
+    let mut first = tail.partition_point(|(t, _)| *t < t_start - EPS);
+    let last = tail.partition_point(|(t, _)| *t <= t_end + EPS);
+    if !spaced && first < last && tail[first].1 == " " {
+        first += 1;
+    }
+    let times: Vec<f64> = tail[first..last].iter().map(|(t, _)| *t).collect();
+    let fallback = times.last().copied().unwrap_or(t_start);
+    let new: Vec<(f64, String)> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| {
+            let text = cw_core::token::token_str(k).unwrap_or("?").to_string();
+            (times.get(i).copied().unwrap_or(fallback), text)
+        })
+        .collect();
+    tail.splice(first..last, new);
+    let mut text = head.to_string();
+    text.extend(tail.iter().map(|(_, c)| c.as_str()));
+    e.text = text;
+    cut_front(&mut e.text, KEEP_TEXT);
+}
+
 /// Cuts `s` to its last `keep` characters.
 fn cut_front(s: &mut String, keep: usize) {
     let n = s.chars().count();
@@ -222,6 +304,8 @@ pub struct BandView {
     pub settings: Option<Settings>,
     /// The error that stopped the decoding or the listening.
     pub error: Option<String>,
+    /// The first error of a track's decoder whose model failed (FUNC7.8).
+    pub decoder_failed: Option<String>,
     /// The input was overdriven in the last seconds.
     pub overload: bool,
     /// Rows of the picture the window has not taken yet.
@@ -245,13 +329,17 @@ pub struct BandView {
     pub readings: Vec<cw_spots::Reading>,
     /// Unix time of stream time 0 (the clock when the thread started).
     pub start_unix: f64,
+    /// The averages of the spectrum, for the places to call CQ (FUNC4.3), at the frequencies the SDR measures.
+    pub(crate) quiet: Option<crate::ears::Quiet>,
+    /// Answers of the receiver to the changes asked for that the window has not taken yet (at most [`PENDING_READINGS`]); `settings` is at
+    /// least as new.
+    pub answers: Vec<cw_sdr::CommandAnswer>,
 }
 
 /// Readings the thread keeps for the window at most.
 const PENDING_READINGS: usize = 256;
 
 enum Cmd {
-    Retune(f64),
     ListenBb(f64),
     ListenTrack(u32),
     ListenStop,
@@ -264,14 +352,17 @@ pub struct BandRun {
     shared: Arc<Mutex<BandView>>,
     tx: Sender<Cmd>,
     quit: Arc<AtomicBool>,
+    sending: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     /// The name of the device (empty for the Demo).
     pub name: String,
 }
 
 impl BandRun {
-    /// Starts decoding what `rx` delivers. `device` is the output device for listening (`None` = the system default). An error is
-    /// the text for the person (the model or the rate cannot be used).
+    /// Starts decoding what `rx` delivers. `device` is the output device for listening (`None` = the system default). `context` is the
+    /// configuration of the context of the decoders (T67.7): the thread loads it (some hundred milliseconds) before it builds the
+    /// decoder, and the band works without it when it cannot be loaded. An error is the text for the person (the model or the rate
+    /// cannot be used; with a context that error is the one of [`BandView::error`], as the decoder is built in the thread).
     pub fn start(
         rx: Receiver,
         name: String,
@@ -279,13 +370,25 @@ impl BandRun {
         max_tracks: usize,
         rtty: bool,
         device: Option<String>,
+        context: Option<ContextConfig>,
     ) -> Result<BandRun, String> {
         let settings = rx.settings();
         let mut cfg = LiveConfig::new(settings.sample_rate, Some(settings.center_hz));
         cfg.max_tracks = max_tracks.clamp(1, 32);
         cfg.row_hz = ROW_HZ;
+        cfg.mean_s = cw_lang::cqplace::ROW_S;
         cfg.rtty = rtty;
-        let runner = BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())?;
+        let source = match context {
+            None => Source::Ready(Box::new(
+                BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())?,
+            )),
+            Some(context) => Source::Pending(Box::new(Pending {
+                rx,
+                cfg,
+                model,
+                context,
+            })),
+        };
         let shared = Arc::new(Mutex::new(BandView {
             rate: settings.sample_rate,
             settings: Some(settings),
@@ -293,18 +396,25 @@ impl BandRun {
         }));
         let (tx, cmd_rx) = channel();
         let quit = Arc::new(AtomicBool::new(false));
-        let (sh, q) = (Arc::clone(&shared), Arc::clone(&quit));
+        let sending = Arc::new(AtomicBool::new(false));
+        let (sh, q, s) = (Arc::clone(&shared), Arc::clone(&quit), Arc::clone(&sending));
         let handle = std::thread::Builder::new()
             .name("band".into())
-            .spawn(move || run(runner, cmd_rx, sh, q, device))
+            .spawn(move || run(source, cmd_rx, sh, q, s, device))
             .map_err(|e| e.to_string())?;
         Ok(BandRun {
             shared,
             tx,
             quit,
+            sending,
             handle: Some(handle),
             name,
         })
+    }
+
+    /// Whether the radio transmits: what the SDR hears then is not the band.
+    pub fn sending(&self, on: bool) {
+        self.sending.store(on, Ordering::Relaxed);
     }
 
     /// Looks at the state under the lock.
@@ -319,7 +429,7 @@ impl BandRun {
 
     /// Tunes the receiver to a new centre frequency.
     pub fn retune(&self, center_hz: f64) {
-        let _ = self.tx.send(Cmd::Retune(center_hz));
+        let _ = self.tx.send(Cmd::Command(Command::Retune(center_hz)));
     }
 
     /// Listens to the signal at baseband frequency `bb_hz`.
@@ -352,14 +462,56 @@ impl Drop for BandRun {
     }
 }
 
+/// What the thread starts from: the decoder, or what it needs to build one after it has loaded the context.
+enum Source {
+    Ready(Box<BandRunner>),
+    Pending(Box<Pending>),
+}
+
+/// The parts of a decoder whose context is loaded by the thread.
+struct Pending {
+    rx: Receiver,
+    cfg: LiveConfig,
+    model: Arc<Model>,
+    context: ContextConfig,
+}
+
+/// The decoder of a [`Source`]: for a pending one the context is loaded first (without it when that fails) and then the decoder is built.
+fn build_runner(source: Source) -> Result<BandRunner, String> {
+    match source {
+        Source::Ready(runner) => Ok(*runner),
+        Source::Pending(p) => {
+            let Pending {
+                rx,
+                mut cfg,
+                model,
+                context,
+            } = *p;
+            cfg.context = TrackContext::load(context).ok().map(Arc::new);
+            BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())
+        }
+    }
+}
+
 /// The body of the thread.
 fn run(
-    mut runner: BandRunner,
+    source: Source,
     cmds: CmdRx<Cmd>,
     shared: Arc<Mutex<BandView>>,
     quit: Arc<AtomicBool>,
+    sending: Arc<AtomicBool>,
     device: Option<String>,
 ) {
+    let mut runner = match build_runner(source) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Ok(mut v) = shared.lock() {
+                v.error = Some(e);
+            }
+            return;
+        }
+    };
+    let (mut feed, mut feed_tx) = (cw_lang::cqplace::QuietFeed::default(), false);
     let mut table = TrackTable::default();
     let mut events: Vec<LiveEvent> = Vec::new();
     let mut audio: Vec<f32> = Vec::new();
@@ -377,6 +529,7 @@ fn run(
         .map_or(0.0, |d| d.as_secs_f64());
     let mut tap = cw_spots::LiveReadings::new(start_unix);
     let mut pending: Vec<cw_spots::Reading> = Vec::new();
+    let mut answers: Vec<cw_sdr::CommandAnswer> = Vec::new();
     if let Ok(mut v) = shared.lock() {
         v.start_unix = start_unix;
     }
@@ -384,10 +537,13 @@ fn run(
         while let Ok(c) = cmds.try_recv() {
             match c {
                 Cmd::Command(c) => {
-                    let _ = runner.receiver().command(c);
-                }
-                Cmd::Retune(hz) => {
-                    let _ = runner.receiver().command(Command::Retune(hz));
+                    if let Err(e) = runner.receiver().command(c.clone()) {
+                        answers.push(cw_sdr::CommandAnswer {
+                            id: 0,
+                            command: c,
+                            result: Err(e.to_string()),
+                        });
+                    }
                 }
                 Cmd::ListenBb(bb) => {
                     start_listening(
@@ -432,8 +588,24 @@ fn run(
                 }
             }
         }
+        answers.extend(std::iter::from_fn(|| runner.receiver().take_answer()));
         let n = runner.pump(PUMP_FRAMES, &mut events);
         let new_rows = runner.band_mut().take_rows();
+        let tx = sending.load(Ordering::Relaxed);
+        feed_tx |= tx;
+        if let Some(q) = crate::ears::feed_quiet(runner.band_mut(), &mut feed, feed_tx) {
+            feed_tx = tx;
+            if let Ok(mut v) = shared.lock() {
+                v.quiet = Some(q);
+            }
+        }
+        // what was heard before a loss of the receiver says nothing of the band after it
+        if feed.quiet().is_some() && runner.receiver().link_state() != LinkState::Running {
+            feed.reset();
+            if let Ok(mut v) = shared.lock() {
+                v.quiet = None;
+            }
+        }
         for e in &events {
             table.apply(e);
             feed_readings(&mut tap, &table, e, &mut pending);
@@ -479,7 +651,7 @@ fn run(
             overload_until = Some(now + OVERLOAD_HOLD);
         }
         let status_due = now.duration_since(last_status) >= STATUS_EVERY;
-        if !new_rows.is_empty() || status_due || !pending.is_empty() {
+        if !new_rows.is_empty() || status_due || !pending.is_empty() || !answers.is_empty() {
             if status_due {
                 last_status = now;
                 geometry = runner.band().row_geometry();
@@ -497,6 +669,12 @@ fn run(
                     let cut = v.readings.len() - PENDING_READINGS;
                     v.readings.drain(..cut);
                 }
+                if !answers.is_empty() {
+                    v.settings = Some(runner.receiver().settings());
+                    v.answers.append(&mut answers);
+                    let cut = v.answers.len().saturating_sub(PENDING_READINGS);
+                    v.answers.drain(..cut);
+                }
                 if status_due {
                     let rx = runner.receiver();
                     v.link = Some(rx.link_state());
@@ -509,6 +687,7 @@ fn run(
                     v.listening = listening;
                     v.sound_error = sound_error.clone();
                     v.error = runner.error().map(str::to_string);
+                    v.decoder_failed = table.failed().map(str::to_string);
                 }
             }
         }
@@ -530,8 +709,8 @@ fn feed_readings(
     out: &mut Vec<cw_spots::Reading>,
 ) {
     match ev {
-        LiveEvent::Engine(t) => {
-            if let EngineEvent::Char { ch, .. } = &t.event {
+        LiveEvent::Engine(t) => match &t.event {
+            EngineEvent::Char { ch, .. } => {
                 if let Some((rf, snr)) = table.rf_snr_of(t.track) {
                     // RTTY text makes spots that say RTTY (T44.20); the frequency is the middle of the pair
                     if t.track >= cw_iq::rttyband::RTTY_ID_BASE {
@@ -540,7 +719,12 @@ fn feed_readings(
                     out.extend(tap.push_char(t.track, ch, rf, Some(snr as f32), None));
                 }
             }
-        }
+            // the spots wait for the second opinion (T67.16)
+            EngineEvent::FinalText { t: upto, chars, .. } => {
+                out.extend(tap.final_text(t.track, *upto, chars));
+            }
+            _ => {}
+        },
         LiveEvent::Closed { track, reason, .. } => {
             if !matches!(reason, CloseReason::Segment) {
                 out.extend(tap.close_channel(*track));
@@ -611,6 +795,22 @@ mod tests {
                 ch: DecodedChar::new(token, 2.0, 0.9),
             },
         })
+    }
+
+    /// FUNC7.8: a track whose model failed stays in the table and writes nothing; the window is told why, with the first error.
+    #[test]
+    fn the_error_of_a_decoder_of_a_track_is_kept_for_the_window() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 100.0, 10.0));
+        assert_eq!(t.failed(), None);
+        for (track, e) in [(1, "first"), (2, "second")] {
+            t.apply(&LiveEvent::Engine(TrackEvent {
+                track,
+                time_s: 2.0,
+                event: EngineEvent::DecoderStopped(e.into()),
+            }));
+        }
+        assert_eq!(t.failed(), Some("first"));
     }
 
     #[test]
@@ -761,6 +961,7 @@ mod tests {
         let mut t = TrackTable::default();
         for i in 0..(KEEP_TRACKS as u32 + 10) {
             t.apply(&opened(i, f64::from(i) * 100.0, 10.0));
+            t.apply(&ch(i, 2));
             if i < 5 {
                 t.apply(&LiveEvent::Closed {
                     track: i,
@@ -774,6 +975,9 @@ mod tests {
         // the five ended ones were the first to go
         assert!((0..5).all(|i| !ids.contains(&i)));
         assert!(ids.contains(&(KEEP_TRACKS as u32 + 9)));
+        // the characters kept for a revision go with their row
+        assert_eq!(t.tails.keys().filter(|id| !ids.contains(id)).count(), 0);
+        assert_eq!(t.tails.len(), KEEP_TRACKS);
     }
 
     #[test]
@@ -809,5 +1013,126 @@ mod tests {
         let mut short = String::from("CQ");
         cut_front(&mut short, 10);
         assert_eq!(short, "CQ");
+    }
+
+    fn revision(track: u32, t0: f64, t1: f64, ctx: &str, second: bool) -> LiveEvent {
+        use cw_core::token::encode;
+        LiveEvent::Engine(TrackEvent {
+            track,
+            time_s: t0,
+            event: EngineEvent::Revision {
+                channel: track,
+                t_start: t0,
+                t_end: t1,
+                raw: String::new(),
+                ctx: ctx.into(),
+                alternatives: Vec::new(),
+                raw_tokens: Vec::new(),
+                ctx_tokens: encode(ctx).unwrap(),
+                ctx_times: Vec::new(),
+                second,
+            },
+        })
+    }
+
+    fn typed(track: u32, text: &str, from_s: f64) -> Vec<LiveEvent> {
+        use cw_core::token::{encode, SPACE};
+        text.chars()
+            .enumerate()
+            .map(|(i, c)| {
+                let tok = if c == ' ' {
+                    SPACE
+                } else {
+                    encode(&c.to_string()).unwrap()[0]
+                };
+                let t = from_s + 0.3 * i as f64;
+                LiveEvent::Engine(TrackEvent {
+                    track,
+                    time_s: t,
+                    event: EngineEvent::Char {
+                        channel: track,
+                        ch: DecodedChar::new(tok, t, 0.9),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// T67.7: a revision takes the place of the characters of its stretch in the text of the row, the characters before and after keep
+    /// their times, so that a second revision finds its own stretch; an empty one takes the characters away.
+    #[test]
+    fn a_revision_replaces_the_characters_of_its_stretch_in_the_text_of_the_row() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        for e in typed(1, "CQ DE SP9ABL K", 10.0) {
+            t.apply(&e);
+        }
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABL K");
+        // the letters of SP9ABL are the characters 6 to 11, at 11.8 to 13.3 s
+        t.apply(&revision(1, 11.8, 13.3, "SP9ABC", true));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K");
+        // a longer text keeps the characters around it; a second revision finds the stretch of the first by its times
+        t.apply(&revision(1, 11.8, 13.3, "SP9ABC/P", false));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC/P K");
+        // nobody sent it: the stretch goes, the rest stays
+        t.apply(&revision(1, 11.8, 13.4, "", true));
+        assert_eq!(t.list()[0].text, "CQ DE  K");
+        // a track nobody opened, or a revision before any text, is nothing
+        t.apply(&revision(9, 1.0, 2.0, "X", true));
+        assert_eq!(t.list().len(), 1);
+        // a character that comes later goes to the end as before
+        for e in typed(1, "R", 20.0) {
+            t.apply(&e);
+        }
+        assert_eq!(t.list()[0].text, "CQ DE  KR");
+    }
+
+    /// T67.7: the space of a long pause has the time of the first letter after it. It is no part of the text of the revision, so it stays between
+    /// the two transmissions; a space that is a part of the revised text goes with it.
+    #[test]
+    fn a_revision_keeps_the_space_of_the_pause_before_its_transmission() {
+        let table = || {
+            let mut t = TrackTable::default();
+            t.apply(&opened(1, 1_000.0, 20.0));
+            let mut events = typed(1, "CQ DE SP9ABC K", 10.0);
+            events.extend(typed(1, " ", 20.0));
+            events.extend(typed(1, "DL1ABL", 20.0));
+            events.iter().for_each(|e| t.apply(e));
+            t
+        };
+        let mut t = table();
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K DL1ABL");
+        t.apply(&revision(1, 20.0, 21.5, "DL1ABC", true));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K DL1ABC");
+        // the text of the event begins with that space
+        let mut t = table();
+        let mut e = revision(1, 20.0, 21.5, " DL1ABC", true);
+        if let LiveEvent::Engine(TrackEvent {
+            event: EngineEvent::Revision { raw_tokens, .. },
+            ..
+        }) = &mut e
+        {
+            *raw_tokens = cw_core::token::encode(" DL1ABL").unwrap();
+        }
+        t.apply(&e);
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K DL1ABC");
+    }
+
+    /// T67.7: the end of a segment with no text of its own keeps the text and the times of the row, so a revision that comes after it still
+    /// finds its stretch.
+    #[test]
+    fn a_revision_after_the_end_of_a_segment_finds_its_stretch() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(2, 1_000.0, 20.0));
+        for e in typed(2, "CQ DE", 10.0) {
+            t.apply(&e);
+        }
+        t.apply(&LiveEvent::Closed {
+            track: 2,
+            reason: CloseReason::Segment,
+            tx: Vec::new(),
+        });
+        t.apply(&revision(2, 10.0, 10.3, "TU", true));
+        assert_eq!(t.list()[0].text, "TU DE");
     }
 }

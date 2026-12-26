@@ -28,10 +28,7 @@ const channels = [
   card(1, 900, 20, area('K3LR', '5NN', '05'), area('SP9ABC', '5NN', '15')),
 ];
 try {
-  const page = await t.open({ width: 1200, height: 700, lang: 'en' });
-  await page.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); });
-  await page.reload();
-  await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const page = await t.open({ width: 1200, height: 700, lang: 'en', storage: { ws: 'contest' } });
   await page.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
 
   // on by default (T39.13); a choice made by the visitor is stored and stays
@@ -79,23 +76,22 @@ try {
     return out;
   });
   check('the view config has per_channel only in the multi mode', cfg.single === false && cfg.multi === true, JSON.stringify(cfg));
+  await page.context().close();
 
-  // the texts in all 16 languages
+  // the texts in all 16 languages, one after the other on one page that decoded once
   const { STRINGS } = await import('../../web/strings.js');
   const bad = [];
+  const p = await t.open({ width: 1200, height: 700, lang: CODES[0], storage: { ws: 'contest' } });
+  await p.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
   for (const code of CODES) {
     const table = code === 'pl' || code === 'en' ? STRINGS[code] : (await import(`../../web/lang/${code}.js`)).default;
-    const p = await t.open({ width: 1200, height: 700, lang: code });
-    await p.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); });
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
-    await p.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
+    if (code !== CODES[0]) await p.setLang(code);
     await p.evaluate((d) => { window.__cw.sideCards.update(d); }, data(channels));
     const head = await p.textContent('#exchange-channels h3');
     const label = await p.evaluate(() => document.querySelector('label[data-i18n-title="per_channel_cards_tip"] span').textContent);
     if (head !== table.card_channels || label !== table.per_channel_cards || !table.per_channel_cards_tip) bad.push(`${code}:${head}|${label}`);
-    await p.context().close();
   }
+  await p.context().close();
   check('the heading, the switch and its tooltip are translated in all 16 languages', bad.length === 0, bad.join(' '));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

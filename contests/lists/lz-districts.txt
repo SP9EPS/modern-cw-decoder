@@ -1,0 +1,30 @@
+# LZ DX Contest: districts sent by Bulgarian stations.
+# Source: https://lzdx.bfra.bg/rulesen.html, read 2026-12-23.
+BU
+BL
+VN
+VT
+VD
+VR
+GA
+DO
+KA
+KD
+LV
+MN
+PA
+PK
+PL
+PD
+RZ
+RS
+SS
+SL
+SM
+SF
+SO
+SZ
+TA
+HA
+SN
+YA

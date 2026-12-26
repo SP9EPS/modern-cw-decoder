@@ -216,3 +216,46 @@ fn readings_of_rtty_make_spots_that_say_rtty() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(out[0].line.rtty);
 }
+
+/// T67.16: the feed waits for the final text of a channel that has a second opinion, and the spot is of that text at the radio frequency of the first reading.
+#[test]
+fn the_spots_wait_for_the_second_opinion() {
+    let st = state(7_010_000.0);
+    let map = RfMap {
+        state: &st,
+        conv: &CONV,
+    };
+    let last = |channel: u32, t: f64, text: &str, t0: f64| EngineEvent::FinalText {
+        channel,
+        t,
+        chars: chars(channel, text, t0)
+            .into_iter()
+            .filter_map(|e| match e {
+                EngineEvent::Char { ch, .. } => Some(ch),
+                _ => None,
+            })
+            .collect(),
+        calls: Vec::new(),
+    };
+    for own in [false, true] {
+        let mut feed = SpotsFeed::new("SP0XXX", 0.0);
+        let mut give = |e: &EngineEvent| feed.event(e, Some(&map), |_| own);
+        give(&status(5.0));
+        let mut out = Vec::new();
+        for (ch, t0) in [(1, 10.0), (2, 30.0)] {
+            give(&last(ch, t0, "", t0));
+            for e in chars(ch, "CQ TEST SP9ABD SP9ABD", t0) {
+                out.extend(give(&e));
+            }
+            out.extend(give(&status(t0 + 15.0)));
+            assert!(out.is_empty(), "nothing of the first reading: {out:?}");
+            give(&last(ch, t0 + 7.0, "CQ TEST SP9ABC SP9ABC", t0));
+        }
+        out.extend(give(&status(60.0)));
+        let calls: Vec<&str> = out.iter().map(|f| f.line.call.as_str()).collect();
+        // what the operator sent makes no spot, whoever reads it
+        let expected: &[&str] = if own { &[] } else { &["SP9ABC"] };
+        assert_eq!(calls, expected);
+        assert!(out.iter().all(|f| (f.line.rf_hz - 7_010_100.0).abs() < 1.0));
+    }
+}

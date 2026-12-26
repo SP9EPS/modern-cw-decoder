@@ -35,6 +35,8 @@ try {
   await area('dx');
   check('T23.12: the DX size is kept at 48 after a change', (await size()).input === '48', JSON.stringify(await size()));
 
+} catch (e) {
+  check('test ran to the end', false, String(e.stack || e));
 } finally {
   await t.finish();
 }

@@ -136,12 +136,13 @@ impl ProfileKey {
 }
 
 pub use crate::models::{
-    default_decoder, exe_dir, find_book, find_file, find_model, migrate_decoder, DecoderChoice,
-    ModeChoice,
+    default_decoder, exe_dir, find_book, find_file, find_model, DecoderChoice, ModeChoice,
 };
 
-/// The default speed of the horizontal waterfall, columns a second (T38.16): 4, eight times slower than the decoder's rows.
-pub const WF_SPEED_DEFAULT: u32 = 4;
+/// The default speed of the horizontal waterfall, columns a second (T38.16; FUNC6.3: 8, was 4, so that the letters on the traces have room).
+pub const WF_SPEED_DEFAULT: u32 = 8;
+/// The default until FUNC6.3: a settings file of an older version that has it goes to the new one ([`Settings::load_checked`]).
+const WF_SPEED_OLD_DEFAULT: u32 = 4;
 /// The default speed of the vertical waterfall, rows a second (D-4, T38.16; T39.66: 16, was 8): a row is 1/256 of the picture, so 8
 /// a second moved the picture 3.5 px a second at the smallest panel, 16 move it 7 px (`docs/results/t3966-pion-szybkosc.md`).
 /// Whoever has a speed stored keeps it.
@@ -158,6 +159,9 @@ pub const DEFAULT_FLRIG_ADDR: &str = "127.0.0.1:12345";
 pub const DEFAULT_RIG_PITCH_HZ: f64 = 600.0;
 /// The range of the pitch of the radio, Hz.
 pub const RIG_PITCH_RANGE: (f64, f64) = (300.0, 1500.0);
+
+/// The number of changed defaults a settings file can take over (see [`Settings::defaults_rev`]).
+const DEFAULTS_REV: u32 = 1;
 
 /// User settings; missing fields fall back to the defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,8 +185,12 @@ pub struct Settings {
     pub input_channel: String,
     /// Capture range around the target, Hz.
     pub capture_hz: f64,
-    /// Maximum simultaneous channels in multi-signal mode.
+    /// Maximum simultaneous channels in multi-signal mode (16 since 2026-12-23, was 8).
     pub max_channels: usize,
+    /// Which change of a default the file has seen ([`DEFAULTS_REV`]); 0 in a file without it. The program stores every value, so
+    /// a new default would otherwise never reach an existing file.
+    #[serde(default)]
+    pub defaults_rev: u32,
     /// Automatic frequency control.
     pub afc: bool,
     /// Directory with the model directories.
@@ -197,8 +205,14 @@ pub struct Settings {
     pub context: bool,
     /// Revise the text of a transmission as it goes, up to 12 s back, instead of after its end (M48, T48.5); on by default since
     /// T48.10 (a settings file that has the value keeps it), in force with the context on and the general profile only, with the
-    /// configuration of T48.8 (`cw_engine::rolling_context`). One value for all areas: the other profiles ignore it.
+    /// configuration of `cw_engine::rolling_context`. One value for all areas: the other profiles ignore it.
     pub context_rolling: bool,
+    /// Correct the text of an RTTY transmission after its end (T69.2); off until its checkpoint M69-1. Independent of `context`.
+    pub rtty_context: bool,
+    /// The second opinion (T67.7, SPEC §35): after a transmission of which the network is not sure, another decoder reads it once more
+    /// from its sound and its text takes the place of the network's. On by default; in force with the context on (and the neural
+    /// decoder), in every area, with and without `context_rolling`; with it, hand keying is read again also when the network is sure.
+    pub second_opinion: bool,
     /// n-gram language model (the data command `lm-train`), searched like the models directory.
     pub lm_path: String,
     /// Callsign book (`MASTER.SCP`); optional, searched the same way.
@@ -225,7 +239,7 @@ pub struct Settings {
     /// Port for N1MM's CW Reader (TNC engine, SPEC §14), e.g. `COM16`; empty = off.
     /// Used in single-signal mode only.
     pub tnc_port: String,
-    /// Where the frequency of the radio comes from (T40.5): `"off"` (default), `"manual"` (typed) or `"rigctld"` (Hamlib), `"flrig"`.
+    /// Where the frequency of the radio comes from (T40.5): `"off"` (default), `"manual"` (typed) or `"rigctld"` (Hamlib), `"flrig"`, `"n1mm"`.
     pub rig_source: String,
     /// Address of Hamlib `rigctld` (`host:port`); only this computer unless the operator says otherwise.
     pub rig_addr: String,
@@ -241,6 +255,18 @@ pub struct Settings {
     pub rig_tune: bool,
     /// The frequency axis of the waterfall shows radio frequencies (kHz) where the frequency of the radio is known.
     pub rig_axis_rf: bool,
+    /// Listen to the UDP packets of N1MM Logger+ (FUNC2.3; off by default; only `127.0.0.1`).
+    pub n1mm_enabled: bool,
+    /// The UDP port N1MM sends to (1024 to 65535).
+    pub n1mm_port: u16,
+    /// Set the own callsign and the contest as N1MM has them (FUNC2.4).
+    pub n1mm_follow: bool,
+    /// Close the exchange card of a station when the contact with it is logged in N1MM; off: it is only marked.
+    pub n1mm_close: bool,
+    /// The own callsign N1MM gave last (empty: none): only another one is taken, also after a restart.
+    pub n1mm_seen_call: String,
+    /// The contest N1MM gave last, the same way.
+    pub n1mm_seen_contest: String,
     /// Serve spots to a logger over a local telnet port (M41, T41.4c; off by default; only `127.0.0.1`).
     pub spots_enabled: bool,
     /// The TCP port of the spot server (1024 to 65535).
@@ -304,6 +330,8 @@ pub struct Settings {
     pub learn_aids_open: bool,
     /// The "Radar" card of the Contest area (M50) is folded to its bar; absent in older files (unfolded).
     pub radar_collapsed: bool,
+    /// The exchange card of the Contest area is folded to its heading (review T66.12); absent in older files (unfolded).
+    pub exchange_collapsed: bool,
     /// Smart S&P (M50, T50.3): the own speed in WPM the proposals are scored against (`cw_lang::sap::OWN_WPM_RANGE`); absent in older files (18).
     pub sap_own_wpm: f32,
     /// Smart S&P: the strategy, `easy`, `fast` or `quiet`; absent in older files (`easy`).
@@ -348,6 +376,8 @@ pub struct Settings {
     /// Multi mode: every channel has a card of its own; on by default since T39.13 (a setting
     /// saved with the key keeps its value), and without effect in the other modes.
     pub per_channel_cards: bool,
+    /// The callers of the DX station are read next to it in the DX area (FUNC3.3); off until it was tried on the air.
+    pub dx_listen: bool,
     /// A listener who has no callsign and sends nothing: the bar and the exchange card stop asking for one (PL-7).
     pub listen_only: bool,
     /// Hidden card engine: `legacy` (the default,
@@ -410,6 +440,9 @@ pub struct Settings {
     pub wf_fade_pct: u32,
     /// Columns a second of the horizontal waterfall, 1 to 31 (T38.16); the default is slower than the decoder's rows.
     pub wf_speed: u32,
+    /// The decoded text stands on the waterfall: letters on the traces of the horizontal view (FUNC6.3), words beside those of the vertical one
+    /// (FUNC6.4).
+    pub wf_letters: bool,
     /// Rows a second of the vertical waterfall, 1 to 31 (D-4): its own setting, kept apart from `wf_speed`.
     pub wf_speed_v: u32,
     /// A glow around the bright parts of the picture (T39.22).
@@ -418,6 +451,9 @@ pub struct Settings {
     pub wf_edge_flash: bool,
     /// The labels at the tones of the waterfall: the callsigns, or the frequency and speed (T39.22).
     pub wf_labels: bool,
+    /// The level of the labels (M66, T66.4): `off`, `call` or `full` (an old `points` is read as `call`, T66.12b); empty until chosen (then `wf_labels`
+    /// says: [`cw_lang::wf_label::LabelLevel::resolve`]).
+    pub wf_label_level: String,
     /// The settings panel of the waterfall is open (T39.23; a window beside the picture, not modal).
     pub wf_panel_open: bool,
     /// Characters of text kept per channel (the oldest are dropped in steps of 1000), 500-100000.
@@ -562,7 +598,8 @@ impl Default for Settings {
             rtty: Default::default(),
             input_channel: "left".into(),
             capture_hz: 100.0,
-            max_channels: 8,
+            max_channels: 16,
+            defaults_rev: DEFAULTS_REV,
             afc: true,
             models_dir: "models".into(),
             uncertain_below: 0.6,
@@ -570,6 +607,8 @@ impl Default for Settings {
             show_unreadable: true,
             context: true,
             context_rolling: true,
+            rtty_context: false,
+            second_opinion: true,
             lm_path: "models/lm-v1.json".into(),
             scp_path: "data/MASTER.SCP".into(),
             cty_path: "data/cty.dat".into(),
@@ -589,6 +628,12 @@ impl Default for Settings {
             rig_pitch_hz: DEFAULT_RIG_PITCH_HZ,
             rig_tune: false,
             rig_axis_rf: false,
+            n1mm_enabled: false,
+            n1mm_port: crate::n1mm::DEFAULT_PORT,
+            n1mm_follow: true,
+            n1mm_close: true,
+            n1mm_seen_call: String::new(),
+            n1mm_seen_contest: String::new(),
             spots_enabled: false,
             spots_port: cw_spots::server::DEFAULT_PORT,
             session_log: true,
@@ -625,6 +670,7 @@ impl Default for Settings {
             learn_sound_open: false,
             learn_aids_open: false,
             radar_collapsed: false,
+            exchange_collapsed: false,
             sap_own_wpm: cw_lang::sap::DEFAULT_OWN_WPM,
             sap_strategy: cw_lang::sap::Strategy::Easy.as_str().into(),
             radar_forecast: false,
@@ -634,6 +680,7 @@ impl Default for Settings {
             monitor_device: None,
             // on by default (T39.13): the callsigns at the tones of the horizontal waterfall come from these cards
             per_channel_cards: true,
+            dx_listen: false,
             listen_only: false,
             card_engine: "legacy".to_string(),
             window: None,
@@ -664,10 +711,12 @@ impl Default for Settings {
             wf_smooth_image: true,
             wf_fade_pct: 0,
             wf_speed: WF_SPEED_DEFAULT,
+            wf_letters: true,
             wf_speed_v: WF_SPEED_V_DEFAULT,
             wf_bloom: false,
             wf_edge_flash: false,
             wf_labels: true,
+            wf_label_level: String::new(),
             wf_panel_open: false,
             history_chars: DEFAULT_HISTORY_CHARS,
             chips_max: DEFAULT_CHIPS_MAX,
@@ -679,6 +728,39 @@ impl Default for Settings {
             listen_device: None,
             sdr: crate::sdr::SdrSettings::default(),
         }
+    }
+}
+
+/// Whether the text of a settings file has the setting `key`.
+fn has_key(text: &str, key: &str) -> bool {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
+        .is_ok_and(|file| file.contains_key(key))
+}
+
+/// Reads the settings file. An antivirus or a backup may hold the file for a moment, so a failed read is tried twice more; a
+/// missing file and one with wrong contents are not.
+fn read_settings_text(path: &Path) -> std::io::Result<String> {
+    use std::io::ErrorKind;
+    let read = || cw_core::limits::read_text_capped(path, cw_core::limits::MAX_SETTINGS_BYTES);
+    for _ in 0..2 {
+        match read() {
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+    read()
+}
+
+/// Renames a settings file that cannot be used to `<name>.bak`, so that the next save does not write over it. True when no such
+/// file is in the way any more.
+pub fn set_aside(path: &Path) -> bool {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    match std::fs::rename(path, PathBuf::from(bak)) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -694,23 +776,43 @@ impl Settings {
     }
 
     /// Reads the file (a missing, empty or corrupt file gives the defaults) and also says what
-    /// was wrong with a file that exists but cannot be used (empty files count as missing).
+    /// was wrong with a file that exists but cannot be used (empty files count as missing). A file that cannot be read at all
+    /// (locked by another program, no rights, not UTF-8, too big) is told like a corrupt one: it holds somebody's settings.
+    ///
+    /// A file from before the letters on the waterfall (FUNC6.3) has the old default speed of the horizontal view written in it, also when nobody
+    /// ever touched the setting: such a 4 becomes 8, once. Any other speed stays, and so does a 4 chosen later.
     pub fn load_checked(path: &Path) -> (Settings, Option<String>) {
-        let Ok(text) = cw_core::limits::read_text_capped(path, cw_core::limits::MAX_SETTINGS_BYTES)
-        else {
-            return (Settings::default(), None);
+        let text = match read_settings_text(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (Settings::default(), None)
+            }
+            Err(e) => return (Settings::default(), Some(e.to_string())),
         };
         if text.trim().is_empty() {
             return (Settings::default(), None);
         }
         match serde_json::from_str::<Settings>(&text) {
             Ok(s) => {
-                let mut s = s.sanitized();
+                let mut s = s.with_new_defaults().sanitized();
                 s.normalize_workspaces();
+                if s.wf_speed == WF_SPEED_OLD_DEFAULT && !has_key(&text, "wf_letters") {
+                    s.wf_speed = WF_SPEED_DEFAULT;
+                }
                 (s, None)
             }
             Err(e) => (Settings::default(), Some(e.to_string())),
         }
+    }
+
+    /// Takes over, once, a default that changed after the file was written: a stored 8 channels, the old default, becomes 16
+    ///. Any other number stays, and so does an 8 chosen afterwards.
+    fn with_new_defaults(mut self) -> Settings {
+        if self.defaults_rev < 1 && self.max_channels == 8 {
+            self.max_channels = Settings::default().max_channels;
+        }
+        self.defaults_rev = DEFAULTS_REV;
+        self
     }
 
     /// Limits values that would make no sense for the engine.
@@ -850,8 +952,18 @@ impl Settings {
             0.3
         };
         self.tnc_port = self.tnc_port.trim().to_string();
-        if !["off", "manual", "rigctld", "flrig"].contains(&self.rig_source.as_str()) {
+        // the source N1MM needs the data of N1MM
+        let known = ["off", "manual", "rigctld", "flrig"].contains(&self.rig_source.as_str())
+            || (self.rig_source == "n1mm" && self.n1mm_enabled);
+        if !known {
             self.rig_source = "off".into();
+        }
+        if self.n1mm_port < SPOTS_PORT_MIN {
+            self.n1mm_port = crate::n1mm::DEFAULT_PORT;
+        }
+        for seen in [&mut self.n1mm_seen_call, &mut self.n1mm_seen_contest] {
+            // the reader cuts the texts of the packets at the same length
+            *seen = seen.chars().take(64).collect();
         }
         self.rig_addr = self.rig_addr.trim().to_string();
         if self.rig_addr.is_empty() || self.rig_addr.len() > 255 {
@@ -910,7 +1022,11 @@ impl Settings {
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, text)?;
+        // on the disk before the rename: after a power cut the new name must not stand for an empty file
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, path)
     }
 
@@ -1114,13 +1230,41 @@ impl Settings {
     }
 
     /// The language model of the "revise as it goes" configuration (T48.10): next to the configured model file, else
-    /// `models/lm-ragchew-open-v1.json` (next to the executable, then in the working directory).
+    /// `models/lm-ragchew-open-v2.json` (next to the executable, then in the working directory).
     pub fn rolling_lm_file(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
         let name = cw_engine::ROLLING_LM_FILE;
         find_file(&self.lm_path, exe_dir, cwd)
             .map(|p| p.with_file_name(name))
             .filter(|p| p.is_file())
             .or_else(|| find_file(&format!("models/{name}"), exe_dir, cwd))
+    }
+
+    /// The character model of the second opinion: `lm-v1.json` next to the configured language model file, else in `models/` (each
+    /// looked up next to the executable, then in the working directory).
+    pub fn second_lm_file(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+        let name = cw_engine::SECOND_LM_FILE;
+        find_file(&self.lm_path, exe_dir, cwd)
+            .map(|p| p.with_file_name(name))
+            .filter(|p| p.is_file())
+            .or_else(|| find_file(&format!("models/{name}"), exe_dir, cwd))
+    }
+
+    /// The second opinion for a context: `None` when the switch is off or the character model file is missing (never a failed
+    /// start). `at_once` is how many readings may run at the same time (0 = no limit).
+    fn second_opinion_for(
+        &self,
+        at_once: usize,
+        exe_dir: Option<&Path>,
+        cwd: &Path,
+    ) -> Option<cw_engine::SecondOpinion> {
+        if !self.second_opinion {
+            return None;
+        }
+        Some(cw_engine::SecondOpinion {
+            lm_path: self.second_lm_file(exe_dir, cwd)?,
+            at_once,
+            talk: false,
+        })
     }
 
     /// A data file of the "revise as it goes" configuration: `data/<name>` (the package), else `databases/<name>` (the repository).
@@ -1146,7 +1290,8 @@ impl Settings {
     }
 
     /// The context configuration for a file decoding (IQ) and for what must not revise as it goes: switched on and the language
-    /// model file exists (looked up next to the executable, then in the working directory); never segments, never the T48.8 values.
+    /// model file exists (looked up next to the executable, then in the working directory); never segments, never the values of
+    /// `cw_engine::rolling_context`.
     pub fn context_config_plain(
         &self,
         exe_dir: Option<&Path>,
@@ -1158,6 +1303,7 @@ impl Settings {
         let lm_path = find_file(&self.lm_path, exe_dir, cwd)?;
         let cty_path = self.cty_file(exe_dir, cwd);
         Some(ContextConfig {
+            second: self.second_opinion_for(0, exe_dir, cwd),
             cty_path,
             lm_path,
             scp_path: find_book(&self.scp_path, exe_dir, cwd),
@@ -1179,12 +1325,15 @@ impl Settings {
     }
 
     /// The context configuration of the live engine when it is switched on and the language model file exists. With "revise as it
-    /// goes" (on, general profile only) it is the configuration of T48.8 (`cw_engine::rolling_context`): the model
-    /// `lm-ragchew-open-v1`, the word lists, the fixed weights. A missing ragchew model leaves the segments and today's model,
-    /// weight and no word bonus; a missing word list leaves the T48.8 values without the word bonus ([`Settings::rolling_setup`]).
+    /// goes" (on, general profile only) it is the configuration of `cw_engine::rolling_context` (T48.13): the model
+    /// `lm-ragchew-open-v2`, the word lists, the fixed weights. A missing ragchew model leaves the segments and today's model,
+    /// weight and no word bonus; a missing word list leaves its values without the word bonus ([`Settings::rolling_setup`]).
     /// A contest or DX area is as before.
     pub fn context_config(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
-        let base = self.context_config_plain(exe_dir, cwd)?;
+        let base = ContextConfig {
+            second: self.second_opinion_for(live_second_readings(), exe_dir, cwd),
+            ..self.context_config_plain(exe_dir, cwd)?
+        };
         if !(self.context_rolling && self.profile == ProfileChoice::General) {
             return Some(base);
         }
@@ -1199,33 +1348,53 @@ impl Settings {
         Some(cw_engine::rolling_context(base, lm, words, abbrev))
     }
 
-    /// The context configuration of the RTTY receiver (T52.4): nothing but the callsign book (looked up as for the CW context), so
-    /// that the callsign candidates get the marks `√` and `≈`, whether the "Context" switch is on or not and whatever the language
-    /// model file is; `None` when the book is not found. The engine reads only `scp_path` of it.
-    pub fn rtty_book_context(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
-        let scp_path = Some(find_book(&self.scp_path, exe_dir, cwd)?);
+    /// The context configuration of the mode "Band" (live SDR, T67.7): that of an IQ file with the live limit of second readings
+    /// when the context and the second opinion are both on, else `None` (no context at all, as before).
+    pub fn context_config_band(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
+        if !self.second_opinion {
+            return None;
+        }
+        let base = self.context_config_plain(exe_dir, cwd)?;
+        base.second.as_ref()?;
         Some(ContextConfig {
-            scp_path,
-            lm_path: PathBuf::new(),
-            cty_path: None,
-            lm_weight: self.lm_weight,
-            call_bonus: self.call_bonus,
-            profile: ContextProfile::General,
-            length_bonus: 0.0,
-            beam: cw_engine::DEFAULT_BEAM,
-            n_best: cw_engine::DEFAULT_N_BEST,
-            lm_mode: false,
-            memory: false,
-            rolling: false,
-            words_path: None,
-            abbrev_path: None,
-            word_bonus: 0.0,
-            word_letter_bonus: 0.0,
+            second: self.second_opinion_for(live_second_readings(), exe_dir, cwd),
+            ..base
         })
     }
 
-    /// The context configuration the engine of the given receiver gets: for RTTY the callsign book alone
-    /// ([`Settings::rtty_book_context`]), for the CW channels [`Settings::context_config`].
+    /// The context configuration of the RTTY receiver: the callsign book (looked up as for the CW context), so that the callsign
+    /// candidates get the marks `√` and `≈` (T52.4), and with the switch `rtty_context` on and the language model file there, what
+    /// the text is corrected with after a transmission (T69.2, `cw_engine::rtty_context`). The "Context" switch of CW does not matter;
+    /// `None` when there is nothing to give.
+    pub fn rtty_context_config(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
+        let scp_path = find_book(&self.scp_path, exe_dir, cwd);
+        let lm = self
+            .rtty_context
+            .then(|| find_file(&self.lm_path, exe_dir, cwd))
+            .flatten();
+        let Some(lm_path) = lm else {
+            // no language model named: the engine reads the book alone
+            scp_path.as_ref()?;
+            return Some(cw_engine::rtty_context(
+                PathBuf::new(),
+                scp_path,
+                ContextProfile::General,
+            ));
+        };
+        let id = self.contest_id.trim();
+        let catalogue = (self.profile == ProfileChoice::Contest && !id.is_empty())
+            .then(|| load_catalogue(exe_dir, cwd).ok())
+            .flatten();
+        let chosen = catalogue.as_ref().and_then(|c| c.get(id));
+        Some(cw_engine::rtty_context(
+            lm_path,
+            scp_path,
+            cw_engine::rtty_profile(chosen),
+        ))
+    }
+
+    /// The context configuration the engine of the given receiver gets: for RTTY
+    /// [`Settings::rtty_context_config`], for the CW channels [`Settings::context_config`].
     pub fn receiver_context(
         &self,
         rtty: bool,
@@ -1233,7 +1402,7 @@ impl Settings {
         cwd: &Path,
     ) -> Option<ContextConfig> {
         if rtty {
-            self.rtty_book_context(exe_dir, cwd)
+            self.rtty_context_config(exe_dir, cwd)
         } else {
             self.context_config(exe_dir, cwd)
         }
@@ -1261,7 +1430,7 @@ impl Settings {
 /// Which files of the "revise as it goes" configuration are there (T48.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RollingSetup {
-    /// The ragchew model and the word list: the whole configuration of T48.8.
+    /// The ragchew model and the word list: the whole configuration.
     Full,
     /// No word list: the configuration without the word bonus.
     NoWordList,
@@ -1297,6 +1466,16 @@ pub fn settings_path() -> PathBuf {
             .join("settings.json"),
         _ => exe_dir().unwrap_or_default().join("settings.json"),
     }
+}
+
+/// How many second readings of the live engine may run at the same time: half of `threads`, at least 1 (T67.7).
+pub fn second_readings_for(threads: usize) -> usize {
+    (threads / 2).max(1)
+}
+
+/// [`second_readings_for`] with the processor's threads.
+fn live_second_readings() -> usize {
+    second_readings_for(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
 }
 
 #[cfg(test)]

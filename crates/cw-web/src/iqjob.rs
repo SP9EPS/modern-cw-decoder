@@ -117,6 +117,8 @@ impl IqJobRun {
     pub fn abort(&mut self) {
         if let Some(mut job) = self.job.take() {
             self.events.extend(job.take_events());
+            let unjudged = cw_iq::play::unjudged_rest(&self.events);
+            self.events.extend(unjudged);
             let tracks = job.decoding_tracks().to_vec();
             if !tracks.is_empty() {
                 self.tracks = tracks;

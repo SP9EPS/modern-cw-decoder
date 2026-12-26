@@ -82,12 +82,10 @@ try {
   check('L5-12: the time in the status bar has a comma in Polish', /^Czas: \d+,\d s$/.test(time), time);
   await page.evaluate(() => window.__cwTest.stop());
   await wait(() => window.__cw.state === 'idle', null, 30000);
+  await page.context().close();
 
   // L5-B3 and P4: the rule of the contest is in the Context tab, in the language of the page, without the date inside the link
-  const de = await t.open({ width: 1200, height: 700, lang: 'de' });
-  await de.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); });
-  await de.reload();
-  await de.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const de = await t.open({ width: 1200, height: 700, lang: 'de', storage: { ws: 'contest' } });
   await openSettings(de, 'context');
   await de.selectOption('#contest-select', 'cqww-cw');
   const rule = await de.evaluate(() => ({ inTab: !!document.getElementById('tab-context').querySelector('#contest-rule'), inCard: !!document.getElementById('card-exchange').querySelector('#contest-rule'), text: document.getElementById('rule-text').textContent, source: document.getElementById('rule-source').textContent, stamp: document.getElementById('rule-stamp').textContent }));
@@ -105,6 +103,7 @@ try {
   check('L5-14: the group of buttons of the Text tab is there', (await seg.count()) > 0);
   await seg.click();
   check('L5-14: after a click on a group button in the window the focus stays on it', await de.evaluate(() => !!document.activeElement?.closest('.segmented')));
+  await de.context().close();
 
   // Portuguese in both forms
   const br = await t.open({ width: 1200, height: 700, lang: 'pt-BR' });
@@ -113,6 +112,7 @@ try {
   check('both Portuguese are in the list, in their own names', names.includes('Português (Brasil)') && names.includes('Português (Portugal)'), names.join());
   const comma2 = await br.evaluate(async () => (await import('./app.js')).number(45.45));
   check('pt-BR writes the decimal comma', comma2 === '45,45', comma2);
+  await br.context().close();
 
   // L5-U6: a phone, Czech, RTTY: the Settings button is a gear when the bar would be four rows
   // (T51.6: the rows of the phone bar are 44 px, the touch target; three rows = 3 x 44 px + 2 gaps of 4 px + 8 px of padding. The earlier limit, 3 x 26 px rows, had
@@ -126,6 +126,7 @@ try {
   // L5-U3: the status bar of a phone has a second row, nothing is cut off
   const status = await phone.evaluate(() => { const s = document.querySelector('.statusbar'); return { wrap: getComputedStyle(s).flexWrap, cut: s.scrollWidth > s.clientWidth + 1 }; });
   check('L5-U3: the status bar of a phone wraps and loses nothing at the right', status.wrap === 'wrap' && !status.cut, JSON.stringify(status));
+  await phone.context().close();
 
   // L5-U4: the preview lines are two pixels wide (L6-9: measured on the picture, not only that the function exists)
   const pv = await t.open({ width: 1200, height: 700, lang: 'en' });
@@ -159,6 +160,7 @@ try {
   });
   check('L5-U4: the preview of the pair is two lines, each two pixels wide', lines.runs.length === 2 && lines.runs.every((n) => n === 2 * lines.dpr), JSON.stringify(lines));
   await pv.evaluate(() => window.__cwTest.stop());
+  await pv.context().close();
 
   // L5-11: the CJK font of an older build is kept by the service worker when the new build takes over
   const sw = fs.readFileSync(path.join(root, 'web/sw.js'), 'utf8').replace("importScripts('./dist/build-id.js');", "self.CW_BUILD = 'new'; self.CW_MODEL = 'm';");

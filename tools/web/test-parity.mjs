@@ -42,7 +42,7 @@ try {
   const box = await page.locator('#waterfall').boundingBox();
   await page.mouse.click(box.x + box.width * 0.2, box.y + 20, { button: 'right' });
   check('W7: the right button opens the menu', await page.isVisible('#wf-menu'));
-  check('W7: Decode here, Copy frequency and Magic selection are in it', (await page.locator('#wf-menu button:visible').allTextContents()).join('|') === 'Dekoduj tutaj|Kopiuj częstotliwość|Magiczne zaznaczenie');
+  check('W7: Decode here, Copy frequency, A place for CQ and Magic selection are in it', (await page.locator('#wf-menu button:visible').allTextContents()).join('|') === 'Dekoduj tutaj|Kopiuj częstotliwość|Miejsce na CQ|Magiczne zaznaczenie');
   await page.click('#wf-menu-listen');
   const heard = await freq();
   check('W7: Decode here tunes to a multiple of 5 Hz inside 200-3500 Hz', heard % 5 === 0 && heard >= 200 && heard <= 3500, `${heard}`);
@@ -131,6 +131,8 @@ try {
   await wide.evaluate(() => window.__cwTest.stop());
   await wide.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 15000 });
 
+  await wide.context().close();
+
   // I1 / I2 / I3: the same words, options and defaults as the program
   const p3 = await t.open({ width: 1400, height: 700 });
   await openSettings(p3, 'text');
@@ -144,6 +146,7 @@ try {
   check('P4: the default exchange is "dowolna"', (await p3.inputValue('#exchange-select')) === 'RstAny' && (await p3.locator('#exchange-select option:checked').textContent()) === 'dowolna');
   const kept = await t.open({ width: 1200, height: 700, init: () => { try { localStorage.setItem('cw.exchange', 'RstSerial'); } catch {} } });
   check('P4: a stored exchange choice stays', (await kept.inputValue('#exchange-select')) === 'RstSerial');
+  await kept.context().close();
   await openSettings(p3, 'n1mm');
   check('I10: the N1MM help has no format details in the text (they are in the tooltip)', !(await p3.textContent('#tnc-help')).includes('CRLF') && ((await p3.getAttribute('#tnc-help', 'title')) || '').includes('CRLF'));
   await openSettings(p3, 'session');
@@ -167,6 +170,8 @@ try {
   await p3.click('[data-ws="dx"]');
   check('I2: the tag is for the Contest area only', await p3.isHidden('#assisted-tag'));
 
+  await p3.context().close();
+
   // I6: the contrast theme brightens and enlarges the small captions; the light theme has a darker de-emphasis colour
   const lum = (rgb) => {
     const [r, g, b] = rgb.match(/\d+/g).map((v) => Number(v) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
@@ -184,10 +189,17 @@ try {
     return { cap: cs.getPropertyValue('--cap').trim(), small: cs.getPropertyValue('--small').trim(), hint: hint.color, hintSize: hint.fontSize, panel: cs.getPropertyValue('--bg-panel').trim(), proc: procColor };
   });
   const hex = (h) => `rgb(${[1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)).join(', ')})`;
-  const night = await probe(await t.open({ width: 1200, height: 700, theme: 'contrast' }));
-  const normal = await probe(await t.open({ width: 1200, height: 700, theme: 'dark' }));
+  /** What `read` finds on a page of its own with this theme. */
+  const inTheme = async (theme, read) => {
+    const pg = await t.open({ width: 1200, height: 700, theme });
+    const got = await read(pg);
+    await pg.context().close();
+    return got;
+  };
+  const night = await inTheme('contrast', probe);
+  const normal = await inTheme('dark', probe);
   check('I6: in the contrast theme the captions are larger and almost white', Number.parseInt(night.cap) > Number.parseInt(normal.cap) && Number.parseInt(night.hintSize) > Number.parseInt(normal.hintSize) && ratio(night.hint, hex(night.panel)) >= 13, JSON.stringify([night, normal]));
-  const day = await probe(await t.open({ width: 1200, height: 700, theme: 'light' }));
+  const day = await inTheme('light', probe);
   check('I6: in the light theme the words of no interest (CQ, TEST, TU) are at least 6:1 on white (U10, 2026-12-12: lighter than the text so that they differ from it; 6.4:1, as the palette test of the program)', ratio(day.proc, hex(day.panel)) >= 6.0, JSON.stringify(day));
 
   // O2: the defaults and the settings of the program (a) context on by default and per work area, (b) the signal is followed,
@@ -211,6 +223,7 @@ try {
   check('O2a: and it is remembered per area', !(await inArea(def, 'contest')) && (await inArea(def, 'ragchew')));
   const old = await t.open({ width: 1200, height: 700, defaults: true, init: () => { try { localStorage.setItem('cw.context', '0'); } catch {} } });
   check('O2a: the one switch the page had before keeps its (explicit) choice in every area', !(await inArea(old, 'ragchew')) && !(await inArea(old, 'contest')) && !(await inArea(old, 'dx')));
+  await old.context().close();
   const mode = await def.evaluate(() => document.getElementById('mode-select').value);
   check('O2b: the signal is followed by default, as in the program', mode === 'single' && (await def.evaluate(() => document.getElementById('track-check').checked)), mode);
   await openSettings(def, 'decoder');
@@ -232,6 +245,8 @@ try {
   check('O2d: and English a decimal point', JSON.stringify(outsEn) === JSON.stringify(['45.0 dB', '0.30']), JSON.stringify(outsEn));
   await closeSettings(def);
 
+  await def.context().close();
+
   // M3: the night theme is dim and warm (all text and the chrome together), the contrast theme stays
   const nightPage = await t.open({ width: 1200, height: 700, theme: 'night' });
   const nightV = await probe(nightPage);
@@ -241,7 +256,7 @@ try {
     return Object.fromEntries(['--text', '--text-dim', '--call', '--bg-panel', '--bg-window'].map((v) => [v, cs.getPropertyValue(v).trim()]));
   });
   const nv = await vars(nightPage);
-  const dv = await vars(await t.open({ width: 1200, height: 700, theme: 'dark' }));
+  const dv = await inTheme('dark', vars);
   const nightText = await nightPage.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text').trim());
   check('U10: in the night theme the procedure words differ from the text by at least 1.4:1 (1.51; the program tests the same)', ratio(nightV.proc, hex(nightText)) >= 1.4, JSON.stringify([nightV.proc, nightText]));
   // U10: a doubtful character inside a procedure word keeps the second carrier (italics) and the dim colour, not the procedure colour
@@ -275,7 +290,7 @@ try {
   check('M3: and still readable (7:1 text, 4.5:1 dimmed words)', ratio(hex(nv['--text']), hex(nv['--bg-panel'])) >= 7 && ratio(hex(nv['--text-dim']), hex(nv['--bg-panel'])) >= 4.5, JSON.stringify(nv));
   check('M3: warm: the text is red-yellow, not blue-white', await nightPage.evaluate(() => { const c = getComputedStyle(document.documentElement).getPropertyValue('--text').trim(); const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)); return r > g && g > b; }));
   check('M3/B5: the waterfall picture is drawn in amber by the page itself (no CSS filter over lines and labels)', (await nightPage.evaluate(() => getComputedStyle(document.getElementById('waterfall')).filter)) === 'none' && (await nightPage.evaluate(() => window.__cw.wf.colors().night)) === true);
-  check('M3: the contrast theme is still there', (await t.open({ width: 1200, height: 700, theme: 'contrast' }).then((pg) => pg.evaluate(() => document.documentElement.dataset.theme))) === 'contrast');
+  check('M3: the contrast theme is still there', (await inTheme('contrast', (pg) => pg.evaluate(() => document.documentElement.dataset.theme))) === 'contrast');
   await openSettings(nightPage, 'text');
   check('M3: "nocny" is a choice of the theme list', (await nightPage.locator('#theme-select option').allTextContents()).includes('nocny'));
   // M4: the light theme's words of no interest are dark grey, not the blue of a callsign

@@ -1,11 +1,13 @@
 //! RTTY in the live band (T44.19): the scout ([`RttyScout`]) finds pairs of tones in the wide spectrum; every pair found is
-//! converted to audio ([`Ddc`], the pair centred on [`PITCH_HZ`]) and decoded by [`cw_rtty::RttyDecoder`]s of the usual baud rates
+//! converted to audio ([`Ddc`], the pair centred on [`PITCH_HZ`], not turned over: the mark, the upper tone on the air, stays the upper one) and decoded by [`cw_rtty::RttyDecoder`]s of the usual baud rates
 //! until the one that frames best is chosen. Off by default ([`crate::live::LiveConfig::rtty`]); [`crate::live::LiveBand`] owns one
 //! [`RttyBand`] when it is on, keeps CW detections away from the tones of a pair and counts the RTTY tracks in its budget.
 
 use crate::ddc::Ddc;
 use crate::error::IqError;
+use crate::history::History;
 use crate::rttyscout::{RttyFind, RttyScout};
+use crate::spectrum::{RowBuffers, WideSpectrum};
 use cw_core::decoder::DecodedChar;
 use cw_rtty::{Decision, RttyChar, RttyConfig, RttyDecoder};
 use std::collections::BTreeMap;
@@ -27,11 +29,9 @@ pub const CW_KEEP_OUT_HZ: f64 = 40.0;
 /// What the scout's SNR of a pair (the weaker tone's mean power over the floor, a tone is on half the time and smeared by the
 /// keying) is raised by to be compared with the mean peak-to-floor ratio of CW tracks: the same level of a tone in a bin reads this much lower
 /// (calibrated on synthetic stations, `tests/rttyband.rs`). Only the order of tracks for the shared budget depends on it.
-pub const SNR_OFFSET_DB: f64 = 11.0;
-/// How far before its confirmation a track is decoded from, seconds.
-pub const LEAD_S: f64 = 8.0;
-/// The finds are looked at every this many rows of the spectrum.
-const REFRESH_ROWS: u64 = 16;
+pub const SNR_OFFSET_DB: f64 = 13.0;
+/// How far before its first window a track is decoded from, seconds.
+pub const LEAD_S: f64 = 3.0;
 
 /// The decoding of one pair.
 pub struct RttyTrack {
@@ -98,8 +98,9 @@ pub enum Note {
 /// The RTTY part of a band.
 pub struct RttyBand {
     scout: RttyScout,
-    hop: u64,
-    n: u64,
+    /// The rows of the scout, from the same frames as those of the CW detector.
+    spec: WideSpectrum,
+    row: RowBuffers,
     finds: Vec<RttyFind>,
     ids: BTreeMap<u32, u32>,
     /// What happened since the last [`RttyBand::take_notes`].
@@ -109,27 +110,31 @@ pub struct RttyBand {
     /// Tracks decoded now by track number.
     pub tracks: BTreeMap<u32, RttyTrack>,
     next_id: u32,
+    usable_hz: f64,
 }
 
 impl RttyBand {
-    /// For a scout (see [`RttyScout::new`]) of rows of `n` frames `hop` frames apart.
-    pub fn new(scout: RttyScout, n: usize, hop: usize) -> Self {
-        RttyBand {
-            scout,
-            hop: hop as u64,
-            n: n as u64,
+    /// For a stream of `sample_rate`, looking only at `|f| <= usable_hz`.
+    pub fn new(sample_rate: u32, usable_hz: f64) -> Result<Self, IqError> {
+        let spec = RttyScout::spectrum(sample_rate)?;
+        Ok(RttyBand {
+            scout: RttyScout::new(&spec, usable_hz),
+            usable_hz,
+            spec,
+            row: RowBuffers::default(),
             finds: Vec::new(),
             ids: BTreeMap::new(),
             notes: Vec::new(),
             pending: BTreeMap::new(),
             tracks: BTreeMap::new(),
             next_id: RTTY_ID_BASE,
-        }
+        })
     }
 
-    /// A new scout after a gap or a retune (the tracks must have been ended).
-    pub fn restart(&mut self, scout: RttyScout) {
-        self.scout = scout;
+    /// A new scout from frame `at` on, after a gap or a retune (the tracks must have been ended).
+    pub(crate) fn restart(&mut self, at: u64) {
+        self.scout = RttyScout::new(&self.spec, self.usable_hz);
+        self.spec.restart(at);
         self.finds.clear();
         self.ids.clear();
         self.notes.clear();
@@ -137,13 +142,20 @@ impl RttyBand {
         self.tracks.clear();
     }
 
-    /// One row of the spectrum.
-    pub fn push_row(&mut self, start_frame: u64, power: &[f32]) {
-        self.scout.push_row(start_frame, power);
-        if !(start_frame / self.hop).is_multiple_of(REFRESH_ROWS) {
-            return;
+    /// The rows of the scout that end by frame `until`, from the frames in `hist`.
+    pub(crate) fn follow(&mut self, hist: &History, until: u64) {
+        while self.spec.next_start() + self.spec.n as u64 <= until {
+            let Some(start) = self.spec.next_row(hist, &mut self.row) else {
+                break;
+            };
+            if self.scout.push_row(start, &self.row.row) {
+                self.note(start + self.spec.n as u64);
+            }
         }
-        let at = start_frame + self.n;
+    }
+
+    /// Compares the finds at frame `at` with those before.
+    fn note(&mut self, at: u64) {
         let now = self.scout.finds();
         for f in &self.finds {
             if !now.iter().any(|g| g.id == f.id) {
@@ -206,11 +218,12 @@ impl RttyBand {
                 center_hz: PITCH_HZ,
                 shift_hz: f.shift_hz,
                 baud,
-                reverse: false,
+                // the decoder has the mark below the space, as on the lower sideband; on the air it is above
+                reverse: true,
                 usos: true,
             };
             decs.push(
-                RttyDecoder::new(&cfg, Decision::Plain)
+                RttyDecoder::new(&cfg, Decision::default())
                     .map_err(|e| IqError::Invalid(format!("RTTY decoder: {e}")))?,
             );
         }

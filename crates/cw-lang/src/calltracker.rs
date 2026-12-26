@@ -12,6 +12,7 @@
 //! against it. The tracker does not change what the decoder decodes.
 
 use crate::calls::CallBook;
+use crate::turns::FastTurns;
 use crate::words::{masked_call_ok, CALL_MIN_CONF};
 use cw_core::decoder::DecodedChar;
 use cw_core::score::callsign_shaped;
@@ -91,6 +92,53 @@ pub struct CallCandidate {
     /// The decoder channel of the newest word combined into the candidate: the cards per channel route the callsign by it, not
     /// by the frequency (RC-4; a channel's tracked frequency drifts and a closed channel's frequency is free again).
     pub channel: u32,
+}
+
+impl CallCandidate {
+    /// `text` read once on `channel`; nothing else is known of it.
+    pub fn named(text: &str, channel: u32) -> Self {
+        CallCandidate {
+            id: 0,
+            text: text.to_string(),
+            min_conf: 1.0,
+            mean_conf: 1.0,
+            seen: 1,
+            agree: 1,
+            pos_conf: vec![1.0; text.chars().count()],
+            t_first: 0.0,
+            t_last: 0.0,
+            status: CallStatus::Unknown,
+            matches: Vec::new(),
+            alts: Vec::new(),
+            freq_min_hz: 0.0,
+            freq_max_hz: 0.0,
+            channel,
+        }
+    }
+}
+
+/// Whether a candidate is worth a chip or a card (T23.6, T39.49): at most two of its characters are unknown (`?`), and three
+/// times their count is at most its length, so `SP9?` and `52A?` show and `?5?A?` or `????L2A?` do not. Display only: the
+/// tracker keeps a hidden candidate, which may complete later.
+pub fn display_worthy(masked: &str) -> bool {
+    let len = masked.chars().count();
+    let unknown = masked.chars().filter(|&c| c == '?').count();
+    unknown <= 2 && 3 * unknown <= len
+}
+
+/// A callsign of at most so many characters is most often a piece of one (see [`listed`]).
+pub const PIECE_CHARS: usize = 3;
+
+/// Whether a callsign of the final text has a place on the list of callsigns (T67.16): a piece of one (`DL6`, `5NT`) waits until it was
+/// heard again. The second opinion writes no `?`, so it looks like a whole one. A piece has at most [`PIECE_CHARS`] characters, the book does
+/// not have it, and it is not a letter, a digit and a letter (`S9A`), the form of every callsign of three characters in the book. Display
+/// only: the tracker keeps it, and the next hearing brings it on the list.
+pub fn listed(c: &CallCandidate) -> bool {
+    let whole = match c.text.as_bytes() {
+        [a, d, b] => a.is_ascii_alphabetic() && d.is_ascii_digit() && b.is_ascii_alphabetic(),
+        text => text.len() > PIECE_CHARS,
+    };
+    whole || c.status == CallStatus::Exact || c.seen > 1
 }
 
 /// The decoder's second reading of a position counts as evidence from this probability.
@@ -233,6 +281,7 @@ pub struct CallTracker {
     book: Option<Arc<CallBook>>,
     pending: Vec<Pending>,
     cands: Vec<Cand>,
+    turns: FastTurns,
 }
 
 impl CallTracker {
@@ -243,7 +292,14 @@ impl CallTracker {
             book,
             pending: Vec::new(),
             cands: Vec::new(),
+            turns: FastTurns::default(),
         }
+    }
+
+    /// The dial of the radio moved the tones by `delta_hz`, read at `at_s`: a word that was heard while it was turned fast is no callsign
+    /// ([`crate::turns`]).
+    pub fn note_turn(&mut self, delta_hz: f64, at_s: f64) {
+        self.turns.note(delta_hz, at_s);
     }
 
     /// One decoded character of channel `channel`, tuned to `freq_hz`. A space ends the word of
@@ -318,6 +374,10 @@ impl CallTracker {
         let p = self.pending.remove(i);
         let raw: String = p.slots.iter().map(|s| s.ch).collect();
         if p.bad || !callsign_shaped(&raw) || crate::words::is_call_lookalike(&raw) {
+            return None;
+        }
+        // read while the band went by: the letters can be those of two stations
+        if self.turns.hides(p.t_first, p.t_last) {
             return None;
         }
         let at = self.add(p);
@@ -505,6 +565,58 @@ mod tests {
             freq,
             &DecodedChar::new(SPACE, t0 + text.len() as f64 * 0.1, 1.0),
         );
+    }
+
+    #[test]
+    fn a_candidate_with_too_many_unknown_characters_is_not_shown() {
+        // T23.6 examples: these show, these do not (T39.49 measured the masks of the synthetic scenes: `52A?`, `SP9?`, `?5?A?`)
+        for shown in ["SP9?", "DL1?BC", "S52AB??", "52A?", "DL?ABC", "SP9ABC"] {
+            assert!(display_worthy(shown), "{shown} shows");
+        }
+        for hidden in ["?52A?", "????L2A?", "?5?A?", "???"] {
+            assert!(!display_worthy(hidden), "{hidden} is hidden");
+        }
+    }
+
+    /// T67.16: `DL6` or `5NT` is a piece of a callsign, unless the book has it or it is heard again.
+    #[test]
+    fn a_piece_of_a_callsign_waits_for_the_next_hearing() {
+        let mut t = CallTracker::new(
+            TrackerConfig::default(),
+            Some(book(&["K1A", "OK1", "SP9ABC"])),
+        );
+        let mut hear = |text: &str, t0: f64| {
+            let end = t0 + 0.1 * text.len() as f64;
+            let at = |i: usize| t0 + 0.1 * i as f64;
+            for (i, token) in encode(text).unwrap().into_iter().enumerate() {
+                assert!(t
+                    .push(0, 600.0, &DecodedChar::new(token, at(i), 1.0))
+                    .is_none());
+            }
+            t.push(0, 600.0, &DecodedChar::new(SPACE, end, 1.0))
+                .expect("a callsign")
+        };
+        for (text, t0, on_the_list) in [
+            ("DL6", 1.0, false),
+            ("5NT", 5.0, false),
+            // the form of a whole one, in the book or not
+            ("K1A", 10.0, true),
+            ("S9A", 12.0, true),
+            // the book has it
+            ("OK1", 14.0, true),
+            // four characters are a callsign, known or not
+            ("G4QR", 16.0, true),
+            ("SP9ABC", 20.0, true),
+            // the second hearing, however long after the first
+            ("DL6", 300.0, true),
+        ] {
+            let c = hear(text, t0);
+            assert_eq!(
+                (c.text.as_str(), listed(&c)),
+                (text, on_the_list),
+                "at {t0}"
+            );
+        }
     }
 
     fn tracker() -> CallTracker {
@@ -976,5 +1088,16 @@ mod tests {
             t.candidates()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn a_word_read_while_the_dial_was_turned_fast_is_no_callsign() {
+        let mut t = CallTracker::new(TrackerConfig::default(), None);
+        t.note_turn(-50.0, 10.0);
+        let conf = [0.9; 6];
+        word(&mut t, 0, 600.0, 10.0, "LZ3QRP", &conf);
+        assert!(t.candidates().is_empty());
+        word(&mut t, 0, 600.0, 30.0, "LZ3QRP", &conf);
+        assert_eq!(t.candidates().len(), 1);
     }
 }

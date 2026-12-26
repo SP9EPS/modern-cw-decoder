@@ -71,6 +71,7 @@ try {
   check('a revised stretch has no alternatives (the revision mark has priority)', rev.ok && rev.marks === 0 && rev.sups === 0, JSON.stringify(rev));
   check('default mode is inline', (await t.open({ width: 800, height: 600 }).then((p) => p.evaluate(() => window.__cw.transcript.altMode))) === 'inline');
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
+  await page.context().close();
 
   // screenshot: the weak scene, where doubtful characters and alternatives occur
   const shot = await t.open({ width: 1200, height: 700 });

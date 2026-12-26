@@ -13,10 +13,17 @@ context_rolling_general_only | solo funciona en el área Ragchew; desactivado en
 context_rolling_needs_context | activa primero el contexto
 context_rolling_inactive | solo funciona con el contexto activo (ver arriba)
 context_rolling_iq | no se usa al decodificar un archivo IQ
+context_rolling_band | no se usa en el modo Banda
 context_rolling_hint | El final atenuado del texto aún puede cambiar.
-context_rolling_weight_fixed | fijo en 0,3 mientras Corregir sobre la marcha está activado
+context_rolling_fixed | fijos mientras Corregir sobre la marcha está activado
 context_rolling_no_lm | No se encuentra {}: se corrige sobre la marcha con el modelo de lenguaje habitual y sin bonificación por palabras.
 context_rolling_no_words | No se encuentra {}: se corrige sobre la marcha sin bonificación por palabras.
+second_opinion | Segunda opinión
+second_opinion_tip | Un segundo decodificador vuelve a leer el texto a partir del sonido cuando el primero no estaba seguro, y lo sustituye por su propia lectura. Lo hace cuando termina la transmisión o, con «Corregir sobre la marcha», cada pocos segundos; en ese caso relee también todo el texto enviado con manipulador vertical o bug, porque a menudo los espacios están mal. Las letras y cifras cambiadas van subrayadas; un espacio desplazado no lleva marca. Donde nadie transmitía queda un pequeño «ruido». Atención: también puede cambiar un indicativo, sobre todo si no está en la base. Solo CW. Requiere más tiempo de procesador.
+second_opinion_cw | solo CW, con el decodificador neuronal (pestaña Decodificador)
+second_opinion_hint | La lista de indicativos, las notas y los spots esperan la segunda opinión: unos segundos tras el final de una transmisión, hasta un minuto si no hay pausas. Las tarjetas y la alarma empiezan con la primera lectura. N1MM recibe solo la primera lectura.
+second_opinion_no_lm | No se encuentra {}: no hay segunda opinión.
+second_opinion_band | La banda se decodifica con el ajuste con el que se inició. El cambio se aplica al iniciar de nuevo la banda.
 context_missing_file | falta {} junto al programa y en la carpeta de trabajo
 tnc_port | Puerto TNC
 tnc_hint | p. ej. COM16
@@ -36,13 +43,14 @@ tut_areas_head | Áreas de trabajo
 tut_areas_text | Ragchew, Contest y DX son tres áreas de trabajo. Cada una guarda sus propios ajustes (contexto, tamaño del texto, tarjeta lateral, altura de la cascada), y cambiar de área no borra el texto. Elija una abajo o pulse Ctrl+1, Ctrl+2 o Ctrl+3.
 tut_area_ragchew | Ragchew es una conversación. El contexto usa el modelo de lenguaje y el libro de indicativos. La tarjeta lateral muestra las notas del QSO (nombre, QTH, informes); aquí están activadas por defecto.
 tut_area_contest | Contest es para intercambios de concurso. Elija un concurso del catálogo o un formato de intercambio propio (zona, número de serie, cualquiera o una lista de un archivo). La tarjeta lateral muestra el intercambio (CALL, RST, ZONE, NR, FIELD) y el contexto favorece esos campos.
-tut_area_dx | DX es para una estación en expedición. Escriba su indicativo (opcional): el contexto entonces favorece ese indicativo, las frases fijas y «UP n». La tarjeta lateral sigue la señal propia de la estación DX: su ritmo en QSO por hora y las estaciones con las que ya ha trabajado. No decodifica el pile-up.
+tut_area_dx | DX es para una estación en expedición. Escriba su indicativo (opcional): el contexto entonces favorece ese indicativo, las frases fijas y «UP n». La tarjeta lateral sigue la señal propia de la estación DX: su ritmo en QSO por hora y las estaciones con las que ya ha trabajado. Con «Leer a los que llaman» muestra también dónde escucha realmente la estación.
 tut_marks_head | Leer caracteres dudosos
 tut_marks_text | El decodificador indica cuánta seguridad tiene en cada carácter; un carácter seguro se muestra normal. La línea de abajo tiene todas las marcas; léala de izquierda a derecha.
 tut_marks_example | Ejemplo, inventado para mostrar cada marca: en CQ DE SP9ABC? el 9 se leyó con un 45 % de confianza (gris); la A es la corrección del contexto de una H (subrayado naranja; la primera lectura está en la sugerencia); la B se leyó con un 58 % y su segunda opción, la 8, con un 37 % (subrayado morado, 8 elevada); el ? no se pudo leer (confianza inferior al 30 %).
 tut_marks_grey | Gris (9): el decodificador no está seguro del carácter; su confianza está por debajo del umbral de gris (60 % por defecto).
 tut_marks_q | ? : la confianza está por debajo del umbral de la interrogación (30 % por defecto), así que el carácter es ilegible y el programa no adivina.
-tut_marks_orange | Subrayado naranja (A): el contexto cambió este carácter cuando acabó la transmisión. Pase el ratón por encima para ver la primera lectura.
+tut_marks_orange | Subrayado naranja (A): el contexto o la segunda opinión cambió este carácter cuando acabó la transmisión. Pase el ratón por encima para ver la primera lectura.
+tut_marks_noise | … en una línea, o un pequeño «ruido» en lugar de todo un texto: según la segunda opinión, allí nadie transmitía. Pase el ratón por encima para ver la primera lectura.
 tut_marks_purple | Subrayado morado con un carácter pequeño elevado (B y 8): la segunda opción del decodificador. Con «en el texto» se muestra el carácter elevado; con «al pasar el ratón» solo en la sugerencia («B 58 % · 8 37 %»); con «desactivado» no se muestra.
 tut_next | Siguiente
 tut_back | Atrás
@@ -65,11 +73,12 @@ catalogue_error | Catálogo de concursos no disponible: {}
 list_file_hint | archivo con la lista
 dx_call_hint | indicativo DX
 profile_reminder | perfil: {}
-settings_unreadable | ajustes: {}; se usan los valores por defecto{}
+settings_unreadable | No se pudieron leer los ajustes, se usan los valores por defecto: compruebe su indicativo y la entrada{}
+settings_held | El archivo de ajustes no se puede leer ni renombrar: se usan los valores por defecto y los cambios no se guardan. Cierre el programa que retiene el archivo.
 settings_backup_note | \s(archivo antiguo: settings.json.bak)
 settings_save_error | al guardar los ajustes: {}
 time | Tiempo: {} s
-overruns | desbordamientos: {}
+overruns | audio perdido: {} s
 clear | Borrar
 uncertain_lt | dudoso <
 unreadable_for | «?» para
@@ -88,6 +97,7 @@ on_top_label | Siempre visible
 on_top_tip | La ventana completa queda por encima de las demás (Ctrl+T). No es la barra: la barra siempre está encima.
 on_top_bar_tip | La barra siempre está encima; Ctrl+. vuelve a la ventana completa
 calls_header | Indicativos
+calls_wait | esperando la segunda opinión…
 none | ninguno
 call_matches | coincidencias: {}
 col_hz | =
@@ -98,7 +108,9 @@ alert_exact | ⚑ TU INDICATIVO
 alert_near | ⚑ Quizá tu indicativo
 alert_partial | ⚑ Parte de tu indicativo
 alert_dismiss | cerrar
+alert_show | Mostrar
 alert_line | =
+quoted | «{}»
 alerts_header | Alarmas
 alert_hist_tip | clic para llevar la transcripción a este punto
 tab_mycall | Mi indicativo y alarma
@@ -172,7 +184,7 @@ card_dx_worked | Trabajados
 card_dx_free | llama ya
 card_dx_suggest | ¿Fijar {} como estación DX?
 card_dx_suggest_btn | Fijar
-card_dx_tip | Trabaja con la propia señal de la estación DX (su frecuencia de transmisión). No decodifica el pile-up y no sabe en qué frecuencia escucha la estación.
+card_dx_tip | Trabaja con la propia señal de la estación DX (su frecuencia de transmisión). Con «Leer a los que llaman» muestra también dónde escucha realmente la estación.
 ago_s | hace {} s
 ago_min | hace {} min
 card_notes | Notas del QSO
@@ -301,7 +313,7 @@ rig_display_signal | la señal oída en el tono
 rig_display_carrier | la portadora (BFO)
 rig_pitch | Tono de escucha del equipo
 rig_tune | Un clic puede sintonizar el equipo
-rig_tune_tip | Solo por orden explícita del operador; la sintonía desde la cascada llega en un paso posterior.
+rig_tune_tip | Solo por orden explícita del operador: el menú de la cascada, Ctrl+Enter o Ctrl+R.
 rig_axis_rf | Eje de la cascada en kHz del equipo
 rig_status_qrg | =
 rig_status_stale | {} (desactualizado)
@@ -310,7 +322,7 @@ rig_status_error | Equipo: sin conexión
 menu_tune_radio | Sintonizar el equipo aquí
 menu_tune_sdr | Sintonizar el receptor aquí
 rig_tuning | Sintonizando el equipo…
-rig_refuse_off | La sintonía desde la cascada está desactivada (Ajustes, Equipo)
+rig_refuse_off | La sintonía del equipo está desactivada (Ajustes, Equipo)
 rig_refuse_source | Sin equipo conectado (Ajustes, Equipo)
 rig_refuse_stale | Sin frecuencia reciente del equipo
 rig_refuse_tx | El equipo transmite: no se sintoniza
@@ -350,6 +362,9 @@ rtty_baud | Velocidad (baudios)
 rtty_reverse | Invertir mark y space
 rtty_usos | Cambiar a letras tras espacio (USOS)
 rtty_usos_tip | tras un espacio el receptor vuelve a letras; desactívalo para emisores que envían el cambio a letras de forma explícita
+rtty_context | Corregir el texto tras la transmisión (prueba)
+rtty_context_tip | al terminar una transmisión el programa la lee otra vez y corrige el texto, con conocimiento del idioma y de los indicativos de la base. Atención: un indicativo que no está en la base puede convertirse en otro parecido que sí está. Las letras cambiadas van subrayadas y las anteriores aparecen en la ayuda. La lista de indicativos, las tarjetas y las alarmas conservan la primera lectura. El intercambio ayuda solo si se elige un concurso RTTY en el área Contest (pestaña Contexto)
+rtty_context_error | El texto RTTY no se corregirá: no se pudo cargar el modelo de lenguaje. La recepción continúa. ({})
 status_rtty_baud | =
 afc | Sintonía automática (AFC)
 capture_range | Margen de captura
@@ -394,6 +409,7 @@ tnc_disconnect | Desconectar
 tnc_button_tip | Desconectar cierra el puerto de inmediato y no lo abre de nuevo hasta que pulses Conectar
 app:tnc_help | El programa escribe el texto decodificado en un puerto serie que N1MM lee como TNC. Crea un par de puertos virtuales (com0com), escribe uno aquí y dale el otro a N1MM como puerto del CW Reader.
 web:tnc_help | La página escribe el texto decodificado en un puerto serie que N1MM lee como TNC (un par de puertos virtuales, p. ej. com0com). No se lee nada del puerto.
+tnc_second | N1MM recibe la primera lectura; la segunda opinión corrige el texto solo aquí.
 input_label | Entrada: {} {} Hz
 input_file | archivo
 model_label | Modelo: {}
@@ -401,6 +417,9 @@ model_classic | clásico
 tnc_status | =
 interface_error | interfaz
 engine_error | motor
+decoder_failed_note | El decodificador ha dejado de funcionar y no escribe más texto: pulse Detener y luego Iniciar
+state_decoder_failed | fallo del decodificador
+sound_lost_note | Sin salida de sonido: la alarma no se oye. El programa lo intentará de nuevo en la próxima alarma.
 no_wpm | =
 wpm_unit | =
 profile_tip | Perfil de contexto; clic para cambiarlo
@@ -422,7 +441,6 @@ exch_list | lista de un archivo
 exch_any | cualquiera
 dec_classic | Clásico
 dec_small | Neuronal (recomendado)
-dec_large | Neuronal (grande)
 language_label | Idioma
 about_btn | Acerca de
 about_tip | información sobre el programa, el autor y la licencia (Ctrl+F1)
@@ -457,7 +475,7 @@ dim_hint | Una línea atenuada lleva a su izquierda un círculo medio lleno.
 dim_multi_tip | En el modo "Todas" no se atenúa nada: muestra canales, no transmisiones.
 marks_off_status | marcas √ ≈ inactivas
 tnc_port_list_tip | Los puertos serie detectados (se actualizan al abrir). También puedes escribir el nombre.
-ctx_area_general | El área Ragchew usa el modelo de lenguaje general y el libro de indicativos. El concurso (Contest) y el indicativo DX se fijan tras cambiar de área en la barra.
+ctx_area_general | El área Ragchew usa el modelo de lenguaje y el libro de indicativos. El concurso (Contest) y el indicativo DX se fijan tras cambiar de área en la barra.
 tune_step_label | Paso de sintonía de las flechas y la rueda
 tune_step_tip | Mayús con una flecha o la rueda son cinco pasos.
 open_wav | Abrir WAV…
@@ -655,6 +673,7 @@ alert_none | sin alarmas
 mycall_title_mark | =
 call_tip | clic: copiar
 copied_call | copiado {}
+first_reading | primera lectura
 new_tip | ir al final (tecla Fin)
 wf_aria | Cascada: el clic sintoniza, la rueda cambia la frecuencia en {} Hz ({} Hz con Mayús)
 tnc_test | Enviar prueba
@@ -698,6 +717,8 @@ rule_assisted | Un decodificador CW cuenta como ayuda; participa en la categorí
 rule_multi_forbidden | Los decodificadores multicanal están prohibidos fuera de la categoría Unlimited; un programa que muestra varias señales a la vez (el modo de varias señales) es multicanal.
 rule_allowed_all | La ayuda está permitida en todas las categorías.
 rule_allowed_no_classic | La ayuda está permitida en todas las categorías excepto en el overlay Classic, donde está prohibida.
+rule_forbidden | El reglamento prohíbe los decodificadores; en este concurso, recibe de oído.
+rule_forbidden_status | El reglamento prohíbe los decodificadores
 state_file | Reproduciendo un archivo
 state_capture_stopped | Captura de la tarjeta de sonido detenida; Iniciar la reanuda
 zone_hint | {}: zona CQ {}?
@@ -705,11 +726,18 @@ area_run | Estación CQ (run)
 area_caller | Llamante (QSO)
 per_channel_cards | Una ficha por canal (Todas)
 per_channel_cards_tip | modo multiseñal: cada canal tiene su propia tarjeta de intercambio; las palabras de canales distintos nunca se mezclan en una tarjeta; desactivada: una tarjeta como antes. La cascada horizontal muestra los indicativos de los canales solo con esta opción activada
+dx_listen_label | Leer también a los que llaman (área DX)
+dx_listen_tip | Junto a la estación DX se leen hasta 32 estaciones que llaman, para saber dónde escucha de verdad. Solo en modo «Una», CW, con decodificador neuronal y filtro ancho en la radio. Carga más el procesador.
+dx_listen_off | Ahora no funciona: elige «Una» y el decodificador neuronal.
 card_channels | Fichas de canales
 card_follow | Seguir la última
 card_follow_tip | La tarjeta sigue al canal que habló en último lugar (un clic en una línea conserva su tarjeta)
 rev_raw | bruto: {}
 rev_other | otras: {}
+rev_second | segunda opinión
+rev_nobody | segunda opinión: nadie transmitía
+rev_noise | ruido
+rev_nothing | nada
 listen_only | No tengo indicativo (solo escucho)
 listen_only_tip | Silencia el aviso «Mi indicativo» de la barra y la pista junto a la tarjeta de intercambio
 wf_look_label | Aspecto de la cascada
@@ -751,6 +779,8 @@ tut_about | La versión, el autor y la licencia están en la última pestaña de
 tut_panel_esc | El panel se cierra con la cruz (✕) de su cabecera, o con Esc, mientras el teclado esté en el panel.
 tut_rtty_head | RTTY (teletipo)
 tut_rtty_text | El programa también recibe RTTY (teletipo). Se activa con el botón «RTTY» de la barra o con Ctrl+Y.
+tut_learn_head | Aprender en vivo
+tut_learn_text | El área Estudio (Ctrl+4) enseña a leer CW de oído en señales en vivo: el decodificador es la clave de respuestas. Active Escuchar, póngase auriculares, escuche y lea usted mismo. El texto se revela con retraso (hasta entonces son puntos •), R lo muestra todo y « 5 s repite los últimos segundos. Hace falta una fuente en vivo (tarjeta de sonido o SDR); los archivos no tienen audio de escucha.
 sc_copy_call | Ctrl+Mayús+C copiar el indicativo más reciente
 pick_input_btn | Elegir entrada
 audio_settings_btn | Ajustes de audio
@@ -773,6 +803,14 @@ bar_stopped | ■ DETENIDO · Ctrl+Mayús+Intro
 bar_no_input | sin señal de entrada
 bar_keyboard | teclado: decodificador
 card_dx_listen_caption | ESCUCHA
+card_dx_read | Leer a los que llaman
+card_dx_measured | medido
+card_dx_unknown | no se sabe
+card_dx_count | encontrados: {} de {}
+card_dx_up | va subiendo
+card_dx_down | va bajando
+card_dx_steady | no se mueve
+card_dx_measured_tip | Dónde llamaba la estación a la que respondió la DX, respecto a la frecuencia de la DX (con unos 100 Hz de precisión). Hay que oír las dos estaciones, dentro de unos 2,5 kHz. Con un pile-up fuerte, pon el AGC lento o desconéctalo. El contador: cuántas de las últimas 4 respuestas de la DX se pudieron situar. Los triángulos de la cascada marcan esos lugares; el más reciente es el más claro.
 new_paragraphs | ↓ nuevo: {}
 copy_all_tip | copia todo el texto con las horas, un párrafo por línea
 uncertain_tip | los caracteres con una confianza inferior a este valor se ven en gris
@@ -795,6 +833,8 @@ wf_speed_tip | + y − cambian la velocidad mientras se ve la cascada
 card_swap | Intercambiar
 card_swap_tip | Intercambia la estación que llama y la que responde en este intercambio (tecla X)
 card_swapped | intercambiado a mano (X lo deshace)
+card_first | 1.ª lectura
+card_first_tip | primera lectura; la segunda opinión llega enseguida
 card_swapped_touch | intercambiado a mano (⇄ lo deshace)
 sc_swap | X intercambiar la estación que llama y la que responde (Concurso)
 wav_why_empty | el archivo está vacío (0 B)
@@ -932,7 +972,7 @@ sdr_mode_band | Banda (todas las señales)
 sdr_mode_tip | Receptor decodifica una señal en la frecuencia fijada, como una radio. Banda recorre todo el flujo, encuentra las señales y decodifica cada una; haga clic en una para escucharla.
 sdr_max_tracks | Señales decodificadas a la vez
 sdr_rtty | Decodificar también RTTY
-sdr_rtty_tip | Los pares de tonos separados 170 Hz (mark = el tono grave, sin inversión automática) se decodifican como RTTY (45,45, 50, 75 Bd) en vez de CW, y sus spots dicen RTTY. Se aplica en el próximo inicio; usa algo más de procesamiento.
+sdr_rtty_tip | Los pares de tonos separados 170 Hz (mark = el tono agudo, sin inversión automática) se decodifican como RTTY (45,45, 50, 75 Bd) en vez de CW, y sus spots dicen RTTY. Se aplica en el próximo inicio; usa algo más de procesamiento.
 band_centre | Centro (kHz)
 band_centre_tip | El centro del flujo que cubre el receptor. A 96 kS/s se ven señales hasta unos 45 kHz a cada lado.
 band_status | {} encontradas · {} decodificadas
@@ -1030,20 +1070,11 @@ sap_strategy_easy | QSO fácil
 sap_strategy_fast | QSO rápido
 sap_strategy_quiet | poca competencia
 sap_strategy_tip | Lo que más cuenta: fácil = velocidad cercana a la tuya, rápido = un CQ que acaba de terminar, poca competencia = un CQ repetido sin respuesta oída.
-sap_group_window | ventana para llamar
+sap_group_window | llama ya
 sap_group_prepare | prepárate
 sap_group_watch | observa
-sap_points | =
-sap_no_points | sin puntuación
 sap_why | Motivos
 sap_care | Ojo
-sap_note | Los puntos muestran tu preferencia, no la probabilidad de un contacto. Una ventana es un CQ que terminó hace como mucho 8 s; el final de un contacto es una suposición.
-sap_parts | Componentes (peso × valor)
-sap_c_phase | fase
-sap_c_tempo | velocidad
-sap_c_quality | lectura
-sap_c_cq | CQ repetido
-sap_c_call | indicativo
 sap_r_cq_ended | el CQ acaba de terminar
 sap_r_cq_going | envía CQ
 sap_r_ending | probablemente termina el contacto
@@ -1061,17 +1092,14 @@ sap_r_call_unsure | indicativo dudoso
 sap_r_call_none | aún sin indicativo
 sap_r_doubt | {} signos dudosos
 sap_r_no_data | pocas mediciones
-sap_q_title | Próximas estaciones
-sap_q_empty | Sin propuestas ahora
-sap_q_pinned | fijada
 sap_q_lost | la estación fijada ya no está
 sap_q_next | Siguiente
 sap_q_pin | Fijar
 sap_q_unpin | Soltar
 sap_q_skip | Omitir
 sap_q_listen | Escuchar
-sap_q_back | Volver
-sap_q_tip | Las tres mejores propuestas según los puntos de abajo. Una estación fijada se queda hasta que desaparece. No se envía nada a la radio ni al log; Escuchar solo mueve el tono de este programa.
+sap_q_back | Deshacer
+sap_q_tip | Las tres mejores propuestas según la valoración de las estaciones (ajustes de puntuación abajo). Una estación fijada se queda hasta que desaparece. Estos botones no envían nada a la radio ni al log; Escuchar solo mueve el tono de este programa.
 sc_sap_next | N siguiente propuesta (Concurso)
 sc_sap_pin | F fijar o soltar la estación elegida (Concurso)
 sc_sap_skip | K omitir la estación elegida hasta su próximo CQ (Concurso)
@@ -1124,3 +1152,198 @@ learn_panel_show | Mostrar el panel (la elección se recuerda)
 learn_panel_hide | Ocultar el panel
 transcript_label | Transcripción
 learn_rows_label | Filas de aprendizaje
+wf_labels_off | No
+wf_labels_call | Indicativo
+wf_labels_full | Completo (+ tiempo restante)
+wf_letters_label | Letras en la cascada
+wf_letters_tip | En la vista horizontal, las letras decodificadas aparecen sobre la señal de la que proceden; en la vertical, palabras enteras junto a la traza de la estación. No en el área Estudio, ni en RTTY, ni en el aspecto vertical «Crestas».
+qso_steps_label | Pasos del QSO
+qso_step_call | llamada
+role_cq | CQ
+role_caller | LLAMA
+field_sure | seguro
+field_unsure | dudoso
+field_missing | no oído
+prev_complete | completo
+prev_partial | incompleto
+stations_reach_ok | a tu alcance
+stations_reach_fast | demasiado rápida
+stations_reach_weak | demasiado débil
+stations_reach_both | demasiado rápida y débil
+exchange_collapse | Plegar la tarjeta Intercambio
+exchange_expand | Desplegar la tarjeta Intercambio
+radar_map_label | Mapa de estaciones (flechas: siguiente estación)
+wf_labels_sr | Etiquetas de estaciones en la cascada
+sc_tune_next | Ctrl+Enter sintonizar el equipo en la siguiente estación de la cola (Concurso)
+sc_tune_back | Ctrl+R volver con el equipo a la frecuencia anterior a Ctrl+Enter (Concurso)
+rig_refuse_home | No hay frecuencia a la que volver
+rig_refuse_home_band | La frecuencia de regreso está en otra banda: no se sintoniza
+rig_refuse_home_hidden | Ctrl+R funciona cuando se ve ↩ con una frecuencia (Contest)
+rig_refuse_target | No hay estación en la que sintonizar el equipo
+rig_refuse_heard | Esta estación no se oye ahora: no se sintoniza
+rig_refuse_hidden | Ctrl+Enter sintoniza cuando se ve la estación siguiente (Contest)
+rig_refuse_file | Se reproduce un archivo: no se sintoniza
+rig_refuse_changed | Objetivo cambiado: pulse otra vez
+rig_source_n1mm | =
+rig_tune_n1mm | Sin confirmación de N1MM: compruebe la frecuencia de la radio
+rig_refuse_n1mm_radio | N1MM no tiene conexión con la radio: no sintonizo
+rig_n1mm_changed | Cambió la radio activa en N1MM: compruebe la frecuencia
+rig_tune_n1mm_note | Si transmite con un manipulador o PTT conectado a la radio, el programa no lo sabe y puede cambiar la frecuencia. Las teclas funcionan en la ventana de este programa; en N1MM Ctrl+Enter guarda el contacto.
+n1mm_enable | Recibir datos de N1MM (UDP)
+n1mm_tip | La frecuencia, el modo y si N1MM transmite. También los contactos registrados. Solo desde este ordenador. Por UDP el programa solo envía a N1MM la sintonía de la radio, y solo por orden suya.
+n1mm_port | Puerto UDP
+n1mm_howto | En N1MM: Config, Config Ports, Broadcast Data: marque Radio + Contacts y añada la dirección 127.0.0.1:{}. Deje las demás direcciones.
+n1mm_key_note | N1MM informa solo de lo que él mismo transmite. No ve un manipulador ni un PTT conectado a la radio.
+n1mm_waiting | Esperando a N1MM (puerto {})
+n1mm_no_radio | N1MM: llegan paquetes, pero sin la frecuencia. Marque Radio en Broadcast Data.
+n1mm_unreadable | N1MM: paquetes ilegibles ({})
+n1mm_busy_help | Cierre ese programa o escriba aquí otro puerto y añádalo también en N1MM. El programa lo intenta de nuevo solo.
+n1mm_use | Tomar la frecuencia de N1MM
+n1mm_ok | N1MM: {} paquetes, {} rechazados
+n1mm_busy | N1MM: otro programa usa el puerto {}
+n1mm_failed | N1MM: no se puede escuchar en el puerto {} ({})
+n1mm_follow | Poner mi indicativo y el concurso según N1MM
+n1mm_follow_tip | Solo cuando N1MM da un valor nuevo; lo que cambies aquí después se mantiene. El concurso se conoce tras el primer contacto registrado.
+n1mm_close | Cerrar la tarjeta de intercambio al registrar el contacto
+n1mm_close_tip | Desactivado: la estación solo recibe la marca B4 (ya trabajada).
+n1mm_no_rig | N1MM no tiene conexión con la radio: la frecuencia es la escrita en N1MM.
+n1mm_log | Log de N1MM: {}, contactos desde el inicio del programa: {}
+worked_tip | Trabajada en esta banda a las {} UTC (log de N1MM)
+logged_second | segunda opinión: {}
+logged_second_tip | En el log está {}, pero la segunda opinión lee {}. Comprueba la entrada en N1MM.
+next_worked | Las estaciones leídas ya están trabajadas (B4).
+n1mm_contest_unknown | El programa no tiene este concurso: elígelo a mano.
+check_target | Es {}
+check_other | Otra estación: {} (se esperaba {})
+check_silence | Nada leído: {}
+check_unknown | No es seguro que sea {}
+rig_refuse_band | La estación está fuera de las bandas de aficionado: no se sintoniza
+rig_refuse_other_band | La estación está en otra banda que el equipo: no se sintoniza
+rig_refuse_soon | El equipo se acaba de sintonizar: pulse otra vez
+next_title | Próximas estaciones
+next_none | Ahora no hay objetivo. Aparecerá cuando lea una estación.
+next_heard | oída {} dB
+next_free_waiting | acabó CQ, espera
+next_free_cq | llama CQ
+next_free_repeats | repite CQ
+next_free_ending | quizá termina el QSO
+next_free_busy | en un QSO
+next_free_unknown | no se sabe si está libre
+bar_free | libre
+bar_busy | ocupada
+next_away | Aplazadas:
+next_away_cq | hasta un nuevo CQ
+next_away_tip | Devolver a la cola
+next_tune | Sintonizar: {}
+here_radio | =
+here_checking | comprobando…
+here_target | es ella
+here_other | otra estación
+here_other_who | aquí está {}
+here_busy | respondió a otros: {}
+here_silence | nada leído
+ears_title | SDR en segundo plano
+ears_enable | El SDR escucha toda la banda mientras decodificas el audio del equipo
+ears_tip | Las estaciones fuera de la parte que oyes pasan a la tarjeta «Próximas estaciones» (área Contest, CW). El programa lleva el SDR a la banda del equipo. No toca el equipo. También busca sitios en silencio para CQ (Ragchew, Contest, DX).
+ears_main | El SDR es la fuente principal (Ajustes, SDR), así que no escucha en segundo plano.
+ears_pick | pulse «{}» y elija un receptor (el simulado no sirve aquí)
+ears_wait | esperando la frecuencia del equipo
+ears_wait_rx | empieza con la recepción de CW (Ragchew, Contest, DX)
+ears_run | {}–{} kHz
+ears_clock | Reloj del SDR: corrección {} ppm
+ears_clock_new | Reloj del SDR aún sin comprobar: las frecuencias de las estaciones pueden estar desviadas unos cientos de Hz. La primera estación que oigan el equipo y el SDR dará la corrección.
+ears_clock_forget | Olvidar la corrección
+ears_clock_forget_tip | Borra la corrección del reloj del SDR. Úsalo si «Sintonizar» no acierta con la estación. Con RIT activado, la frecuencia que da el equipo puede ser errónea: apaga el RIT.
+ears_listen | Solo el SDR oye esta estación. Ctrl+Enter sintoniza el equipo en ella.
+ears_off | no funciona
+ears_fail | no funciona, reintento cada 15 s: {}
+ears_card_off | SDR no funciona
+ears_card_off_tip | La lista solo tiene las estaciones que oye el equipo.
+ears_unchecked | reloj sin comprobar
+ears_quiet | nada leído; reloj del SDR sin comprobar, busque al lado
+ears_category | El SDR en segundo plano funciona como un skimmer: en concursos úselo solo en una categoría Assisted, salvo que las reglas digan otra cosa.
+ears_rig | necesita conexión con el equipo: Hamlib o flrig (arriba)
+ears_row_tip | La oye el SDR, el equipo todavía no. El nivel es el de la antena del SDR.
+ears_signals | estaciones decodificadas: {}
+ears_over | SDR saturado
+ears_locked | Para cambiar el receptor, desactive un momento el SDR en segundo plano.
+here_unknown | no sé si es ella
+film_calling | {} llama…
+film_callers | Llamando: {}+
+film_will_answer | ¿Responderá {}?
+film_answers | responde…
+film_you | ¡A TI!
+film_sends | EL INDICATIVO QUE DA {}
+film_own_call | TU INDICATIVO
+film_on_air | TRANSMITES
+film_others | Otros llamando: al menos {}
+film_try | Ábrelo en el navegador, sin instalar nada:
+replay_btn | Repetición
+replay_tip | Un vídeo corto de este contacto: sonido, cascada y letras
+replay_title | Repetición del DX
+replay_list | Contactos (los 10 últimos, solo hasta cerrar)
+replay_my_call | Tu indicativo
+replay_english | Textos en inglés
+replay_play | Reproducir
+replay_stop | Detener
+replay_save | Guardar el vídeo
+replay_cancel | Cancelar
+replay_share | Compartir
+replay_progress | Progreso
+replay_recording | Grabando: {} de {} s. No ocultes esta pestaña.
+replay_saved | Guardado como {}
+replay_cancelled | Grabación cancelada, no se creó ningún archivo.
+replay_hidden | La grabación se detuvo porque la pestaña dejó de verse. Guarda otra vez.
+replay_error | No se pudo grabar el vídeo: {}
+replay_webm | Este navegador guarda WebM, no MP4. Algunos teléfonos y mensajeros no lo abren.
+replay_no_format | Este navegador no puede grabar vídeos.
+replay_none | No hay vídeo de este contacto: no se leyó tu indicativo completo o ya no queda el sonido.
+replay_live | El contacto aún sigue. Cuando termine, aparecerá aquí el vídeo completo.
+replay_local | El vídeo se crea en este dispositivo. El programa no lo envía a ninguna parte.
+replay_open | Abrir el vídeo en el navegador
+replay_open_hint | El programa guarda un archivo en la carpeta de grabaciones y lo abre en el navegador. Allí puedes ver el vídeo, corregir los indicativos y guardarlo.
+replay_file | Guardado: {}
+replay_write_failed | No se pudo escribir el archivo: {}
+replay_file_hint | Si el navegador no se abrió, abre este archivo.
+replay_copy_path | Copiar la ruta
+replay_going_on | en curso
+replay_partial | El vídeo no está completo: el contacto seguía en curso.
+replay_takes | Guardar tarda unos {} s. Mantén esta pestaña visible.
+sc_replay | V Repetición del DX: el vídeo más reciente de un contacto
+cq_title | Sitio para CQ
+cq_tip | Si hay silencio donde quieres llamar CQ (Q)
+cq_quiet | silencio desde hace {}
+cq_up | Señal más cercana: {} más arriba, {}
+cq_down | Señal más cercana: {} más abajo, {}
+cq_beside | Señal más cercana: a {}, {}
+cq_no_near | No se oyen señales cerca
+cq_weak | débil
+cq_strong | fuerte
+cq_ask | «Silencio» significa que aquí no se oye nada. Antes de llamar CQ, escucha y pregunta QRL?
+cq_early | Escuchando la banda: {} de {}
+cq_early_why | Una escucha más corta no distingue un sitio en silencio de una estación en pausa.
+cq_crowd | No hay ningún sitio en silencio
+cq_crowd_why | La lista aparece sola cuando un sitio queda en silencio. Escuchando {}–{} kHz.
+cq_no_segment | El SDR oye {}–{} kHz, donde no hay segmento de CW. Sintoniza el SDR en otra parte.
+cq_here | Donde está el equipo{}: silencio desde hace {}
+cq_here_busy | Donde está el equipo{}: se oye una señal
+app:cq_here_sdr | Un SDR muestra los sitios en silencio de toda la banda: Ajustes, SDR.
+web:cq_here_sdr | Los sitios en silencio de toda la banda los muestra el programa para Windows con un receptor SDR.
+cq_tuned | sintonizado
+cq_tuned_ask | Escucha y pregunta QRL? antes de llamar CQ.
+cq_back | Volver a {}
+cq_more | Mostrar otros sitios
+cq_live | Inicia la recepción en vivo: un archivo no dice si un sitio está en silencio.
+cq_unsure | ≈ el reloj del SDR no está comprobado, la frecuencia puede desviarse.
+cq_changed | El sitio acaba de cambiar: pulsa otra vez
+cq_here_none | Donde está el equipo{}: escuchando…
+cq_here_early | Donde está el equipo{}: por ahora silencio, desde hace {}
+cq_here_tx | El equipo transmite: no se escucha
+cq_here_no_near | No se oyen otras señales en el filtro del equipo
+cq_filter | Un filtro estrecho oculta a los vecinos: ensánchalo un momento.
+cq_ask_rtty | «Silencio» significa que aquí no se oye nada. Antes de llamar CQ, escucha y pregunta si la frecuencia está ocupada.
+cq_tuned_busy | Se oye una señal: escucha antes de llamar
+cq_quiet_least | silencio desde hace al menos {}
+cq_refuse_segment | Este lugar está fuera del segmento de CW: no se sintoniza
+cq_refuse_band | El SDR escucha otra banda que el equipo: no se sintoniza
+sc_cq | Q Sitio para CQ: si hay silencio donde quieres llamar CQ

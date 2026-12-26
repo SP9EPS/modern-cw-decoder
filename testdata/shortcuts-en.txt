@@ -28,8 +28,10 @@ N next proposal (Contest)
 F pin or unpin the chosen station (Contest)
 K skip the chosen station until its next CQ (Contest)
 H listen to the chosen station (tone of the program, no radio) (Contest)
-B back to the previous choice (Contest)
+B undo the last choice in the list (Contest)
 + / − waterfall speed
 Z magic selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc)
+V Replay of the DX: the newest film of a contact
+Q A place for CQ: is it quiet where you want to call CQ
 Space pause or resume the WAV file that plays
 IQ file: arrows move the view, + and − zoom the time, [ and ] the band, 0 whole file, Home start, End marker, Space play / pause

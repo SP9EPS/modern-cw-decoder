@@ -5,7 +5,7 @@
 use crate::alert_ui::BANNER_HEIGHT;
 use crate::app::CwApp;
 use crate::settings_ui::SettingsTab;
-use crate::strings::s as txt;
+use crate::strings::{fill, s as txt};
 use crate::theme::mix;
 
 /// Where the button of an error leads.
@@ -126,6 +126,19 @@ impl CwApp {
                 fix: if file_dialog { Fix::None } else { Fix::Input },
             });
         }
+        // not an interface error and no input to choose: the callsign and the input went back to the defaults (FUNC7.5)
+        if let Some(raw) = &self.settings_note {
+            v.push(BannerError {
+                kind: "",
+                text: if self.settings_held {
+                    s.settings_held.to_string()
+                } else {
+                    fill(s.settings_unreadable, &[s.settings_backup_note])
+                },
+                raw: raw.clone(),
+                fix: Fix::None,
+            });
+        }
         // "waiting for N1MM" is not an error: it is the state of the bar and the tab (N1MM is opened after the decoder)
         if let Some(e) = self.tnc_error.as_ref().filter(|_| !self.tnc_waiting()) {
             v.push(BannerError {
@@ -137,8 +150,12 @@ impl CwApp {
         }
         if let Some(e) = &self.sound_error {
             v.push(BannerError {
-                kind: s.sound_error,
-                text: e.clone(),
+                kind: if self.sound_lost { "" } else { s.sound_error },
+                text: if self.sound_lost {
+                    s.sound_lost_note.to_string()
+                } else {
+                    e.clone()
+                },
                 raw: e.clone(),
                 fix: Fix::AlarmSound,
             });
@@ -158,6 +175,14 @@ impl CwApp {
             .and_then(cw_audio::Capture::last_stream_error)
         {
             v.push(stream_banner_error(e));
+        }
+        if let Some(e) = &self.state.decoder_failed {
+            v.push(BannerError {
+                kind: "",
+                text: s.decoder_failed_note.to_string(),
+                raw: e.clone(),
+                fix: Fix::None,
+            });
         }
         if let Some(e) = self.state.last_error.clone() {
             v.push(BannerError {
@@ -195,6 +220,18 @@ impl CwApp {
         }
     }
 
+    /// Takes the error of the alarm sound away. The other errors stay closed if they were, and the sound's own is said again when it
+    /// comes back.
+    pub(crate) fn sound_works(&mut self) {
+        let closed =
+            self.error_closed.as_deref() == Some(errors_key(&self.banner_errors()).as_str());
+        self.sound_error = None;
+        self.sound_lost = false;
+        if closed {
+            self.error_closed = Some(errors_key(&self.banner_errors()));
+        }
+    }
+
     /// Draws the error banner over the picture, where the alarm banner is; it takes no room.
     pub(crate) fn error_banner(&mut self, ui: &mut egui::Ui) {
         let errors = self.visible_errors();
@@ -205,7 +242,7 @@ impl CwApp {
         let theme = self.theme;
         let mut close = false;
         let mut open: Option<Fix> = None;
-        egui::Area::new(egui::Id::unique("error-banner"))
+        let shown = egui::Area::new(egui::Id::unique("error-banner"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ui.ctx(), |ui| {
@@ -273,6 +310,7 @@ impl CwApp {
                     theme.error,
                 );
             });
+        self.banner_bottom = Some(shown.response.rect.bottom());
         if close {
             self.close_error_banner();
         }
@@ -624,6 +662,7 @@ mod tests {
                 freq_hz: 600.0,
                 watched: None,
                 t_para: 0.5,
+                second: false,
             },
             None,
             1.0,

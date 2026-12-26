@@ -26,9 +26,9 @@ pub fn kind_title(kind: OwnCallKind) -> &'static str {
     }
 }
 
-/// Title of the banner of an alarm: the kind, and for a watched callsign its name.
+/// Title of the banner of an alarm: the kind, and for a watched callsign its name. One for a callsign that only the second opinion has says so (T67.16).
 pub fn alert_title(a: &cw_lang::alert::Alert) -> String {
-    match &a.watched {
+    let title = match &a.watched {
         None => kind_title(a.kind).to_string(),
         Some(call) => fill(
             match a.kind {
@@ -38,6 +38,11 @@ pub fn alert_title(a: &cw_lang::alert::Alert) -> String {
             },
             &[call],
         ),
+    };
+    if a.second {
+        format!("{title} ({})", txt().rev_second)
+    } else {
+        title
     }
 }
 
@@ -50,15 +55,42 @@ impl CwApp {
         }
     }
 
+    /// When the alarm on the screen was sent: `clock`, or how long ago for one of the second opinion, which comes seconds later (T67.16).
+    pub(crate) fn alert_when(&self, a: &cw_lang::alert::Alert, clock: String) -> String {
+        match a.second {
+            true => crate::cards::ago_text(self.state.stream_time_s - a.t_end),
+            false => clock,
+        }
+    }
+
+    fn open_sounder(&mut self) {
+        match (self.sound_factory)(self.extra.alert_device.as_deref()) {
+            Ok(s) => {
+                self.sounder = Some(s);
+                self.sound_works();
+            }
+            Err(e) => self.sound_error = Some(e),
+        }
+    }
+
+    /// Notices that the output of the beep was lost (unplugged headphones) without waiting for an alarm that nobody would hear:
+    /// it is opened again once, and when that fails the banner says so. Every alarm that follows tries again.
+    pub(crate) fn check_sounder(&mut self) {
+        if self.sounder.as_ref().is_some_and(|s| s.error().is_some()) {
+            self.sounder = None;
+            self.sound_lost = true;
+            self.open_sounder();
+        }
+    }
+
     /// Plays the beep for an alarm of `kind`, opening the output on first use. An error (no
     /// output device, say) goes to the status bar; the program carries on and does not retry
-    /// until the sound settings change.
+    /// until the sound settings change. An output that worked and was lost (unplugged headphones) is
+    /// opened again at once and, when that fails, at every alarm that follows.
     pub(crate) fn play_beep(&mut self, kind: OwnCallKind) {
-        if self.sounder.is_none() && self.sound_error.is_none() {
-            match (self.sound_factory)(self.extra.alert_device.as_deref()) {
-                Ok(s) => self.sounder = Some(s),
-                Err(e) => self.sound_error = Some(e),
-            }
+        self.check_sounder();
+        if self.sounder.is_none() && (self.sound_error.is_none() || self.sound_lost) {
+            self.open_sounder();
         }
         let volume = self.extra.alert_volume;
         if let Some(s) = &mut self.sounder {
@@ -85,6 +117,7 @@ impl CwApp {
     /// Draws the banner under the top bar while an alarm is current.
     pub(crate) fn alert_banner(&mut self, ui: &mut egui::Ui) {
         let now = self.ui_time_s;
+        self.banner_bottom = None;
         let Some(alert) = self.state.alert.banner_at(now).cloned() else {
             return;
         };
@@ -95,10 +128,11 @@ impl CwApp {
             ui.ctx().request_repaint();
         }
         let mut dismiss = false;
-        // the banner lies over the top of the waterfall: it does not push the picture down and
-        // back up when it comes and goes
+        let has_film = self.alarm_has_film(&alert);
+        let (mut film, mut show) = (false, false);
+        // the banner lies over the top of the waterfall: the window under it does not jump when it comes and goes
         let rect = ui.available_rect_before_wrap();
-        egui::Area::new(egui::Id::unique("alert-banner"))
+        let shown = egui::Area::new(egui::Id::unique("alert-banner"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ui.ctx(), |ui| {
@@ -122,9 +156,10 @@ impl CwApp {
                                 ui.label(
                                     egui::RichText::new(alert_title(&alert)).strong().color(fg),
                                 );
+                                let clock = self.alert_clock(alert.utc_para_unix_s, alert.t_para);
                                 let line = alert_line_text(
                                     &alert.heard,
-                                    &self.alert_clock(alert.utc_para_unix_s, alert.t_para),
+                                    &self.alert_when(&alert, clock),
                                     alert.freq_hz,
                                 );
                                 ui.label(egui::RichText::new(line).monospace().color(fg));
@@ -134,12 +169,38 @@ impl CwApp {
                                         if ui.button(txt().alert_dismiss).clicked() {
                                             dismiss = true;
                                         }
+                                        if has_film
+                                            && ui
+                                                .button(txt().replay_btn)
+                                                .on_hover_text(txt().replay_tip)
+                                                .clicked()
+                                        {
+                                            film = true;
+                                        }
+                                        // one of the second opinion has no film: its place in the text
+                                        if alert.second
+                                            && ui
+                                                .button(txt().alert_show)
+                                                .on_hover_text(txt().alert_hist_tip)
+                                                .clicked()
+                                        {
+                                            show = true;
+                                        }
                                     },
                                 );
                             },
                         );
                     });
             });
+        self.banner_bottom = Some(shown.response.rect.bottom());
+        if film {
+            let ctx = ui.ctx().clone();
+            self.open_replay(&ctx, Some(alert.t_end));
+        }
+        if show {
+            // as a click on its row in the list
+            self.alert_goto = Some((alert.channel, alert.t_end));
+        }
         if dismiss {
             self.state.alert.dismiss_banner();
         }
@@ -147,13 +208,14 @@ impl CwApp {
 }
 
 /// The list of the last alarms; returns the (channel, time) of a clicked row, so the caller can
-/// scroll the transcript there. With `hide_empty` (the narrow window, where the list shares the panel of the callsigns) an empty list
+/// scroll the transcript there. `films` is the button of the films beside the heading (FUNC5.5). With `hide_empty` (the narrow window, where the list shares the panel of the callsigns) an empty list
 /// takes no place (RU6-1).
 pub fn alert_history(
     ui: &mut egui::Ui,
     alerts: &AlertCenter,
     theme: &Theme,
     hide_empty: bool,
+    films: &mut crate::replay_ui::ReplayLink,
 ) -> Option<(u32, f64)> {
     if (alerts.state() == AlertState::Off || hide_empty) && alerts.history().next().is_none() {
         return None;
@@ -174,8 +236,8 @@ pub fn alert_history(
                     None => crate::recording::mmss(a.t_para),
                 };
                 // one line, as the page's list: the kind as a sign, then the sentence of the banner in the language of the window
-                // (its quotation marks too), the kind in words in the tooltip (L8-d5, L8-b21)
-                let line = format!(
+                // (its quotation marks too), the kind in words in the tooltip (L8-d5, L8-b21); at the end whose reading it is (T67.16)
+                let mut line = format!(
                     "{} {}",
                     match a.kind {
                         OwnCallKind::Exact => "●",
@@ -184,6 +246,9 @@ pub fn alert_history(
                     },
                     alert_line_text(&a.heard, &clock, a.freq_hz)
                 );
+                if a.second {
+                    line = format!("{line} · {}", txt().rev_second);
+                }
                 let r = ui
                     .add(
                         egui::Label::new(
@@ -203,6 +268,7 @@ pub fn alert_history(
             }
         });
     crate::theme::focus_ring(ui, &head.header_response);
+    films.button_at(ui, head.header_response.rect);
     clicked
 }
 
@@ -245,6 +311,7 @@ mod tests {
                 freq_hz: 600.0,
                 watched: None,
                 t_para: 0.5,
+                second: false,
             },
             None,
             1.0,
@@ -253,31 +320,112 @@ mod tests {
 
     /// All the text a frame of `f` draws.
     fn drawn_text(a: &mut CwApp, f: impl Fn(&mut CwApp, &mut egui::Ui)) -> String {
-        fn collect(shape: &egui::Shape, out: &mut String) {
+        let ctx = egui::Context::default();
+        let texts = drawn_texts(a, &ctx, Vec::new(), f);
+        texts.into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    /// The texts that a frame of `f` draws, each with its middle.
+    fn drawn_texts(
+        a: &mut CwApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        f: impl Fn(&mut CwApp, &mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match shape {
                 egui::Shape::Text(t) => {
-                    out.push_str(t.galley.text());
-                    out.push('\n');
+                    let at = t.visual_bounding_rect().center();
+                    out.push((t.galley.text().to_string(), at));
                 }
                 egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
                 _ => {}
             }
         }
-        let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1000.0, 700.0),
             )),
+            events,
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| f(a, ui));
         out.textures_delta.clear();
-        let mut text = String::new();
+        let mut texts = Vec::new();
         for c in &out.shapes {
-            collect(&c.shape, &mut text);
+            collect(&c.shape, &mut texts);
         }
-        text
+        texts
+    }
+
+    /// T67.16: an alarm of the second opinion comes seconds after the callsign was sent: the banner and the bar say how long ago, a button leads to the place
+    /// in the text, and its row in the list says whose reading it is. An alarm of the first reading is as it was.
+    #[test]
+    fn t6716_an_alarm_of_the_second_opinion_says_how_late_it_is_and_leads_to_its_place() {
+        for second in [false, true] {
+            let mut a = app(|_| Err("no device".into()));
+            a.extra.side_card = "exchange".into();
+            a.ui_time_s = 2.0;
+            a.state.stream_time_s = 17.2;
+            register(&mut a, OwnCallKind::Exact);
+            if second {
+                let mut hit = a.state.alert.history().next().unwrap().clone();
+                hit.second = true;
+                a.state.alert.dismiss_banner();
+                a.state.alert = Default::default();
+                a.configure_alerts();
+                let hit = crate::alert::PendingHit {
+                    hit: OwnCallHit {
+                        kind: hit.kind,
+                        channel: 3,
+                        t_start: hit.t_start,
+                        t_end: hit.t_end,
+                        heard: hit.heard,
+                        cost: 0.0,
+                    },
+                    freq_hz: hit.freq_hz,
+                    watched: None,
+                    t_para: hit.t_para,
+                    second: true,
+                };
+                assert!(a.state.alert.register(hit, None, 1.0));
+            }
+            let ctx = egui::Context::default();
+            let banner = |a: &mut CwApp, events: Vec<egui::Event>| {
+                drawn_texts(a, &ctx, events, |a, ui| a.alert_banner(ui))
+            };
+            // (the first frame of an area is not painted)
+            banner(&mut a, Vec::new());
+            let texts = banner(&mut a, Vec::new());
+            let line = |when: &str| alert_line_text("SP9XYZ", when, 600.0);
+            let has = |t: &str| texts.iter().any(|x| x.0 == t);
+            assert_eq!(has(&line("15 s temu")), second, "{texts:?}");
+            assert_eq!(has(&line("00:00")), !second, "{texts:?}");
+            let shown = a.state.alert.history().next().unwrap().clone();
+            let bar = a.alert_when(&shown, "00:02".into());
+            assert_eq!(bar, if second { "15 s temu" } else { "00:02" });
+            let row = drawn_text(&mut a, |a, ui| a.side_panel(ui));
+            let end = format!("600 Hz · {}", txt().rev_second);
+            assert_eq!(row.contains(&end), second, "{row}");
+            let button = texts.iter().find(|t| t.0 == txt().alert_show);
+            assert_eq!(button.is_some(), second);
+            let Some((_, at)) = button.cloned() else {
+                continue;
+            };
+            let press = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            banner(&mut a, vec![egui::Event::PointerMoved(at)]);
+            banner(&mut a, vec![press(true)]);
+            assert_eq!(a.alert_goto, None);
+            banner(&mut a, vec![press(false)]);
+            assert_eq!(a.alert_goto, Some((3, 2.0)), "as a click on its row");
+            assert!(a.state.alert.banner_at(2.0).is_some(), "it stays");
+        }
     }
 
     #[test]
@@ -313,6 +461,51 @@ mod tests {
         assert!(a.sounder.is_none());
     }
 
+    /// FUNC7.7: headphones pulled out during a contest and put back later.
+    #[test]
+    fn a_lost_output_is_opened_again_at_the_next_alarms() {
+        static PLUGGED: Mutex<bool> = Mutex::new(true);
+        static PLAYED: Mutex<u32> = Mutex::new(0);
+        struct Headphones;
+        impl Sounder for Headphones {
+            fn play(&mut self, _: BeepPattern, _: f32) {
+                *PLAYED.lock().unwrap() += 1;
+            }
+            fn error(&self) -> Option<String> {
+                (!*PLUGGED.lock().unwrap()).then(|| "gone".into())
+            }
+        }
+        let mut a = app(|_| {
+            if *PLUGGED.lock().unwrap() {
+                Ok(Box::new(Headphones))
+            } else {
+                Err("no output device".into())
+            }
+        });
+        let alarm = |a: &mut CwApp| {
+            a.play_beep(OwnCallKind::Exact);
+            *PLAYED.lock().unwrap()
+        };
+        assert_eq!(alarm(&mut a), 1);
+        *PLUGGED.lock().unwrap() = false;
+        a.drain_while_hidden(&egui::Context::default());
+        assert_eq!(a.banner_errors()[0].text, txt().sound_lost_note, "at once");
+        a.close_error_banner();
+        assert_eq!(alarm(&mut a), 1);
+        assert!(a.visible_errors().is_empty(), "closed is closed");
+        assert_eq!(a.sound_error.as_deref(), Some("no output device"), "said");
+        *PLUGGED.lock().unwrap() = true;
+        assert_eq!(alarm(&mut a), 2, "back again");
+        assert!(a.sound_error.is_none());
+        *PLUGGED.lock().unwrap() = false;
+        a.check_sounder();
+        assert_eq!(
+            a.visible_errors()[0].text,
+            txt().sound_lost_note,
+            "the second loss is said too"
+        );
+    }
+
     #[test]
     fn the_beep_follows_the_kind_and_the_volume() {
         static PLAYED: Mutex<Vec<(BeepPattern, f32)>> = Mutex::new(Vec::new());
@@ -334,6 +527,66 @@ mod tests {
         assert_eq!(played[1].0, BeepPattern::Exact);
         assert!((played[1].1 - 0.4).abs() < 1e-6);
         assert!(a.sound_error.is_none());
+    }
+
+    /// FUNC7.6: a minimized window gets only `App::logic`: the alarm beeps then, not when the window comes back.
+    #[test]
+    fn the_alarm_beeps_while_the_window_is_hidden() {
+        static PLAYED: Mutex<u32> = Mutex::new(0);
+        struct Count;
+        impl Sounder for Count {
+            fn play(&mut self, _: BeepPattern, _: f32) {
+                *PLAYED.lock().unwrap() += 1;
+            }
+        }
+        let mut a = app(|_| Ok(Box::new(Count)));
+        let ctx = egui::Context::default();
+        a.ui_clock = (
+            std::time::Instant::now() - std::time::Duration::from_secs(60),
+            5.0,
+        );
+        register(&mut a, OwnCallKind::Exact);
+        a.drain_while_hidden(&ctx);
+        assert_eq!(*PLAYED.lock().unwrap(), 1);
+        assert!(a.ui_time_s >= 65.0, "the clock goes on: {}", a.ui_time_s);
+        a.alert_attention(&ctx);
+        assert_eq!(*PLAYED.lock().unwrap(), 1, "once for one alarm");
+    }
+
+    /// The button of the banner says "(Esc)": the key puts the banner away and does nothing else in that frame.
+    #[test]
+    fn esc_puts_the_banner_away_as_its_button_says() {
+        let mut a = app(|_| Err("no device".into()));
+        a.ui_time_s = 2.0;
+        register(&mut a, OwnCallKind::Exact);
+        a.ui_error = Some("no input".into());
+        let ctx = egui::Context::default();
+        // whether the key is still there for something else
+        let esc = |a: &mut CwApp| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut left = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                a.handle_shortcuts(ui.ctx());
+                left = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+            out.textures_delta.clear();
+            left
+        };
+        assert!(!esc(&mut a));
+        assert!(a.state.alert.banner_at(2.0).is_none(), "the alarm");
+        assert!(!a.visible_errors().is_empty(), "the error waited behind it");
+        assert!(!esc(&mut a));
+        assert!(a.visible_errors().is_empty(), "then the error");
+        assert!(esc(&mut a), "then the key is free");
     }
 
     #[test]
@@ -392,6 +645,7 @@ mod watch_tests {
             utc_para_unix_s: None,
             watched: watched.map(str::to_string),
             quiet: false,
+            second: false,
         }
     }
 
@@ -401,6 +655,20 @@ mod watch_tests {
             assert_eq!(alert_title(&alert(kind, None)), kind_title(kind));
             let t = alert_title(&alert(kind, Some("3Y0J")));
             assert!(t.contains("3Y0J") && t != kind_title(kind), "{t}");
+        }
+    }
+
+    /// T67.16: the alarm for a callsign that the first reading did not have names the second opinion.
+    #[test]
+    fn the_title_says_when_only_the_second_opinion_has_the_callsign() {
+        for watched in [None, Some("3Y0J")] {
+            let first = alert(OwnCallKind::Exact, watched);
+            let second = cw_lang::alert::Alert {
+                second: true,
+                ..first.clone()
+            };
+            let title = format!("{} ({})", alert_title(&first), txt().rev_second);
+            assert_eq!(alert_title(&second), title);
         }
     }
 }

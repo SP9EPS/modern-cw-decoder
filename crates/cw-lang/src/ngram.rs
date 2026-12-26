@@ -1,42 +1,65 @@
-//! Character n-gram model with stupid backoff (T8.2).
+//! Character n-gram model: counts with stupid backoff (file version 1, T8.2) or ready
+//! probabilities with Kneser-Ney smoothing (file version 2, T48.11).
 
 use crate::beam::Scorer;
+use crate::contexts::Contexts;
+use crate::kneser_ney::KneserNey;
 use cw_core::consts::VOCAB;
 use cw_core::token::SPACE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Order of the model: histories of up to 3 tokens.
+/// Order of a count model: histories of up to 3 tokens.
 pub const ORDER: usize = 4;
 /// Factor of stupid backoff.
 const BACKOFF: f32 = 0.4;
+/// File version of a count model.
 const VERSION: u32 = 1;
+/// File version of a smoothed model.
+const VERSION_SMOOTHED: u32 = 2;
 
 use crate::error::LangError;
 
-/// Counts of n-grams (`levels[n-1]` holds the n-grams) and of contexts (`ctx[m]` holds how often
-/// an m-token history was followed by a token; `ctx[0]` is empty, the total is `total`).
+/// A character n-gram model.
+///
+/// A count model ([`NgramModel::new`], [`NgramModel::train`]) holds counts of n-grams
+/// (`levels[n-1]` holds the n-grams) and of contexts (`ctx[m]` holds how often an m-token history
+/// was followed by a token; `ctx[0]` is empty, the total is `total`), the tokens packed by `pack`. A smoothed model
+/// ([`NgramModel::kneser_ney`]) holds probabilities instead and no counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NgramModel {
     /// Number of training tokens (targets).
     pub total: u64,
-    levels: Vec<BTreeMap<Vec<u8>, u32>>,
-    ctx: Vec<BTreeMap<Vec<u8>, u32>>,
+    levels: Vec<BTreeMap<u32, u32>>,
+    ctx: Vec<BTreeMap<u32, u32>>,
+    smoothed: Option<KneserNey>,
 }
 
+/// The file: `counts` and `ctx` in version 1, `contexts` in version 2.
 #[derive(Serialize, Deserialize)]
 struct Stored {
     version: u32,
     order: usize,
     vocab: usize,
     total: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     counts: Vec<BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ctx: Vec<BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contexts: Vec<BTreeMap<String, String>>,
 }
 
-fn key(tokens: &[u8]) -> String {
-    tokens
+/// Up to four tokens as one number, the first in the highest byte. The n-grams of one map have the same length, so the
+/// numbers are ordered as the token sequences are, and a lookup needs no allocation.
+fn pack(tokens: &[u8]) -> u32 {
+    tokens.iter().fold(0, |k, &t| (k << 8) | u32::from(t))
+}
+
+/// The file's key of `n` packed tokens.
+fn key(packed: u32, n: usize) -> String {
+    packed.to_be_bytes()[ORDER - n..]
         .iter()
         .map(u8::to_string)
         .collect::<Vec<_>>()
@@ -62,70 +85,119 @@ impl Default for NgramModel {
 }
 
 impl NgramModel {
-    /// An empty model.
+    /// An empty count model.
     pub fn new() -> Self {
         NgramModel {
             total: 0,
             levels: vec![BTreeMap::new(); ORDER],
             ctx: vec![BTreeMap::new(); ORDER],
+            smoothed: None,
         }
     }
 
-    /// Adds a token stream. The stream starts after a history of spaces ("the start of a
-    /// transmission is a space"); only the stream's own tokens are targets.
+    /// A smoothed model of `order` (1 to 8): interpolated modified Kneser-Ney, estimated from
+    /// `texts`, each starting after a space. N-grams of `n` tokens seen fewer than
+    /// `min_counts[n - 1]` times are not stored (no entry: all are); their share goes to the
+    /// shorter context. `P(. | history)` sums to 1 over the tokens 1..`VOCAB`.
+    pub fn kneser_ney(
+        texts: &[Vec<u8>],
+        order: usize,
+        min_counts: &[u32],
+    ) -> Result<Self, LangError> {
+        Ok(NgramModel {
+            total: texts.iter().map(|t| t.len() as u64).sum(),
+            levels: Vec::new(),
+            ctx: Vec::new(),
+            smoothed: Some(KneserNey::estimate(texts, order, min_counts)?),
+        })
+    }
+
+    /// Order of the model: a score depends on the last `order - 1` tokens of the history.
+    pub fn order(&self) -> usize {
+        self.smoothed.as_ref().map_or(ORDER, KneserNey::order)
+    }
+
+    /// Adds a token stream to a count model. The stream starts after a history of spaces ("the
+    /// start of a transmission is a space"); only the stream's own tokens are targets. A smoothed
+    /// model holds no counts, so it stays as it is.
     pub fn train(&mut self, tokens: &[u8]) {
+        if self.smoothed.is_some() {
+            return;
+        }
         let mut padded = vec![SPACE; ORDER - 1];
         padded.extend_from_slice(tokens);
         for i in ORDER - 1..padded.len() {
             self.total += 1;
             for n in 1..=ORDER {
                 *self.levels[n - 1]
-                    .entry(padded[i + 1 - n..=i].to_vec())
+                    .entry(pack(&padded[i + 1 - n..=i]))
                     .or_insert(0) += 1;
             }
             for m in 1..ORDER {
-                *self.ctx[m].entry(padded[i - m..i].to_vec()).or_insert(0) += 1;
+                *self.ctx[m].entry(pack(&padded[i - m..i])).or_insert(0) += 1;
             }
         }
     }
 
-    /// Drops the n-grams seen once at levels 3 and 4 (their contexts keep the full counts, so
-    /// every stored value stays at most 1).
+    /// Drops the n-grams of a count model seen once at levels 3 and 4 (their contexts keep the
+    /// full counts, so every stored value stays at most 1).
     pub fn prune(&mut self) {
-        for lvl in &mut self.levels[2..] {
+        for lvl in self.levels.iter_mut().skip(2) {
             lvl.retain(|_, &mut c| c > 1);
         }
     }
 
+    /// Whether the model holds counts (a smoothed one does not).
+    pub(crate) fn has_counts(&self) -> bool {
+        self.smoothed.is_none()
+    }
+
+    /// A smoothed model as a machine; `None` for a model of counts.
+    pub(crate) fn contexts(&self) -> Option<Result<Contexts, LangError>> {
+        self.smoothed.as_ref().map(Contexts::new)
+    }
+
+    /// The stored n-grams of `n` tokens, packed (eight bits a token), with their counts, in order.
+    pub(crate) fn counted(&self, n: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.levels
+            .get(n.wrapping_sub(1))
+            .into_iter()
+            .flatten()
+            .map(|(&k, &c)| (k, c))
+    }
+
     fn count(&self, ngram: &[u8]) -> u32 {
         self.levels[ngram.len() - 1]
-            .get(ngram)
+            .get(&pack(ngram))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Stupid-backoff score `S(c | history)` (not a probability distribution).
+    /// Score `S(c | history)`: the probability in a smoothed model, stupid backoff (not a
+    /// probability distribution) in a count model.
     ///
     /// The transmission starts after a space, so the history is `[space] + history` and only its
-    /// last 3 tokens matter. A history shorter than 3 tokens is looked up at the longest level
-    /// that exists, without a backoff penalty for the levels it cannot have.
+    /// last `order - 1` tokens matter. A shorter history is looked up at the longest level that
+    /// exists, without a backoff penalty for the levels it cannot have.
     pub fn score(&self, history: &[u8], c: u8) -> f32 {
-        let mut full = Vec::with_capacity(history.len().min(ORDER - 1) + 1);
-        if history.len() < ORDER - 1 {
-            full.push(SPACE);
+        if let Some(m) = &self.smoothed {
+            return m.log_prob(history, c).exp();
         }
-        full.extend_from_slice(&history[history.len().saturating_sub(ORDER - 1)..]);
-        let h = &full[full.len().saturating_sub(ORDER - 1)..];
+        const H: usize = ORDER - 1;
+        let mut full = [SPACE; H];
+        let known = history.len().min(H);
+        full[H - known..].copy_from_slice(&history[history.len() - known..]);
+        let h = &full[H - (known + 1).min(H)..];
+        let stored = |map: &BTreeMap<u32, u32>, k: u32| map.get(&k).copied().unwrap_or(0);
         let mut factor = 1.0f32;
         for start in 0..h.len() {
             let hist = &h[start..];
-            let mut gram = hist.to_vec();
-            gram.push(c);
-            let n = self.count(&gram);
+            let packed = pack(hist);
+            let n = stored(&self.levels[hist.len()], (packed << 8) | u32::from(c));
             if n > 0 {
                 // a model written by `to_json` always has n <= count(h); `max` only keeps a
                 // damaged file from dividing by zero
-                let denom = self.ctx[hist.len()].get(hist).copied().unwrap_or(0).max(n);
+                let denom = stored(&self.ctx[hist.len()], packed).max(n);
                 return factor * n as f32 / denom as f32;
             }
             factor *= BACKOFF;
@@ -135,7 +207,10 @@ impl NgramModel {
 
     /// `ln S(c | history)`.
     pub fn log_score(&self, history: &[u8], c: u8) -> f32 {
-        self.score(history, c).ln()
+        match &self.smoothed {
+            Some(m) => m.log_prob(history, c),
+            None => self.score(history, c).ln(),
+        }
     }
 
     /// Total log score of a token sequence started after spaces.
@@ -147,23 +222,35 @@ impl NgramModel {
 
     /// Number of stored n-grams over all levels.
     pub fn n_grams(&self) -> usize {
-        self.levels.iter().map(BTreeMap::len).sum()
+        match &self.smoothed {
+            Some(m) => m.n_grams(),
+            None => self.levels.iter().map(BTreeMap::len).sum(),
+        }
     }
 
     /// JSON text of the model (deterministic: keys are ordered).
     pub fn to_json(&self) -> Result<String, LangError> {
-        let conv = |v: &Vec<BTreeMap<Vec<u8>, u32>>| -> Vec<BTreeMap<String, u32>> {
+        // `first`: how many tokens the keys of the first map have
+        let conv = |v: &[BTreeMap<u32, u32>], first: usize| -> Vec<BTreeMap<String, u32>> {
             v.iter()
-                .map(|m| m.iter().map(|(k, &c)| (key(k), c)).collect())
+                .enumerate()
+                .map(|(i, m)| m.iter().map(|(&k, &c)| (key(k, i + first), c)).collect())
                 .collect()
         };
         let stored = Stored {
-            version: VERSION,
-            order: ORDER,
+            version: match self.smoothed {
+                Some(_) => VERSION_SMOOTHED,
+                None => VERSION,
+            },
+            order: self.order(),
             vocab: VOCAB,
             total: self.total,
-            counts: conv(&self.levels),
-            ctx: conv(&self.ctx),
+            counts: conv(&self.levels, 1),
+            ctx: conv(&self.ctx, 0),
+            contexts: self
+                .smoothed
+                .as_ref()
+                .map_or(Vec::new(), KneserNey::to_stored),
         };
         serde_json::to_string(&stored).map_err(|e| LangError::Invalid(e.to_string()))
     }
@@ -172,51 +259,56 @@ impl NgramModel {
     pub fn from_json(text: &str) -> Result<Self, LangError> {
         let st: Stored =
             serde_json::from_str(text).map_err(|e| LangError::Invalid(e.to_string()))?;
-        if st.version != VERSION || st.order != ORDER || st.vocab != VOCAB {
+        let known = match st.version {
+            VERSION => st.order == ORDER,
+            VERSION_SMOOTHED => st.order == st.contexts.len(),
+            _ => false,
+        };
+        if !known || st.vocab != VOCAB {
             return Err(LangError::Invalid(format!(
                 "version {} / order {} / vocabulary {} is not supported",
                 st.version, st.order, st.vocab
             )));
         }
+        if st.version == VERSION_SMOOTHED {
+            return Ok(NgramModel {
+                total: st.total,
+                levels: Vec::new(),
+                ctx: Vec::new(),
+                smoothed: Some(KneserNey::from_stored(&st.contexts)?),
+            });
+        }
         if st.counts.len() != ORDER || st.ctx.len() != ORDER {
             return Err(LangError::Invalid("wrong number of levels".into()));
         }
-        let conv =
-            |v: Vec<BTreeMap<String, u32>>| -> Result<Vec<BTreeMap<Vec<u8>, u32>>, LangError> {
-                v.into_iter()
-                    .map(|m| {
-                        m.into_iter()
-                            .map(|(k, c)| Ok((parse_key(&k)?, c)))
-                            .collect()
-                    })
-                    .collect()
-            };
-        let model = NgramModel {
-            total: st.total,
-            levels: conv(st.counts)?,
-            ctx: conv(st.ctx)?,
+        // `first`: how many tokens the keys of the first map must have
+        let conv = |v: Vec<BTreeMap<String, u32>>, first: usize, wrong_length: &str| {
+            v.into_iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    m.into_iter()
+                        .map(|(k, c)| {
+                            let tokens = parse_key(&k)?;
+                            if tokens.len() != i + first {
+                                return Err(LangError::Invalid(wrong_length.into()));
+                            }
+                            if tokens.iter().any(|&t| usize::from(t) >= VOCAB) {
+                                return Err(LangError::Invalid(
+                                    "a token id is outside the vocabulary".into(),
+                                ));
+                            }
+                            Ok((pack(&tokens), c))
+                        })
+                        .collect::<Result<BTreeMap<u32, u32>, LangError>>()
+                })
+                .collect::<Result<Vec<_>, LangError>>()
         };
-        for (n, lvl) in model.levels.iter().enumerate() {
-            if lvl.keys().any(|k| k.len() != n + 1) {
-                return Err(LangError::Invalid("an n-gram has the wrong length".into()));
-            }
-        }
-        for (m, lvl) in model.ctx.iter().enumerate() {
-            if lvl.keys().any(|k| k.len() != m) {
-                return Err(LangError::Invalid("a context has the wrong length".into()));
-            }
-        }
-        let all = model.levels.iter().chain(&model.ctx);
-        if all
-            .flat_map(|l| l.keys())
-            .flatten()
-            .any(|&t| usize::from(t) >= VOCAB)
-        {
-            return Err(LangError::Invalid(
-                "a token id is outside the vocabulary".into(),
-            ));
-        }
-        Ok(model)
+        Ok(NgramModel {
+            total: st.total,
+            levels: conv(st.counts, 1, "an n-gram has the wrong length")?,
+            ctx: conv(st.ctx, 0, "a context has the wrong length")?,
+            smoothed: None,
+        })
     }
 
     /// Writes the model to a file.
@@ -232,7 +324,7 @@ impl NgramModel {
     }
 }
 
-/// Scores hypotheses with an n-gram model: `extend = weight * ln S(next | last 3 tokens)`.
+/// Scores hypotheses with an n-gram model: `extend = weight * ln S(next | history)`.
 pub struct NgramScorer {
     /// The model.
     pub lm: NgramModel,
@@ -347,6 +439,68 @@ mod tests {
         assert_eq!(NgramModel::load(&path).unwrap(), m);
         std::fs::remove_file(&path).ok();
         assert!(NgramModel::load(&path).is_err());
+    }
+
+    fn smoothed() -> NgramModel {
+        let texts: Vec<Vec<u8>> = ["CQ CQ DE SP9ABC K", "SP9ABC DE DL1XYZ GM = NAME IS HANS"]
+            .iter()
+            .map(|t| encode(t).unwrap())
+            .collect();
+        NgramModel::kneser_ney(&texts, 6, &[]).unwrap()
+    }
+
+    #[test]
+    fn a_smoothed_model_saves_and_loads_with_identical_scores() {
+        let m = smoothed();
+        assert_eq!((m.order(), m.total), (6, 51));
+        let text = m.to_json().unwrap();
+        assert!(text.starts_with("{\"version\":2,\"order\":6,"), "{text}");
+        assert!(!text.contains("\"counts\"") && !text.contains("\"ctx\""));
+        let back = NgramModel::from_json(&text).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(
+            back.to_json().unwrap(),
+            text,
+            "serialisation is deterministic"
+        );
+        for h in ["", "D", "NAME ", "SP9ABC DE"] {
+            let h = encode(h).unwrap();
+            for tok in 1..VOCAB as u8 {
+                assert_eq!(m.score(&h, tok).to_bits(), back.score(&h, tok).to_bits());
+                assert!(m.score(&h, tok) > 0.0 && m.score(&h, tok) <= 1.0);
+                assert!((m.score(&h, tok).ln() - m.log_score(&h, tok)).abs() < 1e-3);
+            }
+        }
+        let sum = |t: &str| m.sequence_log_score(&encode(t).unwrap());
+        assert!(sum("CQ DE SP9ABC") > sum("QC ED PS9CBA"));
+    }
+
+    #[test]
+    fn a_smoothed_model_has_no_counts_to_change() {
+        let mut m = smoothed();
+        m.train(&encode("TEST").unwrap());
+        m.prune();
+        assert_eq!(m, smoothed());
+        assert!(m.n_grams() > 100);
+        assert_eq!(NgramModel::new().order(), ORDER);
+    }
+
+    #[test]
+    fn a_smoothed_file_with_a_wrong_header_is_an_error() {
+        let good = smoothed().to_json().unwrap();
+        for (from, to) in [
+            ("\"version\":2", "\"version\":1"),
+            ("\"version\":2", "\"version\":3"),
+            ("\"order\":6", "\"order\":5"),
+            ("\"vocab\":49", "\"vocab\":48"),
+            ("\"contexts\"", "\"other\""),
+        ] {
+            assert!(good.contains(from));
+            assert!(
+                NgramModel::from_json(&good.replacen(from, to, 1)).is_err(),
+                "{from} -> {to}"
+            );
+        }
     }
 
     #[test]

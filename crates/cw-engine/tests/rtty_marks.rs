@@ -50,6 +50,7 @@ fn book_only(scp: PathBuf) -> ContextConfig {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
+        second: None,
     }
 }
 
@@ -245,6 +246,15 @@ fn set_receiver_rebuilds_once_with_the_receiver_and_its_context() {
             center_hz: centre,
             ..RttyConfig::default()
         }),
+        Some(book_only(missing.clone())),
+    ));
+    // a step of the tuning: the same context, the channel moves on the same engine
+    let next = centre + 5.0;
+    worker.send(Command::SetReceiver(
+        Some(RttyConfig {
+            center_hz: next,
+            ..RttyConfig::default()
+        }),
         Some(book_only(missing)),
     ));
     let mut opened = Vec::new();
@@ -256,13 +266,13 @@ fn set_receiver_rebuilds_once_with_the_receiver_and_its_context() {
             Ok(EngineEvent::Error(_)) => errors += 1,
             Ok(_) => {}
             Err(_) => {
-                if opened.len() >= 2 {
+                if opened.len() >= 3 {
                     break;
                 }
             }
         }
     }
     worker.send(Command::Stop);
-    assert!(opened.contains(&centre), "{opened:?}");
+    assert_eq!(opened[opened.len() - 2..], [centre, next]);
     assert_eq!(errors, 0);
 }

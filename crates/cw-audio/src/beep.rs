@@ -3,10 +3,12 @@
 //! The samples of a pattern are computed before they are queued; the output callback only moves
 //! them from a lock-free ring to the device (no allocation, no lock, no I/O in the callback).
 
+use crate::capture::{StreamError, StreamErrorKind};
 use crate::error::AudioError;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use std::f64::consts::PI;
+use std::sync::{Arc, OnceLock};
 
 /// The alarm tones sit above the usual CW tone (400-900 Hz) so they are not mistaken for a signal.
 pub const TONE_LOW_HZ: f64 = 1318.0;
@@ -82,11 +84,17 @@ pub fn list_output_devices() -> Result<Vec<String>, AudioError> {
     Ok(out)
 }
 
+/// Whether the stream is over after an error of this kind; an underrun or a busy device passes by itself.
+fn ends_the_beeps(kind: StreamErrorKind) -> bool {
+    !matches!(kind, StreamErrorKind::Overrun | StreamErrorKind::Busy)
+}
+
 /// An open output stream that plays patterns; dropping it stops the stream.
 pub struct Beeper {
     _stream: Stream,
     producer: rtrb::Producer<f32>,
     sample_rate: u32,
+    error: Arc<OnceLock<StreamError>>,
 }
 
 impl Beeper {
@@ -110,7 +118,17 @@ impl Beeper {
         let channels = usize::from(supported.channels()).max(1);
         let config = supported.config();
         let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(rate as usize * RING_S);
-        let on_error = |_e: cpal::Error| {};
+        let error = Arc::new(OnceLock::new());
+        let slot = Arc::clone(&error);
+        let on_error = move |e: cpal::Error| {
+            let e = StreamError {
+                kind: StreamErrorKind::from_cpal(e.kind()),
+                text: e.to_string(),
+            };
+            if ends_the_beeps(e.kind) {
+                let _ = slot.set(e); // the first one counts; no lock, this may be the audio thread
+            }
+        };
         let stream = match format {
             SampleFormat::F32 => dev.build_output_stream(
                 config,
@@ -142,7 +160,13 @@ impl Beeper {
             _stream: stream,
             producer,
             sample_rate: rate,
+            error,
         })
+    }
+
+    /// The error that ended the stream (the device was unplugged, say): nothing is heard until a new `Beeper` is opened.
+    pub fn error(&self) -> Option<StreamError> {
+        self.error.get().cloned()
     }
 
     /// Queues a pattern at `volume` (0 to 1). Samples that do not fit in the ring are dropped.
@@ -158,6 +182,14 @@ impl Beeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_underrun_does_not_end_the_beeps_and_a_lost_device_does() {
+        assert!(!ends_the_beeps(StreamErrorKind::Overrun));
+        assert!(!ends_the_beeps(StreamErrorKind::Busy));
+        assert!(ends_the_beeps(StreamErrorKind::Lost));
+        assert!(ends_the_beeps(StreamErrorKind::Other));
+    }
 
     #[test]
     fn lengths_follow_the_pattern() {

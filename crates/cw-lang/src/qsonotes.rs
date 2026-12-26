@@ -243,6 +243,15 @@ impl QsoNotes {
         }
     }
 
+    /// The final text of `channel` since the last time, as the second opinion judged it (T67.16). The notes wait for it: they are not given the first reading
+    /// of such a channel. The first call is empty and says that there will be one; only the spaces end the words of the channel from then on.
+    pub fn final_text(&mut self, channel: u32, chars: &[DecodedChar]) {
+        self.words.end_with_spaces(channel);
+        for ch in chars {
+            self.push(channel, ch);
+        }
+    }
+
     /// The key silence of `channel` for its word feed (T38.6, [`ChannelWords::set_key_silence`]).
     pub fn set_key_silence(&mut self, channel: u32, silence_s: Option<f64>) {
         self.words.set_key_silence(channel, silence_s);
@@ -562,6 +571,33 @@ mod tests {
             run(&mut n, 10.0 + 100.0 * i as f64, t);
         }
         n.view()
+    }
+
+    #[test]
+    fn the_final_text_comes_late_and_in_parts_and_no_silence_cuts_its_words() {
+        let mut n = QsoNotes::new(Some("SP9XYZ".into()));
+        n.final_text(0, &[]);
+        let mut t = 10.0;
+        // a cut inside of a long transmission falls into a word
+        for (part, end) in [("SP9XYZ DE DL1ABC NAME HA", ""), ("NS QTH BERLIN K", " ")] {
+            let tokens = cw_core::token::encode(part).unwrap();
+            let space = end.chars().map(|_| cw_core::token::SPACE);
+            let mut chars = Vec::new();
+            for token in tokens.into_iter().chain(space) {
+                t += 0.1;
+                chars.push(DecodedChar::new(token, t, 1.0));
+            }
+            n.final_text(0, &chars);
+            for later in [4.0, 8.0] {
+                n.set_key_silence(0, Some(later));
+                n.tick(t + later);
+            }
+        }
+        n.end_channel(0);
+        let v = n.view();
+        assert_eq!(v.text(NoteField::TheirCall), "DL1ABC");
+        assert_eq!(v.text(NoteField::Name), "HANS");
+        assert_eq!(v.text(NoteField::Qth), "BERLIN");
     }
 
     #[test]

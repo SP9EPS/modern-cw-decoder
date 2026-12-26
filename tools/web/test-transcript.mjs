@@ -121,6 +121,7 @@ try {
   await page.keyboard.press('Control+0');
   check('Ctrl 0 restores the Ragchew 24', (await size()) === 24, `${await size()}`);
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
+  await page.context().close();
 
   // screenshot: the setup folded away so the work area fills the page
   const shot = await t.open({ width: 1200, height: 700 });

@@ -48,6 +48,9 @@ export const SHORTCUTS = [
   { id: 'wfSpeed', text: 'sc_wf_speed', keys: '+ / -', match: (e, ctrl) => !ctrl && !e.altKey && ['+', '=', '-'].includes(e.key) },
   // "Magic selection" (M50, T50.7): Z opens it; while it is open the arrows, Enter, Space, S and Esc are its keys (`magnify-ui.js`, before this table)
   { id: 'magnify', text: 'sc_magnify', keys: 'Z', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' },
+  { id: 'replay', text: 'sc_replay', keys: 'V', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v' },
+  // "A place for CQ" (FUNC4.3): opens and closes the panel; Esc closes it too (`onKeydown`, before this table)
+  { id: 'cqPlace', text: 'sc_cq', keys: 'Q', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'q' },
   // Space pauses and resumes the audio file that plays (T57.1, D3); with another focus than a button or a field of its own, and not for an IQ file (its Space is `wideKeys`)
   { id: 'filePause', text: 'sc_file_pause', keys: '', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key === ' ' },
   // the keys of an open IQ file (T43.3d): they act on the view, not on the tuning; the handling is `WidePanel.key`, before this table

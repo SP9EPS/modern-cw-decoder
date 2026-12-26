@@ -29,68 +29,61 @@ const settle = (p) => p.waitForTimeout(260);
 try {
   const bad = [];
   const widths = [900, 1000, 1100, 1280];
-  for (const code of process.env.L8_QUICK ? ['en', 'uk'] : CODES) {
-    for (const width of widths) {
-      const p = await t.open({ width, height: 700, lang: code, permissions: ['microphone'] });
-      await p.evaluate(() => localStorage.setItem('cw.mycall', 'SP9XYZ'));
-      await p.reload();
-      await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
-      await settle(p);
-      const tag = `${code}@${width}`;
-      const idle = await signature(p);
-      await p.click('#run-btn');
-      await p.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 20000 });
-      await settle(p);
-      const running = await signature(p);
-      // the signal: the speed and the level change all the time and an overload comes and goes; the plan must not
-      await p.evaluate(() => {
-        window.__cw.wpm = 25;
-        window.__cw.clipUntil = performance.now() + 60000;
-      });
-      await settle(p);
-      const clipping = await signature(p);
-      const word = await p.evaluate(() => {
-        const el = document.getElementById('clip-indicator');
-        const r = el.getBoundingClientRect();
-        return { shown: el.getClientRects().length > 0, inside: r.right <= innerWidth && r.left >= 0 };
-      });
-      await p.evaluate(() => { window.__cw.clipUntil = 0; });
-      await settle(p);
-      const quiet = await signature(p);
-      await p.click('#record-btn');
-      await p.waitForTimeout(1500);
-      const recording = await signature(p);
-      const label = await p.evaluate(() => document.getElementById('record-btn').getAttribute('aria-label'));
-      await p.click('#record-btn');
-      await p.waitForTimeout(800);
-      await p.click('#run-btn');
-      await p.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 20000 });
-      await settle(p);
-      const after = await signature(p);
-      if (running !== idle && !(width <= 1000 && recording)) {
-        // the word "Start" and "Stop" differ in width: only the rows may not change
-        if (running.split(' ')[0] !== idle.split(' ')[0]) bad.push(`${tag}: rows ${idle} -> ${running}`);
-      }
-      if (clipping !== quiet) bad.push(`${tag}: the overload changes the bar: ${quiet} -> ${clipping}`);
-      // the word is part of the meter: where the meter was given up for room (the program has the same order) it goes with it
-      if (clipping.includes('meter') && (!word.shown || !word.inside)) bad.push(`${tag}: the overload word is not seen (${JSON.stringify(word)})`);
-      if (after !== idle) bad.push(`${tag}: the bar did not come back: ${idle} -> ${after}`);
-      if (label !== null) bad.push(`${tag}: stale aria-label ${label}`);
-      if (recording.split(' ')[0] !== '1row' && idle.split(' ')[0] === '1row' && width >= 1000) {
-        // two rows are allowed only when even the smallest form does not fit
-        if (!recording.includes('dot') || !recording.includes('icon')) bad.push(`${tag}: two rows with room to give: ${recording}`);
-      }
-      await p.context().close();
+  const bars = (process.env.L8_QUICK ? ['en', 'uk'] : CODES).flatMap((code) => widths.map((width) => ({ code, width })));
+  await t.each(bars, async ({ code, width }) => {
+    const p = await t.open({ width, height: 700, lang: code, permissions: ['microphone'], storage: { mycall: 'SP9XYZ' } });
+    await settle(p);
+    const tag = `${code}@${width}`;
+    const idle = await signature(p);
+    await p.click('#run-btn');
+    await p.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 20000 });
+    await settle(p);
+    const running = await signature(p);
+    // the signal: the speed and the level change all the time and an overload comes and goes; the plan must not
+    await p.evaluate(() => {
+      window.__cw.wpm = 25;
+      window.__cw.clipUntil = performance.now() + 60000;
+    });
+    await settle(p);
+    const clipping = await signature(p);
+    const word = await p.evaluate(() => {
+      const el = document.getElementById('clip-indicator');
+      const r = el.getBoundingClientRect();
+      return { shown: el.getClientRects().length > 0, inside: r.right <= innerWidth && r.left >= 0 };
+    });
+    await p.evaluate(() => { window.__cw.clipUntil = 0; });
+    await settle(p);
+    const quiet = await signature(p);
+    await p.click('#record-btn');
+    await p.waitForTimeout(1500);
+    const recording = await signature(p);
+    const label = await p.evaluate(() => document.getElementById('record-btn').getAttribute('aria-label'));
+    await p.click('#record-btn');
+    await p.waitForTimeout(800);
+    await p.click('#run-btn');
+    await p.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 20000 });
+    await settle(p);
+    const after = await signature(p);
+    if (running !== idle && !(width <= 1000 && recording)) {
+      // the word "Start" and "Stop" differ in width: only the rows may not change
+      if (running.split(' ')[0] !== idle.split(' ')[0]) bad.push(`${tag}: rows ${idle} -> ${running}`);
     }
-  }
+    if (clipping !== quiet) bad.push(`${tag}: the overload changes the bar: ${quiet} -> ${clipping}`);
+    // the word is part of the meter: where the meter was given up for room (the program has the same order) it goes with it
+    if (clipping.includes('meter') && (!word.shown || !word.inside)) bad.push(`${tag}: the overload word is not seen (${JSON.stringify(word)})`);
+    if (after !== idle) bad.push(`${tag}: the bar did not come back: ${idle} -> ${after}`);
+    if (label !== null) bad.push(`${tag}: stale aria-label ${label}`);
+    if (recording.split(' ')[0] !== '1row' && idle.split(' ')[0] === '1row' && width >= 1000) {
+      // two rows are allowed only when even the smallest form does not fit
+      if (!recording.includes('dot') || !recording.includes('icon')) bad.push(`${tag}: two rows with room to give: ${recording}`);
+    }
+    await p.context().close();
+  });
   check('the bar is one plan at every width while receiving, recording and with an overload, and comes back', bad.length === 0, bad.slice(0, 12).join(' | '));
 
   // L8-d7: the sign of a wrong zone takes no width, the field keeps its row
   {
-    const p = await t.open({ width: 1000, height: 700, lang: 'en' });
-    await p.evaluate(() => { localStorage.setItem('cw.ws', 'contest'); localStorage.setItem('cw.mycall', 'SP9XYZ'); });
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+    const p = await t.open({ width: 1000, height: 700, lang: 'en', storage: { ws: 'contest', mycall: 'SP9XYZ' } });
     await p.feed('contest', { config: { mode: 'fixed', freq_hz: 600 } });
     const tops = () => p.$$eval('#exchange-fields .xarea.run .xf', (els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
     const before = await tops();
@@ -112,10 +105,7 @@ try {
 
   // L8-d5, L8-d6: one list of alarms as the program's, one row per transmission and kind
   {
-    const p = await t.open({ width: 1200, height: 700, lang: 'en' });
-    await p.evaluate(() => localStorage.setItem('cw.mycall', 'SP9XYZ'));
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+    const p = await t.open({ width: 1200, height: 700, lang: 'en', storage: { mycall: 'SP9XYZ' } });
     await p.evaluate(() => {
       const ev = (t0, t_para, kind) => ({ type: 'mycall', kind, channel: 0, t_start: t0, t_end: t0 + 1, t_para, heard: 'SP9XYZ', freq_hz: 600 });
       window.__cwTest.inject([{ type: 'opened', channel: 0, freq_hz: 600, time_s: 0 }, ev(14, 10, 'exact'), ev(20, 10, 'exact'), ev(50, 45, 'exact'), ev(51, 45, 'partial')]);
@@ -139,10 +129,7 @@ try {
 
   // L8-C13: Esc in the Settings puts away the callsign being typed
   {
-    const p = await t.open({ width: 1200, height: 700, lang: 'en' });
-    await p.evaluate(() => localStorage.removeItem('cw.mycall'));
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+    const p = await t.open({ width: 1200, height: 700, lang: 'en', storage: { mycall: null } });
     await p.click('#settings-btn');
     await p.click('#my-call-input').catch(() => p.evaluate(() => document.getElementById('my-call-input').focus()));
     await p.evaluate(() => document.getElementById('my-call-input').focus());
@@ -156,10 +143,7 @@ try {
 
   // decision 3: a shift change keeps the mark tone
   {
-    const p = await t.open({ width: 1200, height: 700, lang: 'en' });
-    await p.evaluate(() => { localStorage.setItem('cw.rtty', '1'); localStorage.setItem('cw.rtty-center', '2210'); localStorage.setItem('cw.rtty-shift', '170'); });
-    await p.reload();
-    await p.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+    const p = await t.open({ width: 1200, height: 700, lang: 'en', storage: { rtty: '1', 'rtty-center': '2210', 'rtty-shift': '170' } });
     const mark = () => p.evaluate(() => Number(document.getElementById('freq-input').value));
     const m0 = await mark();
     await p.evaluate(() => { const s = document.getElementById('rtty-shift-preset'); s.value = '425'; s.dispatchEvent(new Event('change')); });
@@ -169,6 +153,8 @@ try {
     check('a shift button and the free shift field keep the mark tone', m0 === 2125 && m1 === m0 && m2 === m0, `${m0} ${m1} ${m2}`);
     await p.context().close();
   }
+} catch (e) {
+  check('test ran to the end', false, String(e.stack || e));
 } finally {
   await t.finish();
 }

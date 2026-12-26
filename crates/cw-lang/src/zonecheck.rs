@@ -3,9 +3,9 @@
 //! pattern:
 //! (the rule itself lives in [`crate::sender`], shared with the exchange card)
 //! - `<CALL> 5NN ZZ` with CALL not the channel's CQ station: the CQ station sends, ZZ is its zone,
-//!   CALL becomes the addressee;
-//! - `TU 5NN ZZ`, `R 5NN ZZ`, `5NN ZZ`, or `<CQ station> 5NN ZZ`: the caller sends, ZZ is the
-//!   zone of the last addressee.
+//!   CALL becomes the called station;
+//! - `TU 5NN ZZ`, `R 5NN ZZ`, `5NN ZZ`, or `<CQ station> 5NN ZZ` in the next transmission: the called station sends, ZZ is its
+//!   zone. In the same transmission ZZ tells which of the two sends.
 //!
 //! No callsign to attribute, a callsign with `/`, or one not in the country file: no warning.
 
@@ -46,10 +46,9 @@ fn zone_word(w: &str) -> Option<u8> {
 impl ZoneChecker {
     /// A checker for one channel.
     pub fn new(table: Arc<CtyTable>) -> Self {
-        ZoneChecker {
-            table,
-            rule: SenderRule::new(),
-        }
+        let mut rule = SenderRule::new();
+        rule.set_zones(Some(Arc::clone(&table)));
+        ZoneChecker { table, rule }
     }
 
     /// Forgets the CQ station and the sender named before (Clear, a retune, a new file): the next zone check names
@@ -69,14 +68,15 @@ impl ZoneChecker {
                 self.rule.prosign();
                 continue;
             }
-            let Some(att) = self.rule.feed(w, t_s, t_s, is_report(w)) else {
+            let report = is_report(w);
+            // the zone of a report is the word after it
+            let word = if report { words.get(i + 1) } else { Some(w) };
+            let zone = word.and_then(|z| Some((*z, zone_word(z)?)));
+            let number = zone.map(|(z, _)| z);
+            let Some(att) = self.rule.feed_with(w, t_s, t_s, report, number) else {
                 continue;
             };
-            let Some((zone, zi)) = words
-                .get(i + 1)
-                .and_then(|z| zone_word(z))
-                .map(|z| (z, i + 1))
-            else {
+            let Some((_, zone)) = zone else {
                 continue;
             };
             let Some(call) = att.sender else {
@@ -85,7 +85,7 @@ impl ZoneChecker {
             if let Some(allowed) = self.table.allowed_zones(&call) {
                 if !allowed.contains(&zone) {
                     out.push(ZoneWarning {
-                        word: zi,
+                        word: i + 1,
                         call,
                         zone,
                         allowed: allowed.to_vec(),
@@ -213,6 +213,33 @@ mod tests {
         assert!(c.check("SP9ABC SP9ABC 5NN 15", 8.0).is_empty());
         // a caller with a wrong zone is still found
         assert_eq!(c.check("SP9ABC SP9ABC 5NN 14", 12.0).len(), 1);
+    }
+
+    #[test]
+    fn both_reports_of_one_transmission_are_checked_each_against_its_own_station() {
+        // T67.18: SP9ABC (zone 15) runs and DL1XYZ (zone 14) calls it on the same tone
+        let mut c = checker();
+        assert!(c.check("CQ TEST SP9ABC", 0.0).is_empty());
+        let mut warned = |text: &str, t_s: f64| -> Vec<(usize, String, u8)> {
+            let all = c.check(text, t_s).into_iter();
+            all.map(|w| (w.word, w.call, w.zone)).collect()
+        };
+        assert!(warned("DL1XYZ DL1XYZ 5NN 15 5NN 14 TU", 4.0).is_empty());
+        assert!(warned("DL1XYZ 5NN 15 DL1XYZ 5NN 14 TU", 8.0).is_empty());
+        // the CQ station sends its zone again
+        assert!(warned("DL1XYZ 5NN 15 5NN 15", 12.0).is_empty());
+        assert!(warned("TU 5NN 14", 16.0).is_empty());
+        // a wrong zone of either is found
+        let text = "DL1XYZ DL1XYZ 5NN 16 5NN 17 TU";
+        let want = [(3, "SP9ABC".to_string(), 16), (5, "DL1XYZ".to_string(), 17)];
+        assert_eq!(warned(text, 60.0), want);
+        // the zone of a report that ended the transmission before
+        assert!(warned("DL1XYZ 5NN", 100.0).is_empty());
+        assert!(warned("15 5NN 14 5NN 15", 104.0).is_empty());
+        // the report of the CQ station was not read: the zone is that of the caller's country
+        let mut c = checker();
+        assert!(c.check("CQ TEST SP9ABC", 0.0).is_empty());
+        assert!(c.check("DL1XYZ DL1XYZ 5NN 14", 4.0).is_empty());
     }
 
     #[test]

@@ -8,11 +8,19 @@ use cw_lang::owncall::OwnCallKind;
 pub trait Sounder {
     /// Plays `pattern` at `volume` (0 to 1).
     fn play(&mut self, pattern: cw_audio::BeepPattern, volume: f32);
+    /// Why nothing is heard any more (the device was unplugged), `None` while the output works.
+    fn error(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Sounder for cw_audio::Beeper {
     fn play(&mut self, pattern: cw_audio::BeepPattern, volume: f32) {
         cw_audio::Beeper::play(self, pattern, volume);
+    }
+
+    fn error(&self) -> Option<String> {
+        cw_audio::Beeper::error(self).map(|e| e.text)
     }
 }
 

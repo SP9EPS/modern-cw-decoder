@@ -5,12 +5,14 @@
 //! call [`RigClient::set_freq`] (the rule is the caller's, see `docs/tasks/M40-radio.md`).
 
 pub mod convert;
+pub mod dial;
 pub mod error;
 pub mod flrig;
 pub mod rigctld;
 pub mod types;
 
 pub use convert::{audio_to_rf, tune_target, Convention, DisplayKind};
+pub use dial::{DialWatch, Turned, DIAL_FAR_HZ, DIAL_GAP_S, DIAL_NEAR_HZ, DIAL_STEP_HZ};
 pub use error::RigError;
 pub use flrig::FlrigClient;
 pub use rigctld::RigctldClient;

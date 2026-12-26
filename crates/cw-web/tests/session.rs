@@ -40,6 +40,11 @@ fn clip48k_at(text: &str, wpm: f64, tone_hz: f64) -> Vec<f32> {
 
 /// The same clip at its own rate, 8 kHz (a file of the page is played at its rate, UX38b-6).
 fn clip8k_at(text: &str, wpm: f64, tone_hz: f64) -> Vec<f32> {
+    clip8k_in_noise(text, wpm, tone_hz, 15.0)
+}
+
+/// Like [`clip8k_at`] with another signal-to-noise ratio (dB).
+fn clip8k_in_noise(text: &str, wpm: f64, tone_hz: f64, snr_db: f64) -> Vec<f32> {
     let sc = Scenario {
         seed: 1,
         lead_in_s: 1.0,
@@ -52,7 +57,7 @@ fn clip8k_at(text: &str, wpm: f64, tone_hz: f64) -> Vec<f32> {
             fading: Fading::None,
         },
         callsigns: vec![],
-        snr_db: 15.0,
+        snr_db,
         qrm: vec![],
         qrn: vec![],
         carriers: vec![],
@@ -304,13 +309,45 @@ fn a_context_session_revises_like_the_engine() {
     }
 }
 
-/// T48.10: the configuration of T48.8 on the page: the ragchew model, the word lists in the assets and `rolling_preset`; without the
-/// word list the same session runs with no word bonus, and `rolling_preset` without `rolling` is refused.
+/// T67.7: with `second` a transmission that the network hears badly is read again from its sound, and the page is told so; without
+/// it nothing on the page says anything about a second opinion.
+#[test]
+fn a_badly_heard_transmission_gets_a_second_opinion() {
+    let mut assets = model_assets("models/cw-v1-s-v7");
+    assets.lm_json = Some(std::fs::read_to_string(root().join("models/lm-v1.json")).unwrap());
+    assets.scp = Some(b"SP9ABC\nDL1XYZ\n".to_vec());
+    let audio = clip8k_in_noise(TEXT, 20.0, 600.0, -11.0);
+    let config = |second| {
+        format!(r#"{{"sample_rate":8000,"context":{{"second":{second},"profile":"General"}}}}"#)
+    };
+    // its character model is asked for by name
+    let e = Session::new(&parse_config(&config(true)).unwrap(), &assets)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("second opinion"), "{e}");
+    assets.second_lm_json = assets.lm_json.clone();
+    let revisions = |second| -> Vec<serde_json::Value> {
+        let json = run_session(&config(second), &assets, &audio, 2048).0;
+        let all = objects(&json);
+        all.into_iter()
+            .filter(|o| o["type"] == "revision")
+            .collect()
+    };
+    assert!(revisions(false).iter().all(|o| o.get("second").is_none()));
+    let with = revisions(true);
+    let last = with.last().unwrap();
+    assert_eq!(last["second"], true, "{last}");
+    assert!(last["ctx"].as_str().unwrap().contains("SP9ABC"), "{last}");
+}
+
+/// T48.10, T48.13: the configuration of `rolling_context` on the page: the ragchew model, the word lists in the assets and
+/// `rolling_preset`; without the word list the same session runs with no word bonus, and `rolling_preset` without `rolling` is refused.
 #[test]
 fn the_rolling_preset_runs_with_and_without_the_word_list() {
     let mut assets = model_assets("models/cw-v1-s-v7");
     assets.lm_json =
-        Some(std::fs::read_to_string(root().join("models/lm-ragchew-open-v1.json")).unwrap());
+        Some(std::fs::read_to_string(root().join("models/lm-ragchew-open-v2.json")).unwrap());
     assets.scp = Some(b"SP9ABC\nDL1XYZ\n".to_vec());
     let audio = clip48k();
     let config =
@@ -322,6 +359,29 @@ fn the_rolling_preset_runs_with_and_without_the_word_list() {
     let with = run_session(config, &assets, &audio, 2048).0;
     assert!(text_of(&objects(&with)).contains("SP9ABC"));
     assert!(parse_config(r#"{"context":{"rolling_preset":true}}"#).is_err());
+}
+
+/// T48.13: the page and the packages carry the language model whose weights the engine's constants are; another file with the same
+/// weights would still run, only worse, so nothing else would notice.
+#[test]
+fn the_page_and_the_packages_carry_the_ragchew_model_of_the_engine() {
+    let model = cw_engine::ROLLING_LM_FILE;
+    let family = "lm-ragchew-open-v";
+    assert!(model.starts_with(family) && root().join("models").join(model).is_file());
+    for file in [
+        "web/app.js",
+        "web/decoder-worker.js",
+        "tools/web/build.sh",
+        "tools/package-windows.ps1",
+    ] {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        let named: Vec<&str> = text
+            .match_indices(family)
+            .map(|(at, _)| &text[at..text.len().min(at + model.len())])
+            .collect();
+        assert!(!named.is_empty(), "{file} does not name {model}");
+        assert!(named.iter().all(|n| *n == model), "{file}: {named:?}");
+    }
 }
 
 #[test]
@@ -410,6 +470,198 @@ fn the_frequency_can_change_while_running() {
     assert!(s.set_mode(r#"{"freq_hz":5}"#).is_err());
     s.finish();
     assert!(s.set_mode("{}").is_err());
+}
+
+/// A session that heard DL5QSL at 460 Hz and G4QRN at 820 Hz with many signals, and the transmission of the second one.
+fn two_stations_heard() -> (Session, Vec<f32>) {
+    // the first word of the recording may be read only in part
+    let on_the_card = clip8k_at("CQ CQ TEST DL5QSL DL5QSL TEST", 25.0, 460.0);
+    let picked = clip8k_at("CQ TEST G4QRN G4QRN TEST", 25.0, 820.0);
+    let mut audio = vec![0.0f32; 6 * 8000 + on_the_card.len().max(picked.len())];
+    for (clip, at) in [(&on_the_card, 0), (&picked, 5 * 8000)] {
+        for (a, x) in audio[at..].iter_mut().zip(clip) {
+            *a += 0.5 * x;
+        }
+    }
+    let mut s = Session::new(
+        &parse_config(
+            r#"{"sample_rate":8000,"mode":"multi","decoder":"classic","workspace":"contest","per_channel":true,"collect_channels":true}"#,
+        )
+        .unwrap(),
+        &Assets::default(),
+    )
+    .unwrap();
+    for block in audio.chunks(2048) {
+        s.push_audio(block);
+    }
+    (s, picked)
+}
+
+/// The labels at the tones in the JSON of the cards.
+fn calls(cards: &serde_json::Value) -> Vec<String> {
+    let list = cards["channel_calls"].as_array().unwrap().iter();
+    list.map(|c| c["call"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Found in FUNC6.3: the label at the tone was read from the exchange card, so after a click on one of many stations it named another one.
+#[test]
+fn a_station_picked_from_many_is_labelled_with_the_call_heard_on_its_tone() {
+    let (mut s, picked) = two_stations_heard();
+    let cards = |s: &mut Session| -> serde_json::Value {
+        serde_json::from_str(&s.take_cards().expect("changed cards")).unwrap()
+    };
+    let many = cards(&mut s);
+    assert_eq!(calls(&many), ["CQ DL5QSL", "CQ G4QRN"]);
+    assert_eq!(many["exchange"]["run"]["call"], "DL5QSL");
+    // the click, a few hertz beside the tone
+    s.set_mode(r#"{"mode":"single","decoder":"classic","freq_hz":815}"#)
+        .unwrap();
+    let one = cards(&mut s);
+    assert_eq!(one["exchange"]["run"]["call"], "DL5QSL", "the last QSO");
+    assert_eq!(calls(&one), ["CQ G4QRN"]);
+    let open: serde_json::Value = serde_json::from_str(&s.channels_json()).unwrap();
+    assert_eq!(one["channel_calls"][0]["channel"], open[0]["channel"]);
+    // it goes on under the same callsign
+    for block in picked.chunks(2048) {
+        s.push_audio(block);
+    }
+    assert_eq!(calls(&cards(&mut s)), ["CQ G4QRN"]);
+}
+
+/// The review of T39.36: the callsign of a station that is no longer at the tone. A tuning of the radio by the page moves every tone, a turn of its
+/// knob is not known here: then a tone a few hertz away can be another station, and the callsign has a `?`.
+#[test]
+fn no_tuning_gives_a_signal_the_callsign_of_the_station_that_was_at_its_tone() {
+    let (mut s, _) = two_stations_heard();
+    let mut last = serde_json::Value::Null;
+    let mut labels = |s: &mut Session| {
+        if let Some(json) = s.take_cards() {
+            last = serde_json::from_str(&json).unwrap();
+        }
+        calls(&last)
+    };
+    let one = |hz: f64| format!(r#"{{"mode":"single","decoder":"classic","freq_hz":{hz}}}"#);
+    s.set_mode(&one(820.0)).unwrap();
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    // "Tune radio here" before its next word: it comes to the tone where DL5QSL was
+    s.shift_tracks(-360.0);
+    let open: serde_json::Value = serde_json::from_str(&s.channels_json()).unwrap();
+    assert!((open[0]["freq_hz"].as_f64().unwrap() - 460.0).abs() < 1.0);
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    s.push_audio(&[0.0; 4000]);
+    assert_eq!(labels(&mut s), ["CQ G4QRN"], "with the next block");
+    // the same tone again is no tuning, a step of the keys is fine tuning, a click 10 Hz away is on another signal
+    s.set_mode(&one(460.0)).unwrap();
+    assert_eq!(labels(&mut s), ["CQ G4QRN"], "the same tone");
+    let step = one(470.0).replace('}', r#","stepped_hz":10}"#);
+    s.set_mode(&step).unwrap();
+    assert_eq!(labels(&mut s), ["CQ G4QRN"], "a step of the keys");
+    s.set_mode(&one(455.0)).unwrap();
+    assert_eq!(labels(&mut s), ["CQ G4QRN?"], "a click near it");
+    s.set_mode(&one(640.0)).unwrap();
+    assert!(labels(&mut s).is_empty(), "another tone");
+}
+
+/// The clock of the readings of a radio, s.
+struct Dial(f64);
+
+impl Dial {
+    /// The radio receives in CW with its dial `hz` above 7030 kHz: two readings, 250 ms apart.
+    fn turn_to(&mut self, s: &mut Session, hz: f64) {
+        for _ in 0..2 {
+            self.0 += 0.25;
+            let json = format!(
+                r#"{{"freq_hz":{},"mode":"cw","ptt":false,"display":"signal","pitch_hz":600}}"#,
+                7_030_000.0 + hz
+            );
+            s.read_dial(&json, self.0).unwrap();
+        }
+    }
+
+    /// The same, and then it rests: a tone that was left has its next channel.
+    fn stop_at(&mut self, s: &mut Session, hz: f64) {
+        self.turn_to(s, hz);
+        s.push_audio(&[0.0; 4800]);
+    }
+}
+
+/// The open channels: their ids and tones.
+fn open(s: &Session) -> Vec<(u64, f64)> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(&s.channels_json()).unwrap();
+    let one = |c: &serde_json::Value| (c["channel"].as_u64(), c["freq_hz"].as_f64());
+    list.iter()
+        .map(one)
+        .map(|(id, hz)| (id.unwrap(), hz.unwrap()))
+        .collect()
+}
+
+/// The UX review of T39.36: the dial of the radio turned by hand. The band moves under the tone, and the channels and the callsigns move with it (as
+/// the program's `dial_step`). How it does on the sound of a band: `dial_sound.rs`.
+#[test]
+fn the_callsigns_go_with_the_band_when_the_dial_of_the_radio_is_turned() {
+    let mut last = serde_json::Value::Null;
+    let mut labels = |s: &mut Session| {
+        if let Some(json) = s.take_cards() {
+            last = serde_json::from_str(&json).unwrap();
+        }
+        calls(&last)
+    };
+    let mut dial = Dial(0.0);
+    // many signals: each keeps its channel, 100 Hz lower
+    let (mut s, _) = two_stations_heard();
+    dial.turn_to(&mut s, 0.0);
+    let before = open(&s);
+    dial.turn_to(&mut s, 100.0);
+    let after = open(&s);
+    assert!(!before.is_empty() && before.len() == after.len());
+    for (b, a) in before.iter().zip(&after) {
+        assert!(b.0 == a.0 && (b.1 - 100.0 - a.1).abs() < 0.1, "{b:?} {a:?}");
+    }
+    assert_eq!(labels(&mut s), ["CQ DL5QSL", "CQ G4QRN"]);
+    // one signal, at 720 Hz now: a channel that has heard nobody yet is at the tone and stays there
+    let one = r#"{"mode":"single","decoder":"classic","freq_hz":720}"#;
+    s.set_mode(one).unwrap();
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    let first = open(&s);
+    dial.turn_to(&mut s, 112.0);
+    assert_eq!(open(&s), first);
+    dial.turn_to(&mut s, 100.0);
+    // one that heard its station goes with it, 90 Hz away from the tone
+    for block in clip8k_at("CQ TEST G4QRN G4QRN TEST", 25.0, 720.0).chunks(2048) {
+        s.push_audio(block);
+    }
+    assert_eq!(open(&s)[0].0, first[0].0);
+    dial.turn_to(&mut s, 190.0);
+    let away = open(&s);
+    assert!(away.len() == 1 && away[0].0 == first[0].0);
+    assert!((away[0].1 - 630.0).abs() < 3.0, "{away:?}");
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    // the other station comes to the tone: a new channel there with its callsign, and the first one back again
+    dial.stop_at(&mut s, -260.0);
+    let second = open(&s);
+    assert!(second.len() == 1 && second[0].0 != first[0].0 && (second[0].1 - 720.0).abs() < 3.0);
+    assert_eq!(labels(&mut s), ["CQ DL5QSL"]);
+    dial.stop_at(&mut s, 100.0);
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    // the page tunes the radio itself: the tones move once, by the page
+    s.shift_tracks(-120.0);
+    dial.stop_at(&mut s, 220.0);
+    assert_eq!(labels(&mut s), ["CQ G4QRN"]);
+    assert!((open(&s)[0].1 - 600.0).abs() < 3.0);
+    // further than one hears, and back
+    for (hz, want) in [(2_500.0, vec![]), (220.0, vec!["CQ G4QRN"])] {
+        dial.stop_at(&mut s, hz);
+        assert_eq!(labels(&mut s), want, "{hz} Hz");
+    }
+    // somewhere else on the band nobody is known, and nobody is when it comes back
+    for hz in [9_000.0, 220.0] {
+        dial.stop_at(&mut s, hz);
+        assert_eq!(labels(&mut s), [""; 0], "{hz} Hz");
+    }
+    // a radio that is not heard says nothing about the tones, and text that is no radio is refused
+    s.read_dial("null", dial.0 + 0.25).unwrap();
+    assert!(s.read_dial(r#"{"freq_hz":7030000}"#, dial.0 + 0.5).is_err());
 }
 
 #[test]
@@ -798,6 +1050,79 @@ fn the_cards_and_the_alarm_read_the_rtty_text_like_the_cw_text() {
 }
 
 #[test]
+fn the_context_corrects_an_rtty_transmission_as_in_the_program() {
+    // T69.2: the same revisions as the engine of the program, and the live text with and without them
+    use cw_sim::rtty::{render, RttyScenario};
+    let (clean, _) = render(&RttyScenario::clean("CQ TEST DE W1AW W1AW K", 24)).unwrap();
+    let power = clean.iter().map(|x| f64::from(x * x)).sum::<f64>() / clean.len() as f64;
+    let mut rng = cw_core::rng::Rng::from_seed(6_921);
+    let mut audio = Vec::new();
+    for _ in 0..8 {
+        audio.extend_from_slice(&clean);
+        audio.extend(vec![0.0f32; 24_000]);
+    }
+    for x in &mut audio {
+        *x += (rng.normal() * (power * 8.0).sqrt()) as f32;
+    }
+    let lm = root().join("models/lm-v1.json");
+    let assets = Assets {
+        lm_json: Some(std::fs::read_to_string(&lm).unwrap()),
+        scp: Some(b"W1AW\n".to_vec()),
+        ..Assets::default()
+    };
+    let config = |context: &str| {
+        format!(r#"{{"sample_rate":8000,"decoder":"rtty","freq_hz":2210{context}}}"#)
+    };
+    let (plain, _) = run_session(&config(""), &assets, &audio, 800);
+    let (with, _) = run_session(
+        &config(r#","context":{"profile":"General"}"#),
+        &assets,
+        &audio,
+        800,
+    );
+    let (plain, with) = (objects(&plain), objects(&with));
+    assert_eq!(text_of(&plain), text_of(&with), "the live text is the same");
+    assert!(plain.iter().all(|o| o["type"] != "revision"));
+
+    let scp = std::env::temp_dir().join(format!("cw-t692-{}.scp", std::process::id()));
+    std::fs::write(&scp, "W1AW\n").unwrap();
+    let mut e = Engine::new(EngineConfig {
+        rtty: Some(cw_rtty::RttyConfig::default()),
+        sample_rate: 8000,
+        mode: EngineMode::Fixed { freq_hz: 2210.0 },
+        decoder: DecoderKind::Classic,
+        afc: false,
+        emit_spectrum: false,
+        capture_features: false,
+        context: Some(cw_engine::rtty_context(
+            lm,
+            Some(scp.clone()),
+            cw_engine::ContextProfile::General,
+        )),
+    })
+    .unwrap();
+    std::fs::remove_file(&scp).ok();
+    let mut ev = Vec::new();
+    e.push_audio(&audio, &mut ev);
+    e.finish(&mut ev);
+    let want: Vec<(String, String)> = ev
+        .into_iter()
+        .filter_map(|x| match x {
+            EngineEvent::Revision { raw, ctx, .. } => Some((raw, ctx)),
+            _ => None,
+        })
+        .collect();
+    let field = |o: &serde_json::Value, k: &str| o[k].as_str().unwrap().to_string();
+    let got: Vec<(String, String)> = with
+        .iter()
+        .filter(|o| o["type"] == "revision")
+        .map(|o| (field(o, "raw"), field(o, "ctx")))
+        .collect();
+    assert!(!want.is_empty());
+    assert_eq!(got, want);
+}
+
+#[test]
 fn the_callsign_book_marks_the_rtty_chips_and_changes_no_text() {
     // T52.4: the book alone, no context: the chip of a callsign in the book is exact, the text is the same
     use cw_sim::rtty::{render, RttyScenario};
@@ -996,4 +1321,67 @@ fn the_own_transmission_by_the_ptt_raises_no_alarm_and_is_labelled_as_the_operat
         !senders.iter().any(|o| o["mine"] == false),
         "no other sender is named"
     );
+}
+
+/// The last DX card of a session over `audio`, and the text and number of all its events.
+fn dx_card(config: &str, view: Option<&str>, audio: &[f32]) -> (serde_json::Value, String) {
+    let assets = model_assets("models/cw-v1-s-v7");
+    let mut s = Session::new(&parse_config(config).unwrap(), &assets).unwrap();
+    if let Some(v) = view {
+        s.set_view(v).unwrap();
+    }
+    let (mut card, mut events) = (serde_json::Value::Null, String::new());
+    for b in audio.chunks(2048) {
+        events += &s.push_audio(b);
+        if let Some(c) = s.take_cards() {
+            card = serde_json::from_str(&c).unwrap();
+        }
+    }
+    (card["dx"].take(), events)
+}
+
+#[test]
+fn the_dx_card_says_where_the_station_listens_only_when_the_callers_are_read() {
+    let scene = cw_sim::dxpile::dxpile_scene(10, 1003);
+    let audio = cw_sim::dxpile::dxpile_render(&scene);
+    let audio = &audio[..audio.len() / 2];
+    let (hz, call) = (scene.dx.freq_hz, &scene.dx.call);
+    let view = format!(r#""workspace":"dx","dx_call":"{call}""#);
+    let start =
+        |more: &str| format!(r#"{{"sample_rate":8000,"mode":"fixed","freq_hz":{hz}{more}}}"#);
+    // switched on by the view of a running session, as the page does it, and by the configuration of a new one
+    let on = format!(r#"{{{view},"dx_listen":true}}"#);
+    let (with, ev_with) = dx_card(&start(""), Some(&on), audio);
+    let (from_start, _) = dx_card(&start(&format!(r#",{view},"dx_listen":true"#)), None, audio);
+    let (without, ev_without) = dx_card(&start(""), Some(&format!("{{{view}}}")), audio);
+    assert!(
+        ev_with == ev_without,
+        "the events of the DX station are the same"
+    );
+    assert_eq!(with, from_start);
+    assert!(with["listens_at"]["known"].as_u64().unwrap() >= 2, "{with}");
+    let mut places = 0;
+    for w in with["worked"].as_array().unwrap() {
+        let Some(off) = w["offset_hz"].as_f64() else {
+            continue;
+        };
+        let c = scene.callers.iter().find(|c| w["call"] == c.call.as_str());
+        assert!((c.unwrap().freq_hz - hz - off).abs() <= 100.0, "{w}");
+        places += 1;
+    }
+    assert!(places >= 2, "{with}");
+    assert!(without.get("listens_at").is_none());
+    assert!(without["worked"][0].get("offset_hz").is_none());
+    // many signals: there is no reader, and the card says nothing about it
+    let many = format!(r#"{{"sample_rate":8000,"mode":"multi",{view},"dx_listen":true}}"#);
+    let card = dx_card(&many, None, &audio[..160_000]).0;
+    assert!(
+        card.is_object() && card.get("listens_at").is_none(),
+        "{card}"
+    );
+    // another area: the switch does nothing
+    let other = on.replace(r#""workspace":"dx""#, r#""workspace":"contest""#);
+    assert!(dx_card(&start(""), Some(&other), &audio[..80_000])
+        .0
+        .is_null());
 }

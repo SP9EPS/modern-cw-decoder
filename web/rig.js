@@ -63,6 +63,10 @@ export function radioToneOfRf(state, rfHz, conv) {
   return conv.pitchHz + sign(state.mode) * (rfHz - atPitch);
 }
 
+const MODES = { CW: 'cw', 'CW-R': 'cwr', USB: 'usb', LSB: 'lsb' };
+/** A reading of the radio as the decoder takes it (cw-web `parse_radio`), a JSON text; `more` = further fields. */
+export const radioJson = (state, conv, more = {}) => JSON.stringify({ freq_hz: state.freq_hz, mode: MODES[state.mode] ?? 'other', display: conv.display, pitch_hz: conv.pitchHz, ...more });
+
 /** The kHz with a tenth, `7030.1`. */
 export const khzText = (hz) => (hz / 1000).toFixed(1);
 
@@ -79,6 +83,7 @@ export class RigLink {
     this.timer = null;
     this.stopped = false;
     this.onChange = null;
+    this.tunes = 0; // the tunings that ended
   }
 
   /** The last reading as `{state, ageS}`, or null before the first. */
@@ -91,6 +96,7 @@ export class RigLink {
     const tick = async () => {
       if (this.stopped) return;
       let wait = POLL_MS;
+      const tunes = this.tunes;
       try {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), RETRY_MS);
@@ -104,8 +110,11 @@ export class RigLink {
         const j = await r.json();
         const okMode = typeof j.mode === 'string' && /^[A-Za-z0-9-]{1,16}$/.test(j.mode);
         if (!(j.freq_hz >= FREQ_MIN_HZ && j.freq_hz <= FREQ_MAX_HZ) || !okMode) throw new Error('bad answer');
-        this.state = { freq_hz: j.freq_hz, mode: j.mode, ptt: j.ptt === true ? true : j.ptt === false ? false : null };
-        this.readAt = this.now();
+        // asked before a tuning ended, answered after it: the frequency can be the one from before it
+        if (tunes === this.tunes) {
+          this.state = { freq_hz: j.freq_hz, mode: j.mode, ptt: j.ptt === true ? true : j.ptt === false ? false : null };
+          this.readAt = this.now();
+        }
         this.error = null;
       } catch (e) {
         this.errors += 1;
@@ -142,6 +151,7 @@ export class RigLink {
       return j.freq_hz;
     } finally {
       clearTimeout(timer);
+      this.tunes += 1;
     }
   }
 }

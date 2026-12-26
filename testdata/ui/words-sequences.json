@@ -1,0 +1,2898 @@
+{
+  "clear_mid": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "op": "clear"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9A8C",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9ABC K ",
+      "raw": "CQ DE SP9A8C K ",
+      "t_end": 11.399999999999995,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        },
+        {
+          "at": 13,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "channel": 0,
+      "time_s": 12.499999999999995,
+      "type": "closed"
+    }
+  ],
+  "clear_undo": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "op": "clear"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9A8C",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "op": "undo"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9ABC K ",
+      "raw": "CQ DE SP9A8C K ",
+      "t_end": 11.399999999999995,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        },
+        {
+          "at": 13,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "channel": 0,
+      "time_s": 12.499999999999995,
+      "type": "closed"
+    }
+  ],
+  "cut_backward": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9A8C",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9AB",
+      "raw": "CQ DE SP9A8",
+      "t_end": 11.0,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "C K ",
+      "raw": "C K ",
+      "t_end": 11.399999999999995,
+      "t_start": 11.1,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": -5,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        },
+        {
+          "at": 2,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 12.499999999999995,
+      "type": "closed"
+    }
+  ],
+  "cut_forward": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9AB",
+      "raw": "CQ DE SP9A8",
+      "t_end": 11.0,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "C K ",
+      "raw": "C K ",
+      "t_end": 11.399999999999995,
+      "t_start": 11.1,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": -5,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        },
+        {
+          "at": 2,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 12.499999999999995,
+      "type": "closed"
+    }
+  ],
+  "gone_before": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "B",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 12.6,
+      "type": "char"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "",
+      "raw": "E",
+      "second": true,
+      "t_end": 14.1,
+      "t_start": 12.6,
+      "type": "revision"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 14.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "L",
+      "time_s": 14.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "1",
+      "time_s": 14.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 14.499999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "B",
+      "time_s": 14.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 14.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 14.799999999999997,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 14.699999999999998,
+          "t_start": 14.2,
+          "text": "DL1ABC"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 14.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 14.999999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 14.899999999999997,
+          "t_start": 14.899999999999997,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 16.099999999999994,
+      "type": "closed"
+    }
+  ],
+  "gone_between": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "B",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 12.6,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 14.2,
+      "type": "char"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "",
+      "raw": "E",
+      "second": true,
+      "t_end": 14.1,
+      "t_start": 12.6,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": -6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 14.3,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 14.2,
+          "t_start": 14.2,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "R",
+      "time_s": 14.4,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 14.5,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 14.4,
+          "t_start": 14.4,
+          "text": "R"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 15.6,
+      "type": "closed"
+    }
+  ],
+  "longer_shorter": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9A8C",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9ABC/P K ",
+      "raw": "CQ DE SP9A8C K ",
+      "t_end": 11.399999999999995,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 8,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "SP9ABC/P"
+        },
+        {
+          "at": 15,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC/P",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "channel": 0,
+      "clock": "00:20",
+      "t_start": 20.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 20.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "L",
+      "time_s": 20.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "1",
+      "time_s": 20.200000000000003,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 20.300000000000004,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 20.400000000000006,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 20.500000000000007,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 20.60000000000001,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 20.500000000000007,
+          "t_start": 20.0,
+          "text": "DL1A8C"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "<SK>",
+      "time_s": 20.70000000000001,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 20.80000000000001,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 20.70000000000001,
+          "t_start": 20.70000000000001,
+          "text": "<SK>"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "DL1AC <SK> ",
+      "raw": "DL1A8C <SK> ",
+      "t_end": 20.80000000000001,
+      "t_start": 20.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "call",
+          "n": 5,
+          "t_end": 20.500000000000007,
+          "t_start": 20.0,
+          "text": "DL1AC"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 20.70000000000001,
+          "t_start": 20.70000000000001,
+          "text": "<SK>"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 21.900000000000013,
+      "type": "closed"
+    }
+  ],
+  "second": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "T",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "T",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 4,
+          "t_end": 10.299999999999999,
+          "t_start": 10.0,
+          "text": "TEST"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.599999999999998,
+          "t_start": 10.499999999999998,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "X",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Y",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Z",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.399999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.299999999999995,
+          "t_start": 10.799999999999997,
+          "text": "SP9XYZ"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9XYZ",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.499999999999995,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.599999999999994,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.499999999999995,
+          "t_start": 11.499999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "",
+      "raw": "TEST DE SP9XYZ K ",
+      "second": true,
+      "t_end": 11.599999999999994,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "channel": 0,
+      "clock": "00:20",
+      "t_start": 20.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 20.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 20.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 20.200000000000003,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 20.1,
+          "t_start": 20.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 20.300000000000004,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 20.400000000000006,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 20.500000000000007,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 20.400000000000006,
+          "t_start": 20.300000000000004,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "S",
+      "time_s": 20.60000000000001,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "P",
+      "time_s": 20.70000000000001,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "9",
+      "time_s": 20.80000000000001,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 20.900000000000013,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 21.000000000000014,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 21.100000000000016,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 21.200000000000017,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 21.100000000000016,
+          "t_start": 20.60000000000001,
+          "text": "SP9A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9A8C",
+      "mine": false,
+      "t_start": 20.0,
+      "type": "sender"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE SP9ABC",
+      "raw": "CQ DE SP9A8C ",
+      "second": true,
+      "t_end": 21.200000000000017,
+      "t_start": 20.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 20.1,
+          "t_start": 20.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 20.400000000000006,
+          "t_start": 20.300000000000004,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 21.100000000000016,
+          "t_start": 20.60000000000001,
+          "text": "SP9ABC"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "SP9ABC",
+      "mine": false,
+      "t_start": 20.0,
+      "type": "sender"
+    },
+    {
+      "channel": 0,
+      "time_s": 22.30000000000002,
+      "type": "closed"
+    }
+  ],
+  "sender_older_paragraph": [
+    {
+      "channel": 0,
+      "freq_hz": 600.0,
+      "time_s": 0.0,
+      "type": "opened"
+    },
+    {
+      "channel": 0,
+      "clock": "00:10",
+      "t_start": 10.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 10.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "Q",
+      "time_s": 10.1,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.2,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.299999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "E",
+      "time_s": 10.399999999999999,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 10.499999999999998,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "D",
+      "time_s": 10.599999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "L",
+      "time_s": 10.699999999999998,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "1",
+      "time_s": 10.799999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "A",
+      "time_s": 10.899999999999997,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "8",
+      "time_s": 10.999999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "C",
+      "time_s": 11.099999999999996,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 11.199999999999996,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "DL1A8C"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "DL1A8C",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "K",
+      "time_s": 11.299999999999995,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "clock": "00:20",
+      "t_start": 20.0,
+      "type": "paragraph"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "R",
+      "time_s": 20.0,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": " ",
+      "time_s": 20.1,
+      "type": "char"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 20.0,
+          "t_start": 20.0,
+          "text": "R"
+        }
+      ]
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "T",
+      "time_s": 20.200000000000003,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "N",
+      "time_s": 20.300000000000004,
+      "type": "char"
+    },
+    {
+      "alt": null,
+      "alt_prob": 0.0,
+      "channel": 0,
+      "conf": 0.9,
+      "text": "X",
+      "time_s": 20.400000000000006,
+      "type": "char"
+    },
+    {
+      "alternatives": [],
+      "channel": 0,
+      "ctx": "CQ DE DL1ABC K",
+      "raw": "CQ DE DL1A8C K",
+      "t_end": 11.299999999999995,
+      "t_start": 10.0,
+      "type": "revision"
+    },
+    {
+      "revised": true,
+      "type": "words",
+      "words": [
+        {
+          "at": 0,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.1,
+          "t_start": 10.0,
+          "text": "CQ"
+        },
+        {
+          "at": 3,
+          "channel": 0,
+          "kind": "proc",
+          "n": 2,
+          "t_end": 10.399999999999999,
+          "t_start": 10.299999999999999,
+          "text": "DE"
+        },
+        {
+          "at": 6,
+          "channel": 0,
+          "kind": "call",
+          "n": 6,
+          "t_end": 11.099999999999996,
+          "t_start": 10.599999999999998,
+          "text": "DL1ABC"
+        },
+        {
+          "at": 13,
+          "channel": 0,
+          "kind": "proc",
+          "n": 1,
+          "t_end": 11.299999999999995,
+          "t_start": 11.299999999999995,
+          "text": "K"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "label": "DL1ABC",
+      "mine": false,
+      "t_start": 10.0,
+      "type": "sender"
+    },
+    {
+      "type": "words",
+      "words": [
+        {
+          "channel": 0,
+          "kind": "plain",
+          "n": 3,
+          "t_end": 20.400000000000006,
+          "t_start": 20.200000000000003,
+          "text": "TNX"
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "time_s": 30.0,
+      "type": "closed"
+    }
+  ]
+}

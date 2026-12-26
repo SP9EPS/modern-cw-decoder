@@ -13,7 +13,7 @@ use cw_core::score::{
     precision_at_coverage, CerAccum,
 };
 use cw_core::token::SPACE;
-use cw_engine::{DecoderKind, Engine, EngineConfig, EngineEvent, Mode};
+use cw_engine::{ContextConfig, DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, Mode};
 use cw_lang::calltracker::{CallTracker, TrackerConfig};
 use cw_sim::bench::bench_silence_scenario;
 use cw_sim::keying::CharSpan;
@@ -305,7 +305,21 @@ pub(crate) fn decode_observed(
     decoder: &DecoderKind,
     afc_capture: Option<bool>,
 ) -> Result<(Vec<Observed>, f64)> {
-    let mut e = Engine::new(EngineConfig {
+    let (obs, _, seconds) = engine_events(audio, mode, decoder, afc_capture, None)?;
+    Ok((obs, seconds))
+}
+
+/// The same with a context and its data: the characters, the other events and the decode time. With the rolling option of the
+/// context the searches are settled after every block, so what comes too late does not depend on the load of the machine.
+pub(crate) fn engine_events(
+    audio: &[f32],
+    mode: Mode,
+    decoder: &DecoderKind,
+    afc_capture: Option<bool>,
+    context: Option<(&ContextConfig, EngineParts)>,
+) -> Result<(Vec<Observed>, Vec<EngineEvent>, f64)> {
+    let rolling = context.as_ref().is_some_and(|c| c.0.rolling);
+    let cfg = EngineConfig {
         rtty: None,
         sample_rate: 8000,
         mode,
@@ -313,9 +327,13 @@ pub(crate) fn decode_observed(
         afc: true,
         emit_spectrum: false,
         capture_features: false,
-        context: None,
-    })
-    .map_err(|e| anyhow!("{e}"))?;
+        context: context.as_ref().map(|c| c.0.clone()),
+    };
+    let e = match context {
+        Some((_, parts)) => Engine::with_parts(cfg, parts),
+        None => Engine::new(cfg),
+    };
+    let mut e = e.map_err(|e| anyhow!("{e}"))?;
     if let Some(on) = afc_capture {
         e.set_afc_capture(on);
     }
@@ -325,6 +343,7 @@ pub(crate) fn decode_observed(
     let t0 = Instant::now();
     let mut freqs: Vec<(u32, f64)> = Vec::new();
     let mut out = Vec::new();
+    let mut others = Vec::new();
     let mut ev = Vec::new();
     let mut pushed = 0usize;
     let mut take = |ev: &mut Vec<EngineEvent>, emit_s: f64, out: &mut Vec<Observed>| {
@@ -345,18 +364,22 @@ pub(crate) fn decode_observed(
                         emit_s,
                     });
                 }
-                _ => {}
+                x => others.push(x),
             }
         }
     };
     for b in audio.chunks(CHUNK) {
         e.push_audio(b, &mut ev);
+        if rolling {
+            e.settle_context(&mut ev);
+        }
         pushed += b.len();
         take(&mut ev, pushed as f64 / FS, &mut out);
     }
     e.finish(&mut ev);
     take(&mut ev, pushed as f64 / FS, &mut out);
-    Ok((out, t0.elapsed().as_secs_f64()))
+    let seconds = t0.elapsed().as_secs_f64();
+    Ok((out, others, seconds))
 }
 
 fn mode_of(tune: PileupTune, freq_hz: f64) -> Mode {

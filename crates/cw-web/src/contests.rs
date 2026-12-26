@@ -16,9 +16,9 @@ struct Entry {
     mode: &'static str,
     /// The exchange in the serde form of `cw_lang::ExchangeFormat` (the page hands it back).
     exchange: serde_json::Value,
-    /// `assisted`, `single_ok`, `allowed` or `unknown`.
+    /// `assisted`, `single_ok`, `allowed`, `forbidden` or `unknown`.
     rule: &'static str,
-    /// The kind of rule (`assisted`, `multi_forbidden`, `allowed_all`, `allowed_no_classic`): the page says it in the
+    /// The kind of rule (`assisted`, `multi_forbidden`, `allowed_all`, `allowed_no_classic`, `forbidden`): the page says it in the
     /// language of the operator; `None` when the rules are not known or an old entry has its own sentence.
     kind: Option<&'static str>,
     /// The sentence of an old entry that names no kind (shown as it is); empty otherwise.
@@ -36,6 +36,7 @@ fn rule_name(r: DecoderRule) -> &'static str {
         DecoderRule::Assisted => "assisted",
         DecoderRule::SingleOk => "single_ok",
         DecoderRule::Allowed => "allowed",
+        DecoderRule::Forbidden => "forbidden",
         DecoderRule::Unknown => "unknown",
     }
 }
@@ -114,7 +115,9 @@ mod tests {
        "decoder_rule":"assisted","decoder_rule_kind":"assisted","decoder_rule_source":"https://r","decoder_rule_checked":"2026-11-21"},
       {"id":"arrl","name":"ARRL DX","exchange":{"any_of":[{"list":"lists/w.txt"},{"power":true}]},"source":"https://y",
        "decoder_rule":"single_ok","decoder_rule_note":"Tylko jeden sygnał.","decoder_rule_source":"https://s; sprawdzono 2026-11-20"},
-      {"id":"plain","name":"Plain","mode":"rtty","exchange":{"any":true},"source":"https://z"}]}"#;
+      {"id":"plain","name":"Plain","mode":"rtty","exchange":{"any":true},"source":"https://z"},
+      {"id":"qrp","name":"QRP","exchange":{"serial":true},"source":"https://q","decoder_rule":"forbidden","decoder_rule_kind":"forbidden",
+       "decoder_rule_source":"https://q","decoder_rule_checked":"2026-12-23"}]}"#;
 
     #[test]
     fn the_names_of_the_lists_are_found_once() {
@@ -128,7 +131,9 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&catalogue_json(JSON, &lists).unwrap()).unwrap();
         let a = v.as_array().unwrap();
-        assert_eq!(a.len(), 3);
+        assert_eq!(a.len(), 4);
+        assert_eq!(a[3]["rule"], "forbidden");
+        assert_eq!(a[3]["kind"], "forbidden");
         assert_eq!(a[0]["rule"], "assisted");
         assert_eq!(a[0]["kind"], "assisted");
         assert_eq!(
@@ -155,7 +160,7 @@ mod tests {
     fn an_entry_with_a_missing_list_is_left_out_and_bad_json_is_an_error() {
         let v: serde_json::Value =
             serde_json::from_str(&catalogue_json(JSON, &BTreeMap::new()).unwrap()).unwrap();
-        assert_eq!(v.as_array().unwrap().len(), 2);
+        assert_eq!(v.as_array().unwrap().len(), 3);
         assert!(catalogue_json("{", &BTreeMap::new()).is_err());
     }
 }

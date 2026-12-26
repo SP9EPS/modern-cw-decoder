@@ -21,8 +21,11 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-/** Starts a server on 127.0.0.1; `port` 0 picks a free one. Resolves to {server, port, url, close}. */
-export function startServer({ root, port = 0, rig = null }) {
+/**
+ * Starts a server on 127.0.0.1; `port` 0 picks a free one. Resolves to {server, port, url, close}.
+ * `extra(path)`: the bytes of a path that is not a file under `root` (the clips of the browser tests, harness.mjs), or null.
+ */
+export function startServer({ root, port = 0, rig = null, extra = null }) {
   const base = path.resolve(root);
   // M40: `/api/rig/*` (rigctld or flrig), only with the flag `--rig [rigctld://|flrig://]host:port`
   let rigHandler = null;
@@ -40,6 +43,12 @@ export function startServer({ root, port = 0, rig = null }) {
       return;
     }
     if (rel.endsWith('/')) rel += 'index.html';
+    const bytes = extra?.(rel);
+    if (bytes) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : bytes);
+      return;
+    }
     const file = path.resolve(base, '.' + rel);
     if (file !== base && !file.startsWith(base + path.sep)) {
       res.writeHead(403).end();

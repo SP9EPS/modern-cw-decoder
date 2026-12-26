@@ -7,6 +7,11 @@
   --call: #60caff; --call-bg: #1b3446; --ok: #3fb950; --warn: #f0883e; --error: #f85149; --alt: #d2a8ff;
   --mycall-fg: #ffd479; --mycall-bg: #4a3305; --proc: #79a8d8; --rec: #da3633; --focus: #89d8ff; --edge: #5a6e85;
   --cap: 12px; --small: 12px;
+  --group-window: #3fb950; --group-prepare: #f0883e; --group-watch: var(--text-dim); --group-outside: var(--text-faint);
+  --touch: 44px;
+  /* M66 (T66.2), the colours of the groups of the scoring: window and prepare are the state colours of each theme, darker in the light one so that they reach 4.5:1 on the
+     ground of a control too, watch and outside are the dim and the faint text (the program: Theme::group_color). A group always has its shape (web/cardkit.js GROUP_GLYPH)
+     and its word as well. --touch is the least size of a chip, a tile, a segment and a card header */
   /* the grid of the spacing, px (T51.4): 4, 8, 12, 16, 24 */
   --calm-1: 4px; --calm-2: 8px; --calm-3: 12px; --calm-4: 16px; --calm-5: 24px;
   --radius: 6px; --gap: 8px; --pad: 16px; --gutter: 16px;
@@ -17,21 +22,23 @@
   --bg-window: #f7f9fc; --bg-panel: #ffffff; --bg-widget: #e8eef5; --line: #cdd7e2;
   --text: #162332; --text-dim: #526579; --text-faint: #526579; --text-dimmed: #526579;
   --call: #005a95; --call-bg: #e3eef8; --ok: #1a7f37; --warn: #bc4c00; --error: #cf222e; --alt: #8250df;
+  --group-window: #17712f; --group-prepare: #a84300;
   --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #57606a; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
   color-scheme: light;
 }
 :root[data-theme="contrast"] {
   --bg-window: #000000; --bg-panel: #000000; --bg-widget: #1c1c1c; --line: #a0a0a0;
   --text: #ffffff; --text-dim: #f2f2f2; --text-faint: #e6e6e6; --text-dimmed: #999999; --cap: 13px; --small: 14px;
-  --call: #5ce1ff; --call-bg: #08293a; --ok: #5cff7a; --warn: #ffb020; --error: #ff6b63; --alt: #e9b8ff;
+  --call: #5ce1ff; --call-bg: #08293a; --ok: #5cff7a; --warn: #ffb020; --error: #ff6b63; --alt: #e9b8ff; --group-window: #5cff7a; --group-prepare: #ffb020;
   --mycall-fg: #ffff4d; --mycall-bg: #3d3300; --proc: #a9d1ff; --rec: #ff3b30; --focus: #5ce1ff; --edge: #a0a0a0;
   color-scheme: dark;
 }
 /* the night: warm and dim, all the text and the chrome together (the program's Theme::night); the waterfall picture is drawn in amber by the page itself (waterfall.js), lines and labels after it; the level meter is amber */
+/* --group-prepare is darker than --call (#dca250): the two were nearly one colour */
 :root[data-theme="night"] {
   --bg-window: #090705; --bg-panel: #120d09; --bg-widget: #1e1610; --line: #3a2c20;
   --text: #cc9560; --text-dim: #aa7d4e; --text-faint: #a47848; --text-dimmed: #9c724a;
-  --call: #dca250; --call-bg: #241a0c; --ok: #8dae5a; --warn: #d98a3a; --error: #f08c6a; --alt: #c28fa8; --zone-warn: #ff6b4a;
+  --call: #dca250; --call-bg: #241a0c; --ok: #8dae5a; --warn: #d98a3a; --error: #f08c6a; --alt: #c28fa8; --zone-warn: #ff6b4a; --group-window: #8dae5a; --group-prepare: #c4682a;
   --mycall-fg: #f0c060; --mycall-bg: #3a2806; --proc: #9c7a55; --rec: #d0604a; --focus: #dca250; --edge: #7a5f44;
   color-scheme: dark;
 }
@@ -39,17 +46,18 @@
 :root[data-theme="night"] { --press-mix: 20%; }
 :root[data-theme="night"] .meter i.on { background: var(--text); border-color: var(--text); }
 /* colour-blind-safe state colours (Okabe-Ito): good is blue, a warning orange, an error vermilion */
-:root[data-safe="1"] { --ok: #56b4e9; --warn: #e69f00; --error: #ff8f5e; --rec: #d55e00; }
+:root[data-safe="1"] { --ok: #56b4e9; --warn: #e69f00; --error: #ff8f5e; --rec: #d55e00; --group-window: #56b4e9; --group-prepare: #e69f00; }
 :root[data-safe="1"][data-theme="night"] { --zone-warn: #ff8f5e; }
-:root[data-safe="1"][data-theme="light"] { --ok: #0072b2; --warn: #9a6700; --error: #b34700; --rec: #b34700; }
+:root[data-safe="1"][data-theme="light"] { --ok: #0072b2; --warn: #9a6700; --error: #b34700; --rec: #b34700; --group-window: #0b69a3; --group-prepare: #8a5a00; }
 @media (prefers-color-scheme: light) {
-  :root[data-safe="1"][data-theme="system"] { --ok: #0072b2; --warn: #9a6700; --error: #b34700; --rec: #b34700; }
+  :root[data-safe="1"][data-theme="system"] { --ok: #0072b2; --warn: #9a6700; --error: #b34700; --rec: #b34700; --group-window: #0b69a3; --group-prepare: #8a5a00; }
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
     --bg-window: #f7f9fc; --bg-panel: #ffffff; --bg-widget: #e8eef5; --line: #cdd7e2;
     --text: #162332; --text-dim: #526579; --text-faint: #526579; --text-dimmed: #526579;
     --call: #005a95; --call-bg: #e3eef8; --ok: #1a7f37; --warn: #bc4c00; --error: #cf222e; --alt: #8250df;
+    --group-window: #17712f; --group-prepare: #a84300;
     --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #57606a; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
     color-scheme: light;
   }
@@ -209,6 +217,7 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .calls-card > summary { cursor: pointer; color: var(--text); font-size: 13px; padding: 2px 0; list-style: none; }
 .calls-card > summary::-webkit-details-marker { display: none; }
 .calls-card > summary::before { content: "▾ "; color: var(--text-dim); font-size: 11px; }
+.calls-wait { margin-left: 4px; font-weight: 400; color: var(--text-dim); } /* T67.16: at the end of the heading, so it moves nothing */
 .calls-card:not([open]) > summary::before { content: "▸ "; }
 .calls-body { margin-left: 6px; padding: 2px 0 4px 10px; border-left: 1px solid var(--line); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .no-timestamps .time { display: none; }
@@ -255,7 +264,7 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .transcript.dim-on .row .dim-slot { display: block; position: relative; flex: none; width: 10px; height: 1.4em; align-self: flex-start; }
 .dim-mark { position: absolute; left: 0; top: 50%; width: min(max(8px, 0.4em), 10px); height: min(max(8px, 0.4em), 10px); transform: translateY(-50%); box-sizing: border-box; border: 1.3px solid var(--text-dim); border-radius: 50%; background: linear-gradient(90deg, var(--text-dim) 50%, transparent 50%); cursor: help; user-select: none; -webkit-user-select: none; }
 :root[data-theme="contrast"] .dim-mark, :root[data-theme="night"] .dim-mark { border-color: var(--text); background: linear-gradient(90deg, var(--text) 50%, transparent 50%); }
-.txt .rev { text-decoration: underline; text-decoration-color: var(--warn); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.txt .rev, .xarea button.big.rev { text-decoration: underline; text-decoration-color: var(--warn); text-decoration-thickness: 1.5px; text-underline-offset: 3px; text-decoration-skip-ink: none; /* also under the tail of a Q */ }
 .new-btn { position: absolute; right: 18px; bottom: 12px; background: color-mix(in srgb, var(--call) 30%, var(--bg-widget)); border-color: var(--call); }
 /* the width of the side panel: dragged with the splitter between it and the text, kept per work area (T39.4; 300 px as the program) */
 .side { width: var(--side-w, 300px); flex: none; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
@@ -311,13 +320,19 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
   #dx-line:not([hidden]) { display: block; }
 }
 
-/* T57.4: in a low window (800 px high or less, with the side panel: 900 px wide or more) the Radar card with the queue is the first card of the panel,
-   so that the queue and the rows show without scrolling at 1366 x 768, 1280 x 720 and 1024 x 600; the program has the same limit (`cards::RADAR_FIRST_MAX_H`) */
+/* T57.4: a low window (800 px high or less, with the side panel: 900 px wide or more); the program has the same limit (`cards::LOW_SIDE_MAX_H`).
+   The Radar card stays under the exchange card there too (decision of 2026-12-21; T57.4 put it first) */
 @media (min-width: 900px) and (max-height: 800px) {
-  #card-radar { order: -1; }
-  /* T57.4 (pile-up): the rows list takes at most 40% of the window height and scrolls on its own; the queue above it is outside the scroll area.
+  /* T57.4 (pile-up): the rows list takes at most 40% of the window height and scrolls on its own; the buttons of the queue are outside the scroll area.
      The program has the same limit (`cards::RADAR_ROWS_MAX_FRACTION`); at the list's end the wheel goes on to the panel, as in the program (egui chains to the outer area) */
   .radar-list { max-height: 40vh; overflow-y: auto; }
+  /* the list frame has no box (display: contents), the list of lines carries the limit (review T66.12) */
+  :root:root .rd-rows-list { max-height: 40vh; overflow-y: auto; }
+  /* the details card in two lines (the callsign with the group and the points, the facts): the queue and the first rows stay in view;
+     the phase and the reasons are in its tooltip (UX review of M66, 2026-12-21; the program's `show_details` with `compact`) */
+  :root:root .radar-list li.rd-details { gap: 2px; padding: var(--calm-2); }
+  :root:root .rd-details .rd-dcall { font-size: 18px; }
+  :root:root .rd-details :is(.rd-dscore, .rd-line2, .rd-forecast, .rd-reasons, .rd-pills) { display: none; }
 }
 
 /* a short window (T39.33): the picture takes at most 30% of the height and the text keeps about three lines, as the program
@@ -354,6 +369,7 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .field > label, .field .label { color: var(--text-dim); font-size: var(--small); }
 .field.check > label { color: var(--text); font-size: 14px; }
 .field small { color: var(--text-faint); font-size: var(--small); }
+#rolling-note { white-space: pre-line; } /* what is missing stands on a line of its own, as in the program */
 .row-inline { display: flex; gap: var(--gap); align-items: center; flex-wrap: wrap; }
 #capture-input, #maxch-input { width: 9ch; }
 .rtty-settings input[type="number"] { width: 10ch; }
@@ -486,15 +502,24 @@ button.big.warn { color: var(--zone-warn, var(--warn)); text-decoration: underli
 #dx-listens .dx-val { font-family: var(--mono); font-size: 36px; line-height: 1.15; color: var(--text); }
 #dx-listens .dx-val.stale { color: var(--text-dim); }
 #dx-listens .dx-age { font-size: 14px; color: var(--text-dim); margin-left: 8px; }
+#dx-measured { margin-top: 4px; }
+#dx-measured-val .dx-val { font-family: var(--mono); font-size: 28px; font-weight: 700; line-height: 1.15; color: var(--text); }
+#dx-measured-val .dx-val.stale { color: var(--text-dim); }
+#dx-measured-val .dx-age { font-size: 12px; color: var(--text-dim); margin-left: 4px; white-space: nowrap; }
+#dx-measured-val .dx-none { font-size: 14px; color: var(--text-dim); }
+#dx-measured-line, #dx-read-off { font-size: var(--cap); color: var(--text-dim); }
+#card-dx .dx-read { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 #dx-listens .dx-none { font-size: 14px; color: var(--text-dim); }
 .mono { font-family: var(--mono); }
 .rule-block { border-left: 3px solid var(--line); padding-left: 8px; margin-bottom: 8px; font-size: var(--small); }
 .rule-block.assisted { border-color: var(--warn); }
 .rule-block.allowed { border-color: var(--ok); }
+.rule-block.forbidden { border-color: var(--error); }
 .rule-name { font-weight: 600; font-size: 13px; }
 .rule-text { color: var(--text); }
 .rule-block.assisted .rule-text { color: var(--warn); }
 .rule-block.allowed .rule-text { color: var(--ok); }
+.rule-block.forbidden .rule-text { color: var(--error); }
 .rule-block.unknown .rule-text { color: var(--text-dim); }
 .rule-stamp { color: var(--text-faint); }
 .warn-line { color: var(--warn) !important; }
@@ -575,6 +600,8 @@ button.big { font-size: 26px; }
 
 @media (prefers-reduced-motion: reduce) {
   .mycall-banner.flash { animation: none; }
+  /* T66.11: nothing moves by itself: the countdown of the window, the fills of the cards and the colours of the buttons change in one step */
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 
 .mark-box { width: min(420px, 100%); }
@@ -595,6 +622,8 @@ button.big { font-size: 26px; }
 
 /* the alarm for the own callsign lies over the top of the waterfall: the picture does not jump when it comes and goes */
 #alert-banner { position: absolute; top: 0; left: 0; right: 0; z-index: 4; border-bottom: 0; }
+/* the buttons beside the time of the alarm do not move with its digits */
+#alert-banner-line { font-variant-numeric: tabular-nums; }
 
 .check-inline { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .clear-notice { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); }
@@ -607,14 +636,25 @@ button.big { font-size: 26px; }
 #card-exchange .exchange-call-hint { display: block; font-size: var(--cap); color: var(--text-dim); margin: 0 0 6px; background: none; border: 0; padding: 0; min-height: 0; text-align: left; cursor: pointer; text-decoration: underline dotted; }
 #card-exchange .exchange-call-hint[hidden] { display: none; }
 /* the note of the swap sits in the heading row, beside the button: the card keeps its height (UX38b-7); it is cut, not wrapped */
-#card-exchange .card-head .exchange-swapped { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--cap); color: var(--text-dim); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#card-exchange .card-head .exchange-swapped { flex: 1 1 0; min-width: 0; margin: 0; font-size: var(--cap); color: var(--text-dim); text-align: right; container-type: inline-size; }
+#card-exchange .exchange-swapped > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* with less room only its "…" would be seen */
+@container (max-width: 47px) { #card-exchange .exchange-swapped > span { visibility: hidden; } }
 #card-exchange .exchange-swapped[hidden] { display: none; }
+/* T67.16: the card has a value that the second opinion has not judged yet. It stands beside the title where it is whole (else it goes under the strut, out of sight),
+   and the note of the swap has the rest. The gap before it is its own, so without room it takes none */
+#card-exchange .card-head .exchange-first { flex: 1000000 1 0; margin-left: -8px; min-width: 0; max-width: max-content; height: 16px; display: flex; flex-wrap: wrap; overflow: hidden;
+  font-size: var(--cap, 12px); line-height: 16px; color: var(--text-dim); white-space: nowrap; }
+#card-exchange .card-head .exchange-first::before { content: '\200b'; }
+#card-exchange .card-head .exchange-first > span { flex: none; margin-left: 8px; }
+#card-exchange .exchange-first[hidden], #card-exchange.folded .exchange-first { display: none; }
 #card-exchange .exchange-swap[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
-#card-exchange .exchange-swap { font-size: var(--cap, 12px); padding: 0 6px; min-height: 0; }
+#card-exchange .exchange-swap { margin-left: auto; font-size: var(--cap, 12px); padding: 0 6px; min-height: 0; } /* at the right end, whether a note stands before it or not */
 /* UX38-12, UX38b-1: a finger-sized target; after the base rule, which it must override (the same specificity) */
 @media (pointer: coarse) { #card-exchange .exchange-swap { min-height: 32px; padding: 4px 10px; } }
 .addressee { font-size: 12px; color: var(--text-dim); font-family: var(--mono); }
 #status-note, #status-rule { color: var(--warn); }
+#status-rule.forbidden { color: var(--error); }
 /* the note about the tuning stands off the other segments (a tint of the warning colour, as the program), also at night (T39.61) */
 #status-note:not(:empty) { background: color-mix(in srgb, var(--warn) 18%, transparent); }
 
@@ -650,7 +690,7 @@ button.big { font-size: 26px; }
 /* U15: the reserved lines are as high as their text and the areas stand 6 px apart (they were 17 + 10): the card is shorter, and the lines hold the same height with or without text, so the areas still do not move (RU-15) */
 .xarea { margin: 0 0 6px; }
 .xarea .area-cap { margin: 0 0 2px; font-size: var(--cap, 12px); font-weight: 600; color: var(--text-dim); }
-.xarea .xrow { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.xarea .xrow { display: flex; flex-wrap: wrap; gap: 4px 8px; } /* 8 px: the frame of the area (T66.6) took 10 px, the zone with its ⚠ stays in the row (RU-15) */
 .exchange-channels h3 { margin: 0; font-size: var(--cap, 12px); font-weight: 600; color: var(--text-dim); }
 .exchange-channels .channels-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 2px; }
 .exchange-channels .follow-btn { font-size: var(--cap, 12px); padding: 0 6px; min-height: 0; border: 1px solid var(--line, var(--text-faint)); border-radius: var(--radius); background: transparent; color: var(--text-dim); cursor: pointer; }
@@ -674,6 +714,15 @@ button.big { font-size: 26px; }
 
 /* PC-4: a paragraph of only "?" in RTTY is the receiver's noise between two overs: not drawn (the text of the file and the journal keep it) */
 .row.noise { display: none; }
+/* T67.7: the sign of a text that the second opinion took away, no part of the text; several emptied paragraphs in a row are one row */
+.row.emptied { display: none; }
+.txt .gone { color: var(--text-faint); user-select: none; -webkit-user-select: none; }
+.txt .gone.room-before { margin-left: 1ch; }
+.txt .gone.room-after { margin-right: 1ch; }
+.txt .spare { display: none; }
+/* ... and the word that stands for the whole text of a paragraph is as small as its time, so that the row takes little room */
+.row.quiet .txt { font-size: 12px; line-height: 16px; }
+.transcript.dim-on .row.quiet .dim-slot { height: 0; }
 
 /* R5c RU5-2: below 1200 px the side panel is 240 px wide: the three fields of an area keep ONE row (smaller number, narrower gaps, the
    callsign column without a minimum) and the place of the warning sign is always reserved, so that the zone does not drop to a second row
@@ -809,7 +858,7 @@ body[data-ws="learn"] #decoded-text, body[data-ws="learn"] #new-btn, body[data-w
 .learn-hidden { color: var(--text-dim); font-family: system-ui, sans-serif; font-size: 14px; }
 /* T49.19: the warning about the feedback stands out (the colour of a warning and a sign); the rows are grouped: how the text is revealed, the aids,
    how the sound is heard, what is played (the speeds wrap as one group) */
-.learn-monitor-note { flex: 1 1 100%; margin: 0; color: var(--warn); }
+.learn-monitor-note { margin: 0; color: var(--warn); }
 .learn-slow-off { color: var(--warn); }
 .learn-row-label { color: var(--text-dim); }
 /* T56.7: the aids under the text and the sound (listening, volume, own tone, Farnsworth) are panels under a button each, folded by default;
@@ -857,7 +906,12 @@ body[data-ws="learn"] .learn-hand:not([hidden]) { display: block; }
 body[data-ws="learn"] .learn-trace:not([hidden]) { display: block; }
 /* a short window: the lines under the rows give way (fitLearnBelow, T49.19) */
 body[data-ws="learn"] .learn-trace.squeezed, body[data-ws="learn"] .learn-hand.squeezed { display: none; }
-.learn-quiz { display: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 4px; padding: 6px 8px; background: var(--bg-widget); border: 1px solid var(--line); border-radius: 3px; }
+.learn-rows-wrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 120px; }
+.learn-rows-wrap > .learn-rows { min-height: 0; }
+/* M66 (T66.8c): the question lies over the lower edge of the field of the rows; the field keeps its height and gets room under the newest row (--quiz-h, set by the page) */
+.learn-rows-wrap > .learn-quiz { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; box-shadow: 0 -2px 6px rgba(0,0,0,0.25); }
+.learn-rows-wrap > .learn-rows { padding-bottom: calc(4px + var(--quiz-h, 0px)); }
+.learn-quiz { display: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 6px 8px; background: var(--bg-widget); border: 1px solid var(--line); border-radius: 3px; }
 body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 .learn-quiz-options { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
 .learn-quiz-opt { font-family: var(--mono); }
@@ -878,33 +932,15 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 .learn-txt .gl:focus-visible { outline: 2px solid var(--focus, var(--call)); outline-offset: 1px; border-radius: 2px; }
 .learn-gloss { position: fixed; z-index: 30; max-width: min(36ch, 90vw); padding: 4px 8px; background: var(--bg-widget); color: var(--text); border: 1px solid var(--line); border-radius: 4px; font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); pointer-events: none; }
 
-/* the Radar card of the Contest area (M50, T50.1 and T50.2): rows of measures with the phase and its evidence under them */
+/* the Radar card of the Contest area (M50, T50.1 and T50.2; the card itself is the map of M66, below) */
 .radar-summary { flex: 1; font-size: var(--small); color: var(--text-dim); text-align: right; }
 .radar-fold { min-width: 2em; }
 .radar-list { margin: 2px 0 4px; font-family: var(--mono); font-size: 12px; color: var(--text); }
-.radar-list .radar-row { height: auto; white-space: normal; padding: 3px 4px; margin: 0 0 3px; border-left: 3px solid var(--line); }
-.radar-row .rd-line1 { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
-.radar-row .rd-line2 { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; color: var(--text-dim); font-size: 12px; }
-.radar-row .rd-mark { min-width: 1.2em; font-weight: 600; }
-.radar-row .rd-call { font-weight: 600; color: var(--call); }
-.radar-row .rd-call.in-book::after { content: ' \2713'; }
-.radar-row .rd-age { margin-left: auto; color: var(--text-dim); }
-.radar-row .rd-phase { font-weight: 600; color: var(--text); }
-.radar-row .rd-phase.none { font-weight: 400; color: var(--text-faint); }
-.radar-row .rd-phase.guess { font-style: italic; }
-.radar-row .rd-how, .radar-row .rd-doubt { color: var(--text-faint); }
-.radar-row .rd-quote { overflow-wrap: anywhere; }
-.radar-row.rd-live { border-left-color: var(--ok); }
-.radar-row.rd-recent { border-left-color: var(--warn); }
-.radar-row.rd-old, .radar-row.rd-closed, .radar-row.rd-stopped { border-left-color: var(--text-faint); }
-.radar-row.rd-old .rd-call, .radar-row.rd-closed .rd-call, .radar-row.rd-stopped .rd-call { color: var(--text-dim); }
 .radar-none { margin: 2px 6px 6px; color: var(--text-dim); font-size: 13px; }
 .radar-none[hidden] { display: none; }
 .card-radar.folded .radar-body { display: none; }
-/* the trimmed card of the DX area (T50.11): the queue only */
-.card-radar.trimmed .sap-settings, .card-radar.trimmed .radar-list, .card-radar.trimmed .radar-none, .card-radar.trimmed .radar-summary { display: none !important; }
 
-/* Smart S&P of the Radar card (M50, T50.3): the controls, and the third line of a row with the group, the reasons and the notes */
+/* Smart S&P of the Radar card (M50, T50.3): the controls */
 .sap-controls { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 2px 4px 6px; font-size: var(--small); color: var(--text-dim); }
 .sap-controls input[type="number"] { width: 4.2em; }
 .sap-tempo-group { display: contents; }
@@ -916,35 +952,27 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 .sap-settings[open] > summary::after { content: " ▾"; }
 .sap-settings .sap-controls, .sap-settings .fc-setting { margin-left: 0; margin-right: 0; }
 .fc-setting { display: block; margin: 0 4px 6px; font-size: var(--small); color: var(--text-dim); }
-.radar-row .rd-forecast { font-size: 12px; font-style: italic; color: var(--warn); }
-.radar-row .rd-line3 { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
-.radar-row .rd-line3 > span { margin-right: 4px; }
-.radar-row .rd-group { font-weight: 600; cursor: help; white-space: nowrap; } /* the points stay with their group word (T50.9) */
-.radar-row .rd-g-window { color: var(--ok); }
-.radar-row .rd-g-prepare { color: var(--warn); }
-.radar-row .rd-g-watch { color: var(--text-dim); }
-.radar-row .rd-left { font-weight: 600; white-space: nowrap; }
-.radar-row .rd-label { color: var(--text-faint); }
-.radar-row .rd-reason { color: var(--text); }
-.radar-row .rd-reason.guess { font-style: italic; }
-.radar-row .rd-caveat { color: var(--text-dim); }
 
 /* the queue "Next Best Station" (M50, T50.4) */
 .sap-queue { margin: 2px 4px 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line, currentColor); font-size: var(--small); }
-.sq-title { font-weight: 600; margin-bottom: 2px; }
-.sq-none, .sq-lost { color: var(--text-dim); }
-.sq-lost { color: var(--warn, var(--text-dim)); }
-.sq-entry { display: block; width: 100%; text-align: left; font-family: ui-monospace, Consolas, monospace; margin: 1px 0; padding: 2px 6px; }
-.sq-entry[aria-pressed="true"] { font-weight: 700; outline: 2px solid var(--ok, #3fb950); outline-offset: -2px; }
+.sq-lost { margin: 0; color: var(--warn, var(--text-dim)); font-size: var(--small); }
+.sq-lost[hidden] { display: none; }
 .sq-buttons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .sq-buttons button { flex: 1 1 auto; padding-left: 4px; padding-right: 4px; font-size: 12px; } /* five buttons in one row of the narrow panel, or full rows when they wrap (T50.9) */
 .exchange-contest-hint { display: block; font-size: var(--cap, 12px); color: var(--text-dim); margin-top: 6px; }
 .exchange-contest-hint[hidden] { display: none; }
-.cb-next { font-family: ui-monospace, Consolas, monospace; font-size: 14px; color: var(--ok); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cb-next { font-family: ui-monospace, Consolas, monospace; font-size: 14px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cb-next.free { color: var(--ok); }
 .cb-next[hidden] { display: none; }
 .rd-qtag { font-weight: 700; color: var(--ok, #3fb950); margin-right: 4px; }
 
 /* "Magic selection" (M50, T50.7): the panel over the bottom right corner, the colour of the rectangle is the one of the program (`ok`) */
+.cq-panel { position: fixed; z-index: 14; right: 14px; width: 340px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; padding: 12px; background: var(--bg-panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 4px 16px rgba(0, 0, 0, .5); }
+#cq-btn[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
+.cq-panel[hidden] { display: none; }
+.cq-panel p { margin: 6px 0 0; }
+.cq-head { display: flex; justify-content: space-between; align-items: center; }
+.cq-head h2 { margin: 0; }
 .mg-panel { position: fixed; z-index: 14; right: 8px; bottom: 36px; width: 440px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 4px 16px rgba(0, 0, 0, .5); }
 .mg-panel[hidden] { display: none; }
 .mg-panel:focus { outline: none; }
@@ -1124,10 +1152,436 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 @media (max-width: 860px) { .learn-bar { column-gap: 6px; } .learn-bar input[type="range"] { width: 64px; } }
 @media (max-height: 719.98px) { .learn-quiz { padding: 3px 8px; gap: 4px 8px; } .learn-quiz-options { flex-basis: auto; } .learn-quiz-opt { padding-top: 1px; padding-bottom: 1px; } }
 /* T56.1: below 640 px of height a question of the quiz takes 36 px of the field of the rows (two rows stay: the newest one is in view, the field follows it) */
-@media (max-height: 639.98px) { .learn-rows { min-height: 64px; } .learn-panel { overflow-y: auto; } } /* T57.1 D2: two rows; what still does not fit scrolls inside the panel, never over the status bar */
+@media (max-height: 639.98px) { .learn-rows-wrap { min-height: 64px; } .learn-rows { min-height: 64px; } .learn-panel { overflow-y: auto; } } /* T57.1 D2: two rows; what still does not fit scrolls inside the panel, never over the status bar */
 
 /* the note under a numeric field that had to be clamped or refused (T56.4, T56.6) */
 .field-note { color: var(--warn, #b45309); font-size: var(--small); }
 .learn-speed-btn, .learn-farns-btn { white-space: nowrap; } /* "100 / %" in two lines at 390 px (T56.6) */
 /* the buttons of the queue are touch targets on a phone, as the rest of the bar (T57.6, T51.6) */
-@media (max-width: 600px) { :root:root .sq-buttons button, :root:root .sq-entry { min-height: var(--touch, 44px); } }
+@media (max-width: 600px) { :root:root .sq-buttons button { min-height: var(--touch, 44px); } }
+
+/* M66 (T66.2): the parts the new cards are built of (web/cardkit.js); nothing uses them before T66.3, the program's twin is crates/cw-app/src/card_kit.rs */
+.ck-head { display: flex; align-items: center; gap: var(--calm-2); width: 100%; min-height: var(--touch); padding: 0 var(--calm-3); background: transparent; border: 0; border-bottom: 1px solid var(--line); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.ck-head[aria-expanded="false"] + .ck-body { display: none; }
+.ck-tile { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: var(--touch); min-width: var(--touch); padding: var(--calm-1) var(--calm-3); background: var(--bg-widget); border: 1px solid var(--edge); border-radius: var(--radius); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ck-tile .ck-label { font-size: var(--cap); color: var(--text-dim); }
+.ck-tile .ck-value { font-family: var(--mono); font-size: 18px; }
+.ck-chip { display: inline-flex; align-items: center; justify-content: center; min-height: var(--touch); min-width: var(--touch); padding: 0 var(--calm-3); background: var(--bg-widget); border: 1px solid var(--edge); border-radius: 999px; color: var(--text); font: inherit; cursor: pointer; }
+.ck-chip[aria-pressed="true"] { border-color: var(--call); background: color-mix(in srgb, var(--call) 22%, var(--bg-widget)); }
+.ck-seg { display: inline-flex; gap: 1px; background: var(--bg-widget); border-radius: var(--radius); padding: 2px; }
+.ck-seg button { min-height: var(--touch); min-width: var(--touch); padding: 0 var(--calm-3); background: transparent; border: 1px solid transparent; border-radius: var(--radius); color: var(--text-dim); font: inherit; cursor: pointer; }
+.ck-seg button[aria-pressed="true"] { background: var(--bg-panel); border-color: var(--call); color: var(--text); }
+.ck-row { display: flex; align-items: center; gap: var(--calm-2); min-height: var(--touch); padding: 0 var(--calm-3); border-left: 4px solid var(--ck-group, var(--group-outside)); background: var(--bg-panel); }
+.ck-row .ck-mark { color: var(--ck-group, var(--group-outside)); font-weight: 700; }
+.ck-row[data-group="window"] { --ck-group: var(--group-window); }
+.ck-row[data-group="prepare"] { --ck-group: var(--group-prepare); }
+.ck-row[data-group="watch"] { --ck-group: var(--group-watch); }
+.ck-fact { border: 1px solid var(--edge); border-radius: var(--radius); padding: var(--calm-2) var(--calm-3); }
+.ck-suppose { border: 1px dashed var(--edge); border-radius: var(--radius); padding: var(--calm-2) var(--calm-3); font-style: italic; }
+@media (prefers-reduced-motion: reduce) { .ck-head, .ck-tile, .ck-chip, .ck-seg button { transition: none; } }
+
+/* the Radar card (M66, T66.3): the map strip with pins, the details card and the list of one line per station */
+.radar-list.rd-newlook { padding: 0; list-style: none; }
+/* (the lines are in a list of their own, T66.12: without its rule here they had the 18 px of `.plain-list li` and lay over each other) */
+.radar-list.rd-newlook > li, .radar-list .rd-rows-list > li { height: auto; white-space: normal; line-height: normal; cursor: default; }
+.radar-list .rd-maprow { margin: 0 0 6px; padding: 0; }
+.rd-map { position: relative; overflow: hidden; background: var(--bg-widget); border-radius: var(--radius); }
+.rd-map .rd-window { position: absolute; top: 1px; bottom: 1px; border: 1.5px solid var(--edge); border-radius: 2px; pointer-events: none; }
+.rd-map .rd-axis { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--line); }
+.rd-map .rd-tick { position: absolute; bottom: 0; transform: translateX(-50%); font-size: var(--cap, 11px); color: var(--text-dim); line-height: 18px; }
+.rd-map .rd-tick.first { transform: none; }
+.rd-map .rd-tick.last { transform: translateX(-100%); }
+.rd-pin { position: absolute; box-sizing: border-box; width: calc(var(--pin-w, 64px) - 4px); height: 26px; min-height: 0; padding: 0; font: 12px/1 var(--mono); white-space: nowrap; background: var(--bg-window); border: 1.5px solid var(--ck-group, var(--group-outside)); border-radius: 4px; color: var(--ck-group, var(--group-outside)); cursor: pointer; }
+.rd-pin[aria-pressed="true"] { border-width: 3px; color: var(--text); }
+.rd-pin:hover { background: var(--bg-panel); }
+.rd-pin:focus-visible, .rd-listline:focus-visible { outline: 2px solid var(--focus, var(--call)); outline-offset: 1px; }
+.rd-p-window, .rd-listline[data-group="window"], .rd-details[data-group="window"] { --ck-group: var(--group-window); }
+.rd-p-prepare, .rd-listline[data-group="prepare"], .rd-details[data-group="prepare"] { --ck-group: var(--group-prepare); }
+.rd-p-watch, .rd-listline[data-group="watch"], .rd-details[data-group="watch"] { --ck-group: var(--group-watch); }
+.radar-list .rd-details { border-left-color: var(--ck-group, var(--group-outside)); }
+.rd-details .rd-bar { height: 8px; margin: 3px 0; background: var(--bg-widget); border-radius: 4px; overflow: hidden; }
+.rd-details .rd-bar > span { display: block; height: 100%; background: var(--ck-group, var(--group-outside)); }
+.rd-details .rd-line2.ck-fact, .rd-details .rd-line2.ck-suppose { margin: 4px 0; }
+.rd-listitem { margin: 0 0 2px; padding: 0; }
+.rd-listline { width: 100%; height: auto; min-height: var(--touch); white-space: normal; font: inherit; text-align: left; border-top: 0; border-right: 0; border-bottom: 0; color: var(--text); cursor: pointer; flex-wrap: wrap; gap: 0 10px; }
+.rd-listline[aria-pressed="true"] { outline: 2px solid var(--focus, var(--call)); outline-offset: -2px; }
+.rd-listline .rd-call { font-weight: 600; color: var(--call); }
+.rd-listline .rd-qtag { font-weight: 700; color: var(--ok); }
+.rd-listline .rd-left { font-weight: 600; color: var(--ck-group); }
+
+/* M66 (T66.6): the steps of the QSO, the supposed end, the frames of the two areas, the state of a field, the bar of "Poprzednie" */
+.xsteps { margin: 0 0 6px; }
+.xsteps-row { display: flex; gap: 12px; font-size: var(--cap, 12px); color: var(--text-dim); }
+.xsteps .xstep.on { color: var(--text); }
+.xsteps .xend { min-height: 22px; line-height: 22px; font-size: var(--cap, 12px); font-style: italic; color: var(--text-dim); }
+.xsteps .xend.supposition { border: 1px dashed var(--edge, var(--text-dim)); border-radius: 4px; padding: 0 6px; }
+.xarea { border: 1px solid var(--edge, var(--text-dim)); border-radius: 6px; padding: 3px 4px; }
+.xarea .area-caprow { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.xarea .area-caprow .area-cap { margin: 0; }
+.xarea .station-chip { font-family: var(--mono); font-size: var(--cap, 12px); padding: 0 6px; min-height: 22px; border-radius: 11px; cursor: pointer; }
+.xarea .cap.fstate::after { content: ' ' attr(data-mark); font-weight: 700; }
+.xarea .cap.fstate.unsure { color: var(--warn, #c60); }
+.xarea .cap.fstate.missing { color: var(--text-dim); }
+#exchange-previous .prev-state { display: inline-block; width: 1em; text-align: center; }
+#exchange-previous .prev-state.complete { color: var(--ok, #2a7); }
+#exchange-previous .prev-state.partial { color: var(--text-dim); }
+
+/* M66 (T66.7): the DX card: the limits in a visible line, the rate and the report as tiles, the worked stations as chips */
+#card-dx .dx-limits { margin: 0 0 6px; font-size: var(--cap, 12px); color: var(--text-dim); }
+#card-dx .dx-tiles { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+#card-dx .dx-tile { border: 1px solid var(--edge, var(--text-dim)); border-radius: 6px; padding: 3px 8px; font-weight: 600; }
+#card-dx .dx-tile[hidden] { display: none; }
+#dx-worked li { border: 1px solid var(--edge, var(--text-dim)); border-radius: 6px; padding: 0 6px; box-sizing: border-box; } /* the rows are whole-row chips: the list scrolls by whole rows (R-J.3) */
+
+/* M66 (T66.8a): the class of a station in a word after the numbers */
+.st-row .st-reach, .st-sum .st-reach { color: var(--text-dim); margin-left: 8px; }
+/* M66 (T66.8a): the hints as chips in a card of their own: each label is a framed pill, the checkbox in it is its mark; a chip that is on is tinted */
+.learn-aids { border: 1px solid var(--line); border-radius: 6px; margin: 2px 0; }
+.learn-aids label { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px 2px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-widget); cursor: pointer; }
+.learn-aids label:has(input:checked) { background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
+.learn-aids label:has(input:disabled) { opacity: 0.55; cursor: default; }
+
+/* M66 (T66.8b): the transport (the replays, the pause, the speed and the notes about the sound) stands under the text and the trace; the panel of the sound and the
+   hints stay above. The container of the monitor gives its children to the panel, so that the order of the panel places them (the DOM, the keys and the
+   disabling of the controls stay as they are). */
+body[data-ws="learn"] #learn-monitor { display: contents; }
+.learn-panel > .learn-keybar { order: 4; }
+.learn-panel > .learn-rows-wrap { order: 5; }
+.learn-panel > .learn-hand { order: 6; }
+.learn-panel > .learn-trace { order: 7; }
+#learn-monitor > .learn-bar, #learn-monitor > .learn-monitor-note { order: 9; flex: none; } /* children of a column: a basis of 100 % would be their height */
+
+/* M66 (T66.5): the pills of the events of the line of a station, in the details card (the frames are those of a fact and of a supposition, cardkit) */
+.rd-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.rd-pill { padding: 1px 8px; border-radius: 999px; font-size: var(--cap, 12px); }
+.rd-pill.ck-suppose { font-style: italic; }
+
+/* M66, closer to the mock-ups of the design canvas ("A · Pas widma", "Wymiana + Radar spójnie"). `:root:root` keeps the weight these rules had over the earlier ones while the D2 switch
+   (`data-look`, removed in T66.15) was in their selectors.
+   The Radar card: the strip with small pins on stems, the details card with the callsign large, the list of one line each; the order is map, details, list, settings; the buttons are in `#card-queue`. The entries of the queue are the pins and the lines with a place. */
+:root:root .card { border-radius: 12px; }
+:root:root .card-radar .radar-body { display: flex; flex-direction: column; }
+/* folded, the body is gone (T66.15: the rule above outweighed `.card-radar.folded .radar-body` and a folded card kept its map) */
+:root:root .card-radar.folded .radar-body { display: none; }
+:root:root #radar-list.rd-newlook { display: contents; }
+:root:root #radar-list.rd-newlook > .rd-maprow { order: 1; margin: 4px 0 var(--calm-3); }
+:root:root #radar-list.rd-newlook > .rd-details { order: 2; }
+/* the buttons of the queue: a low strip over the exchange card, whose height and that of the Radar change during the reception (decision 2026-12-22;
+   the program's `show_queue_strip`); in the columns of the phone layout it takes the whole row */
+:root:root #card-queue { flex: none; grid-column: 1 / -1; padding: 4px 3px; }
+:root:root #card-queue .sap-queue { margin: 0; padding: 0; border: 0; }
+:root:root #radar-list.rd-newlook > .rd-rows { order: 4; display: block; margin: 0; padding: 0; }
+.rd-rows-list { list-style: none; margin: 0; padding: 0; }
+:root:root .card-radar .radar-none { order: 4; }
+:root:root .card-radar .sap-settings { order: 5; margin: var(--calm-2) 0 0; }
+/* five buttons in one row where their words fit, else a whole button goes to the next row: a word never breaks inside a button (T66.10) */
+:root:root .sq-buttons { display: flex; flex-wrap: wrap; gap: 3px; margin: 0; }
+:root:root .sq-buttons button { flex: 1 0 auto; white-space: nowrap; }
+/* a button alone in the last row keeps its own width (review T66.12; `markAlone`, the program's `flow_rows`) */
+:root:root .sq-buttons button.sq-alone { flex-grow: 0; padding-left: 12px; padding-right: 12px; }
+:root:root .sq-buttons button { min-height: var(--touch); padding: 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  font-size: 12px; font-weight: 600; line-height: 1.2; border-color: var(--edge); border-radius: 8px; overflow: hidden; text-overflow: ellipsis; }
+:root:root .sq-buttons button[data-key]::after { content: attr(data-key); font-size: 11px; font-weight: 400; color: var(--text-dim); }
+:root:root .sq-buttons button[data-alt]::before { content: attr(data-alt); height: 0; overflow: hidden; visibility: hidden; } /* the other word of the button: width only */
+:root:root .sq-buttons button:disabled { opacity: 0.55; }
+/* the card of the next stations (FUNC2.9, the program's `next_ui.rs`): its height does not change with what it says */
+:root:root #card-queue { padding: 6px 3px; }
+:root:root .nx-title { color: var(--text); margin: 0 3px 4px; height: 20px; line-height: 20px; font-size: 14px; font-weight: 400; overflow: hidden; }
+/* a narrow bar keeps the next station before the word of the level (the program's `bar_left`) */
+@media (max-width: 600px) { .cb-row2:has(.cb-next:not([hidden])) .cb-level { display: none; } }
+.nx-list { display: grid; grid-auto-rows: 44px; gap: 4px; align-content: start; height: 140px; }
+.nx-none { margin: 0; color: var(--text-dim); grid-row: span 2; }
+:root:root .nx-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 4px; align-content: center; width: 100%; min-height: 0; height: 100%; padding: 0 8px 0 6px;
+  text-align: left; background: none; border: 1px solid transparent; border-radius: 8px; font-weight: 400; white-space: nowrap; overflow: hidden; }
+:root:root .nx-row:hover { background: var(--bg-widget); }
+:root:root .nx-row.next { border-color: var(--call); background: color-mix(in srgb, var(--call) 15%, var(--bg-panel)); }
+.nx-n, .nx-call, .nx-freq { font-family: ui-monospace, Consolas, monospace; line-height: 20px; }
+.nx-n { font-size: 12px; color: var(--text-dim); }
+.nx-row.next .nx-n { color: var(--call); }
+.nx-call { font-size: 16px; font-weight: 600; color: var(--call); overflow: hidden; text-overflow: ellipsis; }
+.nx-freq { font-size: 14px; justify-self: end; }
+.nx-heard, .nx-free { font-size: 12px; line-height: 16px; color: var(--text-dim); }
+.nx-heard { grid-column: 2; }
+.nx-free { grid-column: 3; justify-self: end; }
+.nx-free.ok { color: var(--ok); }
+.nx-free.maybe { font-style: italic; }
+.nx-away { position: relative; display: flex; flex-wrap: wrap; gap: 0 6px; height: 20px; margin: 4px 3px 0; overflow: hidden; align-items: center; font-size: 12px; color: var(--text-dim); }
+:root:root .nx-back { min-height: 0; height: 20px; padding: 0 4px; background: none; border: 0; font-size: 12px; font-weight: 400; color: var(--text); }
+.nx-back[hidden] { display: none !important; }
+:root:root .nx-back:hover { background: var(--bg-widget); }
+:root:root .sap-queue .sq-buttons { margin-top: 4px; }
+@media (max-height: 699px) {
+  .nx-list { grid-auto-rows: 38px; height: 80px; }
+  .nx-away { margin: 0 3px 4px; }
+}
+/* with a mouse the buttons are one line each in a low window; a finger keeps its 44 px */
+@media (max-height: 699px) and (pointer: fine) {
+  :root:root .sq-buttons button { min-height: 28px; flex-direction: row; gap: 4px; }
+  :root:root .sq-buttons button[data-alt]::before { display: none; }
+}
+/* the mark of the next station over its pin on the map */
+.rd-target { position: absolute; width: 0; height: 0; transform: translateX(-50%); border: 5px solid transparent; border-top: 7px solid var(--ok); border-bottom: 0; pointer-events: none; }
+/* the strip: the window of the waterfall as a tinted band, the axis, the pins on stems */
+:root:root .rd-map { background: none; border-radius: 0; overflow: visible; }
+:root:root .rd-map .rd-window { top: 0; bottom: 20px; border: 0; border-left: 1px solid var(--call); border-right: 1px solid var(--call); border-radius: 0;
+  background: color-mix(in srgb, var(--call) 12%, transparent); }
+:root:root .rd-map .rd-axis { border-top: 2px solid var(--edge); }
+:root:root .rd-map .rd-tick { line-height: 16px; }
+:root:root .rd-stem { position: absolute; width: 1px; background: var(--ck-group, var(--group-outside)); pointer-events: none; }
+:root:root .rd-pin { width: 26px; height: 24px; border-radius: 6px; border-width: 1px; font: 600 12px/22px var(--mono); text-align: center; background: var(--bg-panel); }
+:root:root .rd-pin.rd-p-outside { border-style: dashed; }
+:root:root .rd-pin.rd-p-glyph { font: 400 16px/22px system-ui, sans-serif; } /* review T66.12: the shape of the group readable at night */
+:root:root .rd-pin[aria-pressed="true"] { border-width: 1px; background: var(--ck-group, var(--group-outside)); color: var(--bg-window); }
+:root:root .rd-pin:hover { background: var(--bg-widget); }
+:root:root .rd-pin[aria-pressed="true"]:hover { background: var(--ck-group, var(--group-outside)); }
+/* the details card */
+:root:root .radar-list .rd-details { display: flex; flex-direction: column; gap: 6px; padding: var(--calm-3); margin: 0 0 var(--calm-3);
+  background: color-mix(in srgb, var(--bg-widget) 45%, var(--bg-panel)); border: 1px solid var(--ck-group, var(--edge)); border-radius: 10px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 13px; }
+:root:root .rd-details[data-group="outside"] { border-style: dashed; border-color: var(--edge); }
+.rd-details .rd-dhead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--calm-2); flex-wrap: wrap; }
+.rd-details .rd-dcall { font: 700 24px/1.1 var(--mono); color: var(--call); overflow-wrap: anywhere; }
+.rd-details .rd-dcall.in-book::after { content: ' \2713'; font-size: 14px; }
+.rd-details .rd-dgroup { font-size: 13px; font-weight: 700; color: var(--ck-group, var(--text-dim)); cursor: help; }
+.rd-details .rd-dmeta { font: 12px/1.4 var(--mono); color: var(--text-dim); white-space: pre-wrap; }
+.rd-details .rd-dmeta .rd-fact { white-space: nowrap; } /* each fact whole: a line breaks only between them (UX review of M66) */
+.rd-details .rd-dscore { display: flex; align-items: center; gap: var(--calm-2); }
+.rd-details .rd-dscore .rd-bar { flex: 1 1 auto; height: 6px; margin: 0; background: var(--bg-widget); border-radius: 3px; overflow: hidden; }
+.rd-details .rd-dscore .rd-bar > span { display: block; height: 100%; background: var(--ck-group, var(--group-outside)); border-radius: 3px; }
+.rd-details .rd-line2 { display: block; margin: 0; font-size: 13px; color: var(--text-dim); }
+.rd-details .rd-line2 > span { margin-right: 6px; }
+.rd-details .rd-line2 .rd-phase { font-weight: 700; color: var(--text); }
+.rd-details .rd-line2 .rd-quote { color: var(--text); overflow-wrap: anywhere; }
+.rd-details .rd-line2.ck-fact, .rd-details .rd-line2.ck-suppose { padding: 0; border: 0; } /* the frame is the box of the card; a supposition stays italic */
+.rd-details .rd-line2.ck-suppose .rd-phase, .rd-details .rd-line2.ck-suppose .rd-how { color: var(--warn); }
+.rd-details .rd-forecast { font-size: 12px; font-style: italic; color: var(--warn); }
+.rd-details .rd-reasons { display: flex; flex-wrap: wrap; gap: 4px; }
+.rd-details .rd-chip { display: inline-block; padding: 1px 6px; font-size: 12px; line-height: 18px; color: var(--text); border: 1px solid var(--edge); border-radius: 4px; }
+.rd-details .rd-chip.guess { border-style: dashed; border-color: var(--warn); color: var(--warn); font-style: italic; }
+.rd-details .rd-chip.caveat { color: var(--text-dim); border-color: var(--line); }
+.rd-details .rd-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.rd-details .rd-pill { display: inline-block; padding: 0 8px; font: 11px/18px var(--mono); border-radius: 9px; }
+.rd-details .rd-pill.ck-fact { border: 1px solid var(--edge); }
+.rd-details .rd-pill.ck-suppose { border: 1px dashed var(--warn); color: var(--warn); }
+/* the list: one line each, 44 px high with 2 px between them as in the program, the colour bar of the group on the left, the columns lined up */
+:root:root .radar-list .rd-listitem { margin: 0 0 2px; padding: 0; }
+/* the hidden word of the group (`.visually-hidden`) belongs to its line: placed against the page it made the page scroll into an empty area */
+.rd-listline { position: relative; }
+:root:root .rd-listline { display: grid; grid-template-columns: 12px 24px 56px minmax(0, 1fr) auto; gap: 4px; align-items: center; flex-wrap: nowrap;
+  min-height: var(--touch); padding: 0 6px; border-left-width: 3px; border-radius: 6px; background: transparent; font: 12px/1.2 var(--mono); white-space: nowrap; }
+:root:root .rd-listline[aria-pressed="true"] { background: var(--bg-widget); box-shadow: inset 0 0 0 1px var(--ck-group, var(--group-outside)); }
+/* the chosen line keeps the ring of the focus (T66.11: it had none, the choice and the focus looked the same) */
+:root:root .rd-listline[aria-pressed="true"]:not(:focus-visible) { outline: 0; }
+:root:root .rd-listline:hover { background: var(--bg-widget); }
+:root:root .rd-listline .ck-mark { font-weight: 400; }
+:root:root .rd-listline .rd-qtag { margin: 0; color: var(--ck-group, var(--text-dim)); font-weight: 400; }
+:root:root .rd-listline .rd-call { overflow: hidden; text-overflow: ellipsis; }
+:root:root .rd-listline .rd-age { color: var(--text-dim); text-align: right; }
+:root:root .rd-listline[data-group="outside"] .rd-call { color: var(--text-dim); }
+/* The Wymiana card (the mock-up "Wymiana + Radar spójnie"): the steps as pills (reached, the current one filled, the next ones
+   dashed), each area a framed block (the frame follows the state of its callsign), the callsign large on its own line, the report and the field as
+   tiles with the state word under the value, "Poprzednie" lines with the bar of their state. */
+:root:root .card-head h2 { font-size: 15px; line-height: 20px; font-weight: 700; color: var(--text); }
+:root:root #card-exchange .card-head { min-height: var(--touch); margin-bottom: var(--calm-2); }
+:root:root #card-exchange .exchange-swap { min-height: var(--touch); padding: 0 12px; font-size: 12px; font-weight: 600; border-color: var(--edge); border-radius: 8px; }
+/* its key beside the word, as the program's button (UX review of M66, 2026-12-21) */
+:root:root #card-exchange .exchange-swap::after { content: "  " attr(data-key); font-size: 11px; font-weight: 400; color: var(--text-dim); white-space: pre; }
+:root:root #card-exchange .xsteps { margin: 0 0 var(--calm-2); }
+:root:root #card-exchange .xsteps-row { gap: 4px; }
+:root:root #card-exchange .xstep { flex: 1 1 0; min-width: 0; min-height: 30px; display: flex; align-items: center; justify-content: center; padding: 0 6px;
+  border: 1px dashed var(--edge); border-radius: 15px; font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root:root #card-exchange .xstep.on { border: 1px solid transparent; background: var(--call-bg); color: var(--text); }
+:root:root #card-exchange .xstep.cur { background: var(--call); color: var(--bg-window); font-weight: 700; }
+:root:root #card-exchange .xsteps .xend { min-height: 20px; line-height: 20px; margin-top: 4px; }
+:root:root #card-exchange .xsteps .xend.supposition { border: 0; padding: 0; color: var(--warn); }
+:root:root #card-exchange .xarea { display: flex; flex-direction: column; gap: 6px; margin: 0 0 var(--calm-3); padding: 10px 12px;
+  background: color-mix(in srgb, var(--bg-widget) 45%, var(--bg-panel)); border: 1px solid var(--edge); border-radius: 10px; }
+:root:root #card-exchange .xarea.call-sure { border-color: var(--ok); }
+:root:root #card-exchange .xarea.call-unsure { border-color: var(--warn); }
+:root:root #card-exchange .xarea .area-caprow { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 32px; } /* as high with the chip as without it */
+:root:root #card-exchange .xarea .area-cap { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+:root:root #card-exchange .station-chip { min-height: 32px; height: 32px; padding: 0 8px; font: 12px var(--mono); color: var(--text-dim); background: transparent; border: 1px solid var(--edge); border-radius: 6px; }
+:root:root #card-exchange .xarea .xrow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 0; flex-wrap: nowrap; }
+:root:root #card-exchange .xarea.two-fields .xrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:root:root #card-exchange .xarea .xrow .xf:first-child { grid-column: 1 / -1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+:root:root #card-exchange .xarea .xf:first-child .cap { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:root:root #card-exchange .xarea .xf:first-child .bigrow { margin: 0; top: 0; }
+:root:root #card-exchange .xarea .xf:first-child button.big { font-size: 24px; font-weight: 700; line-height: 1.15; color: var(--call); }
+:root:root #card-exchange .xarea .xf:first-child .addressee, :root:root #card-exchange .xarea .xf:first-child .note-slot { flex: 0 1 auto; min-width: 0; font-size: 12px; line-height: 16px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root:root #card-exchange .xarea .xf:not(:first-child) { display: flex; flex-direction: column; gap: 2px; min-height: 64px; padding: 6px 8px;
+  border: 1px solid var(--edge); border-radius: 8px; background: var(--bg-panel); }
+:root:root #card-exchange .xarea .xf.st-unsure:not(:first-child) { border: 1px dashed var(--warn); }
+:root:root #card-exchange .xarea .xf:not(:first-child) .cap { margin: 0; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
+:root:root #card-exchange .xarea .xf .cap.fstate::after { content: none; }
+:root:root #card-exchange .xarea .xf:not(:first-child) .bigrow { margin: 0; top: 0; }
+:root:root #card-exchange .xarea .xf:not(:first-child) button.big { font-size: 24px; font-weight: 700; line-height: 1.1; }
+:root:root #card-exchange .xarea .xf:not(:first-child)::after { content: attr(data-note); font-size: 11px; line-height: 15px; height: 15px; color: var(--text-dim); }
+:root:root #card-exchange .xarea .xf:has(.subrow)::after { content: none; }
+:root:root #card-exchange .xarea .xf.st-unsure:not(:first-child)::after { color: var(--warn); }
+:root:root #card-exchange .xarea .xf .subrow { height: 15px; font-size: 11px; line-height: 15px; color: var(--warn); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:root:root #card-exchange .xarea { position: relative; }
+/* the notes of the area (seen 2×, the zone check) stand at the right of the callsign line, as in the mock-up: two short lines at most, the rest in the tooltip */
+:root:root #card-exchange .xarea .xinfo { position: absolute; right: 12px; top: calc(10px + 32px + 6px); width: 48%; height: 28px; min-height: 0; display: flex; flex-direction: column;
+  align-items: flex-end; justify-content: center; gap: 0; font-size: 11px; line-height: 14px; color: var(--text-dim); text-align: right; overflow: hidden; pointer-events: none; }
+:root:root #card-exchange .xarea .xinfo > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; top: 0; }
+:root:root #card-exchange .xarea .xf:first-child { padding-right: 50%; }
+/* a narrow window: the same blocks a step tighter, so that two areas and the steps stay in view (RU5-2: an area under 140 px) */
+@media (max-width: 1100px) {
+  :root:root #card-exchange .xarea { gap: 4px; padding: 8px 10px; }
+  :root:root #card-exchange .xarea .area-caprow { height: 24px; }
+  :root:root #card-exchange .station-chip { min-height: 24px; height: 24px; }
+  :root:root #card-exchange .xarea .xf:first-child button.big { font-size: 20px; }
+  :root:root #card-exchange .xarea .xf:not(:first-child) { min-height: 0; padding: 4px 6px; gap: 0; }
+  :root:root #card-exchange .xarea .xf:not(:first-child) button.big { font-size: 20px; }
+  :root:root #card-exchange .xarea .xinfo { right: 10px; top: calc(8px + 24px + 4px); height: 24px; line-height: 12px; }
+}
+/* T66.9: a window up to 720 px high has no details card in the Radar (the exchange card stands over it); the list
+   line and the tooltip of a pin say the same in short. The program's `radar_map_ui::NO_DETAILS_MAX_H`. */
+@media (min-width: 900px) and (max-height: 720px) {
+  :root:root #radar-list.rd-newlook > .rd-details { display: none; }
+}
+/* T66.9: a low window with the panel of the cards has the exchange card first, so each area is one line (`CQ DL1ABC 5NN 15`)
+   without the steps and the previous exchanges: the queue of the Radar under it stays in view. An unsure value is underlined in the warning colour (a
+   shape besides the colour). The program's `cards::paint_area_line`, the same limit (`cards::low_side`). */
+@media (min-width: 900px) and (max-height: 800px) {
+  :root:root #card-exchange .xsteps, :root:root #card-exchange #exchange-previous { display: none; }
+  :root:root #card-exchange .xarea { flex-direction: row; align-items: center; gap: 6px; margin: 0 0 4px; padding: 4px 6px; }
+  /* the role column has one width in both areas (the columns line up, RU6-7): the longer of the two roles of the language, measured by
+     `renderExchange` (`--xrole-w`), at most 60 px with an ellipsis (T66.10) */
+  :root:root #card-exchange .xarea::before { content: attr(data-role); flex: none; width: min(var(--xrole-w, 34px), 60px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    font-size: 10px; font-weight: 700; color: var(--text-dim); }
+  :root:root #card-exchange .xarea .area-caprow, :root:root #card-exchange .xarea .xinfo { display: none; }
+  :root:root #card-exchange .xarea .xrow { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 6px; }
+  /* the callsign column has the width of seven characters, so the report and the zone stand at one place in both areas (RU-15, RU6-7); a longer
+     callsign ends with an ellipsis and its full text is in the tooltip */
+  :root:root #card-exchange .xarea .xf:first-child { flex: 0 0 calc(18px * 0.6 * 7 + 1px); min-width: 0; padding-right: 0; overflow: hidden; }
+  :root:root #card-exchange .xarea .xf:first-child .bigrow { min-width: 0; } /* not wider than the column, so that the callsign is cut by its button, with the ellipsis */
+  :root:root #card-exchange .xarea .xf:first-child button.big { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root:root #card-exchange .xarea .xf:not(:first-child) :is(.sent, .warn-mark) { line-height: 1; }
+  :root:root #card-exchange .xarea .xf:first-child :is(.addressee, .note-slot) { display: none; }
+  :root:root #card-exchange .xarea .xf:not(:first-child) { flex: none; min-height: 0; padding: 0; gap: 0; border: 0; background: none; }
+  :root:root #card-exchange .xarea .xf:not(:first-child) :is(.cap, .subrow) { display: none; }
+  :root:root #card-exchange .xarea .xf:not(:first-child)::after { content: none; }
+  :root:root #card-exchange .xarea .xf:nth-child(n) button.big { font-size: 18px; line-height: 1.2; }
+  :root:root #card-exchange .xarea .xf.st-unsure:not(:first-child) { border: 0; }
+  :root:root #card-exchange .xarea .xf.st-unsure button.big { color: var(--warn); text-decoration: underline; text-underline-offset: 3px; }
+}
+/* T67.16: a value that the second opinion put there is underlined as a word of a revision in the text, and what the card showed there first stands after it on its
+   baseline, small, pale and struck through. It takes the room that its line has left and is cut with an ellipsis, so nothing moves and the card does not grow (RU-15). */
+.xarea { --value: 24px; --value-line: 1.1; } /* the letters of the values */
+.xarea .xf:first-child { --value-line: 1.15; }
+.xarea :is(.first-room, .first-line) { flex: 1 1 0; width: 0; min-width: 0; height: calc(var(--value) * var(--value-line)); display: flex; flex-wrap: wrap; align-items: baseline;
+  overflow: hidden; font: 700 var(--value)/var(--value-line) var(--mono); }
+/* a strut as high as the value; with less room than its first characters need (`--least`, cards.js) the first reading goes under it, out of sight: the tip of the value has it */
+.xarea :is(.first-room, .first-line)::before { content: '\200b'; }
+.xarea :is(.first-room, .first-line) > * { flex: 1 1 calc(var(--least) * 1ch); min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 calc(var(--cap, 12px) - 1px)/16px var(--mono); color: var(--text-dim); }
+.xarea .first { text-decoration: line-through; }
+@media (max-width: 1100px) {
+  .xarea { --value: 20px; }
+}
+@media not all and (min-width: 900px) and (max-height: 800px) {
+  .xarea .first-line { display: none; }
+  /* that of the callsign may go up to the end of the line: past the half that the notes of the area have, when it has none or the count alone (the addressee, which stands
+     at the end of that half, is there only without a callsign) */
+  :root:root #card-exchange .xarea .xf:first-child .bigrow:has(.first-room) { flex: 1 1 auto; }
+  :root:root #card-exchange .xarea:not(:has(.zone-note)) .xf:first-child:has(.first) { padding-right: 30%; }
+  :root:root #card-exchange .xarea:not(:has(.xinfo > *)) .xf:first-child:has(.first) { padding-right: 0; }
+}
+/* the one-line area of a low window has no room beside a value: the first readings stand at the end of the line, the field first (cards.js), and each has what
+   it needs before the next one */
+@media (min-width: 900px) and (max-height: 800px) {
+  .xarea { --value: 18px; --value-line: 1.2; }
+  .xarea .first-room { display: none; }
+  .xarea .first-line > .first:first-child { flex-grow: 1000000; }
+  .xarea .first-line > .first:nth-child(2) { flex-grow: 1000; }
+  .xarea .first-line > .first + .first { margin-left: 4px; }
+}
+:root:root #exchange-previous h3 { margin: var(--calm-2) 0 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
+:root:root #exchange-previous li { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 6px; border-left: 3px solid var(--edge); font-size: 12px; color: var(--text); white-space: pre; }
+:root:root #exchange-previous li:has(.prev-state.partial) { border-left-color: var(--warn); }
+:root:root #exchange-previous .prev-state { font-size: 10px; color: var(--text-dim); }
+:root:root #exchange-previous .prev-state.partial { color: var(--warn); }
+/* The DX card (the mock-up "DX · nowy wygląd"): the callsign field large, the block of what the station listens to (green and
+   "call now" while it is free; the words of what the card can and cannot know under the value), the tiles, the hint in a dashed frame, the
+   stations worked as chips. */
+:root:root #card-dx > h2 { font-size: 15px; font-weight: 700; color: var(--text); margin-bottom: var(--calm-2); }
+:root:root #dxcall-field { flex-direction: column; align-items: stretch; gap: 4px; }
+:root:root #dxcall-field label { font-size: 12px; color: var(--text-dim); }
+:root:root #dxcall-field input { min-height: var(--touch); padding: 0 12px; font: 700 20px var(--mono); color: var(--call); border-radius: 8px; border-color: var(--edge); }
+:root:root #card-dx .dx-now { display: flex; flex-direction: column; gap: 4px; margin: var(--calm-3) 0; padding: var(--calm-3);
+  background: color-mix(in srgb, var(--bg-widget) 45%, var(--bg-panel)); border: 1px solid var(--edge); border-radius: 10px; }
+:root:root #card-dx .dx-now:has(#dx-free:not([hidden])) { border: 2px solid var(--ok); }
+:root:root #card-dx .dx-free span { padding: 0; background: none; color: var(--ok); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+:root:root #card-dx .dx-free span::before { content: '● '; }
+:root:root #card-dx .dx-cap { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); }
+:root:root #dx-listens .dx-val { font-weight: 700; }
+:root:root #card-dx .dx-limits { display: none; } /* in the tooltip of ⓘ beside the caption (decision of 2026-12-21) */
+#card-dx .dx-info { display: none; cursor: help; }
+:root:root #card-dx .dx-info { display: inline; font-size: 12px; }
+:root:root #card-dx .dx-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0 0 var(--calm-3); }
+/* the rate alone takes the whole width, half of it beside the report */
+:root:root #card-dx .dx-tiles:has(#dx-rst[hidden]) #dx-rate { grid-column: 1 / -1; }
+:root:root #card-dx .dx-tile { display: flex; align-items: center; min-height: 64px; padding: 8px 10px; border-radius: 8px; font: 700 13px var(--mono); overflow-wrap: anywhere; }
+:root:root #dx-suggest { display: flex; align-items: center; gap: 8px; margin: 0 0 var(--calm-3); padding: 10px; border: 1px dashed var(--warn); border-radius: 8px; font-size: 13px; }
+:root:root #dx-suggest[hidden] { display: none; }
+:root:root #dx-suggest button { flex: none; min-height: var(--touch); padding: 0 12px; font-weight: 600; border-radius: 8px; }
+:root:root #dx-worked-title { margin: var(--calm-2) 0 6px; font-size: 13px; font-weight: 700; color: var(--text); }
+:root:root #dx-worked { max-height: calc(var(--touch) * 15); } /* PD-7: up to 15 rows */
+/* a block, not a flex box: the ellipsis of a long country name works on the text of a block (UX review of M66) */
+:root:root #dx-worked li { display: block; line-height: calc(var(--touch) - 2px); height: var(--touch); margin: 0; padding: 0 12px; border-radius: 22px; font-size: 13px; color: var(--call); cursor: pointer; }
+:root:root #dx-worked li:hover { background: var(--bg-widget); }
+
+/* M66, the mockup "Nauka": a wide window that is not low puts the controls of the Learn area in a column of cards on the right
+   (the program's `learn_ui::learn_side`): "Learn on Air", "Hints", "Sound", "Stations", each always open; the rows, the trace and the replays keep the
+   column on the left as before. Elsewhere the wrapper does not exist for the layout. */
+.learn-side { display: contents; }
+.learn-card-title { display: none; }
+@media (min-width: 1200px) and (min-height: 640px) {
+  :root:root body[data-ws="learn"] .learn-panel { position: relative; padding-right: calc(var(--learn-side-w, 340px) + 14px); border-top: 0; }
+  :root:root .learn-side { display: flex; flex-direction: column; gap: 12px; position: absolute; top: 4px; right: 0; bottom: 4px;
+    width: var(--learn-side-w, 340px); overflow-y: auto; }
+  :root:root .learn-side > * { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 0; padding: 14px 16px;
+    background: color-mix(in srgb, var(--bg-widget) 22%, var(--bg-panel)); border: 1px solid var(--line); border-radius: 12px; max-height: none; }
+  :root:root .learn-side > .learn-stations { display: block; } /* the first card of the column (UX review of M66) */
+  :root:root .learn-side > .learn-stations .learn-bar { padding: 0; }
+  :root:root .learn-side #learn-title, :root:root .learn-side .learn-aids .learn-row-label,
+  :root:root .learn-side .learn-card-title { display: block; flex-basis: 100%; color: var(--text); font-size: 15px; font-weight: 700; }
+  :root:root .learn-side #learn-unit { order: 1; display: flex; flex-basis: 100%; }
+  :root:root .learn-side #learn-unit button { flex: 1; min-height: 40px; }
+  :root:root .learn-side .learn-lag { order: 2; flex-basis: 100%; }
+  :root:root .learn-side .learn-lag input[type="range"] { flex: 1; width: auto; }
+  :root:root .learn-side #learn-ex > label:not(.learn-lag), :root:root .learn-side #learn-show-btn { order: 3; }
+  :root:root .learn-side .learn-sep, :root:root .learn-side .learn-panel-btn[data-panel] { display: none; }
+  :root:root .learn-side .learn-aids label { min-height: 36px; padding: 0 12px 0 8px; }
+  :root:root .learn-side .learn-sound .learn-speed { flex-basis: 100%; }
+}
+
+/* the steps and the previous exchanges behind one button while the Radar has stations (decision after the review T66.12; the program's
+   `CardExtra::fold`); the line of the supposed end stays */
+.exchange-more { display: block; margin: var(--calm-1, 4px) 0 0; padding: 2px 0; background: none; border: 0; color: var(--text-dim); font-size: var(--cap, 12px); text-align: left; cursor: pointer; min-height: 0; }
+.exchange-more[hidden] { display: none; }
+#card-exchange.xfold .xsteps-row, #card-exchange.xfold #exchange-previous { display: none; }
+@media (min-width: 900px) and (max-height: 800px) { :root:root #card-exchange .exchange-more { display: none; } }
+/* the exchange card folds to its heading, as the Radar card */
+#card-exchange.folded > :not(.card-head) { display: none !important; }
+#card-exchange .card-head .exchange-fold { flex: 0 0 auto; }
+
+/* "Replay of the DX" (FUNC5.4): the film on the left as high as the window lets it, the controls beside it; one under the other on a phone */
+.replay-box { width: min(720px, 100%); }
+.replay-body { display: flex; gap: 16px; align-items: flex-start; }
+.replay-frame { flex: none; height: min(640px, calc(100vh - 150px)); aspect-ratio: 9 / 16; background: #060914; border-radius: 8px; overflow: hidden; }
+.replay-frame canvas { display: block; width: 100%; height: 100%; }
+.replay-frame canvas[hidden] { display: none; }
+.replay-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.replay-side .field { margin: 0; }
+.replay-side input[type="text"], .replay-side select { width: 100%; font-family: var(--mono); }
+.replay-side progress { width: 100%; }
+.replay-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.replay-note { margin: 0; min-height: 2.8em; overflow-wrap: anywhere; }
+.replay-small { margin: 0; font-size: var(--small); color: var(--text-dim); }
+.replay-small.warn-text { color: var(--warn); }
+@media (max-width: 560px) {
+  .replay-body { flex-direction: column; align-items: stretch; }
+  .replay-frame { height: 46vh; align-self: center; }
+}

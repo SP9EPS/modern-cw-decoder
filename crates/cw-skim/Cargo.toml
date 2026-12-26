@@ -1,0 +1,20 @@
+[package]
+name = "cw-skim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cw-decode = { workspace = true }
+cw-engine = { workspace = true }
+cw-iq = { workspace = true }
+cw-spots = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+cw-core = { workspace = true }
+cw-sim = { workspace = true }
+
+[lints]
+workspace = true

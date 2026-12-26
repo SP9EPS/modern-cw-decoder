@@ -181,6 +181,7 @@ fn run_with(row: &Value, zones: &Arc<CtyTable>, tamper: Option<Tamper>) -> Value
     let card_zones = row["zones"].as_bool().unwrap_or(true);
     let checked: Option<&CtyTable> = card_zones.then_some(&**zones);
     let mut card = QsoBank::new(format.clone(), own);
+    card.set_zones(card_zones.then_some(zones));
     // the cards per channel are a switch that is OFF unless the row says so
     card.set_per_channel(row["per_channel"].as_bool().unwrap_or(false));
     for (ch, hz) in row["channel_freqs"].as_object().into_iter().flatten() {

@@ -24,6 +24,8 @@ pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const BODY_PT: f32 = 13.0;
 /// The size of the headings of the cards, points.
 pub const CARD_HEADING_PT: f32 = 14.0;
+/// The least size of a target that is touched or clicked, points (M66, T66.2; the page's `--touch`): a chip, a segment, a tile, a card header.
+pub const TOUCH_MIN: f32 = 44.0;
 /// The time of the change of a colour of a control, seconds (the page's 120 ms).
 pub const TRANSITION_S: f32 = 0.12;
 
@@ -112,6 +114,11 @@ pub struct Theme {
     pub alt: Color32,
     /// Good state.
     pub ok: Color32,
+    /// The colour of the group "window to call" of the scoring (M66, T66.2): the colour of a good state, darker in the light palette so that it reaches 4.5 : 1 on
+    /// the ground of a control too.
+    pub group_window: Color32,
+    /// The colour of the group "get ready": the colour of a warning, darker in the light palette.
+    pub group_prepare: Color32,
     /// Warnings and context changes.
     pub warn: Color32,
     /// The mark and the value of a zone that does not fit its sender (L7-P3): the colour of the warning, except at night, where
@@ -140,6 +147,22 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The colour of a group of the scoring (M66, T66.2): the window to call is the colour of a good state, the preparation the colour of a
+    /// warning, watching the dimmed text. The colour always goes with the shape [`Group::glyph`] and the word of the group. Each is at
+    /// least 4.5 : 1 on the window, the panel and the ground of a control in every palette (the test `the_group_colours_are_readable_in_every_palette`).
+    pub const fn group_color(&self, group: cw_lang::sap::Group) -> Color32 {
+        match group {
+            cw_lang::sap::Group::Window => self.group_window,
+            cw_lang::sap::Group::Prepare => self.group_prepare,
+            cw_lang::sap::Group::Watch => self.text_dim,
+        }
+    }
+
+    /// The colour of a station outside the scoring (M66, T66.2): the faint text, with the shape [`cw_lang::sap::OUTSIDE_GLYPH`].
+    pub const fn outside_color(&self) -> Color32 {
+        self.text_faint
+    }
+
     /// The colour of the sign of a dimmed transmission (B2): `text_dim`, and the full `text` in the palettes that have a colour of their
     /// own for the dimmed text (the contrast and the night one), where the sign is the second carrier of the dimming.
     pub const fn dim_mark(&self) -> Color32 {
@@ -172,6 +195,8 @@ impl Theme {
             alt: hex(0xD2A8FF),
             ok: hex(0x3FB950),
             warn: hex(0xF0883E),
+            group_window: hex(0x3FB950),
+            group_prepare: hex(0xF0883E),
             zone_warn: hex(0xF0883E),
             error: hex(0xF85149),
             rec: hex(0xDA3633),
@@ -204,6 +229,8 @@ impl Theme {
             alt: hex(0x8250DF),
             ok: hex(0x1A7F37),
             warn: hex(0xBC4C00),
+            group_window: hex(0x17712F),
+            group_prepare: hex(0xA84300),
             zone_warn: hex(0xBC4C00),
             error: hex(0xCF222E),
             rec: hex(0xCF222E),
@@ -236,6 +263,8 @@ impl Theme {
             alt: hex(0xE9B8FF),
             ok: hex(0x5CFF7A),
             warn: hex(0xFFB020),
+            group_window: hex(0x5CFF7A),
+            group_prepare: hex(0xFFB020),
             zone_warn: hex(0xFFB020),
             error: hex(0xFF6B63),
             rec: hex(0xFF3B30),
@@ -270,6 +299,9 @@ impl Theme {
             alt: hex(0xC28FA8),
             ok: hex(0x8DAE5A),
             warn: hex(0xD98A3A),
+            group_window: hex(0x8DAE5A),
+            // darker than the callsign (0xDCA250): the two were nearly one colour
+            group_prepare: hex(0xC4682A),
             zone_warn: hex(0xFF6B4A),
             error: hex(0xF08C6A),
             rec: hex(0xD0604A),
@@ -289,6 +321,8 @@ impl Theme {
         if self.dark {
             self.ok = hex(0x56B4E9);
             self.warn = hex(0xE69F00);
+            self.group_window = hex(0x56B4E9);
+            self.group_prepare = hex(0xE69F00);
             self.zone_warn = if self.wf_amber.is_some() {
                 hex(0xFF8F5E)
             } else {
@@ -299,6 +333,8 @@ impl Theme {
         } else {
             self.ok = hex(0x0072B2);
             self.warn = hex(0x9A6700);
+            self.group_window = hex(0x0B69A3);
+            self.group_prepare = hex(0x8A5A00);
             self.zone_warn = hex(0x9A6700);
             self.error = hex(0xB34700);
             self.rec = hex(0xB34700);
@@ -749,6 +785,8 @@ mod tests {
                 ("alt", t.alt),
                 ("ok", t.ok),
                 ("warn", t.warn),
+                ("group-window", t.group_window),
+                ("group-prepare", t.group_prepare),
                 ("error", t.error),
                 ("rec", t.rec),
                 ("focus", t.focus),
@@ -783,6 +821,8 @@ mod tests {
             for (name, expect) in [
                 ("ok", safe.ok),
                 ("warn", safe.warn),
+                ("group-window", safe.group_window),
+                ("group-prepare", safe.group_prepare),
                 ("error", safe.error),
                 ("rec", safe.rec),
             ] {
@@ -790,6 +830,58 @@ mod tests {
                 let got = got.unwrap_or_else(|| panic!("{head}: --{name} is missing"));
                 assert_eq!(got.1, rgb(expect), "{head}: --{name}");
             }
+        }
+    }
+
+    #[test]
+    fn the_group_colours_are_readable_in_every_palette() {
+        // T66.2: the four colours of the groups (window, prepare, watch, outside the scoring) are text colours: 4.5 : 1 on the window,
+        // the panel and the ground of a control, in the four palettes and in the colour-blind-safe variants of the dark and the light one
+        use cw_lang::sap::Group;
+        let palettes = [
+            ("dark", Theme::dark()),
+            ("light", Theme::light()),
+            ("contrast", Theme::contrast()),
+            ("night", Theme::night()),
+            ("dark safe", Theme::dark().safe()),
+            ("light safe", Theme::light().safe()),
+        ];
+        for (name, t) in palettes {
+            let colours = [
+                ("window", t.group_color(Group::Window)),
+                ("prepare", t.group_color(Group::Prepare)),
+                ("watch", t.group_color(Group::Watch)),
+                ("outside", t.outside_color()),
+            ];
+            for (group, c) in colours {
+                for (ground_name, ground) in [
+                    ("window", t.bg_window),
+                    ("panel", t.bg_panel),
+                    ("widget", t.bg_widget),
+                ] {
+                    assert!(
+                        contrast_ratio(c, ground) >= 4.5,
+                        "{group} on {ground_name}, {name}: {:.2}",
+                        contrast_ratio(c, ground)
+                    );
+                }
+            }
+            // the three groups of the scoring stay apart from each other by more than a shade (shape and word are the other carriers)
+            assert_ne!(t.group_color(Group::Window), t.group_color(Group::Prepare));
+            assert_ne!(t.group_color(Group::Prepare), t.group_color(Group::Watch));
+        }
+    }
+
+    #[test]
+    fn the_page_names_the_group_colours_as_the_program_does() {
+        // T66.2: the tokens `--group-watch` and `--group-outside` of the page are the dim and the faint text, as `Theme::group_color` says (the other two are colours in the blocks of the themes, tied by `the_page_colours_are_the_colours_of_the_program`)
+        let css = include_str!("../../../web/style.css");
+        for decl in [
+            "--group-watch: var(--text-dim);",
+            "--group-outside: var(--text-faint);",
+            "--touch: 44px;",
+        ] {
+            assert!(css.contains(decl), "{decl}");
         }
     }
 

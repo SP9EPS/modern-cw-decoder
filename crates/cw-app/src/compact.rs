@@ -6,7 +6,7 @@ use crate::app::CwApp;
 use crate::settings::{Settings, MIN_WINDOW};
 use crate::strings::{fill, s as txt};
 use crate::textpanel::{classified_spans, layout_job, Policy, Span};
-use crate::transcript::{paragraph_chars, paragraphs, Paragraph};
+use crate::transcript::newest_text;
 
 /// Smallest bar, points (width, height).
 pub const MIN_COMPACT: (f32, f32) = (480.0, 80.0);
@@ -154,6 +154,46 @@ pub fn tail_spans(spans: &[Span], n: usize) -> Vec<Span> {
     out
 }
 
+/// How much room a line of the next station takes in the bar, with the gaps round it.
+fn bar_line_w(ui: &egui::Ui, line: &str, pt: f32) -> f32 {
+    let font = egui::FontId::monospace(pt);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(line.to_string(), font, egui::Color32::WHITE);
+    galley.size().x + 3.0 * ui.spacing().item_spacing.x + 8.0
+}
+
+/// The line of an alarm in the first row of the bar: with the tone, and without it, as there is one signal in this window.
+fn alarm_lines(title: &str, heard: &str, when: &str, freq_hz: f64) -> [String; 2] {
+    let line = txt().alert_line;
+    let short = line.rsplit_once("{}").map_or(line, |(short, _)| short);
+    let full = fill(line, &[heard, when, &format!("{freq_hz:.0}")]);
+    [full, fill(short.trim_end(), &[heard, when])].map(|x| format!("{title}  {x}"))
+}
+
+/// The first of `lines` that is not wider than `width`, and the size of its type: `size`, or as much less as the last line needs. `measure` = the width of a line
+/// in type of `size`.
+fn fit_line(
+    lines: &[String],
+    width: f32,
+    size: f32,
+    measure: impl Fn(&str) -> f32,
+) -> (String, f32) {
+    let line = lines
+        .iter()
+        .find(|line| measure(line) <= width)
+        .or(lines.last());
+    let line = line.cloned().unwrap_or_default();
+    let w = measure(&line);
+    // (a little less: the width of a letter does not grow evenly with its size)
+    let size = if w > width {
+        size * 0.98 * width / w
+    } else {
+        size
+    };
+    (line, size)
+}
+
 impl CwApp {
     /// What the bar of the compact window says while nothing runs: `IQ 7028 kHz` (or a short form of the name) when an IQ file is
     /// open, else the stopped state (the words before the shortcut when `short`, as the one-row bar has room for), and its colour.
@@ -208,24 +248,65 @@ impl CwApp {
         }
     }
 
-    /// The line of the bar with the next station of the queue (T50.10, P5): `Next: [1]  612 Hz  DL1ABC  97 pts  6 s left`; `None` outside the
-    /// Contest and DX areas and while the queue is empty. Runs the scoring of the frame, which nothing else does in the small window.
-    pub(crate) fn bar_next_line(&mut self) -> Option<String> {
+    /// The lines of the bar with the next station of the queue (T50.10, P5; FUNC2.9), the longest first; none outside the
+    /// Contest area (not in DX since 2026-12-21) and while the queue is empty. Runs the scoring of the frame, which nothing else does in the small window.
+    pub(crate) fn bar_next_line(&mut self) -> Vec<String> {
         let f = self.radar_frame();
         if !f.on {
-            return None;
+            return Vec::new();
         }
-        crate::radar_ui::next_line(&f.rows, &f.sap)
+        self.bar_next_free = crate::next_ui::next_is_free(&f.sap);
+        let freq = |r: &cw_lang::radar::RadarRow| self.station_place(r);
+        let key = self.extra.rig_tune && self.rig_connected();
+        let mut lines = crate::next_ui::bar_lines(&f.queue_rows, &f.sap, &freq, key);
+        // without the SDR that should be there the band only looks empty (FUNC2.12)
+        if self.ears_lost() {
+            let off = txt().ears_card_off;
+            // with everything, else with the name and the frequency only: the fault is worth more than the level
+            let both = [lines.first(), lines.iter().rev().nth(1)];
+            let mut with: Vec<String> = both
+                .into_iter()
+                .flatten()
+                .map(|l| format!("{l}  · {off}"))
+                .collect();
+            if with.is_empty() {
+                with.push(format!("· {off}"));
+            }
+            with.append(&mut lines);
+            lines = with;
+        }
+        lines
     }
 
-    /// The decoder channel of the newest paragraph (the text the bar shows), if there is one.
-    pub(crate) fn newest_channel(&self) -> Option<u32> {
-        let paras = paragraphs(&self.state.channels, self.utc_anchor);
-        paras.last().map(|p| self.state.channels[p.view].id)
+    /// What stands in the place of the tempo while something runs, when the tempo of one station says nothing: a decoder that
+    /// stopped, or the band mode (its link when that is bad, else the signals found and decoded).
+    pub(crate) fn bar_running_text(&self) -> Option<(String, egui::Color32)> {
+        if self.state.decoder_failed.is_some() {
+            return Some((txt().state_decoder_failed.to_string(), self.theme.error));
+        }
+        self.band.as_ref()?;
+        let link = self.band_ui.link.unwrap_or(cw_sdr::LinkState::Connecting);
+        if link != cw_sdr::LinkState::Running {
+            return Some((crate::sdr_ui::link_text(link).to_string(), self.theme.warn));
+        }
+        let tracks = &self.band_ui.tracks;
+        let decoding = tracks
+            .iter()
+            .filter(|t| t.state == crate::band::TrackState::Decoding)
+            .count();
+        let text = fill(
+            txt().band_status,
+            &[&self.band_ui.found.to_string(), &decoding.to_string()],
+        );
+        Some((text, self.theme.text))
     }
 
     /// The state place of the bar now (T39.43).
     pub(crate) fn bar_state_now(&self) -> BarState {
+        if self.band.is_some() {
+            // the band mode receives without the decoder of one station, whose level says nothing here
+            return BarState::Running;
+        }
         bar_state(
             self.worker.is_some(),
             self.state.input_peak_dbfs,
@@ -233,21 +314,23 @@ impl CwApp {
         )
     }
 
-    /// The newest paragraph as spans, for the first row of the bar.
-    fn newest_spans(&self, policy: &Policy) -> Vec<Span> {
-        let paras = paragraphs(&self.state.channels, self.utc_anchor);
-        let Some(p) = paras.last() else {
-            return Vec::new();
+    /// The newest paragraph with a text as spans, for the first row of the bar, and its decoder channel.
+    fn newest_spans(&self, policy: &Policy) -> (Option<u32>, Vec<Span>) {
+        let channels = &self.state.channels;
+        let Some((view, complete, chars)) = newest_text(
+            channels,
+            self.utc_anchor,
+            self.revised_shown(),
+            self.state.alert.highlights(),
+            &self.state.turns,
+        ) else {
+            return (None, Vec::new());
         };
-        let ch = &self.state.channels[p.view];
-        let mine: Vec<&Paragraph> = paras.iter().filter(|q| q.view == p.view).collect();
-        let texts = paragraph_chars(ch, &mine, self.extra.context, self.state.alert.highlights());
-        let Some(chars) = texts.last() else {
-            return Vec::new();
-        };
-        let done = ch.closed
-            || self.state.stream_time_s - p.t_end_s >= crate::transcript::WORD_DONE_AFTER_S;
-        classified_spans(chars, &ch.revisions, policy, done)
+        let ch = &channels[view];
+        let mut spans = classified_spans(&chars, &ch.revisions, policy, complete);
+        // the bar has no tooltips: it shows the text only, without the sign of what a second opinion took away
+        spans.retain(|s| !s.gone);
+        (Some(ch.id), spans)
     }
 
     /// Draws the bar: from 96 points of height two rows (the end of the current paragraph in the text size, then the state and the
@@ -258,6 +341,8 @@ impl CwApp {
         // rows (which draws no line) or a frame without the line leaves it false; the key X reads the flag of the last frame
         // drawn (it is read before this frame's bar, one frame behind, which the eye does not see).
         self.bar_exchange_shown = false;
+        self.queue_shown = false;
+        self.home_shown = false;
         let policy = Policy {
             uncertain_below: self.extra.uncertain_below,
             unreadable_below: self
@@ -266,7 +351,8 @@ impl CwApp {
                 .then_some(self.extra.unreadable_below),
             alt: self.extra.alt_policy(),
         };
-        let spans = self.newest_spans(&policy);
+        let (channel, spans) = self.newest_spans(&policy);
+        self.bar_channel = channel;
         let ctx = ui.ctx().clone();
         let window_h = ctx.content_rect().height();
         let size = bar_font_size(window_h);
@@ -285,6 +371,7 @@ impl CwApp {
                 );
                 drag = r.drag_started();
             }
+            self.bar_next = self.bar_next_line();
             if bar_rows(window_h) == 2 {
                 self.bar_two_rows(ui, &spans, size, state, focused, &mut back);
                 return;
@@ -376,6 +463,95 @@ impl CwApp {
         self.mark_window_ui(&ctx);
     }
 
+    /// What came of an action on the radio (FUNC2.7), in the place of the state of the bar for the few seconds it is shown: next to the
+    /// logger there is no other place that says it. Whether there was something to say.
+    fn bar_rig_note(&mut self, ui: &mut egui::Ui, right_w: f32, pt: f32) -> bool {
+        let Some((note, tone)) = self.rig_note_text() else {
+            return false;
+        };
+        let all = ui.available_width() - right_w - 16.0;
+        // the note leaves room for the next station when both can stand there: without it the key would not work
+        let next = self
+            .bar_next
+            .last()
+            .map(|l| bar_line_w(ui, l, pt.min(BAR_KBD_PT)))
+            .filter(|n| all - n >= 90.0);
+        let home = self.bar_home_w(ui, all - 90.0, pt);
+        let room = (all - next.unwrap_or(0.0) - home).max(60.0);
+        let colour = tone.colour(&self.theme);
+        let short = crate::settings_ui::truncate_chars(&note, chars_that_fit(room, pt).max(12));
+        let r = ui.label(
+            egui::RichText::new(short)
+                .size(pt)
+                .strong()
+                .color(colour)
+                .background_color(colour.gamma_multiply(0.18)),
+        );
+        crate::topbar::report(ui, "rig-note", r.on_hover_text(note).rect);
+        self.bar_next_ui(ui, right_w, pt);
+        true
+    }
+
+    /// The next station of the queue (T50.10, P5) when there is room for it left of the right part (`right_w` wide): the station that
+    /// `Ctrl+Enter` tunes the radio to, so the key works only while the line is there (FUNC2.7).
+    fn bar_next_ui(&mut self, ui: &mut egui::Ui, right_w: f32, pt: f32) {
+        let mut room = ui.available_width() - right_w;
+        // the way back of the radio keeps its room, after the next station: its key works only while it is there (FUNC2.13)
+        let back = self.home_khz().map(|khz| {
+            let short = format!("· {}", crate::home::home_text(Some(&khz)));
+            (format!("{short}  {}", crate::home::HOME_KEY), short)
+        });
+        room -= self.bar_home_w(ui, room, pt);
+        self.bar_station_ui(ui, room, pt);
+        let Some((long, short)) = back else { return };
+        let room = ui.available_width() - right_w;
+        let Some(line) = [long, short]
+            .into_iter()
+            .find(|l| bar_line_w(ui, l, pt) <= room)
+        else {
+            return;
+        };
+        let text = egui::RichText::new(line).size(pt).monospace();
+        let r = ui.label(text.color(self.theme.text));
+        crate::topbar::report(ui, "home", r.on_hover_text(txt().sc_tune_back).rect);
+        self.home_shown = true;
+    }
+
+    /// What the way back takes of `room` in its shortest form: nothing without one, or where it would push out the next station.
+    fn bar_home_w(&self, ui: &egui::Ui, room: f32, pt: f32) -> f32 {
+        let Some(khz) = self.home_khz() else {
+            return 0.0;
+        };
+        let short = format!("· {}", crate::home::home_text(Some(&khz)));
+        let home = bar_line_w(ui, &short, pt);
+        let next = self.bar_next.last();
+        let next = next.map_or(0.0, |l| bar_line_w(ui, l, pt.min(BAR_KBD_PT)));
+        if home + next <= room {
+            home
+        } else {
+            0.0
+        }
+    }
+
+    /// The station of [`CwApp::bar_next_ui`] in at most `room` points.
+    fn bar_station_ui(&mut self, ui: &mut egui::Ui, room: f32, pt: f32) {
+        // the shortest line is tried in the smaller type too
+        let short = self.bar_next.last().map(|l| (l, pt.min(BAR_KBD_PT)));
+        let mut all = self.bar_next.iter().map(|l| (l, pt)).chain(short);
+        let Some((line, pt)) = all.find(|(l, pt)| bar_line_w(ui, l, *pt) <= room) else {
+            return;
+        };
+        let r = ui.label(egui::RichText::new(line).size(pt).monospace().color(
+            if self.bar_next_free {
+                self.theme.ok
+            } else {
+                self.theme.text
+            },
+        ));
+        crate::topbar::report(ui, "next", r.on_hover_text(txt().sc_tune_next).rect);
+        self.queue_shown = true;
+    }
+
     /// The two rows of the bar (T39.43): the first is the end of the current paragraph in the text size (the alarm or the error
     /// replaces it, as in the one-row bar); the second has the state (tempo, stopped, no input), the meter and its word, the callsign,
     /// the TNC port, and the way back, the on-top label and the keyboard label on the right.
@@ -396,22 +572,20 @@ impl CwApp {
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 if let Some(a) = self.state.alert.banner_at(self.ui_time_s) {
+                    let title = crate::alert_ui::alert_title(a);
+                    let when = self.alert_when(a, crate::recording::mmss(a.t_end));
+                    let lines = alarm_lines(&title, &a.heard, &when, a.freq_hz);
+                    let painter = ui.painter().clone();
+                    let (line, size) = fit_line(&lines, ui.available_width(), size, |line| {
+                        let font = egui::FontId::proportional(size);
+                        let line = painter.layout_no_wrap(line.into(), font, theme.mycall_fg);
+                        line.size().x
+                    });
                     let r = ui.label(
-                        egui::RichText::new(format!(
-                            "{}  {}",
-                            crate::alert_ui::alert_title(a),
-                            fill(
-                                txt().alert_line,
-                                &[
-                                    &a.heard,
-                                    &crate::recording::mmss(a.t_end),
-                                    &format!("{:.0}", a.freq_hz),
-                                ],
-                            )
-                        ))
-                        .size(size)
-                        .strong()
-                        .color(theme.mycall_fg),
+                        egui::RichText::new(line)
+                            .size(size)
+                            .strong()
+                            .color(theme.mycall_fg),
                     );
                     crate::topbar::report(ui, "banner", r.rect);
                     return;
@@ -439,68 +613,90 @@ impl CwApp {
             egui::vec2(ui.available_width(), row2),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                // an error of the start takes the state's place, shortened to a share of the row so that the
-                // callsign after it keeps its place; the whole text and the way to close it are on hover (T39.58)
-                if let Some(e) = self.bar_error() {
-                    let line = e.line();
-                    let budget =
-                        chars_that_fit(ui.available_width() * ROW2_ERROR_SHARE, BAR_ROW2_PT);
-                    let short = crate::settings_ui::truncate_chars(&line, budget.max(12));
-                    let r = ui.label(
-                        egui::RichText::new(format!("{short} · Esc"))
-                            .size(BAR_ROW2_PT)
-                            .strong()
-                            .color(theme.error),
-                    );
-                    let tip = format!("{}\n{}", e.full_line(), txt().close_error_btn);
-                    crate::topbar::report(ui, "error", r.on_hover_text(tip).rect);
-                } else {
-                    // the state: the tempo while the decoder runs, else why it does not (warning colour)
-                    let (text, colour) = match state {
-                        BarState::Running => (
-                            format!("{} {}", self.current_wpm_text(), txt().wpm_unit),
-                            theme.text,
-                        ),
-                        BarState::Stopped => self.stopped_bar_text(false),
-                        BarState::NoInput => (txt().bar_no_input.to_string(), theme.warn),
-                    };
-                    let r = ui.colored_label(colour, egui::RichText::new(text).size(BAR_ROW2_PT));
-                    crate::topbar::report(ui, "wpm", r.rect);
-                }
-                let r = ui.scope(|ui| self.level_meter(ui));
-                crate::topbar::report(ui, "level", r.response.rect);
-                if let Some(w) = self.level_word_now() {
-                    let r = ui.colored_label(
-                        self.level_word_colour(w),
-                        egui::RichText::new(fill(
-                            txt().level_status,
-                            &[crate::statusbar::level_word_text(w)],
-                        ))
-                        .size(BAR_ROW2_PT),
-                    );
-                    if let Some(tip) = crate::statusbar::level_word_tip(w) {
-                        r.on_hover_text(tip);
+                let right_w = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(bar_row2_right_id()))
+                    .unwrap_or(260.0);
+                let noted = self.bar_rig_note(ui, right_w, BAR_ROW2_PT);
+                if !noted {
+                    // an error of the start takes the state's place, shortened to a share of the row so that the
+                    // callsign after it keeps its place; the whole text and the way to close it are on hover (T39.58)
+                    if let Some(e) = self.bar_error() {
+                        let line = e.line();
+                        let budget =
+                            chars_that_fit(ui.available_width() * ROW2_ERROR_SHARE, BAR_ROW2_PT);
+                        let short = crate::settings_ui::truncate_chars(&line, budget.max(12));
+                        let r = ui.label(
+                            egui::RichText::new(format!("{short} · Esc"))
+                                .size(BAR_ROW2_PT)
+                                .strong()
+                                .color(theme.error),
+                        );
+                        let tip = format!("{}\n{}", e.full_line(), txt().close_error_btn);
+                        crate::topbar::report(ui, "error", r.on_hover_text(tip).rect);
+                    } else {
+                        // the state: the tempo while the decoder runs, else why it does not (warning colour)
+                        let (text, colour) = match state {
+                            BarState::Running => self.bar_running_text().unwrap_or_else(|| {
+                                (
+                                    format!("{} {}", self.current_wpm_text(), txt().wpm_unit),
+                                    theme.text,
+                                )
+                            }),
+                            BarState::Stopped => self.stopped_bar_text(false),
+                            BarState::NoInput => (txt().bar_no_input.to_string(), theme.warn),
+                        };
+                        let r =
+                            ui.colored_label(colour, egui::RichText::new(text).size(BAR_ROW2_PT));
+                        crate::topbar::report(ui, "wpm", r.rect);
                     }
-                }
-                self.my_call_widget_sized(ui, true, BAR_ROW2_PT);
-                if !self.extra.tnc_port.trim().is_empty() {
-                    let (text, colour) = self.tnc_state_now();
-                    // short, so that it never runs into the buttons at the right (the whole text is on hover)
-                    let r = ui.colored_label(
-                        colour,
-                        egui::RichText::new(crate::settings_ui::truncate_chars(
-                            &text,
-                            BAR_TNC_CHARS,
-                        ))
-                        .size(BAR_ROW2_PT),
-                    );
-                    let r = match self.tnc_wait_hover() {
-                        Some(tip) if self.tnc_waiting() => {
-                            r.on_hover_text(format!("{text}\n{tip}"))
+                    if self.band.is_none() {
+                        let r = ui.scope(|ui| self.level_meter(ui));
+                        crate::topbar::report(ui, "level", r.response.rect);
+                    }
+                    let level = self.level_word_now().map(|w| {
+                        let word = crate::statusbar::level_word_text(w);
+                        (w, fill(txt().level_status, &[word]))
+                    });
+                    // as in the one-row bar: the next station comes before the word of the level, which the meter says too
+                    let taken = |t: &str| bar_line_w(ui, t, BAR_ROW2_PT);
+                    let next = self.bar_next.last();
+                    let next = next.map_or(0.0, |l| bar_line_w(ui, l, BAR_KBD_PT));
+                    let gaps = 2.0 * ui.spacing().item_spacing.x + 8.0;
+                    let call = taken(self.extra.my_call.trim()) - gaps;
+                    let rest = ui.available_width() - right_w - call;
+                    let level = level
+                        .filter(|(_, t)| next == 0.0 || taken(t) + next <= rest || next > rest);
+                    if let Some((w, text)) = level {
+                        let r = ui.colored_label(
+                            self.level_word_colour(w),
+                            egui::RichText::new(text).size(BAR_ROW2_PT),
+                        );
+                        if let Some(tip) = crate::statusbar::level_word_tip(w) {
+                            r.on_hover_text(tip);
                         }
-                        _ => r.on_hover_text(text),
-                    };
-                    crate::topbar::report(ui, "tnc", r.rect);
+                    }
+                    self.my_call_widget_sized(ui, true, BAR_ROW2_PT);
+                    if self.tnc_shown() {
+                        let (text, colour) = self.tnc_state_now();
+                        // short, so that it never runs into the buttons at the right (the whole text is on hover)
+                        let r = ui.colored_label(
+                            colour,
+                            egui::RichText::new(crate::settings_ui::truncate_chars(
+                                &text,
+                                BAR_TNC_CHARS,
+                            ))
+                            .size(BAR_ROW2_PT),
+                        );
+                        let r = match self.tnc_wait_hover() {
+                            Some(tip) if self.tnc_waiting() => {
+                                r.on_hover_text(format!("{text}\n{tip}"))
+                            }
+                            _ => r.on_hover_text(text),
+                        };
+                        crate::topbar::report(ui, "tnc", r.rect);
+                    }
+                    self.bar_next_ui(ui, right_w, BAR_ROW2_PT);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = ui
@@ -530,6 +726,10 @@ impl CwApp {
                                 .color(theme.call),
                         );
                     }
+                    // what the left part may not take (read next frame)
+                    let used = ui.min_rect().width();
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(bar_row2_right_id(), used));
                 });
             },
         );
@@ -540,6 +740,13 @@ impl CwApp {
     /// (`right_w` wide, T24.10), the exchange line (contest) and the state of the TNC port,
     /// in this order of importance. The callsign, the tempo and the level are always drawn.
     fn bar_left(&mut self, ui: &mut egui::Ui, right_w: f32) {
+        // this row has room for one of them: an alarm goes before a note that came by itself
+        let alarm = self.state.alert.banner_at(self.ui_time_s).is_some();
+        if !(alarm && self.check_note_now().is_some())
+            && self.bar_rig_note(ui, right_w, BAR_SMALL_PT)
+        {
+            return;
+        }
         if let Some(a) = self.state.alert.banner_at(self.ui_time_s) {
             let r = ui.label(
                 egui::RichText::new(crate::alert_ui::alert_title(a))
@@ -553,7 +760,7 @@ impl CwApp {
                     txt().alert_line,
                     &[
                         &a.heard,
-                        &crate::recording::mmss(a.t_end),
+                        &self.alert_when(a, crate::recording::mmss(a.t_end)),
                         &format!("{:.0}", a.freq_hz),
                     ],
                 ))
@@ -562,6 +769,8 @@ impl CwApp {
                 .color(self.theme.mycall_fg),
             );
             crate::topbar::report(ui, "banner-line", r.rect);
+            // the alarm takes the place of the state, not of the station the key goes to
+            self.bar_next_ui(ui, right_w, BAR_SMALL_PT);
             return;
         }
         // an error of the start takes the place of the alarm banner (T39.44); the whole text on hover
@@ -582,6 +791,9 @@ impl CwApp {
             // an IQ file that is open: the bar says so with its frequency, or a short form of its name (the panel has no room in this window)
             BarState::Stopped => self.stopped_bar_text(true),
             BarState::NoInput => (txt().bar_no_input.to_string(), self.theme.warn),
+            BarState::Running if self.bar_running_text().is_some() => {
+                self.bar_running_text().unwrap_or_default()
+            }
             BarState::Running if self.extra.rtty_enabled => (self.rtty_status(), self.theme.text),
             BarState::Running => (
                 format!("{} {}", self.current_wpm_text(), txt().wpm_unit),
@@ -590,16 +802,25 @@ impl CwApp {
         };
         let r = ui.colored_label(colour, egui::RichText::new(speed).size(BAR_SMALL_PT));
         crate::topbar::report(ui, "wpm", r.rect);
-        let r = ui.scope(|ui| self.level_meter(ui));
-        crate::topbar::report(ui, "level", r.response.rect);
+        if self.band.is_none() {
+            let r = ui.scope(|ui| self.level_meter(ui));
+            crate::topbar::report(ui, "level", r.response.rect);
+        }
         self.my_call_widget(ui, true);
         self.sync_exchange();
         // with the cards per channel the line is the one of the channel whose text stands beside it, with its frequency in front (RU6-12)
         let exch = (self.extra.workspace_kind() == crate::workspace::Workspace::Contest)
-            .then(|| self.exchange_line_bar(self.newest_channel()))
+            .then(|| self.exchange_line_bar(self.bar_channel))
             .flatten();
         // room left for the optional items: the right part and a gap are kept free
         let mut room = ui.available_width() - right_w - 2.0 * ui.spacing().item_spacing.x - 8.0;
+        // the station `Ctrl+Enter` goes to comes before the optional items, at least in its shortest form: without it the key refuses
+        let next = self.bar_next.last();
+        let next = next.map_or(0.0, |l| bar_line_w(ui, l, BAR_SMALL_PT));
+        let home = self.bar_home_w(ui, room, BAR_SMALL_PT);
+        if next <= room {
+            room -= next + home;
+        }
         let text_w = |ui: &egui::Ui, text: &str| {
             let font = egui::FontId::monospace(BAR_SMALL_PT);
             ui.painter()
@@ -615,7 +836,6 @@ impl CwApp {
             .data(|d| d.get_temp::<String>(bar_tail_id()))
             .unwrap_or_default();
         let exch = exch.filter(|line| !tail_has_exchange(&tail, line));
-        let next = self.bar_next_line();
         // the level in words, beside the meter (T39.46): an optional item, as the exchange line
         if let Some(w) = self.level_word_now() {
             let text = fill(txt().level_status, &[crate::statusbar::level_word_text(w)]);
@@ -661,7 +881,7 @@ impl CwApp {
                 );
                 let mut r = ui.label(job);
                 if let Some(tip) =
-                    crate::cards::bar_line_warning(&self.exchange_areas_of(self.newest_channel()))
+                    crate::cards::bar_line_warning(&self.exchange_areas_of(self.bar_channel))
                 {
                     r = r.on_hover_text(tip);
                 }
@@ -669,22 +889,9 @@ impl CwApp {
                 self.bar_exchange_shown = true;
             }
         }
-        // the next station of the queue (T50.10, P5): the choice of the queue, or its first place, beside the exchange; the keys of the queue
-        // reach the program only in the full window, so the line only shows what the logger operator may call next
-        if let Some(line) = next {
-            let line = format!("· {line}");
-            let w = text_w(ui, &line);
-            if w <= room {
-                room -= w;
-                let r = ui.label(
-                    egui::RichText::new(line)
-                        .size(BAR_SMALL_PT)
-                        .monospace()
-                        .color(self.theme.ok),
-                );
-                crate::topbar::report(ui, "next", r.on_hover_text(txt().sap_q_tip).rect);
-            }
-        }
+        let before = ui.available_width();
+        self.bar_next_ui(ui, right_w, BAR_SMALL_PT);
+        room -= before - ui.available_width();
         // the spot server (M41): a switch left on must be visible in the small window too; the short text when it fits, else the dot alone
         if let (Some(text), Some(full), Some(colour)) = (
             self.spots_bar_text(),
@@ -702,7 +909,7 @@ impl CwApp {
             let r = ui.colored_label(colour, egui::RichText::new(shown).size(BAR_SMALL_PT));
             crate::topbar::report(ui, "spots", r.on_hover_text(full).rect);
         }
-        if !self.extra.tnc_port.trim().is_empty() {
+        if self.tnc_shown() {
             let (text, colour) = self.tnc_state_now();
             if text_w(ui, &text) <= room {
                 let r = ui.colored_label(colour, egui::RichText::new(text).size(BAR_SMALL_PT));
@@ -724,8 +931,13 @@ pub const BAR_TNC_CHARS: usize = 30;
 
 /// Memory key of the text the tail of the bar showed on the previous frame (the exchange line is
 /// left out when the tail already shows it).
-fn bar_tail_id() -> egui::Id {
+pub(crate) fn bar_tail_id() -> egui::Id {
     egui::Id::unique("compact-tail-text")
+}
+
+/// The same for the second row of the bar of two rows.
+fn bar_row2_right_id() -> egui::Id {
+    egui::Id::unique("compact-row2-right-width")
 }
 
 /// Memory key of the width of the right part of the bar mode, measured on the previous frame.
@@ -1017,6 +1229,7 @@ mod tests {
             alarm: None,
             alt_mark: None,
             sup: false,
+            gone: false,
             unsettled: false,
         }
     }
@@ -1331,20 +1544,177 @@ mod tests {
         );
     }
 
+    /// T67.16: the alarm of the second opinion has more to say. It is whole in the first row, and the second row keeps its place.
     #[test]
-    fn t5010_p5_the_bar_has_a_next_station_line_only_in_the_contest_and_dx_areas() {
+    fn the_alarm_of_the_second_opinion_fits_in_the_first_row() {
+        use crate::strings::{with_lang, Lang};
+        for (lang, second) in Lang::ALL.into_iter().flat_map(|l| [(l, false), (l, true)]) {
+            with_lang(lang, || {
+                let (mut app, ctx) = bar_app(&[(0.0, "CQ CQ DE SP9XYZ")]);
+                let hit = crate::alert::PendingHit {
+                    hit: cw_lang::owncall::OwnCallHit {
+                        kind: cw_lang::owncall::OwnCallKind::Exact,
+                        channel: 0,
+                        t_start: 1.0,
+                        t_end: 2.0,
+                        heard: "SP9XYZ".into(),
+                        cost: 0.0,
+                    },
+                    freq_hz: 1703.0,
+                    watched: None,
+                    t_para: 0.5,
+                    second,
+                };
+                assert!(app.state.alert.register(hit, None, app.ui_time_s));
+                app.state.stream_time_s = 17.0;
+                for width in [640.0, 900.0, 1200.0] {
+                    let rects = bar_rects_h(&mut app, &ctx, width, 110.0);
+                    let find = |k: &str| rects.iter().find(|(n, _)| *n == k).map(|(_, r)| *r);
+                    let line = find("banner").expect("the alarm is drawn");
+                    let what = format!("{lang:?} {second} {width}: {line:?}");
+                    assert!(line.left() >= 0.0 && line.right() <= width, "{what}");
+                    assert!(line.height() > 20.0, "{what}");
+                    let call = find("call").expect("the callsign stays in the second row");
+                    assert!(
+                        call.left() >= 0.0 && call.min.y > line.min.y,
+                        "{what}, {call:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn the_alarm_line_drops_the_tone_first_and_shrinks_last() {
+        let lines = alarm_lines("⚑ X", "SP9XYZ", "15 s", 703.4);
+        assert!(lines[0].ends_with("703 Hz") && lines[0].starts_with("⚑ X  "));
+        assert!(lines[1].ends_with("15 s") && lines[0].starts_with(&lines[1]));
+        // one unit of width for each letter
+        let fit = |width: f32| fit_line(&lines, width, 40.0, |s| s.chars().count() as f32);
+        let long = lines[0].chars().count() as f32;
+        let short = lines[1].chars().count() as f32;
+        assert_eq!(fit(long), (lines[0].clone(), 40.0));
+        assert_eq!(fit(long - 1.0), (lines[1].clone(), 40.0));
+        let (line, size) = fit(short / 2.0);
+        assert!(line == lines[1] && size > 19.0 && size < 20.0, "{size}");
+    }
+
+    #[test]
+    fn t5010_p5_the_bar_has_a_next_station_line_only_in_the_contest_area() {
         let (mut app, _ctx) = bar_app(&[(0.0, "CQ TEST DL1ABC ")]);
-        // the Radar of a frame is on in the two areas only; with it off the bar has no line
+        // the Radar of a frame is on in the Contest area only (the DX area has no Radar card since 2026-12-21); with it off the bar has no line
         use crate::workspace::Workspace;
+        assert!(crate::run::radar_area(Workspace::Contest));
         assert!(
-            crate::run::radar_area(Workspace::Contest) && crate::run::radar_area(Workspace::Dx)
+            !crate::run::radar_area(Workspace::Dx) && !crate::run::radar_area(Workspace::Ragchew)
         );
-        assert!(!crate::run::radar_area(Workspace::Ragchew));
         app.state.radar_on = false;
-        assert_eq!(app.bar_next_line(), None);
+        assert!(app.bar_next_line().is_empty());
         // on, but nothing to propose (no session runs): no line either
         app.state.radar_on = true;
-        assert_eq!(app.bar_next_line(), None);
+        assert!(app.bar_next_line().is_empty());
+    }
+
+    #[test]
+    fn func27_the_key_works_only_while_the_bar_shows_the_station_and_the_bar_says_what_came_of_it()
+    {
+        let (mut app, ctx) = bar_app(&[(0.0, "TEST ")]);
+        let mut cfg = Settings::default().to_engine_config(8000);
+        cfg.decoder = cw_engine::DecoderKind::Classic;
+        let silence = crate::demo::DemoSource::with_rate(vec![0.0; 80_000], 1.0, 8000);
+        app.worker = Some(
+            cw_engine::worker::Worker::spawn(cfg, Box::new(silence))
+                .unwrap()
+                .0,
+        );
+        app.state.radar_on = true;
+        app.state.radar.on_opened(3, 640.0, 0.0);
+        let mut t = 1.0;
+        for c in "CQ TEST DL1ABC TEST ".chars() {
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            let ch = crate::state::tests::ch(token, t);
+            app.state.radar.on_char(3, &ch);
+            t += 0.2;
+        }
+        app.state.stream_time_s = t;
+        let height = [MIN_COMPACT.1, 110.0];
+        for h in height {
+            // FUNC2.9: the smallest bar has the short form of the line, so the key works there too
+            for (width, shown) in [(1600.0, true), (MIN_COMPACT.0, true)] {
+                let rects = bar_rects_h(&mut app, &ctx, width, h);
+                let has = |k: &str| rects.iter().any(|(n, _)| *n == k);
+                assert_eq!(has("next"), shown, "{width}x{h}");
+                assert_eq!(app.queue_shown, shown, "{width}x{h}");
+                assert!(!has("rig-note"));
+            }
+        }
+        // a long note leaves the next station its place, so that the key can be pressed again
+        app.rig_note = Some((
+            txt().rig_refuse_changed.to_string(),
+            std::time::Instant::now(),
+        ));
+        for h in height {
+            for width in [800.0, 1000.0, 1600.0] {
+                bar_rects_h(&mut app, &ctx, width, h);
+                assert!(app.queue_shown, "{width}x{h}");
+            }
+        }
+        // FUNC2.13: the way back stands there too where it has room, and never instead of the next station; without the queue it is not there
+        app.extra.rig_tune = true;
+        app.extra.rig_source = "rigctld".into();
+        app.extra.rig_addr = crate::rig::tests::radio("0").0;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while app.radio_reading().is_none() && std::time::Instant::now() < end {
+            app.sync_rig(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.note_jump(7_025_000.0, 7_030_000.0);
+        for note in [true, false] {
+            if !note {
+                app.rig_note = None;
+            }
+            for h in height {
+                for width in [MIN_COMPACT.0, 560.0, 640.0, 800.0, 1000.0, 1600.0] {
+                    let rects = bar_rects_h(&mut app, &ctx, width, h);
+                    let find = |k: &str| rects.iter().find(|(n, _)| *n == k).map(|(_, r)| *r);
+                    if width >= 800.0 || !note {
+                        assert!(app.queue_shown, "{width}x{h} {note}");
+                    }
+                    assert_eq!(app.home_shown, find("home").is_some());
+                    let right = find("on-top").expect("the label at the right");
+                    if let Some(home) = find("home") {
+                        assert!(home.right() <= right.left(), "{width}x{h}: {home:?}");
+                    }
+                    assert!(app.home_shown || width < 1600.0, "{width}x{h} {note}");
+                }
+            }
+        }
+        app.extra.workspace = crate::workspace::Workspace::Dx.as_str().into();
+        bar_rects_h(&mut app, &ctx, 1600.0, 110.0);
+        assert!(!app.home_shown);
+        app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
+        app.home = None;
+        // a refusal is seen at every size, over an alarm or an error too, and inside the window
+        app.ui_error = Some("no audio device".into());
+        app.rig_note = Some((
+            txt().rig_refuse_hidden.to_string(),
+            std::time::Instant::now(),
+        ));
+        for h in height {
+            for width in [1600.0, MIN_COMPACT.0] {
+                let rects = bar_rects_h(&mut app, &ctx, width, h);
+                let find = |k: &str| rects.iter().find(|(n, _)| *n == k).map(|(_, r)| *r);
+                let note = find("rig-note").expect("the note");
+                let right = find("on-top").expect("the label at the right");
+                assert!(
+                    note.right() <= right.left(),
+                    "{width}x{h} {note:?} {right:?}"
+                );
+            }
+        }
     }
 
     #[test]

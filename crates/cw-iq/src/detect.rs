@@ -28,6 +28,8 @@ pub const PEAK_HALF_HZ: f64 = 23.4;
 pub const MIN_SEPARATION_HZ: f64 = 25.0;
 /// Maximum distance between a candidate and its track, Hz.
 pub const MATCH_HZ: f64 = 20.0;
+/// The part of the distance to its new hit that the frequency of a track moves by.
+const FOLLOW: f64 = 0.3;
 /// Hits that confirm a track.
 pub const CONFIRM_HITS: u32 = 3;
 /// Updates within which the hits must come.
@@ -93,9 +95,63 @@ struct Live {
     age: u32,
     t_first: f64,
     t_last: f64,
+    /// Frequencies of the hits in ascending order (`f32::total_cmp`; at least one): the median is at hand at any time, whatever
+    /// the age of the track (a station that calls for an hour has 28 000 hits). With [`WideDetector::limit_hits_kept`] an evenly
+    /// spaced part of them, always with the lowest and the highest.
     freqs: Vec<f32>,
+    /// Every this many hits one goes into `freqs` (1 until the limit is reached), and how many to leave out before the next.
+    every: u32,
+    leave_out: u32,
+    /// Frequency of the last hit.
+    last: f32,
     snr_max: f64,
     snr_sum: f64,
+}
+
+impl Live {
+    fn info(&self) -> LiveInfo {
+        LiveInfo {
+            id: self.id,
+            t_first: self.t_first,
+            t_last: self.t_last,
+            freq_hz: f64::from(self.last),
+            snr_db_mean: self.snr_sum / f64::from(self.hits),
+            hits: self.hits,
+        }
+    }
+
+    /// The upper median of the hits.
+    fn median(&self) -> f64 {
+        self.freqs
+            .get(self.freqs.len() / 2)
+            .map_or(self.freq, |&f| f64::from(f))
+    }
+
+    /// Takes the frequency of a hit. At `limit` frequencies every other one is dropped and from then on half as many hits are
+    /// taken, so the memory and the work per hit stay bounded for a signal that never ends.
+    fn take_freq(&mut self, x: f32, limit: usize) {
+        let inside = self
+            .freqs
+            .first()
+            .zip(self.freqs.last())
+            .is_some_and(|(lo, hi)| *lo <= x && x <= *hi);
+        if self.leave_out > 0 && inside {
+            self.leave_out -= 1;
+            return;
+        }
+        self.leave_out = self.every - 1;
+        insert_sorted(&mut self.freqs, x);
+        if self.freqs.len() >= limit {
+            let last = self.freqs.len() - 1;
+            let mut i = 0;
+            self.freqs.retain(|_| {
+                i += 1;
+                (i - 1) % 2 == 0 || i - 1 == last
+            });
+            self.every = self.every.saturating_mul(2);
+            self.leave_out = self.every - 1;
+        }
+    }
 }
 
 struct Cand {
@@ -120,18 +176,32 @@ pub struct WideDetector {
     avg: Vec<f64>,
     recent_max: Vec<f32>,
     scratch: Vec<f64>,
-    /// Marks of the local maxima of the average ([`WideDetector::mark_peaks`]).
-    peak: Vec<u8>,
     rows: u64,
     live: Vec<Live>,
     closed: Vec<WideTrack>,
     next_id: u32,
+    /// Most frequencies kept per track.
+    hits_kept: usize,
 }
 
-fn median_f32(v: &mut [f32]) -> f64 {
-    let mid = v.len() / 2;
-    let (_, m, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
-    f64::from(*m)
+/// The smallest of `v`; what is not a number does not count, infinity when nothing does.
+fn smallest(v: &[f64]) -> f64 {
+    // a choice of the value and several minima side by side, so that the loop vectorises
+    let min = |m: f64, &x: &f64| if x < m { x } else { m };
+    let mut m = [f64::INFINITY; 8];
+    let (whole, rest) = v.as_chunks::<8>();
+    for c in whole {
+        for (m, x) in m.iter_mut().zip(c) {
+            *m = min(*m, x);
+        }
+    }
+    m.iter().chain(rest).fold(f64::INFINITY, min)
+}
+
+/// Puts `x` in its place in the ascending `v`.
+fn insert_sorted(v: &mut Vec<f32>, x: f32) {
+    let at = v.partition_point(|y| y.total_cmp(&x).is_le());
+    v.insert(at, x);
 }
 
 impl WideDetector {
@@ -158,12 +228,18 @@ impl WideDetector {
             avg: vec![0.0; n],
             recent_max: vec![0.0; n],
             scratch: Vec::new(),
-            peak: Vec::new(),
             rows: 0,
             live: Vec::new(),
             closed: Vec::new(),
             next_id: 1,
+            hits_kept: usize::MAX,
         }
+    }
+
+    /// Keeps at most `n` (at least 16) frequencies per track, for a receiver that works for weeks: the median of a track with
+    /// more hits than that comes from an evenly spaced part of them. Without this call all are kept and the median is exact.
+    pub fn limit_hits_kept(&mut self, n: usize) {
+        self.hits_kept = n.max(16);
     }
 
     /// Tracks that were closed since the last call (in order of closing).
@@ -174,26 +250,44 @@ impl WideDetector {
     /// The confirmed tracks alive now, in order of appearance, appended to `out` (cleared first).
     pub fn live_tracks_into(&self, out: &mut Vec<LiveInfo>) {
         out.clear();
-        out.extend(
-            self.live
-                .iter()
-                .filter(|t| t.confirmed && t.hits > 0)
-                .map(|t| LiveInfo {
-                    id: t.id,
-                    t_first: t.t_first,
-                    t_last: t.t_last,
-                    freq_hz: t.freqs.last().map_or(t.freq, |&f| f64::from(f)),
-                    snr_db_mean: t.snr_sum / f64::from(t.hits),
-                    hits: t.hits,
-                }),
-        );
+        out.extend(self.live().map(|(info, _)| info));
+    }
+
+    /// The tracks of [`WideDetector::live_tracks_into`], each with its [`WideDetector::live_median_hz`].
+    pub(crate) fn live(&self) -> impl Iterator<Item = (LiveInfo, f64)> + '_ {
+        self.live
+            .iter()
+            .filter(|t| t.confirmed && t.hits > 0)
+            .map(|t| (t.info(), t.median()))
+    }
+
+    /// For every track alive, confirmed or not: the time of its first hit and the number of the row still to come (the next one
+    /// is 1) at which its median frequency can be in `own` at the earliest. The frequency of a track moves by at most
+    /// [`FOLLOW`] · [`MATCH_HZ`] per update and a hit is at most [`MATCH_HZ`] away from it; the median is one of the hits.
+    pub(crate) fn first_hits(
+        &self,
+        own: Option<(f64, f64)>,
+    ) -> impl Iterator<Item = (f64, u64)> + '_ {
+        self.live.iter().map(move |t| {
+            let (min, max) = (
+                t.freqs.first().map_or(t.freq, |&f| f64::from(f)),
+                t.freqs.last().map_or(t.freq, |&f| f64::from(f)),
+            );
+            // the distance to the border as long as no hit lies in the interval (a little less, for the rounding of the hits)
+            let away = match own {
+                Some((lo, _)) if max < lo => lo - t.freq - MATCH_HZ - 1.0,
+                Some((_, hi)) if min >= hi => t.freq - hi - MATCH_HZ - 1.0,
+                _ => 0.0,
+            };
+            let updates = (away / (FOLLOW * MATCH_HZ + 0.01)).max(0.0) as u64;
+            (t.t_first, 1 + updates * self.update_rows)
+        })
     }
 
     /// The median baseband frequency of the hits so far of the live track `id` (as [`WideTrack::bb_hz`] will be).
     pub fn live_median_hz(&self, id: u32) -> Option<f64> {
         let t = self.live.iter().find(|t| t.id == id && t.confirmed)?;
-        let mut v = t.freqs.clone();
-        (!v.is_empty()).then(|| median_f32(&mut v))
+        Some(t.median())
     }
 
     /// Number of confirmed tracks alive now.
@@ -270,44 +364,45 @@ impl WideDetector {
         })
     }
 
-    /// The test of [`WideDetector::is_peak`] (and `v > 0`) for all the searched bins whose neighbourhood is whole, at
-    /// once: `peak[k - i0]` is 1 when bin `k` of the returned range `i0..i1` passes, else 0. The same comparisons as
-    /// bin by bin, made one distance at a time over the whole range: no jump depends on the data (on noise the place of
-    /// the first failing comparison cannot be predicted) and the loops vectorise.
-    fn mark_peaks(&mut self) -> (usize, usize) {
-        let ph = self.peak_half;
-        let i0 = self.lo.max(ph + 1);
-        let i1 = self.hi.min((self.n - 1).saturating_sub(ph)).max(i0);
-        let c = &self.avg[i0..i1];
-        self.peak.clear();
-        self.peak.extend(c.iter().map(|&v| u8::from(v > 0.0)));
-        for d in 1..=ph {
-            let (below, above) = (&self.avg[i0 - d..i1 - d], &self.avg[i0 + d..i1 + d]);
-            for (((m, &v), &a), &b) in self.peak.iter_mut().zip(c).zip(below).zip(above) {
-                *m &= u8::from(v > a) & u8::from(v >= b);
+    /// The searched bins that are local maxima of the average and over their floor by `ratio`, in ascending order, put into `out`.
+    ///
+    /// Few bins are looked at one by one. The floor of a bin is one of the values around it, so it is not below the smallest of
+    /// them, and a block of [`FLOOR_STRIDE`] bins (they share one floor) in which nothing is over that by `ratio` is passed over
+    /// at once: on noise nearly every block.
+    fn peaks_over_floor(&self, ratio: f64, out: &mut Vec<usize>) {
+        out.clear();
+        let smallest_in = |a: usize, b: usize| smallest(&self.avg[a.min(self.n)..b.min(self.n)]);
+        // the floor windows of the blocks that begin in `at .. at + w` lie in `at - w .. at + 2 w`
+        let w = self.floor_half.next_multiple_of(FLOOR_STRIDE);
+        let mut at = self.lo;
+        let mut below = smallest_in(at.saturating_sub(w), at);
+        let mut here = smallest_in(at, at + w);
+        while at < self.hi {
+            let above = smallest_in(at + w, at + 2 * w);
+            let bound = below.min(here).min(above) * ratio;
+            for kb in (at..self.hi.min(at + w)).step_by(FLOOR_STRIDE) {
+                let block = &self.avg[kb..self.hi.min(kb + FLOOR_STRIDE)];
+                if !block.iter().fold(false, |any, &v| any | (v > bound)) {
+                    continue;
+                }
+                out.extend((kb..).zip(block).filter_map(|(k, &v)| {
+                    let found = v > 0.0 && self.is_peak(k, v) && self.over_floor(k, v, ratio);
+                    found.then_some(k)
+                }));
             }
+            (below, here) = (here, above);
+            at += w;
         }
-        (i0, i1)
     }
 
     fn candidates(&mut self) -> Vec<Cand> {
         let ratio = 10f64.powf(THRESHOLD_DB / 10.0);
         let gate = 10f64.powf(INSTANT_GATE_DB / 10.0);
         let mut cands = Vec::new();
-        let (i0, i1) = self.mark_peaks();
-        for k in self.lo..self.hi {
+        let mut peaks = Vec::new();
+        self.peaks_over_floor(ratio, &mut peaks);
+        for k in peaks {
             let v = self.avg[k];
-            if v <= 0.0 {
-                continue;
-            }
-            let is_peak = if (i0..i1).contains(&k) {
-                self.peak[k - i0] != 0
-            } else {
-                self.is_peak(k, v)
-            };
-            if !is_peak || !self.over_floor(k, v, ratio) {
-                continue;
-            }
             let floor = self.floor_of(k);
             let (ga, gb) = (
                 k.saturating_sub(INSTANT_HALF_BINS),
@@ -352,7 +447,7 @@ impl WideDetector {
         accepted
     }
 
-    fn close(&mut self, mut t: Live) {
+    fn close(&mut self, t: Live) {
         if !t.confirmed || t.freqs.is_empty() {
             return;
         }
@@ -362,12 +457,11 @@ impl WideDetector {
             .fold((f32::INFINITY, f32::NEG_INFINITY), |a, &f| {
                 (a.0.min(f), a.1.max(f))
             });
-        let med = median_f32(&mut t.freqs);
         self.closed.push(WideTrack {
             id: t.id,
             t_first: t.t_first,
             t_last: t.t_last,
-            bb_hz: med,
+            bb_hz: t.median(),
             bb_min_hz: f64::from(mn),
             bb_max_hz: f64::from(mx),
             snr_db_max: t.snr_max,
@@ -402,11 +496,12 @@ impl WideDetector {
                 Some(i) => {
                     matched[i] = true;
                     let t = &mut self.live[i];
-                    t.freq += 0.3 * (c.freq - t.freq);
+                    t.freq += FOLLOW * (c.freq - t.freq);
                     t.snr = c.snr_db;
                     t.t_last = now;
                     t.hits += 1;
-                    t.freqs.push(c.freq as f32);
+                    t.last = c.freq as f32;
+                    t.take_freq(t.last, self.hits_kept);
                     t.snr_max = t.snr_max.max(c.snr_db);
                     t.snr_sum += c.snr_db;
                 }
@@ -422,6 +517,9 @@ impl WideDetector {
                         t_first: now,
                         t_last: now,
                         freqs: vec![c.freq as f32],
+                        every: 1,
+                        leave_out: 0,
+                        last: c.freq as f32,
                         snr_max: c.snr_db,
                         snr_sum: c.snr_db,
                     });
@@ -501,18 +599,33 @@ mod tests {
     use super::*;
     use cw_core::rng::Rng;
 
-    /// T44.24: the marks of the local maxima made for the whole range at once are the bin-by-bin test, also with equal
-    /// neighbours, zeros, values that are not numbers, and a searched band that reaches the ends of the spectrum.
+    /// The bins [`WideDetector::peaks_over_floor`] has to find, from the definition: above zero, a local maximum, and the lower
+    /// median of the window of its block times `ratio` below it.
+    fn peaks_bin_by_bin(det: &mut WideDetector, ratio: f64) -> Vec<usize> {
+        (det.lo..det.hi)
+            .filter(|&k| {
+                let v = det.avg[k];
+                v > 0.0 && det.is_peak(k, v) && det.floor_of(k) * ratio < v
+            })
+            .collect()
+    }
+
+    /// T44.24, T44.30: the search that passes over whole blocks finds the bins of the test bin by bin, also with equal neighbours,
+    /// zeros, values that are not numbers, and a searched band that reaches the ends of the spectrum. With the ratio 0 every
+    /// local maximum counts.
     #[test]
-    fn the_peak_marks_equal_the_test_bin_by_bin() {
+    fn the_search_for_peaks_equals_the_test_bin_by_bin() {
         let mut rng = Rng::from_seed(4424);
         for (n, fs, usable) in [
             (64usize, 500.0, 250.0),
             (256, 2000.0, 1000.0),
             (1024, 8000.0, 3000.0),
             (1024, 8000.0, 4000.0),
+            (1024, 6000.0, 2880.0),
+            (1024, 6000.0, 3000.0),
         ] {
             let mut det = WideDetector::new(fs, n, n / 4, usable);
+            let (mut got, mut over) = (Vec::new(), 0);
             for round in 0..20 {
                 for a in det.avg.iter_mut() {
                     // few distinct values, so that equal neighbours are common
@@ -524,18 +637,215 @@ mod tests {
                         k => k as f64 * 0.25,
                     };
                 }
-                let (i0, i1) = det.mark_peaks();
-                assert!(i0 <= i1 && i1 <= det.hi.max(i0));
-                assert_eq!(det.peak.len(), i1 - i0);
-                let mut peaks = 0;
-                for k in i0..i1 {
-                    let v = det.avg[k];
-                    let want = v > 0.0 && det.is_peak(k, v);
-                    assert_eq!(det.peak[k - i0] != 0, want, "n {n} round {round} bin {k}");
-                    peaks += usize::from(want);
+                for ratio in [0.0, 1.0, 1.3, 2.8] {
+                    det.peaks_over_floor(ratio, &mut got);
+                    let want = peaks_bin_by_bin(&mut det, ratio);
+                    assert_eq!(got, want, "n {n} fs {fs} round {round} ratio {ratio}");
+                    if ratio == 0.0 {
+                        assert!(round % 5 >= 3 || !got.is_empty(), "round {round}: no peak");
+                    } else {
+                        over += got.len();
+                    }
                 }
-                assert!(round % 5 >= 3 || peaks > 0, "n {n} round {round}: no peak");
+            }
+            assert!(over > 0, "n {n} fs {fs}: no peak over the floor");
+        }
+    }
+
+    /// The same on what the detector sees: averaged noise that is not level, with lines from below the threshold to far above it.
+    #[test]
+    fn the_search_for_peaks_equals_the_test_bin_by_bin_on_noise_with_lines() {
+        let mut rng = Rng::from_seed(4430);
+        let ratio = 10f64.powf(THRESHOLD_DB / 10.0);
+        for (fs, usable) in [(48_000.0, 23_040.0), (32_000.0, 15_360.0)] {
+            let n = 8192;
+            let mut det = WideDetector::new(fs, n, n / 4, usable);
+            let mut got = Vec::new();
+            for lines in [0usize, 40, 400] {
+                for (k, a) in det.avg.iter_mut().enumerate() {
+                    let level = 1e-9 * (1.5 + (k as f64 * 0.004).sin());
+                    *a = level * (1.0 + 0.17 * rng.normal()).max(0.01);
+                }
+                for _ in 0..lines {
+                    let (k, h) = (rng.int_range(0, n as i64 - 1), rng.range(1.0, 40.0));
+                    for d in -3i64..=3 {
+                        if let Some(a) = det.avg.get_mut((k + d).max(0) as usize) {
+                            *a += 1e-9 * h * 0.3f64.powi(d.abs() as i32);
+                        }
+                    }
+                }
+                det.peaks_over_floor(ratio, &mut got);
+                assert_eq!(got, peaks_bin_by_bin(&mut det, ratio), "{lines} lines");
+                assert!(got.len() >= lines / 4 && got.len() <= 3 * lines + 5);
             }
         }
+    }
+
+    /// The same where the shortcut is at its limit: the floor is as low as the lowest value around, the lines are just below, on
+    /// and just above the threshold, and the level changes in steps, also right where a block or a group of blocks ends.
+    #[test]
+    fn the_search_for_peaks_equals_the_test_bin_by_bin_at_the_threshold() {
+        let mut rng = Rng::from_seed(4431);
+        let ratio = 10f64.powf(THRESHOLD_DB / 10.0);
+        // half-widths of the floor window of 32 and 43 bins: a whole number of blocks and not
+        for fs in [8000.0, 6000.0] {
+            let mut det = WideDetector::new(fs, 1024, 256, 0.48 * fs);
+            let (mut got, mut found, mut close) = (Vec::new(), 0, 0);
+            for _ in 0..400 {
+                let mut k = 0;
+                while k < det.n {
+                    let len = [8, 16, 31, 32, 33, 48, 64, 100][rng.int_range(0, 7) as usize];
+                    // most steps begin where a group of blocks can begin
+                    let end = if rng.bool(0.7) {
+                        det.lo % 8 + (k + len) / 8 * 8
+                    } else {
+                        k + len
+                    };
+                    let end = end.clamp(k + 1, det.n);
+                    det.avg[k..end].fill([1.0, 2.0, 4.0][rng.int_range(0, 2) as usize]);
+                    k = end;
+                }
+                for _ in 0..12 {
+                    let k = rng.int_range(6, det.n as i64 - 7) as usize;
+                    let near = [0.999, 1.0, 1.001, 1.05, 1.4, 3.0][rng.int_range(0, 5) as usize];
+                    let level = [1.0, 2.0, 4.0][rng.int_range(0, 2) as usize];
+                    det.avg[k] = level * ratio * near;
+                }
+                det.peaks_over_floor(ratio, &mut got);
+                assert_eq!(got, peaks_bin_by_bin(&mut det, ratio));
+                found += got.len();
+                close += got
+                    .iter()
+                    .filter(|&&k| det.avg[k] < 1.01 * det.floor_of(k) * ratio)
+                    .count();
+            }
+            assert!(found > 1000 && close > 100, "{found} found, {close} close");
+        }
+    }
+
+    /// One update of `det` at `now` that hears a single strong line near `freq` Hz; gives the frequency the detector must find.
+    fn hear(det: &mut WideDetector, freq: f64, now: f64) -> f64 {
+        det.avg.iter_mut().for_each(|a| *a = 1.0);
+        det.recent_max.iter_mut().for_each(|m| *m = 1.0);
+        let k = (freq / det.bin_hz).round() as i64 + (det.n / 2) as i64;
+        det.avg[k as usize] = 100.0;
+        det.recent_max[k as usize] = 1000.0;
+        det.update(now);
+        (k - (det.n / 2) as i64) as f64 * det.bin_hz
+    }
+
+    /// T44.30: the median that is kept up to date hit by hit is the one selected from all the hits (the form before), also for
+    /// a station that is heard for minutes; the lowest, the highest and the last hit are at hand too.
+    #[test]
+    fn the_median_kept_up_to_date_is_the_median_of_all_hits() {
+        let mut rng = Rng::from_seed(44_30);
+        let mut det = WideDetector::new(2000.0, 1024, 256, 900.0);
+        let mut hits: Vec<f32> = Vec::new();
+        for u in 0..3000 {
+            let now = u as f64 * 0.128;
+            let from = det.live.first().map_or(100.0, |t| t.freq);
+            // hits come back to the same few bins again and again, so equal values are common
+            let pull = (100.0 - from) * 0.1;
+            hits.push(hear(&mut det, from + pull + rng.range(-15.0, 15.0), now) as f32);
+            assert_eq!(det.live.len(), 1, "the line is one track");
+            let mut all = hits.clone();
+            let mid = all.len() / 2;
+            let want = f64::from(*all.select_nth_unstable_by(mid, f32::total_cmp).1);
+            let t = &det.live[0];
+            assert_eq!(t.median().to_bits(), want.to_bits(), "update {u}");
+            all.sort_by(f32::total_cmp);
+            assert_eq!(t.freqs, all);
+            assert_eq!(t.info().freq_hz, f64::from(hits[u]));
+        }
+        assert_eq!(det.live_median_hz(1), Some(det.live[0].median()));
+        let want = det.live[0].median();
+        let track = &det.finish()[0];
+        assert_eq!((track.hits, track.bb_hz), (3000, want));
+    }
+
+    /// FUNC1.2: with a limit nothing changes up to the limit; after it the memory is bounded, the lowest and the highest hit are
+    /// exact and the median stays close to that of all hits.
+    #[test]
+    fn a_limit_on_the_hits_kept_bounds_the_memory_and_keeps_the_median() {
+        let mut rng = Rng::from_seed(12);
+        let mut det = WideDetector::new(2000.0, 1024, 256, 900.0);
+        det.limit_hits_kept(256);
+        let mut hits: Vec<f32> = Vec::new();
+        for u in 0..20_000 {
+            let from = det.live.first().map_or(100.0, |t| t.freq);
+            let at = from + (100.0 - from) * 0.1 + rng.range(-15.0, 15.0);
+            hits.push(hear(&mut det, at, u as f64 * 0.128) as f32);
+            let t = &det.live[0];
+            assert!(t.freqs.len() < 256);
+            assert!(t.freqs.is_sorted_by(|a, b| a.total_cmp(b).is_le()));
+            if u == 254 {
+                let mut all = hits.clone();
+                all.sort_by(f32::total_cmp);
+                assert_eq!(t.freqs, all);
+            }
+        }
+        hits.sort_by(f32::total_cmp);
+        let kept = det.finish();
+        let t = &kept[0];
+        assert_eq!((kept.len(), t.hits), (1, 20_000));
+        assert_eq!(t.bb_min_hz, f64::from(hits[0]));
+        assert_eq!(t.bb_max_hz, f64::from(hits[19_999]));
+        // the bins are 1.95 Hz wide and the hits lie on them
+        let exact = f64::from(hits[10_000]);
+        assert!((t.bb_hz - exact).abs() < 2.0, "{} {exact}", t.bb_hz);
+    }
+
+    /// T44.30: the row before which the median of a track cannot be in the owned interval ([`WideDetector::first_hits`]) is never
+    /// too late, for tracks that come nearer as fast as a track can move; and it says something about tracks far away.
+    #[test]
+    fn a_track_does_not_come_into_the_owned_interval_sooner_than_announced() {
+        let mut rng = Rng::from_seed(44_31);
+        let own = Some((-100.0, 100.0));
+        let (mut came, mut far) = (0, 0);
+        for _ in 0..300 {
+            let mut det = WideDetector::new(2000.0, 1024, 256, 900.0);
+            det.update_rows = rng.int_range(1, 6) as u64;
+            let side = if rng.bool(0.5) { 1.0 } else { -1.0 };
+            let start = side * rng.range(101.0, 400.0);
+            // announced after update `u`: the row (the next one is 1)
+            let mut told: Vec<u64> = Vec::new();
+            for u in 0..120u64 {
+                let from = det.live.first().map_or(start, |t| t.freq);
+                let step = if rng.bool(0.8) {
+                    18.9
+                } else {
+                    rng.range(-18.9, 18.9)
+                };
+                let to = if u == 0 { start } else { from - side * step };
+                hear(&mut det, to, u as f64 * 0.128);
+                assert_eq!(det.live.len(), 1);
+                let bb = det.live[0].median();
+                if (-100.0..100.0).contains(&bb) {
+                    // this update came with row 1 + (u - v - 1) · update_rows at the earliest, counted after update v
+                    for (v, &row) in told.iter().enumerate() {
+                        let earliest = 1 + (u - v as u64 - 1) * det.update_rows;
+                        assert!(
+                            row <= earliest,
+                            "row {row} announced, {earliest} was enough"
+                        );
+                    }
+                    came += 1;
+                    break;
+                }
+                let (t_first, row) = det.first_hits(own).next().unwrap();
+                assert_eq!(t_first, 0.0);
+                far += u64::from(row > 1);
+                told.push(row);
+            }
+        }
+        assert!(
+            came > 200 && far > 1000,
+            "{came} came, {far} times far away"
+        );
+        // without an interval every track may be asked for at once
+        let mut det = WideDetector::new(2000.0, 1024, 256, 900.0);
+        hear(&mut det, 700.0, 5.0);
+        assert_eq!(det.first_hits(None).next(), Some((5.0, 1)));
+        assert!(det.first_hits(own).next().is_some_and(|(_, row)| row > 90));
     }
 }

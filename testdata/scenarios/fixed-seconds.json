@@ -280,7 +280,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-end",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -312,8 +312,7 @@
      "report": null
     },
     "caller": {
-     "call": "?",
-     "to": "S52AB",
+     "call": "S52AB",
      "report": "5NN",
      "field": "14"
     }
@@ -322,7 +321,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-start",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -355,8 +354,7 @@
      "report": null
     },
     "caller": {
-     "call": "?",
-     "to": "S52AB",
+     "call": "S52AB",
      "report": "5NN",
      "field": "14"
     }
@@ -365,7 +363,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-end",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,
@@ -397,8 +395,7 @@
      "report": null
     },
     "caller": {
-     "call": "?",
-     "to": "S52AB",
+     "call": "S52AB",
      "report": "5NN",
      "field": "14"
     }
@@ -407,7 +404,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-start",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, not the addressed callsign answering, at any speed and with both stamp kinds",
+  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,
@@ -440,8 +437,7 @@
      "report": null
     },
     "caller": {
-     "call": "?",
-     "to": "S52AB",
+     "call": "S52AB",
      "report": "5NN",
      "field": "14"
     }

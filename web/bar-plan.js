@@ -9,6 +9,10 @@ export const BAR = {
   phoneBelowPx: 760,
   // Up to this width the Settings button is a gear (phones).
   settingsGearMaxPx: 600,
+  // The button of 'A place for CQ' is in the bar from this window width; narrower it would push out the speed (the key Q and the menu of the waterfall stay).
+  cqButtonMinPx: 1200,
+  // The button of 'A place for CQ' has its whole name from this window width; narrower it says CQ, so that the level meter stays in the bar of a 1366 px laptop.
+  cqWordMinPx: 1480,
   // The number beside the level meter is drawn from this width, in both editions (narrower: the meter only, and the word of an overload hangs under it). The page sets the class level-narrow on the body from it; there is no media query for it.
   levelTextMinPx: 1280,
 };

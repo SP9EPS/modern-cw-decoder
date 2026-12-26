@@ -95,6 +95,7 @@ try {
   await page.dispatchEvent('#freq-input', 'change');
   const note = await page.evaluate(() => { const e = document.getElementById('status-note'); return { text: e.textContent, colour: getComputedStyle(e).color, warn: getComputedStyle(document.documentElement).getPropertyValue('--warn').trim(), until: window.__cw.note.until - Date.now() }; });
   check('L4-B4: the rejection note is its own segment, 6 s, in the warning colour', note.text === 'ton poza pasmem' && note.until > 5000 && note.until <= 6000, JSON.stringify(note));
+  await page.context().close();
 
   // L4-8: numbers follow the language (English: points)
   const en = await t.open({ width: 1200, height: 700, lang: 'en' });
@@ -104,9 +105,10 @@ try {
   const labels = await en.evaluate(() => ({ baud: [...document.querySelectorAll('#rtty-baud-preset-seg button')].map((b) => b.textContent), tones: document.getElementById('rtty-tones').textContent }));
   check('L4-8: English: rate buttons "45.45 Bd", shifts with Hz', labels.baud.join() === '45.45 Bd,50 Bd,75 Bd', JSON.stringify(labels));
   const order = await en.evaluate(() => [...document.querySelectorAll('#rtty-settings > *')].map((e) => e.id || e.className.split(' ')[0] || e.tagName));
-  check('L4-B7: the order of the Decoder tab is the program\'s: mark, tones, shift, rate, swap, USOS, advanced', order.join() === 'H3,field,rtty-tones,field,field,field,field,adv-rtty', order.join());
+  check('L4-B7: the order of the Decoder tab is the program\'s: mark, tones, shift, rate, swap, USOS, context (T69.2), advanced', order.join() === 'H3,field,rtty-tones,field,field,field,field,field,adv-rtty', order.join());
   const labelsOrder = await en.evaluate(() => [...document.querySelectorAll('#tab-audio > .field > label')].map((l) => l.textContent.trim()));
   check('L4-B8: the Audio tab: device, file, then the channel (as the program)', labelsOrder[0] === 'Input device' && labelsOrder[1] === 'WAV file', labelsOrder.join());
+  await en.context().close();
 
   // L4-B5: night: the picture is amber (no blue light), drawn by the page itself
   const night = await t.open({ width: 1200, height: 700, theme: 'night' });

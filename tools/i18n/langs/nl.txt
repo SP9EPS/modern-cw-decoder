@@ -13,10 +13,17 @@ context_rolling_general_only | werkt alleen in het gebied Ragchew; uit bij Conte
 context_rolling_needs_context | zet eerst de context aan
 context_rolling_inactive | werkt alleen als de context actief is (zie boven)
 context_rolling_iq | niet gebruikt bij het decoderen van een IQ-bestand
+context_rolling_band | niet gebruikt in de modus Band
 context_rolling_hint | Het gedimde einde van de tekst kan nog veranderen.
-context_rolling_weight_fixed | vast op 0,3 zolang Doorlopend corrigeren aan staat
+context_rolling_fixed | vast zolang Doorlopend corrigeren aan staat
 context_rolling_no_lm | {} niet gevonden: doorlopend corrigeren met het gebruikelijke taalmodel en zonder woordbonus.
 context_rolling_no_words | {} niet gevonden: doorlopend corrigeren zonder woordbonus.
+second_opinion | Tweede mening
+second_opinion_tip | Een tweede decoder leest de tekst nog eens uit het geluid als de eerste niet zeker was, en zet er zijn eigen lezing voor in de plaats. Dat gebeurt na afloop van de uitzending, of bij «Doorlopend corrigeren» om de paar seconden; dan leest hij ook alle tekst van handsleutels en bugs opnieuw, omdat de spaties daarin vaak niet kloppen. Gewijzigde letters en cijfers zijn onderstreept; een verschoven spatie wordt niet gemarkeerd. Waar niemand zond, blijft een klein «ruis» staan. Let op: ook een roepnaam kan veranderen, vooral als die niet in de database staat. Alleen CW. Kost meer processortijd.
+second_opinion_cw | alleen CW, met de neurale decoder (tabblad Decoder)
+second_opinion_hint | De lijst met roepnamen, de notities en de spots wachten op de tweede mening: een paar seconden na het einde van een uitzending, zonder pauzes tot een minuut. De kaarten en het alarm beginnen met de eerste lezing. N1MM krijgt alleen de eerste lezing.
+second_opinion_no_lm | {} niet gevonden: geen tweede mening.
+second_opinion_band | De band wordt gedecodeerd met de instelling van de start. Een wijziging werkt als de band opnieuw wordt gestart.
 context_missing_file | {} ontbreekt naast het programma en in de werkmap
 tnc_port | TNC-poort
 tnc_hint | bijv. COM16
@@ -36,13 +43,14 @@ tut_areas_head | Werkgebieden
 tut_areas_text | Ragchew, Contest en DX zijn drie werkgebieden. Elk houdt eigen instellingen (context, tekstgrootte, zijkaart, hoogte van de waterval), en wisselen behoudt de tekst. Kies hieronder een gebied of druk op Ctrl+1, Ctrl+2 of Ctrl+3.
 tut_area_ragchew | Ragchew is een gesprek. De context gebruikt het taalmodel en het roepnaamboek. De zijkaart toont de QSO-notities (naam, QTH, rapporten); hier staan die standaard aan.
 tut_area_contest | Contest is voor uitwisselingen in wedstrijden. Kies een wedstrijd uit de catalogus of een eigen uitwisselingsformaat (zone, serienummer, willekeurig, of een lijst uit een bestand). De zijkaart toont de uitwisseling (CALL, RST, ZONE, NR, FIELD) en de context geeft voorrang aan die velden.
-tut_area_dx | DX is voor een station op expeditie. Vul de roepnaam in (optioneel): de context geeft dan voorrang aan die roepnaam, vaste zinnen en „UP n”. De zijkaart volgt het eigen signaal van het DX-station: zijn tempo in QSO per uur en de stations waarmee het al werkte. Het pile-up decodeert het niet.
+tut_area_dx | DX is voor een station op expeditie. Vul de roepnaam in (optioneel): de context geeft dan voorrang aan die roepnaam, vaste zinnen en „UP n”. De zijkaart volgt het eigen signaal van het DX-station: zijn tempo in QSO per uur en de stations waarmee het al werkte. Met "Roepende stations lezen" aan toont ze ook waar het station echt luistert.
 tut_marks_head | Onzekere tekens lezen
 tut_marks_text | De decoder geeft aan hoe zeker hij van elk teken is; een zeker teken staat gewoon. De regel hieronder bevat alle markeringen; lees hem van links naar rechts.
 tut_marks_example | Voorbeeld, verzonnen om elke markering te tonen: in CQ DE SP9ABC? is de 9 gelezen met 45 % zekerheid (grijs); de A is de correctie van de context voor een H (oranje onderstreping; de eerste lezing staat in de tooltip); de B is gelezen met 58 % en de tweede keuze 8 met 37 % (paarse onderstreping, verhoogde 8); het ? kon niet worden gelezen (zekerheid onder 30 %).
 tut_marks_grey | Grijs (9): de decoder is niet zeker van het teken; de zekerheid ligt onder de grensswaarde voor grijs (standaard 60 %).
 tut_marks_q | ? : de zekerheid ligt onder de grens voor het vraagteken (standaard 30 %), dus het teken is onleesbaar en het programma raadt niet.
-tut_marks_orange | Oranje onderstreping (A): de context heeft dit teken veranderd nadat de uitzending was afgelopen. Ga met de muis erover om de eerste lezing te zien.
+tut_marks_orange | Oranje onderstreping (A): de context of de tweede mening heeft dit teken veranderd nadat de uitzending was afgelopen. Ga met de muis erover om de eerste lezing te zien.
+tut_marks_noise | … in een regel, of een klein «ruis» in plaats van een hele tekst: volgens de tweede mening zond daar niemand. Ga met de muis erover om de eerste lezing te zien.
 tut_marks_purple | Paarse onderstreping met een klein verhoogd teken (B en 8): de tweede keuze van de decoder. Bij „in de tekst” wordt het verhoogde teken getoond; bij „bij aanwijzen” alleen in de tooltip („B 58 % · 8 37 %”); bij „uit” helemaal niet.
 tut_next | Volgende
 tut_back | Terug
@@ -65,11 +73,12 @@ catalogue_error | Wedstrijdcatalogus niet beschikbaar: {}
 list_file_hint | bestand met de lijst
 dx_call_hint | DX-roepletters
 profile_reminder | profiel: {}
-settings_unreadable | instellingen: {}; standaardwaarden gebruikt{}
+settings_unreadable | De instellingen konden niet worden gelezen, de standaardwaarden gelden: controleer uw roepnaam en de ingang{}
+settings_held | Het instellingenbestand kan niet worden gelezen of hernoemd: de standaardwaarden gelden en wijzigingen worden niet opgeslagen. Sluit het programma dat het bestand vasthoudt.
 settings_backup_note | \s(oud bestand: settings.json.bak)
 settings_save_error | instellingen opslaan: {}
 time | Tijd: {} s
-overruns | overruns: {}
+overruns | verloren geluid: {} s
 clear | Wissen
 uncertain_lt | onzeker <
 unreadable_for | "?" voor
@@ -88,6 +97,7 @@ on_top_label | Altijd bovenop
 on_top_tip | Het volledige venster blijft boven andere vensters (Ctrl+T). Niet de balk: de balk staat altijd bovenop.
 on_top_bar_tip | De balk staat altijd bovenop; Ctrl+. brengt het volledige venster terug
 calls_header | Roepletters
+calls_wait | wacht op de tweede mening…
 none | geen
 call_matches | treffers: {}
 col_hz | =
@@ -98,7 +108,9 @@ alert_exact | ⚑ JE ROEPLETTERS
 alert_near | ⚑ Mogelijk je roepletters
 alert_partial | ⚑ Deel van je roepletters
 alert_dismiss | sluiten
+alert_show | Tonen
 alert_line | =
+quoted | „{}”
 alerts_header | Alarmen
 alert_hist_tip | klik om het transcript naar deze plek te scrollen
 tab_mycall | Mijn roepletters en alarm
@@ -172,7 +184,7 @@ card_dx_worked | Gewerkt
 card_dx_free | roep nu
 card_dx_suggest | {} als DX-station instellen?
 card_dx_suggest_btn | Instellen
-card_dx_tip | Werkt op het eigen signaal van het DX-station (zijn zendfrequentie). Het decodeert de pile-up niet en weet niet op welke frequentie het station luistert.
+card_dx_tip | Werkt op het eigen signaal van het DX-station (zijn zendfrequentie). Met "Roepende stations lezen" aan toont ze ook waar het station echt luistert.
 ago_s | {} s geleden
 ago_min | {} min geleden
 card_notes | QSO-notities
@@ -301,7 +313,7 @@ rig_display_signal | het signaal op de luistertoon
 rig_display_carrier | de draaggolf (BFO)
 rig_pitch | Luistertoon van de radio
 rig_tune | Een klik mag de radio afstemmen
-rig_tune_tip | Alleen op uitdrukkelijk commando van de operator; afstemmen vanuit de waterval komt later.
+rig_tune_tip | Alleen op uitdrukkelijk commando van de operator: het menu van de waterval, Ctrl+Enter of Ctrl+R.
 rig_axis_rf | Waterval-as in kHz van de radio
 rig_status_qrg | =
 rig_status_stale | {} (verouderd)
@@ -310,7 +322,7 @@ rig_status_error | Radio: geen verbinding
 menu_tune_radio | Radio hier afstemmen
 menu_tune_sdr | Ontvanger hier afstemmen
 rig_tuning | Radio wordt afgestemd…
-rig_refuse_off | Afstemmen vanuit de waterval staat uit (Instellingen, Radio)
+rig_refuse_off | Afstemmen van de radio staat uit (Instellingen, Radio)
 rig_refuse_source | Geen radio verbonden (Instellingen, Radio)
 rig_refuse_stale | Geen verse frequentie van de radio
 rig_refuse_tx | De radio zendt: niet afstemmen
@@ -350,6 +362,9 @@ rtty_baud | Baudrate
 rtty_reverse | Mark en space omkeren
 rtty_usos | Terug naar letters na spatie (USOS)
 rtty_usos_tip | na een spatie keert de ontvanger terug naar letters; zet uit voor zenders die de letterschakeling expliciet sturen
+rtty_context | Tekst na een uitzending corrigeren (proef)
+rtty_context_tip | na het einde van een uitzending leest het programma die nog eens en corrigeert de tekst, met kennis van de taal en de roepnamen uit de database. Let op: een roepnaam die niet in de database staat, kan veranderen in een gelijkende die er wel in staat. Gewijzigde letters zijn onderstreept, de vorige staan in de tooltip. De lijst met roepnamen, de kaarten en de alarmen houden de eerste lezing. De uitwisseling helpt alleen als in het gebied Contest een RTTY-contest gekozen is (tabblad Context)
+rtty_context_error | De RTTY-tekst wordt niet gecorrigeerd: het taalmodel kon niet worden geladen. De ontvangst gaat door. ({})
 status_rtty_baud | =
 afc | Automatisch afstemmen (AFC)
 capture_range | Vangbereik
@@ -394,6 +409,7 @@ tnc_disconnect | Verbreken
 tnc_button_tip | Verbreken sluit de poort meteen en opent hem pas weer na een klik op Verbinden
 app:tnc_help | Het programma schrijft de gedecodeerde tekst naar een seriële poort die N1MM als TNC leest. Maak een paar virtuele poorten (com0com), voer er één hier in en geef de andere aan N1MM als CW Reader-poort.
 web:tnc_help | De pagina schrijft de gedecodeerde tekst naar een seriële poort die N1MM als TNC leest (een paar virtuele poorten, bijv. com0com). Er wordt niets van de poort gelezen.
+tnc_second | N1MM krijgt de eerste lezing; de tweede mening verbetert de tekst alleen hier.
 input_label | Ingang: {} {} Hz
 input_file | bestand
 model_label | Model: {}
@@ -401,6 +417,9 @@ model_classic | klassiek
 tnc_status | =
 interface_error | interface
 engine_error | engine
+decoder_failed_note | De decoder werkt niet meer en schrijft geen tekst meer: druk op Stop en dan op Start
+state_decoder_failed | decoder uitgevallen
+sound_lost_note | Geen geluidsuitgang: het alarm is niet te horen. Het programma probeert het opnieuw bij het volgende alarm.
 no_wpm | =
 wpm_unit | =
 profile_tip | Contextprofiel; klik om te wijzigen
@@ -422,7 +441,6 @@ exch_list | lijst uit een bestand
 exch_any | willekeurig
 dec_classic | Klassiek
 dec_small | Neuraal (aanbevolen)
-dec_large | Neuraal (groot)
 language_label | Taal
 about_btn | Info
 about_tip | informatie over het programma, de auteur en de licentie (Ctrl+F1)
@@ -457,7 +475,7 @@ dim_hint | Een gedempte regel heeft links een half gevulde cirkel.
 dim_multi_tip | In de modus "Alle" wordt niets gedempt: die toont kanalen, geen uitzendingen.
 marks_off_status | tekens √ ≈ inactief
 tnc_port_list_tip | De gevonden seriële poorten (ververst bij het openen). Je kunt de naam ook typen.
-ctx_area_general | Het gebied Ragchew gebruikt het algemene taalmodel en het roeplettersboek. De wedstrijd (Contest) en de DX-roepletters stel je in na het wisselen van gebied in de balk.
+ctx_area_general | Het gebied Ragchew gebruikt het taalmodel en het roeplettersboek. De wedstrijd (Contest) en de DX-roepletters stel je in na het wisselen van gebied in de balk.
 tune_step_label | Afstemstap van de pijltoetsen en het wiel
 tune_step_tip | Shift met een pijl of het wiel is vijf stappen.
 open_wav | WAV openen…
@@ -655,6 +673,7 @@ alert_none | geen alarmen
 mycall_title_mark | =
 call_tip | klik: kopiëren
 copied_call | gekopieerd {}
+first_reading | eerste lezing
 new_tip | naar beneden scrollen (toets End)
 wf_aria | Waterval: klikken stemt af, het wiel verandert de frequentie met {} Hz ({} Hz met Shift)
 tnc_test | Test sturen
@@ -698,6 +717,8 @@ rule_assisted | Een CW-decoder geldt als hulpmiddel; doe mee in de categorie Ass
 rule_multi_forbidden | Meerkanaalsdecoders zijn buiten de categorie Unlimited verboden; een programma dat meerdere signalen tegelijk toont (de modus voor veel signalen) is meerkanaals.
 rule_allowed_all | Hulpmiddelen zijn in alle categorieën toegestaan.
 rule_allowed_no_classic | Hulpmiddelen zijn in alle categorieën toegestaan, behalve in de Classic-overlay, waar ze verboden zijn.
+rule_forbidden | Het reglement verbiedt decoders; neem in deze contest op het gehoor op.
+rule_forbidden_status | Decoders verboden volgens het reglement
 state_file | Bestand wordt afgespeeld
 state_capture_stopped | Opname van de geluidskaart gestopt; Start hervat
 zone_hint | {}: CQ-zone {}?
@@ -705,11 +726,18 @@ area_run | CQ-station (run)
 area_caller | Roepende (QSO)
 per_channel_cards | Een kaart per kanaal (Alle)
 per_channel_cards_tip | modus meerdere signalen: elk kanaal krijgt een eigen uitwisselingskaart, woorden van verschillende kanalen mengen nooit op één kaart; uit: één kaart zoals voorheen. De horizontale waterval toont de roepnamen bij de kanalen alleen als dit aan staat
+dx_listen_label | Ook de roepende stations lezen (gebied DX)
+dx_listen_tip | Naast het DX-station worden tot 32 roepende stations gelezen, om te vinden waar het echt luistert. Alleen in modus "Eén", CW, met de neurale decoder en een breed filter in de radio. Belast de processor meer.
+dx_listen_off | Werkt nu niet: kies "Eén" en de neurale decoder.
 card_channels | Kanaalkaarten
 card_follow | Laatste volgen
 card_follow_tip | De kaart volgt het kanaal dat het laatst zond (een klik op een regel houdt die kaart vast)
 rev_raw | ruw: {}
 rev_other | andere: {}
+rev_second | tweede mening
+rev_nobody | tweede mening: niemand zond
+rev_noise | ruis
+rev_nothing | niets
 listen_only | Ik heb geen roepletters (alleen luisteren)
 listen_only_tip | Zet de vraag «Mijn roepletters» in de balk en de hint bij de uitwisselingskaart uit
 wf_look_label | Uitstraling van de waterval
@@ -751,6 +779,8 @@ tut_about | Versie, auteur en licentie staan op het laatste tabblad van Instelli
 tut_panel_esc | Het paneel sluit met het kruisje (✕) in de kop, of met Esc zolang het toetsenbord in het paneel is.
 tut_rtty_head | RTTY (telex)
 tut_rtty_text | Het programma ontvangt ook RTTY (telex). Schakel het in met de knop „RTTY” in de balk of met Ctrl+Y.
+tut_learn_head | Live leren
+tut_learn_text | Het gebied Leren (Ctrl+4) leert u CW op het gehoor te lezen op live signalen: de decoder is de antwoordsleutel. Zet Meeluisteren aan, zet een koptelefoon op, luister en lees zelf. De tekst verschijnt met vertraging (tot dan zijn het punten •), R toont alles, « 5 s herhaalt de laatste seconden. Een live bron is nodig (geluidskaart of SDR); bestanden hebben geen meeluistergeluid.
 sc_copy_call | Ctrl+Shift+C het nieuwste roepteken kopiëren
 pick_input_btn | Ingang kiezen
 audio_settings_btn | Audio-instellingen
@@ -773,6 +803,14 @@ bar_stopped | ■ GESTOPT · Ctrl+Shift+Enter
 bar_no_input | geen ingangssignaal
 bar_keyboard | toetsenbord: decoder
 card_dx_listen_caption | LUISTERT
+card_dx_read | Roepende stations lezen
+card_dx_measured | gemeten
+card_dx_unknown | niet bekend
+card_dx_count | gevonden: {} van {}
+card_dx_up | gaat omhoog
+card_dx_down | gaat omlaag
+card_dx_steady | blijft staan
+card_dx_measured_tip | Waar het station riep dat de DX beantwoordde, ten opzichte van de DX-frequentie (op ongeveer 100 Hz). Beide stations moeten hoorbaar zijn, binnen ongeveer 2,5 kHz. Zet bij een sterke pile-up de AGC van de ontvanger op langzaam of uit. De teller: hoeveel van de laatste 4 antwoorden van de DX te plaatsen waren. De driehoeken op de waterval tonen deze plaatsen, de nieuwste is het helderst.
 new_paragraphs | ↓ nieuw: {}
 copy_all_tip | kopieert de hele tekst met tijden, één alinea per regel
 uncertain_tip | tekens met een betrouwbaarheid onder deze waarde zijn grijs
@@ -795,6 +833,8 @@ wf_speed_tip | + en − wijzigen de snelheid zolang de waterval zichtbaar is
 card_swap | Wisselen
 card_swap_tip | Wisselt de run-station en de beller in deze uitwisseling (toets X)
 card_swapped | handmatig gewisseld (X maakt ongedaan)
+card_first | 1e lezing
+card_first_tip | eerste lezing; de tweede mening komt zo
 card_swapped_touch | handmatig gewisseld (⇄ maakt ongedaan)
 sc_swap | X wisselen van run-station en beller (Contest)
 wav_why_empty | het bestand is leeg (0 B)
@@ -932,7 +972,7 @@ sdr_mode_band | Band (alle signalen)
 sdr_mode_tip | Ontvanger decodeert één signaal op de ingestelde frequentie, zoals een radio. Band doorzoekt de hele stroom, vindt de signalen en decodeert elk; klik op een signaal om het te beluisteren.
 sdr_max_tracks | Tegelijk gedecodeerde signalen
 sdr_rtty | Ook RTTY decoderen
-sdr_rtty_tip | Toonparen op 170 Hz afstand (mark = de lage toon, geen automatische omkering) worden als RTTY (45,45, 50, 75 Bd) gedecodeerd in plaats van CW, en hun spots vermelden RTTY. Geldt vanaf de volgende start; kost iets meer rekenkracht.
+sdr_rtty_tip | Toonparen op 170 Hz afstand (mark = de hoge toon, geen automatische omkering) worden als RTTY (45,45, 50, 75 Bd) gedecodeerd in plaats van CW, en hun spots vermelden RTTY. Geldt vanaf de volgende start; kost iets meer rekenkracht.
 band_centre | Midden (kHz)
 band_centre_tip | Het midden van de stroom die de ontvanger dekt. Bij 96 kS/s zijn signalen tot ongeveer 45 kHz aan weerszijden te zien.
 band_status | {} gevonden · {} gedecodeerd
@@ -1033,17 +1073,8 @@ sap_strategy_tip | Wat het zwaarst telt: makkelijk = een tempo dicht bij het jou
 sap_group_window | kans om te roepen
 sap_group_prepare | maak je klaar
 sap_group_watch | kijk mee
-sap_points | {} pnt
-sap_no_points | geen score
 sap_why | Redenen
 sap_care | Let op
-sap_note | De punten tonen je voorkeur, niet de kans op een verbinding. Een kans is een CQ dat hooguit 8 s geleden eindigde; het einde van een QSO is een veronderstelling.
-sap_parts | Onderdelen (gewicht × waarde)
-sap_c_phase | fase
-sap_c_tempo | snelheid
-sap_c_quality | ontvangst
-sap_c_cq | herhaald CQ
-sap_c_call | roepletters
 sap_r_cq_ended | CQ is net afgelopen
 sap_r_cq_going | zendt CQ
 sap_r_ending | beëindigt waarschijnlijk het QSO
@@ -1061,17 +1092,14 @@ sap_r_call_unsure | roepletters onzeker
 sap_r_call_none | nog geen roepletters
 sap_r_doubt | {} twijfelachtige tekens
 sap_r_no_data | te weinig metingen
-sap_q_title | Volgende stations
-sap_q_empty | Nu geen voorstel
-sap_q_pinned | vastgezet
 sap_q_lost | vastgezet station is weg
 sap_q_next | Volgende
 sap_q_pin | Vastzetten
 sap_q_unpin | Loslaten
 sap_q_skip | Overslaan
 sap_q_listen | Luisteren
-sap_q_back | Terug
-sap_q_tip | De drie beste voorstellen volgens de punten hieronder. Een vastgezet station blijft tot het weg is. Er gaat niets naar de radio of het log; Luisteren verzet alleen de toon van dit programma.
+sap_q_back | Ongedaan maken
+sap_q_tip | De drie beste voorstellen volgens de beoordeling van de stations (instellingen van de score hieronder). Een vastgezet station blijft tot het weg is. Deze knoppen sturen niets naar de radio of het log; Luisteren verzet alleen de toon van dit programma.
 sc_sap_next | N volgend voorstel (Contest)
 sc_sap_pin | F gekozen station vastzetten of loslaten (Contest)
 sc_sap_skip | K gekozen station overslaan tot haar volgende CQ (Contest)
@@ -1124,3 +1152,198 @@ learn_panel_show | Paneel tonen (de keuze wordt onthouden)
 learn_panel_hide | Paneel verbergen
 transcript_label | Transcriptie
 learn_rows_label | Leerregels
+wf_labels_off | Uit
+wf_labels_call | Roepletters
+wf_labels_full | Volledig (+ resterende tijd)
+wf_letters_label | Letters op de waterval
+wf_letters_tip | In de horizontale weergave staan de gedecodeerde letters op het signaal waar ze vandaan komen, in de verticale staan hele woorden naast het spoor van het station. Niet in het gebied Leren, niet bij RTTY en niet in de verticale uitstraling „Ruggen”.
+qso_steps_label | QSO-stappen
+qso_step_call | oproep
+role_cq | CQ
+role_caller | ROEPT
+field_sure | zeker
+field_unsure | onzeker
+field_missing | niet gehoord
+prev_complete | compleet
+prev_partial | onvolledig
+stations_reach_ok | haalbaar
+stations_reach_fast | te snel
+stations_reach_weak | te zwak
+stations_reach_both | te snel en te zwak
+exchange_collapse | Kaart Uitwisseling inklappen
+exchange_expand | Kaart Uitwisseling uitklappen
+radar_map_label | Stationskaart (pijltjes: volgend station)
+wf_labels_sr | Stationslabels in de waterval
+sc_tune_next | Ctrl+Enter radio afstemmen op het volgende station van de wachtrij (Contest)
+sc_tune_back | Ctrl+R radio terug naar de frequentie van voor Ctrl+Enter (Contest)
+rig_refuse_home | Geen frequentie om naar terug te gaan
+rig_refuse_home_band | De frequentie om naar terug te gaan zit op een andere band: niet afstemmen
+rig_refuse_home_hidden | Ctrl+R werkt als ↩ met een frequentie te zien is (Contest)
+rig_refuse_target | Geen station om de radio op af te stemmen
+rig_refuse_heard | Dit station is nu niet te horen: niet afstemmen
+rig_refuse_hidden | Ctrl+Enter stemt af als het volgende station te zien is (Contest)
+rig_refuse_file | Er speelt een bestand: niet afstemmen
+rig_refuse_changed | Doel gewijzigd: druk nog eens
+rig_source_n1mm | =
+rig_tune_n1mm | Geen bevestiging van N1MM: controleer de frequentie van de radio
+rig_refuse_n1mm_radio | N1MM heeft geen verbinding met de radio: niet afgestemd
+rig_n1mm_changed | De actieve radio in N1MM is gewisseld: controleer de frequentie
+rig_tune_n1mm_note | Als u zendt met een sleutel of PTT aan de radio, weet het programma dat niet en kan het de radio verstemmen. De toetsen werken in het venster van dit programma; in N1MM logt Ctrl+Enter de verbinding.
+n1mm_enable | Gegevens van N1MM ontvangen (UDP)
+n1mm_tip | De frequentie, de mode en of N1MM zendt. Ook gelogde verbindingen. Alleen van deze computer. Via UDP stuurt het programma naar N1MM alleen het afstemmen van de radio, en alleen op uw commando.
+n1mm_port | UDP-poort
+n1mm_howto | In N1MM: Config, Config Ports, Broadcast Data: vink Radio + Contacts aan en voeg het adres 127.0.0.1:{} toe. Laat andere adressen staan.
+n1mm_key_note | N1MM meldt alleen wat het zelf zendt. Een sleutel of PTT aan de radio ziet het niet.
+n1mm_waiting | Wachten op N1MM (poort {})
+n1mm_no_radio | N1MM: er komen pakketten, maar zonder frequentie. Vink Radio aan in Broadcast Data.
+n1mm_unreadable | N1MM: onleesbare pakketten ({})
+n1mm_busy_help | Sluit dat programma, of vul hier een andere poort in en voeg die ook in N1MM toe. Het programma probeert het vanzelf opnieuw.
+n1mm_use | Frequentie van N1MM nemen
+n1mm_ok | N1MM: {} pakketten, {} geweigerd
+n1mm_busy | N1MM: poort {} wordt door een ander programma gebruikt
+n1mm_failed | N1MM: kan niet luisteren op poort {} ({})
+n1mm_follow | Mijn roepnaam en de contest uit N1MM overnemen
+n1mm_follow_tip | Alleen als N1MM een nieuwe waarde meldt; wat u hier later wijzigt, blijft. De contest is bekend na de eerste gelogde verbinding.
+n1mm_close | Uitwisselingskaart sluiten als de verbinding gelogd is
+n1mm_close_tip | Uit: het station krijgt alleen het merk B4 (al gewerkt).
+n1mm_no_rig | N1MM heeft geen verbinding met de radio: de frequentie is die in N1MM is ingetypt.
+n1mm_log | N1MM-log: {}, verbindingen sinds de start van het programma: {}
+worked_tip | Op deze band gewerkt om {} UTC (N1MM-log)
+logged_second | tweede mening: {}
+logged_second_tip | In het log staat {}, maar de tweede mening leest {}. Controleer de regel in N1MM.
+next_worked | De gelezen stations zijn al gewerkt (B4).
+n1mm_contest_unknown | Het programma kent deze contest niet: kies er zelf een.
+check_target | Het is {}
+check_other | Ander station: {} (verwacht {})
+check_silence | Niets gelezen: {}
+check_unknown | Niet zeker of dit {} is
+rig_refuse_band | Het station ligt buiten de amateurbanden: niet afstemmen
+rig_refuse_other_band | Het station zit op een andere band dan de radio: niet afstemmen
+rig_refuse_soon | De radio is net afgestemd: druk nog een keer
+next_title | Volgende stations
+next_none | Nu geen doel. Het komt zodra ik een station lees.
+next_heard | gehoord {} dB
+next_free_waiting | CQ klaar, wacht
+next_free_cq | roept CQ
+next_free_repeats | herhaalt CQ
+next_free_ending | QSO loopt wellicht af
+next_free_busy | in QSO
+next_free_unknown | onbekend of het vrij is
+bar_free | vrij
+bar_busy | bezet
+next_away | Uitgesteld:
+next_away_cq | tot een nieuwe CQ
+next_away_tip | Terug in de rij
+next_tune | Afstemmen: {}
+here_radio | =
+here_checking | controleren…
+here_target | dit is het
+here_other | ander station
+here_other_who | hier zit {}
+here_busy | antwoordde anderen: {}
+here_silence | niets gelezen
+ears_title | SDR op de achtergrond
+ears_enable | De SDR luistert naar de hele band terwijl je het geluid van de radio decodeert
+ears_tip | Stations buiten het deel dat je hoort komen in de kaart “Volgende stations” (gebied Contest, CW). Het programma zet de SDR op de band van de radio. De radio blijft ongemoeid. Hij zoekt ook stille plekken voor CQ (Ragchew, Contest, DX).
+ears_main | De SDR is de hoofdbron (Instellingen, SDR) en luistert dus niet op de achtergrond.
+ears_pick | druk op “{}” en kies een ontvanger (de gesimuleerde werkt hier niet)
+ears_wait | wacht op de frequentie van de radio
+ears_wait_rx | begint met de CW-ontvangst (Ragchew, Contest, DX)
+ears_run | {}–{} kHz
+ears_clock | SDR-klok: correctie {} ppm
+ears_clock_new | SDR-klok nog niet gecontroleerd: de frequenties van de stations kunnen er enkele honderden Hz naast zitten. Het eerste station dat de radio en de SDR allebei horen, geeft de correctie.
+ears_clock_forget | Correctie vergeten
+ears_clock_forget_tip | Wist de correctie van de SDR-klok. Gebruik dit als “Afstemmen” het station mist. Met RIT aan kan de frequentie van de radio onjuist zijn: zet RIT uit.
+ears_listen | Alleen de SDR hoort dit station. Ctrl+Enter stemt de radio erop af.
+ears_off | werkt niet
+ears_fail | werkt niet, nieuwe poging elke 15 s: {}
+ears_card_off | SDR werkt niet
+ears_card_off_tip | De lijst heeft alleen stations die de radio hoort.
+ears_unchecked | klok niet gecontroleerd
+ears_quiet | niets gelezen; SDR-klok niet gecontroleerd, zoek ernaast
+ears_category | De SDR op de achtergrond werkt als een skimmer: gebruik hem in contesten alleen in een Assisted-categorie, tenzij de regels anders zeggen.
+ears_rig | heeft een verbinding met de radio nodig: Hamlib of flrig (hierboven)
+ears_row_tip | De SDR hoort het, de radio nog niet. Het niveau is dat van de SDR-antenne.
+ears_signals | gedecodeerde stations: {}
+ears_over | SDR overstuurd
+ears_locked | Zet de SDR op de achtergrond even uit om de ontvanger te wijzigen.
+here_unknown | niet zeker of dit het is
+film_calling | {} roept…
+film_callers | Roepers: {}+
+film_will_answer | Antwoordt {}?
+film_answers | antwoordt…
+film_you | JOU!
+film_sends | DE ROEPNAAM DIE {} SEINT
+film_own_call | JOUW ROEPNAAM
+film_on_air | JIJ ZENDT
+film_others | Andere roepers: minstens {}
+film_try | Open in je browser, zonder installatie:
+replay_btn | Replay
+replay_tip | Een korte film van deze verbinding: geluid, waterval en letters
+replay_title | Replay van de DX
+replay_list | Verbindingen (de laatste 10, tot je afsluit)
+replay_my_call | Je roepnaam
+replay_english | Teksten in het Engels
+replay_play | Afspelen
+replay_stop | Stoppen
+replay_save | Film opslaan
+replay_cancel | Annuleren
+replay_share | Delen
+replay_progress | Voortgang
+replay_recording | Opname: {} van {} s. Houd dit tabblad zichtbaar.
+replay_saved | Opgeslagen als {}
+replay_cancelled | Opname geannuleerd, geen bestand gemaakt.
+replay_hidden | Opname gestopt omdat het tabblad niet zichtbaar was. Sla opnieuw op.
+replay_error | De film kon niet worden opgenomen: {}
+replay_webm | Deze browser slaat WebM op, geen MP4. Sommige telefoons en berichtenapps openen het niet.
+replay_no_format | Deze browser kan geen films opnemen.
+replay_none | Geen film van deze verbinding: je roepnaam is niet volledig gelezen of het geluid is weg.
+replay_live | De verbinding loopt nog. Na afloop verschijnt hier de hele film.
+replay_local | De film wordt op dit apparaat gemaakt. Het programma stuurt hem nergens heen.
+replay_open | Film openen in de browser
+replay_open_hint | Het programma slaat een bestand op in de opnamemap en opent het in de browser. Daar kun je de film bekijken, de roepnamen verbeteren en een video opslaan.
+replay_file | Opgeslagen: {}
+replay_write_failed | Het bestand kon niet worden geschreven: {}
+replay_file_hint | Als de browser niet is geopend, open dan dit bestand.
+replay_copy_path | Pad kopiëren
+replay_going_on | bezig
+replay_partial | De film is niet volledig: de verbinding was nog bezig.
+replay_takes | Opslaan duurt ongeveer {} s. Houd dit tabblad zichtbaar.
+sc_replay | V Replay van de DX: de nieuwste film van een verbinding
+cq_title | Plek voor CQ
+cq_tip | Is het stil waar je CQ wilt roepen (Q)
+cq_quiet | stil sinds {}
+cq_up | Dichtstbijzijnde signaal: {} hoger, {}
+cq_down | Dichtstbijzijnde signaal: {} lager, {}
+cq_beside | Dichtstbijzijnde signaal: {} ernaast, {}
+cq_no_near | Geen signalen te horen in de buurt
+cq_weak | zwak
+cq_strong | sterk
+cq_ask | “Stil” betekent dat hier niets te horen is. Luister voor een CQ en vraag QRL?
+cq_early | Luistert naar de band: {} van {}
+cq_early_why | Korter luisteren onderscheidt een stille plek niet van een station dat even zwijgt.
+cq_crowd | Geen stille plek te zien
+cq_crowd_why | De lijst verschijnt vanzelf als het ergens stil wordt. Luistert naar {}–{} kHz.
+cq_no_segment | De SDR hoort {}–{} kHz, daar is geen CW-segment. Stem de SDR anders af.
+cq_here | Waar de radio staat{}: stil sinds {}
+cq_here_busy | Waar de radio staat{}: er is een signaal te horen
+app:cq_here_sdr | Een SDR toont de stille plekken van de hele band: Instellingen, SDR.
+web:cq_here_sdr | De stille plekken van de hele band toont het Windows-programma met een SDR-ontvanger.
+cq_tuned | afgestemd
+cq_tuned_ask | Luister en vraag QRL? voordat je CQ roept.
+cq_back | Terug naar {}
+cq_more | Andere plekken tonen
+cq_live | Start live ontvangst: uit een bestand blijkt niet of een plek stil is.
+cq_unsure | ≈ de SDR-klok is niet gecontroleerd, de frequentie kan afwijken.
+cq_changed | De plek is net veranderd: druk nog eens
+cq_here_none | Waar de radio staat{}: aan het luisteren…
+cq_here_early | Waar de radio staat{}: tot nu toe stil, sinds {}
+cq_here_tx | De radio zendt: er wordt niet geluisterd
+cq_here_no_near | Geen andere signalen in het filter van de radio
+cq_filter | Een smal filter verbergt de buren: maak het even breder.
+cq_ask_rtty | “Stil” betekent dat hier niets te horen is. Luister voor een CQ en vraag of de frequentie bezet is.
+cq_tuned_busy | Er is een signaal te horen: luister voordat je roept
+cq_quiet_least | stil sinds minstens {}
+cq_refuse_segment | Deze plek ligt buiten het CW-segment: niet afstemmen
+cq_refuse_band | De SDR luistert naar een andere band dan de radio: niet afstemmen
+sc_cq | Q Plek voor CQ: is het stil waar je CQ wilt roepen

@@ -312,7 +312,7 @@ impl CwApp {
     fn tutorial_audio(&mut self, ui: &mut egui::Ui) {
         ui.heading(txt().tut_audio_head);
         ui.label(txt().tut_audio_text);
-        let running = self.worker.is_some();
+        let running = self.receiving();
         // the same device list and "Refresh" as the audio tab of the settings window
         self.device_row(ui);
         ui.horizontal(|ui| {
@@ -421,6 +421,7 @@ impl CwApp {
         ui.label(txt().tut_marks_q);
         ui.label(txt().tut_marks_orange);
         ui.label(txt().tut_marks_purple);
+        ui.label(txt().tut_marks_noise);
     }
 
     /// Step 6 (T39.24): the settings panel of the waterfall, and what it does: the button, the changes at once, the sets.
@@ -479,7 +480,8 @@ impl CwApp {
 /// The sample line of step 5: one character of each mark, drawn with the colours, underlines and the raised
 /// runner-up of the text window (the same colours as `textpanel::span_color` and `layout_job`; the text is made up,
 /// `tut_marks_example` says so). Reads: `9` grey (below the grey threshold), `A` orange (changed by the context),
-/// `B` purple with a raised `8` (a runner-up reading), `?` unreadable (in the text colour, so it stays visible).
+/// `B` purple with a raised `8` (a runner-up reading), `?` unreadable (in the text colour, so it stays visible), `…` faint (the second opinion
+/// took away what nobody had sent).
 pub fn marks_example(theme: &Theme, size: f32) -> egui::text::LayoutJob {
     use egui::{Align, FontId, Stroke, TextFormat};
     let font = FontId::monospace(size);
@@ -509,6 +511,8 @@ pub fn marks_example(theme: &Theme, size: f32) -> egui::text::LayoutJob {
     job.append("C", 0.0, plain(theme.text, Stroke::NONE));
     // the unreadable character in the full text colour: dimmed, it vanished on the dark grounds (T39.20)
     job.append("?", 0.0, plain(theme.text, Stroke::NONE));
+    let gone = format!(" {}", crate::revision::GONE_SIGN);
+    job.append(&gone, 0.0, plain(theme.text_faint, Stroke::NONE));
     job
 }
 

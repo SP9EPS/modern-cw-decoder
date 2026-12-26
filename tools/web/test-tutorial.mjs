@@ -120,6 +120,7 @@ try {
   const old = await t.open({ width: 1200, height: 700, tutorial: true, init: () => { try { localStorage.setItem('cw.mycall', 'SP9XYZ'); localStorage.setItem('cw.watch', '3Y0J'); } catch {} } });
   check('R10: a returning visitor with stored settings gets no tutorial', await old.isHidden('#tutorial-dialog'));
   check('R10: and it is marked as done', (await old.evaluate(() => localStorage.getItem('cw.setup'))) === '1');
+  await old.context().close();
   const fresh = await t.open({ width: 1200, height: 700, tutorial: true });
   check('R10: a first visit gets the tutorial', await fresh.isVisible('#tutorial-dialog'));
   await fresh.reload();

@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 cw-core = { workspace = true }
+hound = { workspace = true }
 rustfft = { workspace = true }
 thiserror = { workspace = true }
 

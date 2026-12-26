@@ -1,5 +1,5 @@
 // T44.12: web/sdr.js, the dial typed, the audio body and the link against stand-ins. usage: node tools/web/test-sdr-js.mjs
-import { parseDial, dialText, dialForClick, parseAudio, SdrLink, MAX_BODY_BYTES } from '../../web/sdr.js';
+import { parseDial, dialText, dialForClick, parseAudio, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -44,9 +44,66 @@ const au = await link.audio(5);
 check('the audio is asked with since', au.start === 5 && log.at(-1)[0] === 'http://x/api/sdr/audio?since=5');
 await link.set({ dial_hz: 7040000 });
 check('a setting takes a key and sends it in X-CW-Sdr', log.at(-2)[0].endsWith('/api/sdr/key') && log.at(-1)[1] === 'POST' && log.at(-1)[2] === 'K1');
+const setLink = (j, status) => new SdrLink('', { fetchFn: async (url) => (url.endsWith('/key') ? reply({ key: 'K' }) : url.endsWith('/set') ? reply(j, status === 200, status) : reply({ ...good, gain_db: 30, agc: true })) });
+const took = setLink({ ok: true, gain_db: 20, agc: false }, 200);
+await took.readState();
+await took.set({ gain_db: 55 });
+check('after a change the state has the gain and the AGC in force', took.state.gain_db === 20 && took.state.agc === false);
+const refusing = setLink({ error: 'out of range' }, 409);
+await refusing.readState();
+const no = await refusing.set({ gain_db: 55 }).then(() => null, (e) => e);
+check('a refusal of the receiver rejects with its reason and the state stays', no?.message === 'out of range' && no.refused === true && refusing.state.gain_db === 30);
+const late = await setLink({ error: 'no answer' }, 504).set({ gain_db: 55 }).then(() => null, (e) => e);
+check('no answer is a failure but not a refusal', late?.message === 'no answer' && late.refused === false);
+// the settings go one after the other, in the order asked, whatever the first request takes; a refusal reaches its caller and does not stop the rest
+const arrived = [];
+let inFlight = 0;
+let most = 0;
+const slow = new SdrLink('', {
+  fetchFn: async (url, opt = {}) => {
+    if (url.endsWith('/api/sdr/key')) return reply({ key: 'K' });
+    inFlight += 1;
+    most = Math.max(most, inFlight);
+    const f = JSON.parse(opt.body);
+    await new Promise((r) => setTimeout(r, f.gain_db === 30 ? 60 : 1));
+    inFlight -= 1;
+    arrived.push(f);
+    return f.dial_hz === 1 ? reply({ error: 'no' }, false, 400) : reply({ ok: true });
+  },
+});
+const ends = await Promise.allSettled([{ gain_db: 30 }, { dial_hz: 1 }, { gain_db: 42 }, { agc: true }].map((f) => slow.set(f)));
+check('the settings arrive one at a time in the order asked', most === 1 && JSON.stringify(arrived) === '[{"gain_db":30},{"dial_hz":1},{"gain_db":42},{"agc":true}]', JSON.stringify([most, arrived]));
+check('a refusal is said to its caller alone', ends.map((e) => e.status).join() === 'fulfilled,rejected,fulfilled,fulfilled' && ends[1].reason.message === 'no', JSON.stringify(ends));
+// the bridge answers a setting after up to 6 s (it waits for the receiver): the refusal is heard, not given up as the other requests are after 2 s
+const tardy = new SdrLink('', {
+  fetchFn: (url, opt = {}) => (url.endsWith('/api/sdr/key') ? Promise.resolve(reply({ key: 'K' })) : new Promise((ok, no) => {
+    opt.signal?.addEventListener('abort', () => no(opt.signal.reason));
+    setTimeout(() => ok(reply({ error: 'out of range' }, false, 409)), 6000);
+  })),
+});
+const heard = await tardy.set({ dial_hz: 1 }).then(() => null, (e) => e);
+check('a refusal that takes the bridge 6 s is heard with its reason', heard?.message === 'out of range' && heard.refused === true, String(heard));
 const bad = new SdrLink('', { fetchFn: async () => reply({ ...good, rate: '96000' }) });
 check('a state with a string for a number is refused', await bad.readState().then(() => false, () => true));
 const none = new SdrLink('', { fetchFn: async () => reply({}, false, 404) });
 check('a bridge without SDR gives HTTP 404', await none.readState().then(() => '', (e) => e.message) === 'HTTP 404');
+// FUNC7.10: the queue between the bridge and the decoder
+const part = (start, n, v = 0) => ({ start, samples: new Float32Array(n).fill(v) });
+const q = new SdrQueue(100, 50);
+q.take(part(100, 20, 1));
+q.take(part(120, 20, 2));
+const out = new Float32Array(30);
+check('the blocks come in order, across the answers', q.fill(out) && out[19] === 1 && out[20] === 2 && q.waiting === 10 && q.since === 140 && q.lost === 0);
+check('too little waiting gives nothing', !q.fill(out) && q.waiting === 10);
+q.take(part(150, 20));
+check('what the bridge no longer had is counted in samples', q.lost === 10 && q.since === 170);
+q.take(part(170, 40));
+check('and so is what the full queue drops, the oldest first', q.waiting <= 50 && q.lost === 10 + 30 && q.waiting === 40, JSON.stringify([q.waiting, q.lost]));
+const lost = q.lost;
+q.take({ start: 8, samples: new Float32Array(0) });
+check('a bridge started again is followed from its own count', q.since === 8 && q.lost === lost);
+q.take(part(8, 10));
+check('and its audio goes on', q.since === 18 && q.lost === lost);
+
 console.log(failed === 0 ? 'ALL PASS (sdr-js)' : `${failed} FAILED (sdr-js)`);
 process.exit(failed === 0 ? 0 : 1);

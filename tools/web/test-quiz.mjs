@@ -12,6 +12,8 @@ try {
   check('no question is on the screen', !(await page.isVisible('#learn-quiz')));
 
   // keys: the page keeps its own app.worker; a stub records what the keys send
+  // what the page sends at its start is not of the keys: the answer to the last of it, the catalogue, is waited for
+  await page.waitForFunction(() => window.__cw.catalogue.length > 0, null, { timeout: 15000 });
   await page.evaluate(() => {
     window.__posted = [];
     window.__cw.worker = { postMessage: (m) => window.__posted.push(m) };

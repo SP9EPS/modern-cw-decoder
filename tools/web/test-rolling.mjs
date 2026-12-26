@@ -8,6 +8,8 @@ import { openSettings, closeSettings, withSettings } from './ui.mjs';
 
 const t = await start('rolling');
 const { check } = t;
+/** Whether the session with this key (`contextKey` of the page: profile, rolling, preset, second opinion) asked for the preset of "Revise as it goes". */
+const preset = (key) => JSON.parse(key)[2] === true;
 try {
   const page = await t.open({ width: 1200, height: 700, lang: 'en' });
 
@@ -172,7 +174,8 @@ try {
   // a saved off stays off, a saved on is on
   const saved = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '0') });
   check('a saved off stays off', (await saved.isChecked('#rolling-check')) === false);
-  // the configuration of T48.8 (T48.10): the ragchew model and the word lists are read, the library is asked for the preset
+  await saved.context().close();
+  // the "revise as it goes" configuration (T48.10, T48.13): the ragchew model and the word lists are read, the library is asked for the preset
   const live = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
   await live.evaluate(() => {
     const tr = window.__cw.transcript;
@@ -195,25 +198,27 @@ try {
   check('the option was in force while the session ran and not after it', calls.includes(true) && calls[calls.length - 1] === false, JSON.stringify(calls));
   check('the session ended: nothing is dimmed and no line stands', (await live.locator('#decoded-text .unsettled, #decoded-text .unsettled-start').count()) === 0 && (await live.evaluate(() => window.__cw.transcript.rollingActive)) === false);
   const files = await live.evaluate(() => ({ files: window.__cw.rollingFiles, key: window.__cw.sessionContext }));
-  check('the ragchew model and the word list were read and the session asked for the configuration of T48.8', files.files && files.files.lm === true && files.files.words === true && files.key.endsWith(',true,true]'), JSON.stringify(files));
+  check('the ragchew model and the word list were read and the session asked for the preset', files.files && files.files.lm === true && files.files.words === true && preset(files.key), JSON.stringify(files));
   await live.evaluate(() => document.getElementById('rolling-check').dispatchEvent(new Event('change')));
   check('no line about missing files when all are there', !(await live.textContent('#rolling-note')).includes('not found'), await live.textContent('#rolling-note'));
   check('the engine settled the text during the session (settled events reached the page)', (await live.evaluate(() => window.__settles)) > 0 && fed.audioS > 0, String(await live.evaluate(() => window.__settles)));
   check('no page errors in the session', live.errors.length === 0, live.errors.join(' | '));
+  await live.context().close();
   // without the ragchew model: the segments with the standard model, no preset, and the screen says which file is missing
   const nomodel = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
-  await nomodel.route('**/models/lm-ragchew-open-v1.json', (route) => route.fulfill({ status: 404, body: 'no' }));
+  await nomodel.route('**/models/lm-ragchew-open-v2.json', (route) => route.fulfill({ status: 404, body: 'no' }));
   await nomodel.evaluate(() => { window.__settles = 0; const tr = window.__cw.transcript; const settle = tr.settle.bind(tr); tr.settle = (c, at) => { settle(c, at); window.__settles++; }; });
   const fedNo = await nomodel.feed('ragchew', { context: true, config: { mode: 'fixed', freq_hz: 600 } });
   const no = await nomodel.evaluate(() => ({ files: window.__cw.rollingFiles, key: window.__cw.sessionContext, note: document.getElementById('rolling-note').textContent, settles: window.__settles }));
-  check('no ragchew model: the page says so and does not ask for the preset', no.files && no.files.lm === false && no.key.endsWith(',true,false]') && no.note.includes('lm-ragchew-open-v1.json not found') && no.note.includes('standard language model'), JSON.stringify(no));
+  check('no ragchew model: the page says so and does not ask for the preset', no.files && no.files.lm === false && JSON.parse(no.key)[1] === true && !preset(no.key) && no.note.includes('\nmodels/lm-ragchew-open-v2.json not found') && no.note.includes('standard language model'), JSON.stringify(no));
   check('... the segments still run (settled events)', no.settles > 0 && fedNo.audioS > 0, JSON.stringify(no));
   check('no page errors without the ragchew model', nomodel.errors.length === 0, nomodel.errors.join(' | '));
+  await nomodel.context().close();
   const noWords = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
   await noWords.route('**/data/scowl-60.txt', (route) => route.fulfill({ status: 404, body: 'no' }));
   await noWords.feed('ragchew', { context: true, config: { mode: 'fixed', freq_hz: 600 } });
   const nw = await noWords.evaluate(() => ({ files: window.__cw.rollingFiles, key: window.__cw.sessionContext, note: document.getElementById('rolling-note').textContent }));
-  check('no word list: the preset stays, the page says there is no word bonus', nw.files && nw.files.lm === true && nw.files.words === false && nw.key.endsWith(',true,true]') && nw.note.includes('scowl-60.txt not found') && nw.note.includes('without the word bonus'), JSON.stringify(nw));
+  check('no word list: the preset stays, the page says there is no word bonus', nw.files && nw.files.lm === true && nw.files.words === false && preset(nw.key) && nw.note.includes('\ndata/scowl-60.txt not found') && nw.note.includes('without the word bonus'), JSON.stringify(nw));
   check('no page errors without the word list', noWords.errors.length === 0, noWords.errors.join(' | '));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
 } catch (e) {

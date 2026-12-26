@@ -37,3 +37,4 @@ __pycache__/
 /models/lm-dx-v1.json
 /models/lm-ragchew-v1.json
 /models/lm-ragchew-open-v1.json
+/models/lm-ragchew-open-v2.json

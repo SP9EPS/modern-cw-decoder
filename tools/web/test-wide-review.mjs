@@ -261,6 +261,7 @@ try {
   await page.waitForTimeout(600);
   const stay = await st();
   check('with the following off the view stays where it is', JSON.stringify(stay.view) === JSON.stringify(off.view), JSON.stringify([off.view, stay.view]));
+  await page.context().close();
 
   // Esc stops the build of the index (a larger file, so that the build takes a while)
   const page2 = await t.open({ width: 1200, height: 700 });

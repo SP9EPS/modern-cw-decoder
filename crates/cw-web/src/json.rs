@@ -32,8 +32,16 @@ enum JsonEvent<'a> {
         raw: &'a str,
         ctx: &'a str,
         alternatives: &'a [String],
+        /// `ctx` is the text of the second opinion (T67.7); written only when true.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        second: bool,
     },
     Error {
+        message: &'a str,
+    },
+    /// The model failed: no more text comes (FUNC7.8).
+    #[serde(rename = "decoder_stopped")]
+    DecoderStopped {
         message: &'a str,
     },
     /// The text of the channel before `t` is searched and revised (T48.3; only with the rolling
@@ -117,6 +125,7 @@ fn convert(e: &EngineEvent) -> Option<JsonEvent<'_>> {
             raw,
             ctx,
             alternatives,
+            second,
             ..
         } => JsonEvent::Revision {
             channel: *channel,
@@ -125,8 +134,10 @@ fn convert(e: &EngineEvent) -> Option<JsonEvent<'_>> {
             raw,
             ctx,
             alternatives,
+            second: *second,
         },
         EngineEvent::Error(message) => JsonEvent::Error { message },
+        EngineEvent::DecoderStopped(message) => JsonEvent::DecoderStopped { message },
         EngineEvent::Settled { channel, t, late } => JsonEvent::Settled {
             channel: *channel,
             t: finite64(*t),
@@ -204,10 +215,14 @@ pub fn mycall_json(a: &cw_lang::alert::Alert) -> String {
         /// A quiet watched callsign (the DX callsign of the card): the text underlines it (PD-3).
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         quiet: bool,
+        /// Only the second opinion has the callsign there (T67.16).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        second: bool,
     }
     serde_json::to_string(&M {
         watched: a.watched.as_deref(),
         quiet: a.quiet,
+        second: a.second,
         kind: a.kind.as_str(),
         channel: a.channel,
         t_start: finite64(a.t_start),
@@ -297,8 +312,11 @@ mod tests {
                 alternatives: vec!["SP9AEC".into()],
                 raw_tokens: vec![],
                 ctx_tokens: vec![],
+                ctx_times: vec![],
+                second: false,
             },
             EngineEvent::Error("boom \"x\"".into()),
+            EngineEvent::DecoderStopped("model".into()),
             EngineEvent::ChannelClosed {
                 channel: 0,
                 time_s: 4.0,
@@ -312,6 +330,7 @@ mod tests {
                 r#"{"type":"char","channel":0,"time_s":2.0,"text":" ","conf":1.0,"alt":"B","alt_prob":0.5},"#,
                 r#"{"type":"revision","channel":0,"t_start":1.0,"t_end":3.25,"raw":"SP9ABC","ctx":"SP9A8C","alternatives":["SP9AEC"]},"#,
                 r#"{"type":"error","message":"boom \"x\""},"#,
+                r#"{"type":"decoder_stopped","message":"model"},"#,
                 r#"{"type":"closed","channel":0,"time_s":4.0}]"#
             )
         );
@@ -410,11 +429,14 @@ mod tests {
             utc_para_unix_s: None,
             watched: None,
             quiet: false,
+            second: false,
         };
-        assert_eq!(
-            mycall_json(&a),
-            r#"{"type":"mycall","kind":"near","channel":1,"t_start":3.5,"t_end":4.25,"t_para":3.0,"heard":"SP9XY2","freq_hz":612.5}"#
-        );
+        let plain = r#"{"type":"mycall","kind":"near","channel":1,"t_start":3.5,"t_end":4.25,"t_para":3.0,"heard":"SP9XY2","freq_hz":612.5}"#;
+        assert_eq!(mycall_json(&a), plain);
+        // one of the second opinion says so
+        let second = cw_lang::alert::Alert { second: true, ..a };
+        let more = r#","second":true}"#;
+        assert_eq!(mycall_json(&second), plain.replace('}', more));
     }
 
     #[test]
@@ -432,6 +454,7 @@ mod tests {
             utc_para_unix_s: None,
             watched: Some("3Y0J".into()),
             quiet: false,
+            second: false,
         };
         assert_eq!(
             mycall_json(&a),

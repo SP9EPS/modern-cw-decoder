@@ -21,6 +21,7 @@ cw-sdr = { workspace = true }
 cw-rtty = { workspace = true }
 cw-rig = { workspace = true }
 cw-spots = { workspace = true }
+cw-skim = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }

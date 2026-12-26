@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-o8ZljxikqM8REacmMF0ph4Z//H2RoqtFfQ9C4sRVpUI='; style-src 'sha256-AN6TruOxdsvuX2XlBT4ar2OhxfK0cS2GKBLA4kmByOE='; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CW</title>
+<style>
+:root { color-scheme: dark; --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; --small: 13px; --text-dim: #a4b0bd; --warn: #ee8a45; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #0c1116; color: #e6ebf0; font: 15px/1.45 Inter, "Segoe UI", system-ui, "Noto Sans", sans-serif; }
+.dialog { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.dialog-head { margin-bottom: 12px; }
+h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.field > label { display: block; margin-bottom: 4px; font-size: 13px; color: var(--text-dim); }
+button, input[type="text"] { min-height: 40px; padding: 6px 14px; border: 1px solid #41505f; border-radius: 6px; background: #1b2530; color: inherit; font: inherit; }
+button { cursor: pointer; }
+button:hover:enabled { background: #26333f; }
+button.primary, button.primary:hover:enabled { color: #031923; background: #5accff; border-color: #5accff; font-weight: 700; }
+button:disabled, input:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid #7cc4ff; outline-offset: 2px; }
+progress { accent-color: #ffc53d; }
+/* "Replay of the DX" (FUNC5.4): the film on the left as high as the window lets it, the controls beside it; one under the other on a phone */
+.replay-box { width: min(720px, 100%); }
+.replay-body { display: flex; gap: 16px; align-items: flex-start; }
+.replay-frame { flex: none; height: min(640px, calc(100vh - 150px)); aspect-ratio: 9 / 16; background: #060914; border-radius: 8px; overflow: hidden; }
+.replay-frame canvas { display: block; width: 100%; height: 100%; }
+.replay-frame canvas[hidden] { display: none; }
+.replay-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.replay-side .field { margin: 0; }
+.replay-side input[type="text"], .replay-side select { width: 100%; font-family: var(--mono); }
+.replay-side progress { width: 100%; }
+.replay-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.replay-note { margin: 0; min-height: 2.8em; overflow-wrap: anywhere; }
+.replay-small { margin: 0; font-size: var(--small); color: var(--text-dim); }
+.replay-small.warn-text { color: var(--warn); }
+@media (max-width: 560px) {
+  .replay-body { flex-direction: column; align-items: stretch; }
+  .replay-frame { height: 46vh; align-self: center; }
+}
+</style>
+</head>
+<body>
+  <div id="replay-dialog" class="dialog" role="main" aria-labelledby="replay-title">
+    <div class="dialog-box replay-box">
+      <div class="dialog-head">
+        <h2 id="replay-title" data-i18n="replay_title">Powtórka z DX-a</h2>
+        <button id="replay-close" type="button" class="icon-btn" hidden aria-label="Zamknij" data-i18n-aria="settings_close">✕</button>
+      </div>
+      <div class="replay-body">
+        <div class="replay-frame"><canvas id="replay-canvas" width="1080" height="1920" role="img" aria-label="Film" data-i18n-aria="replay_title" hidden></canvas></div>
+        <div class="replay-side">
+          <div class="field" id="replay-list-field" hidden><label for="replay-list" data-i18n="replay_list">Wywołania</label><select id="replay-list"></select></div>
+          <div class="field"><label for="replay-me" data-i18n="replay_my_call">Twój znak</label><input id="replay-me" type="text" maxlength="14" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="replay-dx" data-i18n="dx_call_label">Znak DX</label><input id="replay-dx" type="text" maxlength="14" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+          <div class="field check" id="replay-english-field"><label><input id="replay-english" type="checkbox"> <span data-i18n="replay_english">Napisy po angielsku</span></label></div>
+          <progress id="replay-progress" value="0" max="1" aria-label="Postęp" data-i18n-aria="replay_progress"></progress>
+          <div class="replay-actions">
+            <button type="button" id="replay-play" data-i18n="replay_play">Odtwórz</button>
+            <button type="button" id="replay-save" class="primary" data-i18n="replay_save">Zapisz film</button>
+            <button type="button" id="replay-share" data-i18n="replay_share" hidden>Udostępnij</button>
+          </div>
+          <p id="replay-note" class="replay-note" role="status"></p>
+          <p id="replay-webm" class="replay-small warn-text" hidden></p>
+          <p class="replay-small" data-i18n="replay_local">Film powstaje na tym urządzeniu. Program nigdzie go nie wysyła.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+<script type="application/json" id="texts">{"pl":{"film_calling":"{} woła…","film_callers":"Wołający: {}+","film_will_answer":"Czy {} odpowie?","film_answers":"odpowiada…","film_you":"TOBIE!","film_sends":"ZNAK, KTÓRY PODAJE {}","film_own_call":"TWÓJ ZNAK","film_on_air":"NADAJESZ","film_others":"Inni wołający: co najmniej {}","film_try":"Otwórz w przeglądarce, bez instalacji:","replay_title":"Powtórka z DX-a","settings_close":"Zamknij","replay_list":"Łączności (ostatnie 10, tylko do zamknięcia)","replay_my_call":"Twój znak","dx_call_label":"Znak DX","replay_english":"Napisy po angielsku","replay_progress":"Postęp","replay_play":"Odtwórz","replay_save":"Zapisz film","replay_share":"Udostępnij","replay_local":"Film powstaje na tym urządzeniu. Program nigdzie go nie wysyła.","replay_none":"Z tej łączności nie ma filmu: program nie odczytał całego Twojego znaku albo dźwięk tej łączności nie jest już w pamięci.","replay_recording":"Nagrywam: {} z {} s. Nie zasłaniaj tej karty.","replay_saved":"Zapisano plik {}","replay_cancelled":"Nagranie przerwane, pliku nie ma.","replay_hidden":"Nagranie przerwane, bo karta zniknęła z widoku. Zapisz jeszcze raz.","replay_no_format":"Ta przeglądarka nie nagrywa filmów.","replay_error":"Nie udało się nagrać filmu: {}","replay_live":"Łączność jeszcze trwa. Gdy się skończy, pojawi się tu cały film.","replay_partial":"Film niepełny: łączność jeszcze trwała.","replay_takes":"Zapis potrwa ok. {} s. Ta karta musi być w tym czasie widoczna.","replay_stop":"Zatrzymaj","replay_cancel":"Przerwij","replay_webm":"Ta przeglądarka zapisuje WebM, nie MP4. Część telefonów i komunikatorów go nie otworzy.","replay_going_on":"trwa"},"en":{"film_calling":"{} is calling…","film_callers":"Callers: {}+","film_will_answer":"Will {} answer?","film_answers":"answers…","film_you":"YOU!","film_sends":"THE CALLSIGN {} SENDS","film_own_call":"YOUR CALLSIGN","film_on_air":"YOU TRANSMIT","film_others":"Others calling: at least {}","film_try":"Open it in your browser, nothing to install:","replay_title":"Replay of the DX","settings_close":"Close","replay_list":"Contacts (the last 10, kept until you close)","replay_my_call":"Your callsign","dx_call_label":"DX callsign","replay_english":"Texts in English","replay_progress":"Progress","replay_play":"Play","replay_save":"Save the film","replay_share":"Share","replay_local":"The film is made on this device. The program sends it nowhere.","replay_none":"There is no film of this contact: your whole callsign was not read, or the sound is gone.","replay_recording":"Recording: {} of {} s. Keep this tab in view.","replay_saved":"Saved as {}","replay_cancelled":"Recording cancelled, no file was made.","replay_hidden":"Recording stopped because the tab went out of view. Save again.","replay_no_format":"This browser cannot record films.","replay_error":"The film could not be recorded: {}","replay_live":"The contact is still going on. The whole film appears here when it ends.","replay_partial":"This film is not complete: the contact was still going on.","replay_takes":"Saving takes about {} s. Keep this tab in view meanwhile.","replay_stop":"Stop","replay_cancel":"Cancel","replay_webm":"This browser saves WebM, not MP4. Some phones and messengers cannot open it.","replay_going_on":"going on"},"de":{"film_calling":"{} ruft…","film_callers":"Anrufer: {}+","film_will_answer":"Antwortet {}?","film_answers":"antwortet…","film_you":"DIR!","film_sends":"DAS RUFZEICHEN, DAS {} GIBT","film_own_call":"DEIN RUFZEICHEN","film_on_air":"DU SENDEST","film_others":"Andere Anrufer: mindestens {}","film_try":"Im Browser öffnen, ohne Installation:","replay_title":"Replay vom DX","settings_close":"Schließen","replay_list":"Verbindungen (die letzten 10, nur bis zum Schließen)","replay_my_call":"Dein Rufzeichen","dx_call_label":"DX-Rufzeichen","replay_english":"Texte auf Englisch","replay_progress":"Fortschritt","replay_play":"Abspielen","replay_save":"Film speichern","replay_share":"Teilen","replay_local":"Der Film entsteht auf diesem Gerät. Das Programm sendet ihn nirgendwohin.","replay_none":"Kein Film von dieser Verbindung: Dein Rufzeichen wurde nicht ganz gelesen, oder der Ton ist weg.","replay_recording":"Aufnahme: {} von {} s. Diesen Tab sichtbar lassen.","replay_saved":"Gespeichert als {}","replay_cancelled":"Aufnahme abgebrochen, keine Datei erstellt.","replay_hidden":"Aufnahme beendet, weil der Tab nicht mehr sichtbar war. Bitte erneut speichern.","replay_no_format":"Dieser Browser kann keine Filme aufnehmen.","replay_error":"Der Film konnte nicht aufgenommen werden: {}","replay_live":"Die Verbindung läuft noch. Danach erscheint hier der ganze Film.","replay_partial":"Der Film ist nicht vollständig: Die Verbindung lief noch.","replay_takes":"Das Speichern dauert etwa {} s. Dieser Tab muss dabei sichtbar bleiben.","replay_stop":"Anhalten","replay_cancel":"Abbrechen","replay_webm":"Dieser Browser speichert WebM, nicht MP4. Manche Handys und Messenger öffnen es nicht.","replay_going_on":"läuft noch"},"es":{"film_calling":"{} llama…","film_callers":"Llamando: {}+","film_will_answer":"¿Responderá {}?","film_answers":"responde…","film_you":"¡A TI!","film_sends":"EL INDICATIVO QUE DA {}","film_own_call":"TU INDICATIVO","film_on_air":"TRANSMITES","film_others":"Otros llamando: al menos {}","film_try":"Ábrelo en el navegador, sin instalar nada:","replay_title":"Repetición del DX","settings_close":"Cerrar","replay_list":"Contactos (los 10 últimos, solo hasta cerrar)","replay_my_call":"Tu indicativo","dx_call_label":"Indicativo DX","replay_english":"Textos en inglés","replay_progress":"Progreso","replay_play":"Reproducir","replay_save":"Guardar el vídeo","replay_share":"Compartir","replay_local":"El vídeo se crea en este dispositivo. El programa no lo envía a ninguna parte.","replay_none":"No hay vídeo de este contacto: no se leyó tu indicativo completo o ya no queda el sonido.","replay_recording":"Grabando: {} de {} s. No ocultes esta pestaña.","replay_saved":"Guardado como {}","replay_cancelled":"Grabación cancelada, no se creó ningún archivo.","replay_hidden":"La grabación se detuvo porque la pestaña dejó de verse. Guarda otra vez.","replay_no_format":"Este navegador no puede grabar vídeos.","replay_error":"No se pudo grabar el vídeo: {}","replay_live":"El contacto aún sigue. Cuando termine, aparecerá aquí el vídeo completo.","replay_partial":"El vídeo no está completo: el contacto seguía en curso.","replay_takes":"Guardar tarda unos {} s. Mantén esta pestaña visible.","replay_stop":"Detener","replay_cancel":"Cancelar","replay_webm":"Este navegador guarda WebM, no MP4. Algunos teléfonos y mensajeros no lo abren.","replay_going_on":"en curso"},"fr":{"film_calling":"{} appelle…","film_callers":"Appelants : {}+","film_will_answer":"{} va répondre ?","film_answers":"répond…","film_you":"À TOI !","film_sends":"L’INDICATIF DONNÉ PAR {}","film_own_call":"TON INDICATIF","film_on_air":"TU ÉMETS","film_others":"Autres appelants : au moins {}","film_try":"À ouvrir dans le navigateur, sans installation :","replay_title":"Rediffusion du DX","settings_close":"Fermer","replay_list":"Contacts (les 10 derniers, jusqu’à la fermeture)","replay_my_call":"Ton indicatif","dx_call_label":"Indicatif DX","replay_english":"Textes en anglais","replay_progress":"Progression","replay_play":"Lire","replay_save":"Enregistrer le film","replay_share":"Partager","replay_local":"Le film est créé sur cet appareil. Le programme ne l’envoie nulle part.","replay_none":"Pas de film de ce contact : ton indicatif n’a pas été lu en entier ou le son n’est plus là.","replay_recording":"Enregistrement : {} sur {} s. Garde cet onglet visible.","replay_saved":"Enregistré sous {}","replay_cancelled":"Enregistrement annulé, aucun fichier créé.","replay_hidden":"Enregistrement arrêté car l’onglet n’était plus visible. Recommence.","replay_no_format":"Ce navigateur ne peut pas enregistrer de films.","replay_error":"Impossible d’enregistrer le film : {}","replay_live":"Le contact est encore en cours. Le film entier apparaîtra ici à la fin.","replay_partial":"Le film n’est pas complet : le contact était encore en cours.","replay_takes":"L’enregistrement prend environ {} s. Garde cet onglet visible.","replay_stop":"Arrêter","replay_cancel":"Annuler","replay_webm":"Ce navigateur enregistre en WebM, pas en MP4. Certains téléphones et messageries ne l’ouvrent pas.","replay_going_on":"en cours"},"it":{"film_calling":"{} chiama…","film_callers":"In chiamata: {}+","film_will_answer":"{} risponderà?","film_answers":"risponde…","film_you":"A TE!","film_sends":"IL NOMINATIVO DATO DA {}","film_own_call":"IL TUO NOMINATIVO","film_on_air":"TRASMETTI","film_others":"Altri in chiamata: almeno {}","film_try":"Aprilo nel browser, senza installare nulla:","replay_title":"Replay del DX","settings_close":"Chiudi","replay_list":"Collegamenti (gli ultimi 10, solo fino alla chiusura)","replay_my_call":"Il tuo nominativo","dx_call_label":"Nominativo DX","replay_english":"Testi in inglese","replay_progress":"Avanzamento","replay_play":"Riproduci","replay_save":"Salva il filmato","replay_share":"Condividi","replay_local":"Il filmato nasce su questo dispositivo. Il programma non lo invia da nessuna parte.","replay_none":"Nessun filmato di questo collegamento: il tuo nominativo non è stato letto per intero o l’audio non c’è più.","replay_recording":"Registrazione: {} di {} s. Tieni visibile questa scheda.","replay_saved":"Salvato come {}","replay_cancelled":"Registrazione annullata, nessun file creato.","replay_hidden":"Registrazione interrotta: la scheda non era più visibile. Salva di nuovo.","replay_no_format":"Questo browser non può registrare filmati.","replay_error":"Impossibile registrare il filmato: {}","replay_live":"Il collegamento è ancora in corso. Alla fine qui apparirà il filmato intero.","replay_partial":"Il filmato non è completo: il collegamento era ancora in corso.","replay_takes":"Il salvataggio dura circa {} s. Tieni visibile questa scheda.","replay_stop":"Ferma","replay_cancel":"Annulla","replay_webm":"Questo browser salva WebM, non MP4. Alcuni telefoni e app di messaggi non lo aprono.","replay_going_on":"in corso"},"pt-BR":{"film_calling":"{} chama…","film_callers":"Chamando: {}+","film_will_answer":"{} vai responder?","film_answers":"responde…","film_you":"A VOCÊ!","film_sends":"O INDICATIVO QUE {} ENVIA","film_own_call":"SEU INDICATIVO","film_on_air":"VOCÊ TRANSMITE","film_others":"Outros chamando: pelo menos {}","film_try":"Abra no navegador, sem instalar nada:","replay_title":"Replay do DX","settings_close":"Fechar","replay_list":"Contatos (os últimos 10, só até fechar)","replay_my_call":"Seu indicativo","dx_call_label":"Indicativo DX","replay_english":"Textos em inglês","replay_progress":"Progresso","replay_play":"Reproduzir","replay_save":"Salvar o vídeo","replay_share":"Compartilhar","replay_local":"O vídeo é feito neste aparelho. O programa não o envia a lugar nenhum.","replay_none":"Não há vídeo deste contato: seu indicativo não foi lido por inteiro ou o som já se foi.","replay_recording":"Gravando: {} de {} s. Mantenha esta aba visível.","replay_saved":"Salvo como {}","replay_cancelled":"Gravação cancelada, nenhum arquivo criado.","replay_hidden":"A gravação parou porque a aba saiu de vista. Salve de novo.","replay_no_format":"Este navegador não grava vídeos.","replay_error":"Não foi possível gravar o vídeo: {}","replay_live":"O contato ainda continua. No fim, o vídeo completo aparece aqui.","replay_partial":"O vídeo está incompleto: o contato ainda estava em andamento.","replay_takes":"Salvar leva cerca de {} s. Mantenha esta aba visível.","replay_stop":"Parar","replay_cancel":"Cancelar","replay_webm":"Este navegador salva WebM, não MP4. Alguns celulares e mensageiros não abrem.","replay_going_on":"em andamento"},"pt":{"film_calling":"{} chama…","film_callers":"A chamar: {}+","film_will_answer":"{} vai responder?","film_answers":"responde…","film_you":"A TI!","film_sends":"O INDICATIVO QUE {} ENVIA","film_own_call":"O TEU INDICATIVO","film_on_air":"ESTÁS A EMITIR","film_others":"Outros a chamar: pelo menos {}","film_try":"Abre no navegador, sem instalar nada:","replay_title":"Repetição do DX","settings_close":"Fechar","replay_list":"Contactos (os últimos 10, só até fechar)","replay_my_call":"O teu indicativo","dx_call_label":"Indicativo DX","replay_english":"Textos em inglês","replay_progress":"Progresso","replay_play":"Reproduzir","replay_save":"Guardar o vídeo","replay_share":"Partilhar","replay_local":"O vídeo é feito neste aparelho. O programa não o envia para lado nenhum.","replay_none":"Não há vídeo deste contacto: o teu indicativo não foi lido por inteiro ou o som já não existe.","replay_recording":"A gravar: {} de {} s. Mantém este separador visível.","replay_saved":"Guardado como {}","replay_cancelled":"Gravação cancelada, nenhum ficheiro criado.","replay_hidden":"A gravação parou porque o separador deixou de estar visível. Guarda de novo.","replay_no_format":"Este navegador não grava vídeos.","replay_error":"Não foi possível gravar o vídeo: {}","replay_live":"O contacto ainda decorre. No fim, o vídeo completo aparece aqui.","replay_partial":"O vídeo está incompleto: o contacto ainda estava em curso.","replay_takes":"Guardar demora cerca de {} s. Mantém este separador visível.","replay_stop":"Parar","replay_cancel":"Cancelar","replay_webm":"Este navegador guarda WebM, não MP4. Alguns telemóveis e mensageiros não o abrem.","replay_going_on":"em curso"},"ru":{"film_calling":"{} вызывает…","film_callers":"Зовущих: {}+","film_will_answer":"{} ответит?","film_answers":"отвечает…","film_you":"ТЕБЕ!","film_sends":"ПОЗЫВНОЙ, КОТОРЫЙ ПЕРЕДАЁТ {}","film_own_call":"ТВОЙ ПОЗЫВНОЙ","film_on_air":"ТЫ ПЕРЕДАЁШЬ","film_others":"Других зовущих: не менее {}","film_try":"Откройте в браузере, без установки:","replay_title":"Повтор связи с DX","settings_close":"Закрыть","replay_list":"Связи (последние 10, только до закрытия)","replay_my_call":"Ваш позывной","dx_call_label":"Позывной DX","replay_english":"Надписи на английском","replay_progress":"Ход выполнения","replay_play":"Воспроизвести","replay_save":"Сохранить фильм","replay_share":"Поделиться","replay_local":"Фильм создаётся на этом устройстве. Программа никуда его не отправляет.","replay_none":"Фильма об этой связи нет: позывной прочитан не полностью или звука уже нет.","replay_recording":"Запись: {} из {} с. Не закрывайте вкладку другими окнами.","replay_saved":"Сохранено: {}","replay_cancelled":"Запись прервана, файла нет.","replay_hidden":"Запись остановлена: вкладка пропала из вида. Сохраните ещё раз.","replay_no_format":"Этот браузер не записывает фильмы.","replay_error":"Не удалось записать фильм: {}","replay_live":"Связь ещё идёт. Когда она закончится, здесь появится весь фильм.","replay_partial":"Фильм неполный: связь ещё шла.","replay_takes":"Сохранение займёт около {} с. Вкладка должна оставаться видимой.","replay_stop":"Остановить","replay_cancel":"Прервать","replay_webm":"Этот браузер сохраняет WebM, а не MP4. Некоторые телефоны и мессенджеры его не откроют.","replay_going_on":"идёт"},"uk":{"film_calling":"{} викликає…","film_callers":"Викликають: {}+","film_will_answer":"{} відповість?","film_answers":"відповідає…","film_you":"ТОБІ!","film_sends":"ПОЗИВНИЙ, ЯКИЙ ПЕРЕДАЄ {}","film_own_call":"ТВІЙ ПОЗИВНИЙ","film_on_air":"ТИ ПЕРЕДАЄШ","film_others":"Інших викликають: щонайменше {}","film_try":"Відкрийте у браузері, без встановлення:","replay_title":"Повтор зв’язку з DX","settings_close":"Закрити","replay_list":"Зв’язки (останні 10, лише до закриття)","replay_my_call":"Ваш позивний","dx_call_label":"Позивний DX","replay_english":"Написи англійською","replay_progress":"Перебіг","replay_play":"Відтворити","replay_save":"Зберегти фільм","replay_share":"Поділитися","replay_local":"Фільм створюється на цьому пристрої. Програма нікуди його не надсилає.","replay_none":"Фільму про цей зв’язок немає: позивний прочитано не повністю або звуку вже немає.","replay_recording":"Запис: {} з {} с. Не закривайте вкладку іншими вікнами.","replay_saved":"Збережено: {}","replay_cancelled":"Запис перервано, файлу немає.","replay_hidden":"Запис зупинено: вкладка зникла з поля зору. Збережіть ще раз.","replay_no_format":"Цей браузер не записує фільми.","replay_error":"Не вдалося записати фільм: {}","replay_live":"Зв’язок ще триває. Коли він завершиться, тут з’явиться весь фільм.","replay_partial":"Фільм неповний: зв’язок ще тривав.","replay_takes":"Збереження триватиме близько {} с. Вкладка має залишатися видимою.","replay_stop":"Зупинити","replay_cancel":"Перервати","replay_webm":"Цей браузер зберігає WebM, а не MP4. Деякі телефони й месенджери його не відкриють.","replay_going_on":"триває"},"cs":{"film_calling":"{} volá…","film_callers":"Volajících: {}+","film_will_answer":"Odpoví {}?","film_answers":"odpovídá…","film_you":"TOBĚ!","film_sends":"ZNAČKA, KTEROU DÁVÁ {}","film_own_call":"TVOJE ZNAČKA","film_on_air":"VYSÍLÁŠ","film_others":"Další volající: nejméně {}","film_try":"Otevřete v prohlížeči, bez instalace:","replay_title":"Záznam DX spojení","settings_close":"Zavřít","replay_list":"Spojení (posledních 10, jen do zavření)","replay_my_call":"Vaše značka","dx_call_label":"Volací znak DX","replay_english":"Texty v angličtině","replay_progress":"Průběh","replay_play":"Přehrát","replay_save":"Uložit film","replay_share":"Sdílet","replay_local":"Film vzniká v tomto zařízení. Program ho nikam neposílá.","replay_none":"Z tohoto spojení film není: vaše značka nebyla přečtena celá, nebo už chybí zvuk.","replay_recording":"Nahrávám: {} z {} s. Nechte tuto kartu viditelnou.","replay_saved":"Uloženo jako {}","replay_cancelled":"Nahrávání přerušeno, soubor nevznikl.","replay_hidden":"Nahrávání skončilo, protože karta nebyla vidět. Uložte znovu.","replay_no_format":"Tento prohlížeč neumí nahrávat filmy.","replay_error":"Film se nepodařilo nahrát: {}","replay_live":"Spojení ještě probíhá. Po skončení se tu objeví celý film.","replay_partial":"Film není úplný: spojení ještě probíhalo.","replay_takes":"Uložení potrvá asi {} s. Karta musí zůstat viditelná.","replay_stop":"Zastavit","replay_cancel":"Přerušit","replay_webm":"Tento prohlížeč ukládá WebM, ne MP4. Některé telefony a komunikátory ho neotevřou.","replay_going_on":"probíhá"},"nl":{"film_calling":"{} roept…","film_callers":"Roepers: {}+","film_will_answer":"Antwoordt {}?","film_answers":"antwoordt…","film_you":"JOU!","film_sends":"DE ROEPNAAM DIE {} SEINT","film_own_call":"JOUW ROEPNAAM","film_on_air":"JIJ ZENDT","film_others":"Andere roepers: minstens {}","film_try":"Open in je browser, zonder installatie:","replay_title":"Replay van de DX","settings_close":"Sluiten","replay_list":"Verbindingen (de laatste 10, tot je afsluit)","replay_my_call":"Je roepnaam","dx_call_label":"DX-roepletters","replay_english":"Teksten in het Engels","replay_progress":"Voortgang","replay_play":"Afspelen","replay_save":"Film opslaan","replay_share":"Delen","replay_local":"De film wordt op dit apparaat gemaakt. Het programma stuurt hem nergens heen.","replay_none":"Geen film van deze verbinding: je roepnaam is niet volledig gelezen of het geluid is weg.","replay_recording":"Opname: {} van {} s. Houd dit tabblad zichtbaar.","replay_saved":"Opgeslagen als {}","replay_cancelled":"Opname geannuleerd, geen bestand gemaakt.","replay_hidden":"Opname gestopt omdat het tabblad niet zichtbaar was. Sla opnieuw op.","replay_no_format":"Deze browser kan geen films opnemen.","replay_error":"De film kon niet worden opgenomen: {}","replay_live":"De verbinding loopt nog. Na afloop verschijnt hier de hele film.","replay_partial":"De film is niet volledig: de verbinding was nog bezig.","replay_takes":"Opslaan duurt ongeveer {} s. Houd dit tabblad zichtbaar.","replay_stop":"Stoppen","replay_cancel":"Annuleren","replay_webm":"Deze browser slaat WebM op, geen MP4. Sommige telefoons en berichtenapps openen het niet.","replay_going_on":"bezig"},"sv":{"film_calling":"{} ropar…","film_callers":"Anropare: {}+","film_will_answer":"Svarar {}?","film_answers":"svarar…","film_you":"DIG!","film_sends":"SIGNALEN SOM {} SÄNDER","film_own_call":"DIN SIGNAL","film_on_air":"DU SÄNDER","film_others":"Andra som ropade: minst {}","film_try":"Öppna i webbläsaren, utan installation:","replay_title":"Repris av DX-kontakten","settings_close":"Stäng","replay_list":"Kontakter (de senaste 10, tills du stänger)","replay_my_call":"Din signal","dx_call_label":"DX-anropssignal","replay_english":"Texter på engelska","replay_progress":"Förlopp","replay_play":"Spela","replay_save":"Spara filmen","replay_share":"Dela","replay_local":"Filmen görs på den här enheten. Programmet skickar den ingenstans.","replay_none":"Ingen film av den här kontakten: din signal lästes inte helt eller ljudet finns inte kvar.","replay_recording":"Spelar in: {} av {} s. Håll fliken synlig.","replay_saved":"Sparad som {}","replay_cancelled":"Inspelningen avbröts, ingen fil skapades.","replay_hidden":"Inspelningen stoppades eftersom fliken inte syntes. Spara igen.","replay_no_format":"Webbläsaren kan inte spela in filmer.","replay_error":"Filmen kunde inte spelas in: {}","replay_live":"Kontakten pågår fortfarande. Hela filmen visas här när den är slut.","replay_partial":"Filmen är inte komplett: kontakten pågick fortfarande.","replay_takes":"Det tar cirka {} s att spara. Håll fliken synlig.","replay_stop":"Stoppa","replay_cancel":"Avbryt","replay_webm":"Webbläsaren sparar WebM, inte MP4. Vissa telefoner och meddelandeappar kan inte öppna det.","replay_going_on":"pågår"},"ja":{"film_calling":"{} がコール中…","film_callers":"呼んでいる局: {}+","film_will_answer":"{} は応答する？","film_answers":"が応答…","film_you":"あなたに！","film_sends":"{} が送るコールサイン","film_own_call":"あなたのコールサイン","film_on_air":"送信中","film_others":"他に呼んでいた局: {} 以上","film_try":"ブラウザで開くだけ、インストール不要:","replay_title":"DX交信のリプレイ","settings_close":"閉じる","replay_list":"交信（最新の10件、閉じるまで）","replay_my_call":"自局のコールサイン","dx_call_label":"DXコールサイン","replay_english":"文字を英語にする","replay_progress":"進行状況","replay_play":"再生","replay_save":"動画を保存","replay_share":"共有","replay_local":"動画はこの端末で作られます。プログラムはどこにも送信しません。","replay_none":"この交信の動画はありません。コールサイン全体を読めなかったか、音声が残っていません。","replay_recording":"録画中: {} / {} 秒。このタブを表示したままにしてください。","replay_saved":"{} に保存しました","replay_cancelled":"録画を中止しました。ファイルはありません。","replay_hidden":"タブが隠れたため録画を中止しました。もう一度保存してください。","replay_no_format":"このブラウザは動画を録画できません。","replay_error":"動画を録画できませんでした: {}","replay_live":"交信はまだ続いています。終わると動画全体がここに表示されます。","replay_partial":"この動画は途中までです。まだ交信中でした。","replay_takes":"保存には約{}秒かかります。その間、このタブを表示したままにしてください。","replay_stop":"停止","replay_cancel":"中止","replay_webm":"このブラウザは MP4 ではなく WebM で保存します。開けないスマホやアプリがあります。","replay_going_on":"交信中"},"zh":{"film_calling":"{} 正在呼叫…","film_callers":"呼叫电台：{}+","film_will_answer":"{} 会应答吗？","film_answers":"应答了…","film_you":"是你！","film_sends":"{} 发送的呼号","film_own_call":"你的呼号","film_on_air":"你在发射","film_others":"其他呼叫电台：至少 {}","film_try":"在浏览器中打开，无需安装：","replay_title":"DX 通联回放","settings_close":"关闭","replay_list":"通联（最近 10 次，关闭后清除）","replay_my_call":"你的呼号","dx_call_label":"DX 呼号","replay_english":"文字用英语","replay_progress":"进度","replay_play":"播放","replay_save":"保存短片","replay_share":"分享","replay_local":"短片在本设备上生成，程序不会发送到任何地方。","replay_none":"没有这次通联的短片：你的呼号没有完整读出，或声音已不在。","replay_recording":"正在录制：{} / {} 秒。请保持此标签页可见。","replay_saved":"已保存为 {}","replay_cancelled":"录制已取消，没有生成文件。","replay_hidden":"标签页不可见，录制已停止。请重新保存。","replay_no_format":"此浏览器无法录制短片。","replay_error":"无法录制短片：{}","replay_live":"通联仍在进行。结束后这里会显示完整短片。","replay_partial":"短片不完整：通联当时仍在进行。","replay_takes":"保存约需 {} 秒。请保持此标签页可见。","replay_stop":"停止","replay_cancel":"取消","replay_webm":"此浏览器保存为 WebM 而非 MP4，部分手机和聊天软件无法打开。","replay_going_on":"进行中"},"ko":{"film_calling":"{} 호출 중…","film_callers":"호출국: {}+","film_will_answer":"{} 응답할까?","film_answers":"응답…","film_you":"당신에게!","film_sends":"{} 송신 중인 콜사인","film_own_call":"당신의 콜사인","film_on_air":"송신 중","film_others":"다른 호출국: 최소 {}","film_try":"브라우저에서 바로 열기, 설치 불필요:","replay_title":"DX 교신 다시 보기","settings_close":"닫기","replay_list":"교신(최근 10개, 닫을 때까지만)","replay_my_call":"내 콜사인","dx_call_label":"DX 호출부호","replay_english":"글자를 영어로","replay_progress":"진행 상황","replay_play":"재생","replay_save":"영상 저장","replay_share":"공유","replay_local":"영상은 이 기기에서 만들어집니다. 프로그램은 어디에도 보내지 않습니다.","replay_none":"이 교신의 영상이 없습니다. 콜사인을 모두 읽지 못했거나 소리가 남아 있지 않습니다.","replay_recording":"녹화 중: {} / {}초. 이 탭을 계속 보이게 두세요.","replay_saved":"{}(으)로 저장됨","replay_cancelled":"녹화를 취소했습니다. 파일이 없습니다.","replay_hidden":"탭이 가려져 녹화가 중단되었습니다. 다시 저장하세요.","replay_no_format":"이 브라우저는 영상을 녹화할 수 없습니다.","replay_error":"영상을 녹화하지 못했습니다: {}","replay_live":"교신이 아직 진행 중입니다. 끝나면 전체 영상이 여기에 나타납니다.","replay_partial":"영상이 완전하지 않습니다. 교신이 아직 진행 중이었습니다.","replay_takes":"저장에 약 {}초 걸립니다. 그동안 이 탭을 보이게 두세요.","replay_stop":"정지","replay_cancel":"취소","replay_webm":"이 브라우저는 MP4가 아닌 WebM으로 저장합니다. 일부 휴대폰과 메신저에서 열리지 않습니다.","replay_going_on":"진행 중"}}</script>
+<script type="application/json" id="film">@FILM@</script>
+<script type="module">
+// "Replay of the DX" (FUNC5.3): draws the film of one contact. The same file makes the film on the page and inside the HTML file that the
+// program writes (FUNC5.5), so it imports nothing, asks the network for nothing and reads no clock: `drawFilm(g, film, t)` draws the frame of
+// the time `t`, always the same one. What is in the film is decided in the decoder (`cw_lang::replay`, SPEC §30); this file decides how it looks.
+//
+// The data: {v: 1, me, dx, band, wpm, when, cuts, script, note?}; `script` is the JSON of `Script`. The texts from the air are only ever drawn
+// with fillText.
+
+const FILM_W = 1080;
+const FILM_H = 1920;
+const FILM_FPS = 30;
+const FILM_URL = 'sp9eps.github.io/modern-cw-decoder';
+/** The texts of the film, keys of web/strings.js. */
+const FILM_TEXTS = ['film_calling', 'film_callers', 'film_will_answer', 'film_answers', 'film_you', 'film_sends', 'film_own_call', 'film_on_air', 'film_others', 'film_try'];
+
+const TOP = 372; // the waterfall, its newest line at the bottom
+const BOTTOM = 1346;
+const PX_S = 120; // the film goes up so many pixels a second
+const EDGE = 60;
+const GOLD = '#ffc53d';
+const GOLD_LIGHT = '#ffe49a';
+const INK = '#eef6fb';
+const DIM = '#8fa6ba';
+const DX_INK = '#7fe3f2';
+const BACK = '#060914';
+const DARK = '#1b1300';
+// "Cw film": the font that whoever shows the film loads for Japanese, Chinese and Korean before the first frame
+const SANS = 'Inter, "Segoe UI", system-ui, "Noto Sans", "Cw film", sans-serif';
+const MONO = '"JetBrains Mono", Consolas, "DejaVu Sans Mono", ui-monospace, monospace';
+const SIZE = { dx: 58, own: 58, other: 38 };
+const LETTER_W = 0.62; // the width of a letter of MONO against its size (rounded up)
+const LETTER_H = 0.78; // the least distance between two letters one under the other
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ramp = (t, a, b) => clamp((t - a) / (b - a));
+const easeOut = (x) => 1 - (1 - x) ** 3;
+const easeBoth = (x) => x * x * (3 - 2 * x);
+
+/** The sound of the film: 10 ms of silence-to-sound at both ends and at each side of a cut, a fade at the end, the loudest sample at 0.85. */
+function filmSound(samples, rate, cuts) {
+  const out = new Float32Array(samples.length);
+  let peak = 0;
+  for (const x of samples) peak = Math.max(peak, Math.abs(x));
+  if (!peak) return out;
+  const edges = [0, ...cuts.map((c) => Math.round(c * rate)), samples.length];
+  const soft = Math.round(0.01 * rate);
+  const last = 0.4 * rate;
+  for (let k = 0; k + 1 < edges.length; k++) {
+    for (let i = edges[k]; i < edges[k + 1]; i++) {
+      const edge = Math.min((i - edges[k]) / soft, (edges[k + 1] - 1 - i) / soft, 1);
+      out[i] = (samples[i] / peak) * 0.85 * edge * Math.min(1, (samples.length - i) / last);
+    }
+  }
+  return out;
+}
+
+/** In-place radix-2 FFT of a power-of-two length. */
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    for (let k = 0; k < half; k++) {
+      const c = Math.cos((-2 * Math.PI * k) / len);
+      const s = Math.sin((-2 * Math.PI * k) / len);
+      for (let i = k; i < n; i += len) {
+        const j = i + half;
+        const x = re[j] * c - im[j] * s;
+        const y = re[j] * s + im[j] * c;
+        re[j] = re[i] - x; im[j] = im[i] - y;
+        re[i] += x; im[i] += y;
+      }
+    }
+  }
+}
+
+const STOPS = [[0, 6, 9, 20], [0.18, 10, 26, 58], [0.42, 17, 84, 140], [0.68, 52, 176, 206], [0.88, 190, 240, 236], [1, 255, 255, 255]];
+
+/** The picture of the sound: one row for each pixel of the film's time, `w` columns from `lo` to `hi` Hz, RGBA. */
+function waterfallPixels(samples, rate, lo, hi, w) {
+  const n = 2048;
+  const win = Math.round(0.045 * rate);
+  const h = Math.max(1, Math.round((samples.length / rate) * PX_S));
+  const db = new Float32Array(w * h);
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  for (let y = 0; y < h; y++) {
+    re.fill(0); im.fill(0);
+    const from = Math.round((y / PX_S) * rate) - (win >> 1);
+    for (let i = 0; i < win; i++) re[i] = (samples[from + i] ?? 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / win));
+    fft(re, im);
+    for (let x = 0; x < w; x++) {
+      const pos = ((lo + ((x + 0.5) / w) * (hi - lo)) * n) / rate;
+      const k = Math.floor(pos);
+      const a = Math.hypot(re[k], im[k]);
+      db[y * w + x] = 20 * Math.log10(a + (Math.hypot(re[k + 1], im[k + 1]) - a) * (pos - k) + 1e-6);
+    }
+  }
+  // from a little above the noise to the strongest signal, at least 24 dB; the rows of a muted receiver say nothing about the noise
+  const some = (list, q) => Float32Array.from(list).sort()[Math.floor(q * (list.length - 1))];
+  const rows = [];
+  for (let y = 0; y < h; y += 4) rows.push(some(db.subarray(y * w, (y + 1) * w), 0.6));
+  const noise = some(rows, 0.5);
+  const top = Math.max(some(db.filter((_, i) => i % 7 === 0), 0.998), noise + 24);
+  const px = new Uint8ClampedArray(4 * w * h);
+  for (let i = 0; i < w * h; i++) {
+    const v = clamp((db[i] - noise - 2) / (top - noise - 2)) ** 1.15;
+    let k = 1;
+    while (k < STOPS.length - 1 && STOPS[k][0] < v) k++;
+    const [a, b] = [STOPS[k - 1], STOPS[k]];
+    const f = (v - a[0]) / (b[0] - a[0]);
+    for (let c = 1; c < 4; c++) px[4 * i + c - 1] = a[c] + (b[c] - a[c]) * f;
+    px[4 * i + 3] = 255;
+  }
+  return { w, h, px };
+}
+
+/** Places at least `gap` apart in the order of `want`, as close to it as can be (letters in the way of each other share the way). */
+function spread(want, gap) {
+  const groups = [];
+  want.forEach((x, i) => {
+    groups.push({ sum: x - i * gap, n: 1 });
+    while (groups.length > 1) {
+      const [a, b] = groups.slice(-2);
+      if (a.sum / a.n <= b.sum / b.n) break;
+      groups.splice(-2, 2, { sum: a.sum + b.sum, n: a.n + b.n });
+    }
+  });
+  return groups.flatMap((g) => Array(g.n).fill(g.sum / g.n)).map((x, i) => x + i * gap);
+}
+
+/** Where every letter of the waterfall stands: `x` px, `at` film seconds of its middle. Words that would cover another one are left out. */
+function placeLetters(script, xOf) {
+  const words = [];
+  const hz = xOf(1) - xOf(0); // the letters stand beside the trace, which is the wider the narrower the band
+  for (const voice of ['dx', 'own', 'other']) {
+    const mine = script.letters.map((l, i) => ({ ...l, i })).filter((l) => l.voice === voice && (voice !== 'other' || l.call));
+    const size = SIZE[voice];
+    const gap = (size * LETTER_H) / PX_S;
+    // the letters of the DX are one line from the first to the last, those of another station one for each word
+    const lines = voice === 'other' ? [...Map.groupBy(mine, (l) => l.word).values()] : [mine];
+    for (const line of lines) {
+      const at = spread(line.map((l) => (l.t0 + l.t1) / 2), gap);
+      const put = line.map((l, k) => ({ i: l.i, text: l.text, voice, size, at: at[k], shown: l.t1, word: l.word, sure: l.confidence >= 0.6, hz: l.hz }));
+      for (const w of Map.groupBy(put, (l) => l.word).values()) {
+        const x = xOf(w[0].hz) + (voice === 'other' ? Math.max(13, 32 * hz) : Math.max(22, 48 * hz));
+        const wide = Math.max(...w.map((l) => [...l.text].length)) * size * LETTER_W;
+        const left = Math.min(x, FILM_W - 8 - wide);
+        for (const l of w) l.x = left + (size * LETTER_W) / 2;
+        words.push({ letters: w, left, right: left + wide, from: w[0].at - gap / 2, to: w[w.length - 1].at + gap / 2 });
+      }
+    }
+  }
+  const kept = [];
+  for (const w of words) if (!kept.some((k) => k.left < w.right && w.left < k.right && k.from < w.to - 1e-9 && w.from < k.to - 1e-9)) kept.push(w);
+  return kept.flatMap((w) => w.letters);
+}
+
+/** The band of the picture, Hz: all tones with some room; at least 700 Hz, so a DX alone has a wide trace. */
+function filmBand(script) {
+  const tones = [script.dx_hz];
+  if (script.callers) for (const l of script.letters) if (l.voice === 'other' && l.call) tones.push(l.hz);
+  let lo = Math.min(...tones) - 160;
+  let hi = Math.max(...tones) + 260;
+  if (hi - lo < 700) [lo, hi] = [script.dx_hz - 350, script.dx_hz + 350];
+  const up = Math.max(0, 100 - lo);
+  return [lo + up, Math.min(3900, hi + up)];
+}
+
+/**
+ * Prepares a film. `samples` is its sound (without the end card), `texts` the strings of FILM_TEXTS, `canvas(w, h)` makes an empty canvas,
+ * `ready` is the `picture` of the same sound from an earlier call.
+ */
+function openFilm(data, samples, rate, texts, canvas, ready = null) {
+  const s = data.script;
+  const [lo, hi] = filmBand(s);
+  let picture = ready;
+  if (!picture) {
+    const wf = waterfallPixels(samples, rate, lo, hi, FILM_W / 2);
+    picture = canvas(wf.w, wf.h);
+    picture.getContext('2d').putImageData(new ImageData(wf.px, wf.w, wf.h), 0, 0);
+  }
+  const scene = (kind) => s.scenes.find((x) => x.kind === kind);
+  const xOf = (hz) => ((hz - lo) / (hi - lo)) * FILM_W;
+  const own = new Set(s.slots.map((x) => x.letter));
+  const dxLetters = s.letters.map((l, i) => ({ ...l, i })).filter((l) => l.voice === 'dx');
+  return {
+    data, script: s, texts, picture, xOf, own,
+    letters: placeLetters(s, xOf),
+    duration: s.film_s,
+    first: Math.min((scene('answer') ?? scene('own_call')).t0, scene('own_call').t0),
+    call: scene('own_call'),
+    end: scene('end_card').t0,
+    after: dxLetters.filter((l) => l.t0 >= scene('own_call').t1 - 1e-6),
+    dx: data.dx || 'DX',
+  };
+}
+
+const say = (film, key, ...args) => args.reduce((x, a) => x.replace('{}', () => a), film.texts[key]);
+
+function font(g, size, weight, family) { g.font = `${weight} ${size}px ${family}`; }
+
+/** Draws a line of text not wider than `max`: a longer one gets smaller letters. Returns the size used. */
+function line(g, text, x, y, size, weight, color, { align = 'left', family = SANS, max = FILM_W - 2 * EDGE } = {}) {
+  font(g, size, weight, family);
+  const w = g.measureText(text).width;
+  const fit = w > max ? Math.floor((size * max) / w) : size;
+  if (fit !== size) font(g, fit, weight, family);
+  g.fillStyle = color;
+  g.textAlign = align;
+  g.textBaseline = 'alphabetic';
+  g.fillText(text, x, y);
+  return fit;
+}
+
+function box(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+
+function head(g, film, t) {
+  const { first, call, end, script, data, dx } = film;
+  const before = 1 - ramp(t, first - 0.35, first - 0.05);
+  const during = ramp(t, first - 0.05, first + 0.25) * (1 - ramp(t, call.t1 - 0.05, call.t1 + 0.05));
+  const done = ramp(t, call.t1, call.t1 + 0.12) * (1 - ramp(t, end, end + 0.4));
+  if (before > 0) {
+    g.globalAlpha = before;
+    line(g, script.callers ? say(film, 'film_callers', script.callers) : say(film, 'film_calling', data.me), EDGE, 214, 76, 900, INK);
+    g.globalAlpha = before * easeOut(ramp(t, 0.5, 1));
+    line(g, say(film, 'film_will_answer', dx), EDGE, 308, 76, 900, DX_INK);
+  }
+  if (during > 0) {
+    g.globalAlpha = during;
+    line(g, dx, EDGE, 214, 76, 900, DX_INK);
+    line(g, say(film, 'film_answers'), EDGE, 308, 76, 900, INK);
+  }
+  if (done > 0) {
+    const k = 1 + 0.35 * (1 - ramp(t, call.t1, call.t1 + 0.35)) ** 3;
+    g.globalAlpha = done;
+    g.save(); g.translate(EDGE, 300); g.scale(k, k);
+    line(g, say(film, 'film_you'), 0, 0, 170, 900, GOLD, { max: (FILM_W - 2 * EDGE) / 1.35 });
+    g.restore();
+  }
+  g.globalAlpha = 1;
+}
+
+function band(g, film, t) {
+  const { script, picture, xOf, own, first, data } = film;
+  const h = BOTTOM - TOP;
+  const yOf = (q) => BOTTOM - (t - q) * PX_S;
+  g.save();
+  g.beginPath(); g.rect(0, TOP, FILM_W, h); g.clip();
+  g.imageSmoothingEnabled = true;
+  g.drawImage(picture, 0, yOf(0), FILM_W, picture.height);
+  g.fillStyle = BACK;
+  if (yOf(0) > TOP) g.fillRect(0, TOP, FILM_W, yOf(0) - TOP);
+  // the others step back when the DX answers
+  const back = script.callers ? easeBoth(ramp(t, first, first + 0.5)) : 0;
+  const x = xOf(script.dx_hz) + Math.max(22, 48 * (xOf(1) - xOf(0))) + SIZE.dx;
+  if (back > 0) { g.fillStyle = `rgba(6,9,20,${0.55 * back})`; g.fillRect(x, TOP, FILM_W - x, h); }
+  for (const [a, b] of script.own_tx) {
+    if (t < a) continue;
+    const y0 = yOf(a);
+    const y1 = Math.min(BOTTOM, yOf(b));
+    g.fillStyle = 'rgba(255,197,61,.13)'; g.fillRect(0, y0, FILM_W, y1 - y0);
+    g.fillStyle = GOLD; g.fillRect(0, y0, FILM_W, 2);
+    if (y1 < BOTTOM) g.fillRect(0, y1 - 2, FILM_W, 2);
+    if (y1 - y0 > 56) line(g, say(film, 'film_on_air'), FILM_W - 40, (y0 + y1) / 2 + 14, 40, 800, GOLD, { align: 'right', max: 460 });
+  }
+  g.save();
+  g.setLineDash([14, 12]); g.lineWidth = 4; g.strokeStyle = DIM;
+  for (const c of data.cuts) if (t >= c) { g.beginPath(); g.moveTo(0, yOf(c)); g.lineTo(FILM_W, yOf(c)); g.stroke(); }
+  g.restore();
+  for (const l of film.letters) {
+    const y = yOf(l.at);
+    if (t < l.shown || y < TOP - l.size) continue;
+    const pop = 1 + 0.9 * (1 - ramp(t, l.shown, l.shown + 0.22)) ** 2;
+    g.save();
+    g.globalAlpha = ramp(y, TOP, TOP + 140) * (l.sure ? 1 : 0.55) * (l.voice === 'other' ? 1 - 0.62 * back : 1);
+    g.translate(l.x, y); g.scale(pop, pop);
+    // a dark edge, not a blurred shadow: a browser does not draw that one the same way every time
+    font(g, l.size, 800, MONO); g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 8; g.strokeStyle = 'rgba(6,9,20,.85)'; g.strokeText(l.text, 0, l.size * 0.36);
+    line(g, l.text, 0, l.size * 0.36, l.size, 800, own.has(l.i) || l.voice === 'own' ? GOLD : l.voice === 'dx' ? '#ffffff' : '#d8f3f7', { align: 'center', family: MONO });
+    g.restore();
+  }
+  g.restore();
+  g.fillStyle = 'rgba(127,227,242,.55)'; g.fillRect(0, BOTTOM, FILM_W, 3);
+}
+
+/** The boxes of the own callsign: `x` of the first, width, step and the size of a letter. 3 to 12 letters fit in the width of the film. */
+function slotBoxes(n) {
+  const gap = n > 8 ? 10 : 16;
+  const w = Math.min(196, (FILM_W - 2 * EDGE - gap * (n - 1)) / n);
+  return { x: (FILM_W - n * w - gap * (n - 1)) / 2, w, step: w + gap, size: Math.min(130, Math.floor(w / LETTER_W) - 8) };
+}
+
+function slots(g, film, t) {
+  const { script, call, after, first, dx } = film;
+  const b = slotBoxes(script.slots.length);
+  const y = 1458;
+  const h = 196;
+  const done = t >= call.t1;
+  line(g, t >= first && !done ? say(film, 'film_sends', dx) : say(film, 'film_own_call'), EDGE, y - 28, 34, 800, done ? GOLD : DIM);
+  script.slots.forEach((s, i) => {
+    const l = script.letters[s.letter];
+    const read = l && t >= l.t1;
+    const k = read ? 1 + 0.22 * (1 - ramp(t, l.t1, l.t1 + 0.3)) ** 2 : 1;
+    g.save();
+    g.translate(b.x + i * b.step + b.w / 2, y + h / 2); g.scale(k, k);
+    box(g, -b.w / 2, -h / 2, b.w, h, 26); g.fillStyle = '#0f1730'; g.fill();
+    if (l && t > l.t0) {
+      const f = ramp(t, l.t0, l.t1);
+      g.save(); g.clip(); g.fillStyle = read ? GOLD : 'rgba(255,197,61,.28)'; g.fillRect(-b.w / 2, h / 2 - h * f, b.w, h); g.restore();
+    }
+    // a letter that was not read keeps an empty box with a broken line
+    if (!l && done) g.setLineDash([12, 10]);
+    box(g, -b.w / 2, -h / 2, b.w, h, 26); g.lineWidth = 3; g.strokeStyle = read ? GOLD_LIGHT : '#2a3a60'; g.stroke();
+    line(g, s.text, 0, b.size * 0.36, b.size, 800, read ? DARK : '#3a4c76', { align: 'center', family: MONO });
+    g.restore();
+  });
+  // what the DX sends after the callsign, as it was read
+  let text = '';
+  after.forEach((l, i) => { if (t >= l.t1) text += (i && l.word !== after[i - 1].word ? ' ' : '') + l.text; });
+  if (text) {
+    line(g, dx, EDGE, y + h + 46, 28, 800, DIM);
+    line(g, text, EDGE, y + h + 118, 72, 800, '#ffffff', { family: MONO });
+  }
+}
+
+const noise = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+function burst(g, film, t) {
+  const u = t - film.call.t1;
+  if (u < 0 || u > 2.2) return;
+  g.fillStyle = `rgba(255,214,110,${0.62 * (1 - ramp(u, 0, 0.55)) ** 2})`; g.fillRect(0, 0, FILM_W, FILM_H);
+  g.save();
+  for (let i = 0; i < 90; i++) {
+    const a = -Math.PI * (0.08 + 0.84 * noise(i));
+    const v = 520 + 980 * noise(i + 500);
+    const size = 6 + 12 * noise(i + 900);
+    const q = u / (1.1 + noise(i + 70));
+    if (q >= 1) continue;
+    g.save(); g.globalAlpha = 1 - q;
+    g.translate(540 + Math.cos(a) * v * u * 0.8, 1536 + Math.sin(a) * v * u + 760 * u * u); g.rotate(u * 8 * (noise(i + 33) - 0.5) + i);
+    g.fillStyle = i % 4 === 0 ? DX_INK : i % 3 === 0 ? '#fff' : GOLD; g.fillRect(-size / 2, -size / 4, size, size / 2);
+    g.restore();
+  }
+  g.restore();
+}
+
+function endCard(g, film, t) {
+  const { data, script, end, dx, after } = film;
+  const a = easeBoth(ramp(t, end, end + 0.45));
+  if (a <= 0) return;
+  g.globalAlpha = a; g.fillStyle = BACK; g.fillRect(0, 0, FILM_W, FILM_H);
+  const glow = g.createRadialGradient(540, 820, 60, 540, 820, 900);
+  glow.addColorStop(0, 'rgba(255,197,61,.20)'); glow.addColorStop(1, 'rgba(255,197,61,0)');
+  g.fillStyle = glow; g.fillRect(0, 0, FILM_W, FILM_H);
+  const part = (k, draw) => { const q = easeOut(ramp(t, end + 0.2 + k * 0.12, end + 0.6 + k * 0.12)); g.globalAlpha = a * q; g.save(); g.translate(0, 34 * (1 - q)); draw(); g.restore(); };
+  const mid = { align: 'center' };
+  // the report between the callsigns only when it was read
+  const report = [...Map.groupBy(after, (l) => l.word).values()].map((w) => w.map((l) => l.text).join('')).find((w) => /^[1-5][1-9N][1-9N]$/.test(w));
+  part(0, () => line(g, data.me, 540, 640, 190, 900, GOLD, mid));
+  part(1, () => {
+    g.strokeStyle = '#33456f'; g.lineWidth = 4; g.beginPath(); g.moveTo(240, 732);
+    if (report) { g.lineTo(452, 732); g.moveTo(628, 732); }
+    g.lineTo(840, 732); g.stroke();
+    if (report) line(g, report, 540, 752, 56, 800, DIM, { align: 'center', family: MONO });
+  });
+  part(2, () => line(g, dx, 540, 930, 190, 900, DX_INK, mid));
+  part(3, () => {
+    line(g, [data.band, 'CW', data.wpm && `${Math.round(data.wpm)} WPM`].filter(Boolean).join('  ·  '), 540, 1056, 46, 600, INK, mid);
+    if (data.when) line(g, data.when, 540, 1122, 46, 600, INK, mid);
+  });
+  if (script.callers) part(4, () => line(g, say(film, 'film_others', script.callers), 540, 1236, 42, 500, DIM, mid));
+  part(5, () => {
+    line(g, 'Modern CW Decoder', 540, 1476, 54, 800, INK, mid);
+    line(g, say(film, 'film_try'), 540, 1550, 36, 500, DIM, mid);
+    line(g, FILM_URL, 540, 1608, 42, 700, DX_INK, mid);
+  });
+  g.globalAlpha = 1;
+}
+
+/** Draws the frame of the film time `t` (seconds) on the 2D context `g` of a canvas of FILM_W x FILM_H. */
+function drawFilm(g, film, t) {
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.setLineDash([]);
+  g.fillStyle = BACK; g.fillRect(0, 0, FILM_W, FILM_H);
+  const u = t - film.call.t1;
+  const shake = u > 0 && u < 0.35 ? (1 - u / 0.35) * 14 : 0;
+  g.save(); g.translate(Math.sin(t * 90) * shake, Math.cos(t * 77) * shake);
+  // the picture is still while the end card comes
+  const now = Math.min(t, film.end);
+  band(g, film, now); head(g, film, t); slots(g, film, now); burst(g, film, t);
+  g.restore();
+  endCard(g, film, t);
+  if (film.data.note) line(g, film.data.note, 540, FILM_H - 60, 32, 600, DIM, { align: 'center' });
+  g.globalAlpha = 1;
+}
+
+// "Replay of the DX" (FUNC5.2): records a drawn film with its sound into a video file, with what the browser has (MediaRecorder). Like
+// web/film.js it runs on the page and inside the HTML file of the program: it imports nothing and sends nothing; the file stays in memory
+// until the operator saves it. A recording takes as long as the film, and the page has to stay in view: a hidden page does not draw.
+
+/** The formats in the order in which they are wanted: what messengers and phones open comes first. */
+const FILM_TYPES = [
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E028,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a.40.2',
+  'video/mp4;codecs=avc1.640028,opus',
+  'video/mp4;codecs=avc1,opus',
+  'video/mp4',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+];
+const BITS = 6e6;
+const LEAD_S = 0.3; // the first frame stands still so long, while the encoder starts
+const START_S = 5; // a recorder that has not started by then will not start
+const TAIL_S = 0.15; // and the last one, so that the end of the film is in the file
+
+/** The format this browser records, `{type, ext}`, or null when it records none. `supported` is MediaRecorder.isTypeSupported. */
+function filmFormat(supported = (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)) {
+  const type = FILM_TYPES.find(supported);
+  return type ? { type, ext: type.startsWith('video/mp4') ? 'mp4' : 'webm' } : null;
+}
+
+/**
+ * Records a film: `draw(t)` draws the frame of the film time `t` on `canvas`, `samples` (at `rate` Hz) is the sound, `duration` seconds long at `fps`
+ * frames a second. Has to be called from a click (a browser starts sound only then). `progress(t)` is told every frame; `signal` stops it.
+ * Gives `{blob, type, ext, drawn}`: `type` is what the browser says it wrote, `drawn` the number of different frames drawn.
+ * Fails with an Error whose `name` is `NoFormat`, `NoStart`, `Hidden` (the page went out of view), `AbortError` or that of the browser's own error.
+ */
+async function recordFilm({ canvas, draw, samples, rate, duration, fps, progress, signal }) {
+  const fail = (name, text = name) => Object.assign(new Error(text), { name });
+  const format = filmFormat();
+  if (!format || !canvas.captureStream) throw fail('NoFormat');
+  if (document.hidden) throw fail('Hidden');
+  const ctx = new AudioContext();
+  let recorder;
+  let tracks = [];
+  const undo = [];
+  try {
+    await ctx.resume();
+    const buffer = ctx.createBuffer(1, Math.max(1, samples.length), rate);
+    buffer.copyToChannel(Float32Array.from(samples), 0);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const out = ctx.createMediaStreamDestination();
+    // a source that never ends: some browsers write no sound track while nothing plays
+    const hum = ctx.createConstantSource();
+    hum.offset.value = 0;
+    hum.connect(out); hum.start();
+    source.connect(out);
+    draw(0);
+    // without a rate of its own: every frame drawn is taken once. With `captureStream(fps)` a second clock ran beside the one below, and up to a
+    // third of the frames was lost (docs/results/func5-zapis.md)
+    tracks = [...canvas.captureStream().getVideoTracks(), ...out.stream.getAudioTracks()];
+    recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: format.type, videoBitsPerSecond: BITS, audioBitsPerSecond: 128000 });
+    const parts = [];
+    recorder.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+    let drawn = 0;
+    await new Promise((done, broken) => {
+      const on = (target, name, fn) => { target.addEventListener(name, fn); undo.push(() => target.removeEventListener(name, fn)); };
+      on(recorder, 'error', (e) => broken(e.error ?? fail('RecorderError')));
+      on(recorder, 'stop', done);
+      on(document, 'visibilitychange', () => { if (document.hidden) broken(fail('Hidden')); });
+      if (signal) { if (signal.aborted) broken(fail('AbortError')); on(signal, 'abort', () => broken(fail('AbortError'))); }
+      let handle = 0;
+      undo.push(() => cancelAnimationFrame(handle));
+      // the clock of the sound is the clock of the film; it runs from a little after the start of the recorder
+      let from = Infinity;
+      on(recorder, 'start', () => { from = ctx.currentTime + LEAD_S; source.start(from); });
+      const late = ctx.currentTime + START_S;
+      let last = -1;
+      const frame = () => {
+        try {
+          const t = ctx.currentTime - from;
+          if (from === Infinity && ctx.currentTime > late) throw fail('NoStart');
+          const n = Math.min(Math.max(0, Math.floor(t * fps + 1e-6)), Math.ceil(duration * fps) - 1);
+          // drawn again while it stands still at the start and the end: a canvas that does not change gives no frames, and a recorder of WebM
+          // starts only with its first frame
+          if (n !== last || t < 0 || t > duration) draw(n / fps);
+          if (n !== last) { last = n; drawn++; progress?.(n / fps); }
+          if (t >= duration + TAIL_S) recorder.stop();
+          else handle = requestAnimationFrame(frame);
+        } catch (e) { broken(e); }
+      };
+      recorder.start(1000);
+      frame();
+    });
+    const type = recorder.mimeType || format.type;
+    return { blob: new Blob(parts, { type: type.split(';')[0] }), type, ext: type.startsWith('video/mp4') ? 'mp4' : 'webm', drawn };
+  } finally {
+    undo.forEach((f) => f());
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    tracks.forEach((t) => t.stop());
+    await ctx.close().catch(() => {});
+  }
+}
+
+// "Replay of the DX" on the page (FUNC5.4): the window with the film of a contact, the list of the last ones, the two callsigns that may be put
+// right, and the file. What is in a film comes from the decoder worker (`cw_lang::replay`), film.js draws it and film-save.js records it. The page
+// gets what this file needs from `d` (see app.js), so it has no globals of the page. Nothing here goes to the network.
+
+/** The films kept in memory; the oldest goes. */
+const FILMS_MAX = 10;
+/** The rate of the sound of a film (`cw_web::replay::RATE`). */
+const FILM_RATE = 8000;
+
+/** Whether a film (`{session, script}`) holds the stream time `t` of the session `session`. */
+function holds(film, session, t) {
+  const p = film.script.pieces;
+  return film.session === session && t >= p[0][0] - 1 && t <= p[p.length - 1][1] + 1;
+}
+
+/** A callsign as typed: capitals, digits and strokes, at most 14. */
+function cleanCall(text) {
+  return String(text).toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 14);
+}
+
+/** The name of the file: `cw-SP9QSO-VK0QRV-20261223-1742.mp4`; a film without a date has none in its name. */
+function fileName(me, dx, when, ext) {
+  const part = (s) => s.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const date = when ? when.replace(/ UTC$/, '').replace(/[-:]/g, '').replace(' ', '-') : '';
+  return `${['cw', part(me), part(dx || 'DX'), date].filter(Boolean).join('-')}.${ext}`;
+}
+
+class ReplayUi {
+  /**
+   * @param d `{ $, t, lang, texts, myCall, download, ask, opened, closed, changed }`: the element getter, the translator, the language of the page,
+   * `texts(lang)` the strings of a language, the operator's callsign, `download(blob, name)`, `ask()` the film of the contact going on (a promise of a film
+   * or null), what the page does when the window opens and closes and when the list of films changes.
+   * The page of a single film (film-page.js) gives `alone: true` (the window cannot be closed) and `font()`, the bytes of the font of the film or null.
+   */
+  constructor(d) {
+    this.d = d;
+    this.films = []; // the newest first
+    this.film = null; // the one in the window
+    this.live = null; // the film so far of a contact that is going on, while the window is open
+    this.wanted = null; // {alarm} while the window has no film: one that comes is shown
+    this.opened = null; // it as `openFilm` made it
+    this.playing = null; // {source, ctx, from, handle}
+    this.recording = null; // the AbortController of the recording
+    this.saved = null; // {file} of the last recording of this film as it is
+    this.note = null; // the text under the buttons, a function so that it follows the language
+    this.turn = 0; // counts what the window was asked for: an answer that comes late is dropped
+    this.next = 1;
+  }
+
+  get open() {
+    return !this.d.$('replay-dialog').hidden;
+  }
+
+  bind() {
+    const { $ } = this.d;
+    $('replay-close').addEventListener('click', () => this.close());
+    $('replay-dialog').addEventListener('click', (e) => {
+      // not while a film is recorded: a click beside the window would throw it away
+      if (e.target === $('replay-dialog') && !this.recording) this.close();
+    });
+    $('replay-list').addEventListener('change', () => {
+      const film = this.rows().find((f) => String(f.id) === $('replay-list').value);
+      if (film) void this.show(film);
+    });
+    for (const id of ['replay-me', 'replay-dx']) {
+      $(id).addEventListener('input', () => {
+        const el = $(id);
+        const at = el.selectionStart;
+        const clean = cleanCall(el.value);
+        if (clean !== el.value) {
+          el.value = clean;
+          el.setSelectionRange(at, at);
+        }
+        if (!this.film) return;
+        this.film[id === 'replay-me' ? 'me' : 'dx'] = clean;
+        void this.prepare();
+      });
+    }
+    $('replay-english').addEventListener('change', () => void this.prepare());
+    $('replay-play').addEventListener('click', () => (this.playing ? this.endPlay() : void this.play()));
+    $('replay-save').addEventListener('click', () => (this.recording ? this.recording.abort() : void this.save()));
+    $('replay-share').addEventListener('click', () => {
+      // the system asks where to; putting its window away is no error
+      if (this.saved) navigator.share({ files: [this.saved.file] }).catch(() => {});
+    });
+  }
+
+  /** A film of a contact that is over. `film`: `{session, script, cuts, dx, sound, me, band, when, clock}`. */
+  add(film) {
+    film.id = this.next++;
+    this.films.unshift(film);
+    this.films.length = Math.min(this.films.length, FILMS_MAX);
+    // the contact in the window has ended: the whole film takes the place of the one so far, with the callsigns as they were put right
+    const now = this.film;
+    if (this.open && now?.live && holds(film, now.session, now.script.answer_s)) {
+      now.whole = film;
+      if (!this.playing && !this.recording) this.takeWhole();
+    } else if (this.open && !now && this.wanted && (!this.wanted.alarm || holds(film, this.wanted.alarm.session, this.wanted.alarm.t))) {
+      void this.show(film);
+    }
+    if (this.live && holds(film, this.live.session, this.live.script.answer_s)) this.live = null;
+    this.render();
+    this.d.changed();
+  }
+
+  /** Shows the whole film of the contact that ended while its film so far was in the window. */
+  takeWhole() {
+    const now = this.film;
+    if (!now?.whole) return;
+    if (now.me !== now.asked.me) now.whole.me = now.me;
+    if (now.dx !== now.asked.dx) now.whole.dx = now.dx;
+    void this.show(now.whole);
+  }
+
+  /** Opens the window: with the film of an alarm (`{session, t}`), without one with the newest film. */
+  async openFor(alarm = null) {
+    const turn = ++this.turn;
+    this.d.opened();
+    this.d.$('replay-dialog').hidden = false;
+    this.film = null;
+    this.live = null;
+    this.wanted = { alarm };
+    this.opened = null;
+    this.note = null;
+    this.render();
+    this.d.$('replay-close').focus();
+    const kept = () => (alarm ? this.films.find((f) => holds(f, alarm.session, alarm.t)) : this.films[0]);
+    let film = kept();
+    if (!film) {
+      const now = await this.d.ask();
+      if (turn !== this.turn || !this.open) return;
+      film = kept() ?? (now && (!alarm || holds(now, alarm.session, alarm.t)) ? Object.assign(now, { live: true, id: 0, asked: { me: now.me, dx: now.dx } }) : undefined);
+    }
+    if (film) {
+      if (film.live) this.live = film;
+      await this.show(film);
+      if (this.film === film) this.d.$('replay-play').focus();
+    } else {
+      this.note = () => this.d.t('replay_none');
+      this.render();
+    }
+  }
+
+  close() {
+    if (!this.open || this.d.alone) return;
+    this.turn++;
+    this.stop();
+    this.recording?.abort();
+    this.d.$('replay-dialog').hidden = true;
+    this.film = null;
+    this.live = null;
+    this.opened = null;
+    this.saved = null;
+    this.d.closed();
+  }
+
+  async show(film) {
+    if (this.recording) return;
+    this.stop();
+    this.film = film;
+    this.note = null;
+    this.d.$('replay-me').value = film.me;
+    this.d.$('replay-dx').value = film.dx;
+    await this.prepare();
+  }
+
+  /** Makes the film of the window anew: another one, another callsign or another language. */
+  async prepare() {
+    const film = this.film;
+    if (!film || this.recording) return;
+    this.stop();
+    this.saved = null;
+    this.note = null;
+    const turn = ++this.turn;
+    const lang = this.d.$('replay-english').checked ? 'en' : this.d.lang();
+    const all = await this.d.texts(lang);
+    const texts = Object.fromEntries(FILM_TEXTS.map((k) => [k, all[k]]));
+    await filmFont(lang, texts, this.d.font);
+    if (turn !== this.turn || this.film !== film) return;
+    const data = { v: 1, me: film.me || this.d.myCall(), dx: film.dx, band: film.band, wpm: film.script.wpm, when: film.when, cuts: film.cuts, script: film.script };
+    const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+    // the picture of the sound is the slow part and the same for every language and callsign
+    this.opened = openFilm(data, film.sound, FILM_RATE, texts, canvas, film.picture);
+    film.picture = this.opened.picture;
+    this.draw(this.poster());
+    this.render();
+  }
+
+  /** The moment the still picture shows: the callsign has just been read. */
+  poster() {
+    return Math.min(this.opened.call.t1 + 0.9, this.opened.end - 0.05);
+  }
+
+  draw(t) {
+    const canvas = this.d.$('replay-canvas');
+    drawFilm(canvas.getContext('2d', { alpha: false }), this.opened, t);
+  }
+
+  async play() {
+    if (!this.opened || this.playing || this.recording) return;
+    const film = this.opened;
+    const ctx = new AudioContext();
+    const mine = { ctx, handle: 0 };
+    this.playing = mine;
+    this.render();
+    await ctx.resume();
+    if (this.playing !== mine) return;
+    const sound = filmSound(this.film.sound, FILM_RATE, film.data.cuts);
+    const buffer = ctx.createBuffer(1, Math.max(1, sound.length), FILM_RATE);
+    buffer.copyToChannel(sound, 0);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    const from = ctx.currentTime + 0.1;
+    source.start(from);
+    // the sound is heard a little after its time on the clock
+    const late = ctx.outputLatency || ctx.baseLatency || 0;
+    const frame = () => {
+      if (this.playing !== mine) return;
+      const t = ctx.currentTime - from - late;
+      if (t >= film.duration) {
+        this.endPlay();
+        return;
+      }
+      this.draw(Math.max(0, t));
+      this.progress(t / film.duration);
+      mine.handle = requestAnimationFrame(frame);
+    };
+    frame();
+  }
+
+  /** The preview came to its end or was stopped by the operator. */
+  endPlay() {
+    this.stop();
+    this.takeWhole();
+  }
+
+  stop() {
+    const p = this.playing;
+    if (!p) return;
+    this.playing = null;
+    cancelAnimationFrame(p.handle);
+    void p.ctx.close().catch(() => {});
+    if (this.opened) this.draw(this.poster());
+    this.progress(0);
+    this.render();
+  }
+
+  progress(x) {
+    this.d.$('replay-progress').value = Math.min(1, Math.max(0, x));
+  }
+
+  async save() {
+    if (!this.opened || this.recording) return;
+    this.stop();
+    const film = this.opened;
+    const { me, dx, when } = film.data;
+    const stop = new AbortController();
+    this.recording = stop;
+    this.saved = null;
+    const total = Math.ceil(film.duration);
+    let second = -1;
+    const progress = (t) => {
+      this.progress(t / film.duration);
+      if (Math.floor(t) === second) return;
+      second = Math.floor(t);
+      const done = second;
+      this.note = () => this.d.t('replay_recording', done, total);
+      this.renderNote();
+    };
+    progress(0);
+    this.render();
+    try {
+      const r = await recordFilm({ canvas: this.d.$('replay-canvas'), draw: (t) => this.draw(t), samples: filmSound(this.film.sound, FILM_RATE, film.data.cuts), rate: FILM_RATE, duration: film.duration, fps: FILM_FPS, progress, signal: stop.signal });
+      if (this.opened !== film) return; // the window was closed in the last moment
+      const name = fileName(me, dx, when, r.ext);
+      this.d.download(r.blob, name);
+      this.saved = { file: new File([r.blob], name, { type: r.blob.type }) };
+      this.note = () => this.d.t('replay_saved', name);
+    } catch (e) {
+      if (this.opened !== film) return;
+      const key = { AbortError: 'replay_cancelled', Hidden: 'replay_hidden', NoFormat: 'replay_no_format' }[e.name];
+      this.note = () => (key ? this.d.t(key) : this.d.t('replay_error', e.message || e.name));
+    } finally {
+      if (this.recording === stop) this.recording = null;
+    }
+    this.progress(0);
+    this.draw(this.poster());
+    this.render();
+  }
+
+  /** What is to know of the film before it is saved. */
+  hints() {
+    const { t } = this.d;
+    const out = [];
+    if (this.film?.live && !this.film.whole) out.push(t('replay_live'));
+    if (this.film?.partial) out.push(t('replay_partial'));
+    if (this.opened && filmFormat()) out.push(t('replay_takes', Math.ceil(this.opened.duration)));
+    return out;
+  }
+
+  /** The films of the list: that of the contact going on first, also while another one is in the window. */
+  rows() {
+    const live = this.live ?? (this.film?.live ? this.film : null);
+    return live ? [live, ...this.films] : this.films;
+  }
+
+  renderNote() {
+    const el = this.d.$('replay-note');
+    const text = this.note ? this.note() : this.hints().join(' ');
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  /** The page has another language: the film's texts too. */
+  languageChanged() {
+    if (this.open) {
+      void this.prepare();
+      this.render();
+    }
+  }
+
+  /** The state of the controls. */
+  render() {
+    const { $, t } = this.d;
+    if (!this.open) return;
+    const ready = this.opened !== null;
+    const busy = this.recording !== null;
+    const format = filmFormat();
+    $('replay-canvas').hidden = !ready;
+    $('replay-play').textContent = t(this.playing ? 'replay_stop' : 'replay_play');
+    $('replay-play').disabled = !ready || busy;
+    $('replay-save').textContent = t(busy ? 'replay_cancel' : 'replay_save');
+    $('replay-save').disabled = !ready || !format;
+    for (const id of ['replay-me', 'replay-dx', 'replay-english', 'replay-list']) $(id).disabled = busy || (id !== 'replay-list' && !ready);
+    $('replay-english-field').hidden = this.d.lang() === 'en';
+    $('replay-webm').hidden = !(format === null || format.ext === 'webm');
+    $('replay-webm').textContent = t(format === null ? 'replay_no_format' : 'replay_webm');
+    let share = false;
+    try {
+      share = this.saved !== null && Boolean(navigator.canShare?.({ files: [this.saved.file] }));
+    } catch {
+      share = false;
+    }
+    $('replay-share').hidden = !share;
+    const list = $('replay-list');
+    const rows = this.rows();
+    $('replay-list-field').hidden = rows.length < 2 && !(rows.length === 1 && !this.film);
+    const options = rows.map((f) => [String(f.id), `${f.clock}  ${f.dx || 'DX'}${f.live ? ` (${t('replay_going_on')})` : ''}`]);
+    if (!this.film) options.unshift(['', '–']);
+    if (options.length !== list.options.length || options.some(([v, x], i) => list.options[i].value !== v || list.options[i].text !== x)) list.replaceChildren(...options.map(([v, x]) => new Option(x, v)));
+    list.value = this.film ? String(this.film.id) : '';
+    this.renderNote();
+  }
+}
+
+/** Loads the font of the texts of a film for a language whose letters a computer may not have. */
+async function filmFont(lang, texts, bytes) {
+  if (!['ja', 'zh', 'ko'].includes(lang)) return;
+  if (filmFont.lang !== lang) {
+    const source = bytes ? bytes() : `url("fonts/NotoSansCJK-${lang}.woff2")`;
+    if (!source) return;
+    const face = new FontFace('Cw film', source);
+    try {
+      await face.load();
+    } catch {
+      return; // the computer's own font, when it has one
+    }
+    if (filmFont.face) document.fonts.delete(filmFont.face);
+    document.fonts.add(face);
+    filmFont.face = face;
+    filmFont.lang = lang;
+  }
+  await document.fonts.load('76px "Cw film"', Object.values(texts).join(''));
+}
+
+// The page that the program writes for a film (FUNC5.5): one HTML file with the window of "Replay of the DX" (replay-ui.js) and one film in it.
+// tools/web/film-file.mjs puts this file, film.js, film-save.js and replay-ui.js into the template of the program. It opens from the disk, asks
+// the network for nothing, and takes the film (the callsigns and the letters come from the air) as data only.
+
+const $ = (id) => document.getElementById(id);
+const { film, texts } = Object.fromEntries(['film', 'texts'].map((id) => [id, JSON.parse($(id).textContent)]));
+const bytes = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+const lang = Object.hasOwn(texts, film.lang) ? film.lang : 'en';
+
+const t = (key, ...args) => args.reduce((s, a) => s.replace('{}', () => String(a)), texts[lang][key] ?? key);
+document.documentElement.lang = lang;
+document.title = `${film.me} – ${film.dx || 'DX'} · ${t('replay_title')}`;
+document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+document.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
+
+const ui = new ReplayUi({
+  $,
+  t,
+  alone: true,
+  lang: () => lang,
+  texts: async (l) => texts[l],
+  font: () => (film.font ? bytes(film.font).buffer : null),
+  myCall: () => film.me,
+  download: (blob, name) => {
+    const url = URL.createObjectURL(blob);
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  },
+});
+ui.bind();
+const sound = bytes(film.sound);
+await ui.show({ ...film, sound: new Int16Array(sound.buffer), session: 0, id: 1, clock: '' }); // `partial`: the contact was still going on
+window.filmPage = ui; // read by the tests
+</script>
+</body>
+</html>

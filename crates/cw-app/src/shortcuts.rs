@@ -9,8 +9,11 @@ use egui::{Key, Modifiers};
 /// What a shortcut asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    /// `Ctrl+Shift+Enter`: start or stop (not `Ctrl+Enter`: N1MM logs without sending with it).
+    /// `Ctrl+Shift+Enter`: start or stop.
     StartStop,
+    /// `Ctrl+Enter`: the radio is tuned to the next station of the queue of the Contest area (FUNC2.7, the key chosen on
+    /// 2026-12-23). With [`Action::StartStop`] on the same key, `Shift` tells them apart.
+    TuneNext,
     /// `Ctrl+Backspace`: clear the text (a notice offers "Undo" for 10 s). Not `Ctrl+L`: browsers keep it.
     ClearText,
     /// `Ctrl+,`: open the settings window.
@@ -56,6 +59,8 @@ pub enum Action {
     LearnPause,
     /// `L`: the Learn area is back at the live sound (T49.4).
     LearnLive,
+    /// `Ctrl+R`: the radio goes back to where it stood before `Ctrl+Enter` (FUNC2.13).
+    TuneBack,
     /// `N`, `F`, `K`, `H`, `B` (no modifier): the queue "Next Best Station" of the Contest area (M50, T50.4): the next proposal, pin or unpin,
     /// skip until the next CQ, listen (the tone of the program, never the radio) and back.
     Sap(cw_lang::sap::ActionKind),
@@ -70,6 +75,10 @@ pub enum Action {
     /// `Z`: "Magic selection" (M50, T50.7) opens with the last 6 s round the tuning, or closes. While it is open the arrows move the
     /// rectangle (`Shift` resizes it), `Enter` confirms, `Space` plays, `S` is the speed and `Esc` closes.
     Magnify,
+    /// `V`: the window of "Replay of the DX" with the newest film (FUNC5.5).
+    Replay,
+    /// `Q`: the panel "A place for CQ", or away with it (FUNC4.3). While it is open the arrows choose, `Enter` tunes the radio and `Esc` closes.
+    CqPlace,
     /// `Space` (no modifier): the audio file that plays pauses, or goes on (T57.1, D3). It does nothing while a control has the keyboard
     /// focus (a button takes Space itself), for an IQ file (its own Space plays the decoded text) or when no file plays.
     FilePause,
@@ -93,7 +102,7 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const NONE: Modifiers = Modifiers::NONE;
 
 /// The shortcuts, in the order of the list. The page has the same table in `web/app.js`.
-pub const ENTRIES: [Entry; 36] = [
+pub const ENTRIES: [Entry; 40] = [
     Entry {
         press: (Key::Enter, Modifiers { shift: true, ..CMD }),
         action: Some(Action::StartStop),
@@ -287,6 +296,18 @@ pub const ENTRIES: [Entry; 36] = [
         keys: "B",
     },
     Entry {
+        press: (Key::Enter, CMD),
+        action: Some(Action::TuneNext),
+        text: |s| s.sc_tune_next,
+        keys: "Ctrl+Enter",
+    },
+    Entry {
+        press: (Key::R, CMD),
+        action: Some(Action::TuneBack),
+        text: |s| s.sc_tune_back,
+        keys: "Ctrl+R",
+    },
+    Entry {
         press: (Key::Plus, NONE),
         action: Some(Action::WfSpeed(1)),
         text: |s| s.sc_wf_speed,
@@ -297,6 +318,18 @@ pub const ENTRIES: [Entry; 36] = [
         action: Some(Action::Magnify),
         text: |s| s.sc_magnify,
         keys: "Z",
+    },
+    Entry {
+        press: (Key::V, NONE),
+        action: Some(Action::Replay),
+        text: |s| s.sc_replay,
+        keys: "V",
+    },
+    Entry {
+        press: (Key::Q, NONE),
+        action: Some(Action::CqPlace),
+        text: |s| s.sc_cq,
+        keys: "Q",
     },
     Entry {
         press: (Key::Space, NONE),
@@ -344,6 +377,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
     let area = modifiers.command || modifiers.alt;
     match key {
         Key::Enter if modifiers.command && modifiers.shift => Some(Action::StartStop),
+        Key::Enter if modifiers.command && !modifiers.alt => Some(Action::TuneNext),
         Key::F1 if modifiers.command => Some(Action::About),
         Key::Backspace if modifiers.command => Some(Action::ClearText),
         Key::Comma if modifiers.command => Some(Action::OpenSettings),
@@ -368,6 +402,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
         Key::X if !modifiers.command && !modifiers.alt && !modifiers.shift => {
             Some(Action::SwapRoles)
         }
+        Key::R if modifiers.command && !modifiers.alt && !modifiers.shift => Some(Action::TuneBack),
         Key::Period if modifiers.command => Some(Action::ToggleCompact),
         Key::T if modifiers.command => Some(Action::ToggleOnTop),
         Key::M if modifiers.command => Some(Action::ToggleMode),
@@ -422,6 +457,8 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
             Some(Action::Sap(ActionKind::Back))
         }
         Key::Z if !modifiers.command && !modifiers.alt && !modifiers.shift => Some(Action::Magnify),
+        Key::V if !modifiers.command && !modifiers.alt && !modifiers.shift => Some(Action::Replay),
+        Key::Q if !modifiers.command && !modifiers.alt && !modifiers.shift => Some(Action::CqPlace),
         Key::Space if !modifiers.command && !modifiers.alt && !modifiers.shift => {
             Some(Action::FilePause)
         }
@@ -430,7 +467,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
 }
 
 /// The keys `action_for` knows about, in the order they are polled.
-pub const KEYS: [Key; 37] = [
+pub const KEYS: [Key; 38] = [
     Key::Enter,
     Key::F1,
     Key::Backspace,
@@ -467,6 +504,7 @@ pub const KEYS: [Key; 37] = [
     Key::K,
     Key::H,
     Key::Z,
+    Key::Q,
     Key::Space,
 ];
 
@@ -513,8 +551,16 @@ mod tests {
             action_for(Key::Enter, start, false),
             Some(Action::StartStop)
         );
-        // Ctrl+Enter alone is N1MM's "log without sending": it must not stop the decoder
-        assert_eq!(action_for(Key::Enter, Modifiers::COMMAND, false), None);
+        // Ctrl+Enter alone tunes the radio (FUNC2.7): it must not stop the decoder, and a text field keeps it
+        assert_eq!(
+            action_for(Key::Enter, Modifiers::COMMAND, false),
+            Some(Action::TuneNext)
+        );
+        assert_eq!(action_for(Key::Enter, Modifiers::COMMAND, true), None);
+        assert_eq!(
+            action_for(Key::Enter, Modifiers::COMMAND | Modifiers::ALT, false),
+            None
+        );
         assert_eq!(
             action_for(Key::F1, Modifiers::COMMAND, false),
             Some(Action::About)
@@ -749,10 +795,15 @@ mod tests {
             ("shortcuts-en.txt", &crate::strings::EN),
         ] {
             let want = std::fs::read_to_string(dir.join(name)).unwrap();
-            // the page has the program-only lines out (the full window on top is a window of the system)
+            // the page has the program-only lines out (the full window on top is a window of the system; the keys that tune the radio
+            // come to the page with FUNC2.11)
             let ours: String = list_text_in(strings, 10.0)
                 .lines()
-                .filter(|l| !l.starts_with("Ctrl+T "))
+                .filter(|l| {
+                    !["Ctrl+T ", "Ctrl+Enter ", "Ctrl+R "]
+                        .iter()
+                        .any(|k| l.starts_with(k))
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             assert_eq!(ours, want.trim_end(), "{name}");

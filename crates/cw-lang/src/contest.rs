@@ -23,6 +23,8 @@ pub enum DecoderRule {
     SingleOk,
     /// Assistance is allowed in the categories of the contest (some exception may be noted).
     Allowed,
+    /// Every decoder is forbidden.
+    Forbidden,
     /// Not checked.
     #[default]
     Unknown,
@@ -35,6 +37,7 @@ impl DecoderRule {
             "assisted" => Some(DecoderRule::Assisted),
             "single_ok" => Some(DecoderRule::SingleOk),
             "allowed" => Some(DecoderRule::Allowed),
+            "forbidden" => Some(DecoderRule::Forbidden),
             "unknown" => Some(DecoderRule::Unknown),
             _ => None,
         }
@@ -46,6 +49,7 @@ impl DecoderRule {
             DecoderRule::Assisted => "assisted",
             DecoderRule::SingleOk => "single_ok",
             DecoderRule::Allowed => "allowed",
+            DecoderRule::Forbidden => "forbidden",
             DecoderRule::Unknown => "unknown",
         }
     }
@@ -63,16 +67,19 @@ pub enum RuleKind {
     AllowedAll,
     /// Assistance is allowed in all categories except the Classic overlay.
     AllowedNoClassic,
+    /// Decoders are forbidden for every entrant.
+    Forbidden,
 }
 
 impl RuleKind {
-    /// Parses the catalogue's name (`assisted`, `multi_forbidden`, `allowed_all`, `allowed_no_classic`).
+    /// Parses the catalogue's name (`assisted`, `multi_forbidden`, `allowed_all`, `allowed_no_classic`, `forbidden`).
     pub fn parse(s: &str) -> Option<RuleKind> {
         match s {
             "assisted" => Some(RuleKind::Assisted),
             "multi_forbidden" => Some(RuleKind::MultiForbidden),
             "allowed_all" => Some(RuleKind::AllowedAll),
             "allowed_no_classic" => Some(RuleKind::AllowedNoClassic),
+            "forbidden" => Some(RuleKind::Forbidden),
             _ => None,
         }
     }
@@ -84,6 +91,7 @@ impl RuleKind {
             RuleKind::Assisted => DecoderRule::Assisted,
             RuleKind::MultiForbidden => DecoderRule::SingleOk,
             RuleKind::AllowedAll | RuleKind::AllowedNoClassic => DecoderRule::Allowed,
+            RuleKind::Forbidden => DecoderRule::Forbidden,
         }
     }
 
@@ -94,6 +102,7 @@ impl RuleKind {
             RuleKind::MultiForbidden => "multi_forbidden",
             RuleKind::AllowedAll => "allowed_all",
             RuleKind::AllowedNoClassic => "allowed_no_classic",
+            RuleKind::Forbidden => "forbidden",
         }
     }
 }
@@ -362,7 +371,7 @@ fn parse_entry(v: &Value, read: ListReader) -> Result<ContestEntry, String> {
     let decoder_rule_kind = match text("decoder_rule_kind") {
         None => None,
         Some(k) => Some(RuleKind::parse(&k).ok_or_else(|| {
-            format!("`decoder_rule_kind` '{k}' is not assisted, multi_forbidden, allowed_all or allowed_no_classic")
+            format!("`decoder_rule_kind` '{k}' is not assisted, multi_forbidden, allowed_all, allowed_no_classic or forbidden")
         })?),
     };
     if let Some(k) = decoder_rule_kind.filter(|k| k.rule() != decoder_rule) {
@@ -760,17 +769,26 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalogue_has_a_kind_that_matches_its_rule_in_every_entry() {
+    fn the_shipped_catalogue_has_a_kind_that_matches_its_rule_or_no_rule_at_all() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
         let text = std::fs::read_to_string(root.join("contests.json")).expect("the catalogue");
         let c = Catalogue::from_json(&text, &root).expect("parses");
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         for e in &c.entries {
-            let k = e
-                .decoder_rule_kind
-                .unwrap_or_else(|| panic!("{} has no kind", e.id));
+            let Some(k) = e.decoder_rule_kind else {
+                // the rules say nothing of a decoder: nothing is claimed
+                assert_eq!(e.decoder_rule, DecoderRule::Unknown, "{}", e.id);
+                assert_eq!(e.rule_text(), RuleText::Unknown, "{}", e.id);
+                assert!(e.decoder_rule_source.is_empty(), "{}", e.id);
+                continue;
+            };
             assert_eq!(k.rule(), e.decoder_rule, "{}", e.id);
             assert_eq!(e.rule_text(), RuleText::Kind(k));
+        }
+        // the first nine entries keep their kind
+        assert!(c.entries.len() >= 9);
+        for e in &c.entries[..9] {
+            assert!(e.decoder_rule_kind.is_some(), "{} has no kind", e.id);
         }
     }
 

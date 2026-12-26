@@ -19,13 +19,7 @@ const area = (page, which) =>
   }, which);
 
 try {
-  const page = await t.open({ width: 1200, height: 700, lang: 'pl' });
-  await page.evaluate(() => {
-    localStorage.setItem('cw.ws', 'contest');
-    localStorage.setItem('cw.mycall', 'SP9XYZ');
-  });
-  await page.reload();
-  await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  const page = await t.open({ width: 1200, height: 700, lang: 'pl', storage: { ws: 'contest', mycall: 'SP9XYZ' } });
   await page.feed('dxup', { config: { mode: 'fixed', freq_hz: 600 } });
   const run = await area(page, 'run');
   check('T38.12: the caller DL1ABC is not the run station (the run row has no DL1ABC)', run !== null && !run.big.includes('DL1ABC') && run.addressee !== 'DL1ABC', JSON.stringify(run));

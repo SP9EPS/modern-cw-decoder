@@ -112,6 +112,11 @@ impl GreedyCtc {
         }
     }
 
+    /// The temperature of the confidence (see [`GreedyCtc::with_temperature`]).
+    pub fn temperature(&self) -> f32 {
+        1.0 / self.inv_temp
+    }
+
     /// Turns the prosign rule (T21.22) on or off. With a rule, a run of a prosign or `<ERR>`
     /// token whose `confidence` is below `min_conf` is dropped or replaced (see
     /// [`ProsignFallback`]); every other token is emitted as without it.
@@ -189,6 +194,11 @@ impl GreedyCtc {
     pub fn blank_run(&self) -> u64 {
         self.blank_run
     }
+
+    /// Whether the last frame is of a space.
+    pub fn in_space(&self) -> bool {
+        self.prev == SPACE
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +254,14 @@ mod tests {
         g.flush(&mut out);
         assert_eq!(out.len(), 1);
         out.remove(0)
+    }
+
+    #[test]
+    fn the_temperature_is_the_one_that_was_given() {
+        for t in [1.0, 1.62, 2.0] {
+            assert!((GreedyCtc::with_temperature(t).temperature() - t).abs() < 1e-6);
+        }
+        assert!((GreedyCtc::new().temperature() - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -467,5 +485,19 @@ mod tests {
             seen.push(g.blank_run());
         }
         assert_eq!(seen, vec![1, 2, 3, 0, 1, 2]);
+    }
+
+    #[test]
+    fn the_last_frame_is_of_a_space_or_not() {
+        assert!(!GreedyCtc::new().in_space());
+        let space = SPACE as usize;
+        for (tokens, want) in [
+            (vec![9, space], true),
+            (vec![space, space], true),
+            (vec![space, 0], false),
+            (vec![space, 9], false),
+        ] {
+            assert_eq!(run(&tokens).0.in_space(), want, "{tokens:?}");
+        }
     }
 }

@@ -3,6 +3,9 @@
 use crate::spectrum::{SPEC_BINS, SPEC_BIN_HZ, SPEC_HOP};
 
 const WARMUP_ROWS: u64 = 96;
+/// The rows before the first update after [`Detector::forget`]: the average of about half a second. The noise alone then seldom has a peak three
+/// updates in a row, and the operator who changed the band does not wait three seconds.
+const FORGET_WARMUP_ROWS: u64 = 16;
 const SIMPLE_AVG_ROWS: u64 = 66;
 const EXP_ALPHA: f64 = 0.015;
 const UPDATE_EVERY: u64 = 4;
@@ -66,6 +69,8 @@ pub struct Track {
 #[derive(Clone)]
 struct Internal {
     track: Track,
+    /// When it was found, s.
+    born_s: f64,
     hits: u32,
     age: u32,
 }
@@ -75,12 +80,16 @@ struct Internal {
 pub struct Detector {
     cfg: DetectorConfig,
     avg: Vec<f64>,
+    /// The rows in the average, and how many of them the first update waits for.
     n: u64,
+    warmup_rows: u64,
     tracks: Vec<Internal>,
     confirmed_view: Vec<Track>,
     next_id: u32,
     scratch: Vec<f64>,
     floor: Vec<f64>,
+    /// How far below its true place the averaged spectrum lies, Hz: a shift moves it by whole bins only.
+    behind_hz: f64,
 }
 
 struct Candidate {
@@ -95,11 +104,13 @@ impl Detector {
             cfg,
             avg: vec![0.0; SPEC_BINS],
             n: 0,
+            warmup_rows: WARMUP_ROWS,
             tracks: Vec::new(),
             confirmed_view: Vec::new(),
             next_id: 1,
             scratch: Vec::with_capacity(2 * FLOOR_HALF + 1),
             floor: vec![0.0; SPEC_BINS],
+            behind_hz: 0.0,
         }
     }
 
@@ -115,7 +126,9 @@ impl Detector {
                 *a += EXP_ALPHA * (p - *a);
             }
         }
-        if n <= WARMUP_ROWS || !n.is_multiple_of(UPDATE_EVERY) {
+        // the new row lies where it should
+        self.behind_hz *= 1.0 - EXP_ALPHA;
+        if n <= self.warmup_rows || !n.is_multiple_of(UPDATE_EVERY) {
             return false;
         }
         let now = (SPEC_HOP as u64 * row_index + 512) as f64 / 8000.0;
@@ -143,9 +156,11 @@ impl Detector {
 
     /// Shifts everything the detector knows by `delta_hz` (the whole spectrum was shifted, e.g. the radio was retuned): the tracks keep
     /// their ids and move, the averaged spectrum moves by the nearest whole number of bins (the vacated bins take the mean of the
-    /// rest), and a track that leaves `min_hz..=max_hz` is dropped. The floor is computed afresh at the next update.
+    /// rest), and a track that leaves `min_hz..=max_hz` is dropped. The floor is computed afresh at the next update. What the bins leave
+    /// over goes with the next shift: the many small ones of a dial that is turned would otherwise carry the spectrum away from the tracks.
     pub fn shift(&mut self, delta_hz: f64) {
-        let bins = (delta_hz / SPEC_BIN_HZ).round() as i64;
+        let bins = ((delta_hz + self.behind_hz) / SPEC_BIN_HZ).round() as i64;
+        self.behind_hz += delta_hz - bins as f64 * SPEC_BIN_HZ;
         if bins != 0 {
             let n = self.avg.len() as i64;
             let mean = self.avg.iter().sum::<f64>() / self.avg.len().max(1) as f64;
@@ -169,6 +184,28 @@ impl Detector {
         }
         self.confirmed_view
             .retain(|t| (lo..=hi).contains(&t.freq_hz));
+    }
+
+    /// Forgets every signal and the averaged spectrum: the radio is somewhere else (another band), and nothing heard so far is there. The ids go on,
+    /// and the signals of the new place are confirmed in about a second, not in the three and a half a new detector takes.
+    pub fn forget(&mut self) {
+        self.avg.fill(0.0);
+        (self.n, self.warmup_rows) = (0, FORGET_WARMUP_ROWS);
+        self.behind_hz = 0.0;
+        self.tracks.clear();
+        self.confirmed_view.clear();
+    }
+
+    /// The dial of the radio is turned faster than a track can follow: the averaged spectrum begins anew, for in it the signals would stay at the
+    /// tones they passed. The tracks stay but those found at `young_s` or later, which can be such a passing signal; new ones are confirmed in about
+    /// a second.
+    pub fn restart(&mut self, young_s: f64) {
+        self.avg.fill(0.0);
+        (self.n, self.warmup_rows) = (0, FORGET_WARMUP_ROWS);
+        self.behind_hz = 0.0;
+        self.tracks.retain(|t| t.born_s < young_s);
+        let ids: Vec<u32> = self.tracks.iter().map(|t| t.track.id).collect();
+        self.confirmed_view.retain(|t| ids.contains(&t.id));
     }
 
     /// Confirmed tracks, sorted by frequency.
@@ -304,6 +341,7 @@ impl Detector {
                             confirmed: false,
                             last_seen_s: now,
                         },
+                        born_s: now,
                         hits: 1,
                         age: 0,
                     });
@@ -740,5 +778,111 @@ mod tests {
         assert_eq!(det.tracks().len(), 1);
         det.shift(5000.0);
         assert!(det.tracks().is_empty());
+    }
+
+    /// The bands `x` one after another, the detector told of each change: the tracks after every update, with the seconds since the band began.
+    fn bands(x: &[Vec<f32>], mut visit: impl FnMut(usize, f64, &[Track])) {
+        let mut sa = SpectrumAnalyzer::new();
+        let mut det = Detector::new(DetectorConfig::default());
+        for (i, x) in x.iter().enumerate() {
+            let from = sa.total_samples();
+            // the rows that begin before the change still hold the other band
+            let blind = from.div_ceil(SPEC_HOP as u64);
+            if i > 0 {
+                det.forget();
+                assert!(det.tracks().is_empty());
+            }
+            sa.process(x, &mut |r, p| {
+                if r >= blind && det.push_row(r, p) {
+                    let t = (SPEC_HOP as u64 * r + 1024 - from) as f64 / 8000.0;
+                    visit(i, t, det.tracks());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_forgotten_band_leaves_nothing_and_the_new_one_is_found_in_about_a_second() {
+        let old = keyed(700.0, 30.0, 10.0);
+        let new = keyed(1200.0, 10.0, 8.0);
+        // a band that is 20 dB louder or quieter as a whole
+        for gain in [1.0, 10.0, 0.1] {
+            let new: Vec<f32> = new.iter().map(|x| gain * x).collect();
+            let (mut before, mut found) = (0, f64::INFINITY);
+            bands(&[old.clone(), new], |band, t, tracks| {
+                if band == 0 {
+                    before = tracks.last().map_or(before, |x| x.id);
+                    return;
+                }
+                for x in tracks {
+                    assert!((x.freq_hz - 1200.0).abs() < 5.0, "gain {gain}, {t}: {x:?}");
+                    assert!(x.id > before, "a new id");
+                    found = found.min(t);
+                }
+            });
+            assert!(before > 0 && found <= 1.2, "gain {gain}: {found} s");
+        }
+    }
+
+    #[test]
+    fn the_noise_of_a_new_band_seldom_makes_a_track() {
+        let mut made = 0;
+        for seed in 1..=40 {
+            let noise = |s| gen(&[], 0.1, 5.0, s);
+            let mut any = false;
+            bands(&[noise(seed), noise(100 + seed)], |band, _, t| {
+                any |= band == 1 && !t.is_empty();
+            });
+            made += usize::from(any);
+        }
+        assert!(made <= 1, "{made} of 40");
+    }
+
+    #[test]
+    fn many_small_shifts_move_the_spectrum_as_far_as_the_tracks() {
+        // 20 steps of 3 Hz: each is less than half a bin, together they are 60 Hz
+        let mut sa = SpectrumAnalyzer::new();
+        let mut det = Detector::new(DetectorConfig::default());
+        sa.process(&keyed(700.0, 20.0, 12.0), &mut |r, p| {
+            det.push_row(r, p);
+        });
+        let peak = |d: &Detector| {
+            (0..SPEC_BINS)
+                .max_by(|&a, &b| d.avg[a].total_cmp(&d.avg[b]))
+                .unwrap()
+        };
+        let (k0, f0) = (peak(&det), det.tracks()[0].freq_hz);
+        for _ in 0..20 {
+            det.shift(3.0);
+        }
+        assert_eq!(peak(&det), k0 + 8); // 62.5 Hz, the nearest whole number of bins
+        assert!((det.tracks()[0].freq_hz - f0 - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_old_tracks_and_finds_no_signal_that_is_gone() {
+        let mut sa = SpectrumAnalyzer::new();
+        let mut det = Detector::new(DetectorConfig::default());
+        let mut row = 0;
+        let mut hear = |det: &mut Detector, hz: f64| {
+            let from = row + 4; // the windows before it hold the tone before
+            sa.process(&keyed(hz, 20.0, 6.0), &mut |_, p| {
+                if row >= from {
+                    det.push_row(row, p);
+                }
+                row += 1;
+            });
+        };
+        hear(&mut det, 700.0);
+        let id = det.tracks()[0].id;
+        hear(&mut det, 1500.0);
+        assert_eq!(det.tracks().len(), 2);
+        det.restart(5.9);
+        assert_eq!(det.tracks().len(), 1, "the young one is not kept");
+        assert_eq!(det.tracks()[0].id, id);
+        hear(&mut det, 1100.0);
+        let hz: Vec<f64> = det.tracks().iter().map(|t| t.freq_hz.round()).collect();
+        assert!(hz.iter().all(|f| (f - 1500.0).abs() > 50.0), "{hz:?}");
+        assert!(hz.iter().any(|f| (f - 1100.0).abs() < 5.0), "{hz:?}");
     }
 }

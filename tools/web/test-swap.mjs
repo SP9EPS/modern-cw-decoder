@@ -317,6 +317,7 @@ try {
     await page.fill('#watch-input', '');
     await page.dispatchEvent('#watch-input', 'change');
   });
+  await page.context().close();
 
   // C3: the saved watch list is checked after the page loads, without an error and with the alarm armed
   const page2 = await t.open({
@@ -336,8 +337,9 @@ try {
   await page2.feed('ragchew', { config: { mode: 'fixed', freq_hz: 600 } });
   const alarms = await page2.evaluate(() => window.__cw.alerts.map((a) => a.watched));
   check('R8: the saved watch list raises an alarm for a watched callsign in the audio', alarms.includes('DL1ABC'), JSON.stringify(alarms));
+  await page2.context().close();
 
-  // R11: a slow load of the language model (lm-v1 or, with "Revise as it goes" on by default since T48.10, lm-ragchew-open-v1) does not hold up the answers that need only the wasm (callsign check)
+  // R11: a slow load of the language model (lm-v1 or, with "Revise as it goes" on by default since T48.10, lm-ragchew-open-v2) does not hold up the answers that need only the wasm (callsign check)
   const slow = await t.open({
     width: 1200,
     height: 700,

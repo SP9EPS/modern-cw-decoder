@@ -5,11 +5,12 @@
 use crate::error::IqError;
 use cw_core::decoder::{chars_to_string, ChannelMemory, DecodedChar, FeatFrame};
 use cw_core::token::SPACE;
+use cw_decode::second::HeardCalls;
 use cw_decode::Model;
 use cw_engine::annotation::ANN_LEVEL_FEATURE;
 use cw_engine::{
-    load_context_parts, scorer_from_parts, ContextConfig, DecoderKind, Engine, EngineConfig,
-    EngineEvent, EngineParts, Mode,
+    load_context_parts, scorer_from_parts, second_reader, ContextConfig, DecoderKind, Engine,
+    EngineConfig, EngineEvent, EngineParts, Mode,
 };
 use cw_lang::callposterior::{beam_word_ranks, NbestWords};
 use cw_lang::cty::CtyTable;
@@ -80,7 +81,7 @@ impl TrackContext {
     /// Builds the context from a language model, a callsign book and a country file that are already in memory (no file
     /// system, T43.1b); `config` supplies the weights and the profile (its paths are not used). Gives the same context
     /// as [`TrackContext::load`] with files of the same content. The country file is used only when the profile asks for
-    /// the zone check.
+    /// the zone check. The second opinion, when `config` asks for it, uses the same language model.
     pub fn from_memory(
         config: ContextConfig,
         lm: NgramModel,
@@ -88,16 +89,38 @@ impl TrackContext {
         cty: Option<CtyTable>,
     ) -> Result<Self, IqError> {
         let book = book.map(Arc::new);
-        let scorer = scorer_from_parts(&config, lm, book.as_deref())
-            .map_err(|e| IqError::Decoder(format!("context: {e}")))?;
+        let wrong = |e: cw_engine::EngineError| IqError::Decoder(format!("context: {e}"));
+        let second = match &config.second {
+            Some(s) => Some(second_reader(&lm, book.as_deref(), None, s).map_err(wrong)?),
+            None => None,
+        };
+        let scorer = scorer_from_parts(&config, lm, book.as_deref()).map_err(wrong)?;
         let parts = EngineParts {
             model: None,
             scorer: Some(scorer),
             book,
             cty: cty.map(Arc::new),
             memory: None,
+            second,
+            heard: None,
         };
         Ok(TrackContext { config, parts })
+    }
+
+    /// The same context for tracks that are decoded side by side, the stretches of time one after another: a callsign that one of them
+    /// hears is known to the second opinion about the others ([`ContextConfig::second`]) after [`TrackContext::share_heard`]. In the
+    /// context as it is loaded each track knows only its own.
+    pub fn side_by_side(&self) -> TrackContext {
+        let mut c = self.clone();
+        c.parts.heard = Some(HeardCalls::default());
+        c
+    }
+
+    /// What the tracks have heard becomes known to all of them; to be called while none of them is being decoded.
+    pub fn share_heard(&self) {
+        if let Some(h) = &self.parts.heard {
+            h.share();
+        }
     }
 
     /// The configuration the context was loaded with.
@@ -107,8 +130,9 @@ impl TrackContext {
 }
 
 /// A transmission the context revised, as the engine reports it (engine time, seconds): its
-/// greedy text and the text with context. Only transmissions whose text changed are reported.
-#[derive(Clone, Debug, PartialEq)]
+/// greedy text and the text with context. Only those whose text changed are reported, and those with a text of the second opinion
+/// also when it is the same (its confidence is not).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackRevision {
     /// Time of the first frame, engine time.
     pub t_start: f64,
@@ -121,6 +145,10 @@ pub struct TrackRevision {
     /// The tokens of `ctx` (as `Revision::ctx_tokens`), the ones put in place of the characters
     /// of the transmission.
     pub ctx_tokens: Vec<u8>,
+    /// The time of each of them, engine time, where it is known (as `Revision::ctx_times`).
+    pub ctx_times: Vec<f64>,
+    /// Whether it is the text of the second opinion (as `Revision::second`).
+    pub second: bool,
 }
 
 /// The acoustic n-best list of one transmission of the engine (P2, [`TrackDecoder::keep_nbest`]),
@@ -141,10 +169,12 @@ pub struct TrackDecoder {
     events: Vec<EngineEvent>,
     chars: Vec<(DecodedChar, Option<f32>)>,
     freq: Vec<(f64, f64)>,
-    level: Vec<(f64, f32)>,
+    /// The level of every feature frame. Their times are not stored: there are 250 a second for each of hundreds of tracks, and
+    /// they follow from `level_runs` (FUNC1.2).
+    level: Vec<f32>,
+    /// `(index in `level`, time of the opening)`: from this index on the frames are counted from this opening of the channel.
+    level_runs: Vec<(usize, f64)>,
     revisions: Vec<TrackRevision>,
-    open_s: f64,
-    frames: u64,
     pushed: u64,
     /// Whether the feature frames are kept (`keep_features`, T38.5a); off by default.
     keep_feats: bool,
@@ -263,9 +293,8 @@ impl TrackDecoder {
             chars: Vec::new(),
             freq: Vec::new(),
             level: Vec::new(),
+            level_runs: vec![(0, 0.0)],
             revisions: Vec::new(),
-            open_s: 0.0,
-            frames: 0,
             pushed: 0,
             keep_feats: false,
             feats: Vec::new(),
@@ -351,8 +380,7 @@ impl TrackDecoder {
             }
             match e {
                 EngineEvent::ChannelOpened { time_s, .. } => {
-                    self.open_s = time_s;
-                    self.frames = 0;
+                    self.level_runs.push((self.level.len(), time_s));
                     self.openings += 1;
                 }
                 EngineEvent::Char { ch, .. } => {
@@ -367,6 +395,8 @@ impl TrackDecoder {
                     raw,
                     ctx,
                     ctx_tokens,
+                    ctx_times,
+                    second,
                     ..
                 } => self.revisions.push(TrackRevision {
                     t_start,
@@ -374,13 +404,13 @@ impl TrackDecoder {
                     raw,
                     ctx,
                     ctx_tokens,
+                    ctx_times,
+                    second,
                 }),
                 EngineEvent::Features { frames, .. } => {
                     for f in &frames {
-                        let t = self.open_s + cw_core::timing::frame_time(self.frames);
                         self.level
-                            .push((t, cw_core::consts::FEAT_SCALE * f[ANN_LEVEL_FEATURE]));
-                        self.frames += 1;
+                            .push(cw_core::consts::FEAT_SCALE * f[ANN_LEVEL_FEATURE]);
                     }
                     if self.keep_feats {
                         self.feats.extend_from_slice(&frames);
@@ -413,6 +443,11 @@ impl TrackDecoder {
         }
     }
 
+    /// The audio is cut here in the middle of what the station sends (see [`Engine::cut_sound`]).
+    pub fn cut_sound(&mut self) {
+        self.engine.cut_sound();
+    }
+
     /// Flushes the decoder at the end of the audio.
     pub fn finish(&mut self) {
         self.engine.finish(&mut self.events);
@@ -429,9 +464,18 @@ impl TrackDecoder {
         &self.freq
     }
 
-    /// `(frame time, 4 · feature 6)`.
-    pub fn level_track(&self) -> &[(f64, f32)] {
-        &self.level
+    /// `(frame time, 4 · feature 6)` of every feature frame, in order.
+    pub fn level_track(&self) -> impl Iterator<Item = (f64, f32)> + '_ {
+        self.level_runs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(from, open_s))| {
+                let to = self.level_runs.get(i + 1).map_or(self.level.len(), |r| r.0);
+                self.level[from..to]
+                    .iter()
+                    .enumerate()
+                    .map(move |(k, &l)| (open_s + cw_core::timing::frame_time(k as u64), l))
+            })
     }
 
     /// The revisions made by the context, in engine time (empty without context).
@@ -469,6 +513,11 @@ impl TrackDecoder {
             / n as f64
     }
 
+    /// Speed estimate of the channel when the last character came, WPM.
+    pub fn last_wpm(&self) -> Option<f64> {
+        self.chars.last().and_then(|c| c.1.map(f64::from))
+    }
+
     /// Median speed estimate over the characters, WPM.
     pub fn wpm(&self) -> Option<f64> {
         let mut v: Vec<f64> = self
@@ -486,6 +535,93 @@ impl TrackDecoder {
     /// Current channel frequency (600 Hz plus what AFC found), Hz.
     pub fn freq_hz(&self) -> f64 {
         self.freq.last().map_or(TRACK_PITCH_HZ, |f| f.1)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod second_tests {
+    use super::*;
+    use cw_engine::{ContextProfile, SecondOpinion, SECOND_LM_FILE};
+    use cw_sim::iq::{render_iq, IqScene, IqStation};
+
+    pub(crate) fn root(rel: &str) -> PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        root.join(rel)
+    }
+
+    /// A context with the second opinion that knows two callsigns.
+    pub(crate) fn context() -> TrackContext {
+        let lm_path = root("models").join(SECOND_LM_FILE);
+        let lm = NgramModel::load(&lm_path).unwrap();
+        let config = ContextConfig {
+            lm_path: lm_path.clone(),
+            scp_path: None,
+            cty_path: None,
+            lm_weight: 0.1,
+            call_bonus: 4.0,
+            profile: ContextProfile::General,
+            length_bonus: 0.0,
+            beam: cw_engine::DEFAULT_BEAM,
+            n_best: cw_engine::DEFAULT_N_BEST,
+            lm_mode: false,
+            memory: false,
+            rolling: false,
+            words_path: None,
+            abbrev_path: None,
+            word_bonus: 0.0,
+            word_letter_bonus: 0.0,
+            second: Some(SecondOpinion {
+                lm_path,
+                at_once: 0,
+                talk: false,
+            }),
+        };
+        let book = CallBook::from_bytes(b"SP9ABC\nDL1XYZ\n");
+        TrackContext::from_memory(config, lm, Some(book), None).unwrap()
+    }
+
+    /// What the tracks have heard, in words to compare.
+    pub(crate) fn heard(c: &TrackContext) -> String {
+        format!("{:?}", c.parts.heard)
+    }
+
+    /// A station at `offset_hz` that sends a text with a callsign of the book once.
+    pub(crate) fn station(sample_rate: u32, offset_hz: f64, duration_s: f64) -> Vec<(f32, f32)> {
+        render_iq(&IqScene {
+            seed: 3,
+            sample_rate,
+            duration_s,
+            noise_dbfs: -50.0,
+            stations: vec![IqStation {
+                text: "CQ TEST DE SP9ABC SP9ABC TEST".into(),
+                wpm: 24.0,
+                offset_hz,
+                snr_db: 25.0,
+                start_s: 2.0,
+                repeat_gap_s: None,
+                carrier: false,
+            }],
+        })
+    }
+
+    #[test]
+    fn a_track_that_is_cut_keeps_the_text_of_the_network() {
+        // the tiny network is sure of nothing, so a whole transmission is read again
+        let model = load_model(&root("testdata/model-tiny")).unwrap();
+        let x = station(8000, 600.0, 18.0);
+        let audio: Vec<f32> = x.iter().map(|f| f.0).collect();
+        let again = |cut: bool| {
+            let mut d = TrackDecoder::with_context(model.clone(), &context()).unwrap();
+            d.push(&audio[..80_000]);
+            if cut {
+                d.cut_sound();
+            }
+            d.push(&audio[80_000..]);
+            d.finish();
+            d.revisions().iter().filter(|r| r.second).count()
+        };
+        assert!(again(false) > 0);
+        assert_eq!(again(true), 0);
     }
 }
 
@@ -520,6 +656,7 @@ mod memory_tests {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
+            second: None,
         })
         .unwrap()
     }
@@ -622,7 +759,7 @@ mod mode_tests {
         // determinism: the same decoder, bit for bit
         assert_eq!(old.text(), new.text());
         assert_eq!(old.freq_track(), new.freq_track());
-        assert_eq!(old.level_track(), new.level_track());
+        assert!(old.level_track().eq(new.level_track()));
         assert_eq!(old.chars(), new.chars());
         assert_eq!(old.openings(), new.openings());
         assert_eq!(old.first_lock_hz(), new.first_lock_hz());
@@ -740,5 +877,22 @@ mod mode_tests {
             .tx
             .iter()
             .all(|t| t.text_raw.as_deref() == Some(t.text.as_str())));
+    }
+
+    /// The times of the levels start again at every opening of the channel, also when two openings come with no frame between.
+    #[test]
+    fn level_times_follow_the_openings() {
+        let mut d = TrackDecoder::new(load_model(&root(DEFAULT_MODEL_DIR)).unwrap()).unwrap();
+        d.level = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        d.level_runs = vec![(0, 0.0), (2, 7.0), (2, 9.0), (4, 20.0)];
+        let t = cw_core::timing::frame_time;
+        let want = [
+            (t(0), 1.0),
+            (t(1), 2.0),
+            (9.0 + t(0), 3.0),
+            (9.0 + t(1), 4.0),
+            (20.0 + t(0), 5.0),
+        ];
+        assert!(d.level_track().eq(want));
     }
 }

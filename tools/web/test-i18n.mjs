@@ -20,6 +20,21 @@ try {
   for (const code of codes.slice(2)) tables[code] = STRINGS[code] = (await import(`../../web/lang/${code}.js`)).default;
   const en = tables.en;
   const placeholders = (s) => (s.match(/\{\}/g) ?? []).length;
+  // every key the page's code names has a text in the English table: a key known only to the program (the page showed the raw name
+  // "mark_margin_tip" under a marked row of Learn) or misspelled would be shown as its name. Seen are the literal keys of `t('…')`,
+  // `this.t('…')`, `text(lang, '…')` and the `data-i18n…` attributes; a key built at run time (`'decoder_' + kind`) is not seen here
+  {
+    const webDir = path.join(root, 'web');
+    const sources = fs.readdirSync(webDir).filter((f) => (f.endsWith('.js') && f !== 'strings.js') || f === 'index.html');
+    const used = new Map();
+    const patterns = [/\bt\(\s*(['"`])(\w+)\1(?!\s*\+)/g, /\btext\(\s*[\w.]+\s*,\s*(['"`])(\w+)\1(?!\s*\+)/g, /data-i18n(?:-[\w-]+)?=(["'])(\w+)\1/g];
+    for (const f of sources) {
+      const src = fs.readFileSync(path.join(webDir, f), 'utf8');
+      for (const re of patterns) for (const m of src.matchAll(re)) used.set(m[2], [...(used.get(m[2]) ?? []), f]);
+    }
+    const unknown = [...used].filter(([k]) => !(k in en)).map(([k, fs]) => `${k} (${[...new Set(fs)].join(', ')})`);
+    check(`every key the page's code names has an English text (${used.size} keys in ${sources.length} files)`, used.size > 500 && unknown.length === 0, JSON.stringify(unknown));
+  }
   for (const code of codes) {
     const table = tables[code];
     const missing = Object.keys(en).filter((k) => !(k in table));
@@ -91,12 +106,13 @@ try {
   // a stored choice of an old page ("pl", "en") loads
   const old = await t.open({ width: 1000, height: 700, lang: 'en' });
   check('an old stored "en" loads as English', (await old.evaluate(() => window.__cw.lang)) === 'en');
+  await page.context().close(); await old.context().close();
 
   // the layout in every language: the bar does not wrap more than it does in Polish, nothing sticks out of the page, no label of the
   // bar is cut (the texts are shortened in the language files, the layout stays), at 1000 and 800 px and at the width of a phone
   for (const width of [1000, 800, 375]) {
     const heights = {};
-    for (const code of codes) {
+    await t.each(codes, async (code, check) => {
       const p = await t.open({ width, height: 700, lang: code });
       await p.waitForFunction((c) => window.__cw.lang === c, code, { timeout: 15000 });
       await p.waitForTimeout(150);
@@ -117,8 +133,9 @@ try {
         check(`${code} @${width}: the button for a file is in the bar (${m.wav.form}, ${m.wav.width} px), with its whole name as the title when it is not whole`, ok, JSON.stringify(m.wav));
       }
       check(`${code} @${width}: nothing sticks out of the page, no label of the bar is cut`, m.overflow <= 0 && m.cut.length === 0, JSON.stringify(m));
+      check(`${code} @${width}: a page opened in the language has no errors`, p.errors.length === 0, p.errors.join(' | '));
       await p.context().close();
-    }
+    });
     const base = heights.en;
     const worse = Object.entries(heights).filter(([, h]) => h > base + 2).map(([c, h]) => `${c}:${h}`);
     check(`@${width}: the bar wraps no more than in English (${base} px)`, worse.length === 0, worse.join());

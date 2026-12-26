@@ -15,6 +15,8 @@ pub struct Assets {
     pub model_stream: Vec<u8>,
     /// Text of the n-gram model (`lm-v1.json`); needed for decoding with context.
     pub lm_json: Option<String>,
+    /// Text of the character model of the second opinion (`lm-v1.json` whatever `lm_json` is, T67.7); needed only for it.
+    pub second_lm_json: Option<String>,
     /// Bytes of a `MASTER.SCP` callsign book; optional.
     pub scp: Option<Vec<u8>>,
     /// Text of `cty.dat` for the zone check; optional.
@@ -42,14 +44,15 @@ impl Assets {
 
     /// Parses the n-gram model.
     pub fn lm(&self) -> Result<NgramModel, WebError> {
-        match &self.lm_json {
-            Some(t) if t.len() > MAX_PAGE_TEXT_BYTES => {
-                Err(WebError::Assets("the language model is too large".into()))
-            }
-            Some(t) => NgramModel::from_json(t)
-                .map_err(|e| WebError::Assets(format!("language model: {e}"))),
-            None => Err(WebError::Assets("the language model is missing".into())),
-        }
+        parse_lm(self.lm_json.as_deref(), "language model")
+    }
+
+    /// Parses the character model of the second opinion.
+    pub fn second_lm(&self) -> Result<NgramModel, WebError> {
+        parse_lm(
+            self.second_lm_json.as_deref(),
+            "character model of the second opinion",
+        )
     }
 
     /// The callsign book, if one was supplied.
@@ -99,6 +102,14 @@ impl Assets {
     }
 }
 
+fn parse_lm(json: Option<&str>, what: &str) -> Result<NgramModel, WebError> {
+    let text = json.ok_or_else(|| WebError::Assets(format!("the {what} is missing")))?;
+    if text.len() > MAX_PAGE_TEXT_BYTES {
+        return Err(WebError::Assets(format!("the {what} is too large")));
+    }
+    NgramModel::from_json(text).map_err(|e| WebError::Assets(format!("{what}: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,17 +120,24 @@ mod tests {
         assert!(!a.has_model());
         assert!(matches!(a.model(), Err(WebError::Assets(_))));
         assert!(matches!(a.lm(), Err(WebError::Assets(_))));
+        let e = a.second_lm().unwrap_err().to_string();
+        assert!(
+            e.contains("the character model of the second opinion is missing"),
+            "{e}"
+        );
         assert!(a.book().is_none());
         assert!(a.cty_table().unwrap().is_none());
         let bad = Assets {
             model_meta: "{".into(),
             model_stream: vec![1, 2, 3],
             lm_json: Some("not json".into()),
+            second_lm_json: Some("[1, 2]".into()),
             cty: Some("garbage".into()),
             ..Default::default()
         };
         assert!(matches!(bad.model(), Err(WebError::Assets(_))));
         assert!(matches!(bad.lm(), Err(WebError::Assets(_))));
+        assert!(matches!(bad.second_lm(), Err(WebError::Assets(_))));
         assert!(matches!(bad.cty_table(), Err(WebError::Assets(_))));
     }
 

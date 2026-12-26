@@ -223,6 +223,29 @@ impl SessionLog {
         });
     }
 
+    /// What the check after a tuning with the key said (FUNC2.8); `r` is a [`LogRecord::Tune`].
+    pub fn tune(&mut self, r: LogRecord) {
+        self.record(r);
+    }
+
+    /// A contact N1MM has logged or changed, taken at stream time `t` (T16.5).
+    pub fn contact(&mut self, t: f64, c: &cw_lang::n1mm::Contact) {
+        self.record(LogRecord::Contact {
+            t,
+            id: c.id.clone(),
+            unix_s: c.unix_s,
+            call: c.call.clone(),
+            freq_hz: c.rx_freq_hz,
+            mode: c.mode.clone(),
+            original: c.is_original,
+        });
+    }
+
+    /// A contact was deleted in N1MM (T16.5).
+    pub fn contact_deleted(&mut self, t: f64, id: &str) {
+        self.record(LogRecord::ContactDeleted { t, id: id.into() });
+    }
+
     fn record(&mut self, r: LogRecord) {
         let Some(log) = &mut self.log else { return };
         if let Err(e) = log.record(&r) {

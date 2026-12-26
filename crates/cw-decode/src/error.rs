@@ -36,6 +36,14 @@ pub enum DecodeError {
         /// Actual length.
         found: usize,
     },
+    /// A setting is out of its range.
+    #[error("{name} = {value} is out of range")]
+    Setting {
+        /// Name of the setting.
+        name: &'static str,
+        /// The value found.
+        value: f64,
+    },
     /// The inference backend failed.
     #[error("backend error: {0}")]
     Backend(String),

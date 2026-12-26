@@ -139,7 +139,7 @@ pub struct BenchArgs {
     /// Write the result JSON here.
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// `pause-v1`, `pileup-v1`, `pileup-v2`, `callrep-v1`, `tokens-v1`, `clean-v1`, `stress-v1`, `gap-v1`, `fist-v1`, `leak-v1`, `qrn-v1`, the profile suites (`contest-zone-v1`, `contest-serial-v1`, `dx-v1`, `ragchew-v1`, `ragchew-open-v1-draft`, `ragchew-open-v1`, `ragchew-long-v1-draft`; with `--context`: `decoded` is the revised text, `decoded_raw` the raw one) and `real:DIR`: write the reference and the decoded characters of every clip
+    /// `pause-v1`, `pileup-v1`, `pileup-v2`, `dxpile-v1-draft`, `callrep-v1`, `tokens-v1`, `clean-v1`, `stress-v1`, `gap-v1`, `fist-v1`, `leak-v1`, `qrn-v1`, the profile suites (`contest-zone-v1`, `contest-serial-v1`, `dx-v1`, `ragchew-v1`, `ragchew-open-v1-draft`, `ragchew-open-v1`, `ragchew-long-v1-draft`; with `--context`: `decoded` is the revised text, `decoded_raw` the raw one) and `real:DIR`: write the reference and the decoded characters of every clip
     /// here (JSON; does not change any bench number).
     #[arg(long)]
     pub(crate) dump_clips: Option<PathBuf>,
@@ -227,7 +227,7 @@ pub struct BenchArgs {
     #[arg(long)]
     pub memory: bool,
     /// Revise while a long transmission goes on (M48, T48.4), with `--context` on `synthetic-v1`,
-    /// `oov-v1`, `callrep-v1` and the profile suites, and the general profile (with another profile
+    /// `oov-v1`, `callrep-v1`, `tokens-v1`, `pause-v1` and the profile suites, and the general profile (with another profile
     /// it is ignored, with a warning): the context cuts a transmission into segments of about 8 s.
     /// The context searches are settled after every block of audio (1024 samples; 256 in
     /// `callrep-v1`), so the moment a revision comes out does not depend on the load of the
@@ -238,6 +238,11 @@ pub struct BenchArgs {
     /// Not with `--tune`.
     #[arg(long)]
     pub rolling: bool,
+    /// Second opinion (T67.7), with `--context` on `synthetic-v1`, `oov-v1`, `callrep-v1`, `tokens-v1`, `pause-v1` and the profile
+    /// suites: as in `cw-cli decode --second-lm`. `--out` gets `second` (transmissions read again, all clips), the clip records the number per clip.
+    /// Not with `--tune`.
+    #[arg(long, value_name = "FILE")]
+    pub second_lm: Option<PathBuf>,
     /// The word scorer (T48.7), with `--context` and the general profile (see `cw-cli decode
     /// --words`); not with `--tune`. `--out` gets a `words` object only when it is on.
     #[command(flatten)]
@@ -273,35 +278,10 @@ pub(crate) struct CallrepArgs {
     /// of every cell only (default: all clips; the raw, tracker and context measures use all).
     #[arg(long)]
     pub(crate) callrep_ceiling_clips: Option<u32>,
-    /// `callrep-v1`: measure only the (cell, group) pairs the T21.7 gate needs (clip seeds and
-    /// content are unchanged; the other clips are skipped).
-    #[arg(long)]
-    pub(crate) callrep_gate: bool,
     /// `callrep-v1`: measure only the cells with these names (comma separated, e.g.
     /// `r2-9-machine-none`).
     #[arg(long)]
     pub(crate) callrep_cells: Option<String>,
-    /// `callrep-v1` (needs `--scp`): also measure `CallPosterior` (T21.7).
-    #[arg(long)]
-    pub(crate) posterior: bool,
-    /// `--posterior`: penalty (nats) of a callsign that is not in the book.
-    #[arg(long, default_value_t = 2.0)]
-    pub(crate) post_beta: f32,
-    /// `--posterior`: bonus (nats) of a callsign heard earlier on the channel.
-    #[arg(long, default_value_t = 1.0)]
-    pub(crate) post_gamma: f32,
-    /// `--posterior`: bonus (nats) of a callsign that fits the received zone.
-    #[arg(long, default_value_t = 1.0)]
-    pub(crate) post_delta: f32,
-    /// `--posterior`: frames added on both sides of a word to cut its segment.
-    #[arg(long, default_value_t = 6)]
-    pub(crate) post_margin: usize,
-    /// `--posterior`: calibration table (written by `--post-fit-out`) applied to `p`.
-    #[arg(long)]
-    pub(crate) post_calibration: Option<PathBuf>,
-    /// `--posterior`: fit the calibration table on the best candidates of this run and write it here.
-    #[arg(long)]
-    pub(crate) post_fit_out: Option<PathBuf>,
 }
 
 /// One clip of the grid of a benchmark: condition, SNR and speed cell, clip index.
@@ -544,6 +524,8 @@ enum Runner {
     Oov,
     Stress,
     Pileup,
+    /// FUNC3.1: who of a pile-up can be read when the DX station answers.
+    DxPile,
     Pause,
     MyCall,
     Glue,
@@ -559,12 +541,26 @@ enum Runner {
 }
 
 impl Runner {
+    /// The text of the context is measured with `--context`.
+    fn takes_context(self) -> bool {
+        matches!(
+            self,
+            Runner::Synthetic
+                | Runner::Oov
+                | Runner::CallRep
+                | Runner::Profile
+                | Runner::Tokens
+                | Runner::Pause
+        )
+    }
+
     /// The suite's module writes per-clip results with `--dump-clips`.
     fn dumps_clips(self) -> bool {
         matches!(
             self,
             Runner::Stress
                 | Runner::Pileup
+                | Runner::DxPile
                 | Runner::Pause
                 | Runner::Gap
                 | Runner::Fist
@@ -585,6 +581,8 @@ const SUITES: &[(&str, Runner)] = &[
     ("stress-v1", Runner::Stress),
     ("pileup-v1", Runner::Pileup),
     ("pileup-v2", Runner::Pileup),
+    // a draft (FUNC3.1): not frozen, may change until a verdict depends on it
+    ("dxpile-v1-draft", Runner::DxPile),
     ("pause-v1", Runner::Pause),
     ("mycall-v1", Runner::MyCall),
     ("mycall-v2", Runner::MyCall),
@@ -683,6 +681,9 @@ pub fn run(a: &BenchArgs) -> Result<()> {
     if a.rolling && a.tune {
         bail!("--rolling does not apply to --tune");
     }
+    if a.second_lm.is_some() && (!a.context || a.tune) {
+        bail!("--second-lm needs --context and does not apply to --tune");
+    }
     if a.words.is_set() {
         if a.tune {
             bail!("--words, --abbrev and the word bonuses do not apply to --tune");
@@ -736,26 +737,22 @@ pub fn run(a: &BenchArgs) -> Result<()> {
             a.suite
         );
     }
-    if a.rolling
-        && !matches!(
-            runner,
-            Some(Runner::Synthetic | Runner::Oov | Runner::CallRep | Runner::Profile)
-        )
-    {
+    if a.rolling && !runner.is_some_and(Runner::takes_context) {
         bail!(
-            "--rolling applies to the suites synthetic-v1, oov-v1, callrep-v1 and the profile suites ({})",
-            suite_names(|r| r == Runner::Profile).join(", ")
+            "--rolling applies to the suites {}",
+            suite_names(Runner::takes_context).join(", ")
         );
     }
-    if a.words.is_set()
-        && !matches!(
-            runner,
-            Some(Runner::Synthetic | Runner::Oov | Runner::CallRep | Runner::Profile)
-        )
-    {
+    if a.second_lm.is_some() && !runner.is_some_and(Runner::takes_context) {
         bail!(
-            "--words, --abbrev and the word bonuses apply to the suites synthetic-v1, oov-v1, callrep-v1 and the profile suites ({})",
-            suite_names(|r| r == Runner::Profile).join(", ")
+            "--second-lm applies to the suites {}",
+            suite_names(Runner::takes_context).join(", ")
+        );
+    }
+    if a.words.is_set() && !runner.is_some_and(Runner::takes_context) {
+        bail!(
+            "--words, --abbrev and the word bonuses apply to the suites {}",
+            suite_names(Runner::takes_context).join(", ")
         );
     }
     let resolved = crate::engine_args::resolve_decoder(&a.decoder, Some(&a.model))?;
@@ -782,6 +779,7 @@ pub fn run(a: &BenchArgs) -> Result<()> {
         Some(Runner::Clean) => Some(crate::bench_clean::run as SuiteRun),
         Some(Runner::Pause) => Some(crate::bench_pause::run as SuiteRun),
         Some(Runner::Pileup) => Some(crate::bench_pileup::run as SuiteRun),
+        Some(Runner::DxPile) => Some(crate::bench_dxpile::run as SuiteRun),
         Some(Runner::Synthetic | Runner::Oov | Runner::Profile) | None => None,
     };
     if let Some(run) = suite_run {
@@ -1054,6 +1052,7 @@ mod tests {
                 "stress-v1",
                 "pileup-v1",
                 "pileup-v2",
+                "dxpile-v1-draft",
                 "pause-v1",
                 "gap-v1",
                 "fist-v1",

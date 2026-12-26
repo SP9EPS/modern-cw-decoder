@@ -2018,7 +2018,7 @@ impl CwApp {
         let max_channels = self.extra.max_channels;
         let model = self.model_path(crate::models::DecoderChoice::NeuralSmall);
         // an IQ file keeps today's behaviour: "revise as it goes" (M48) is for the live engine only; the switch is greyed out while the
-        // file is decoded (`rolling_off_reason`), and the run is given the plain context (not the configuration of T48.8) all the same
+        // file is decoded (`rolling_off_reason`), and the run is given the plain context (not the one of `rolling_context`) all the same
         let context = self
             .extra
             .context_config_plain(self.exe_dir.as_deref(), &self.cwd);

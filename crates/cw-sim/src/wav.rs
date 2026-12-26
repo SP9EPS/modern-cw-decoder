@@ -14,8 +14,7 @@ pub fn write_wav_i16(path: &Path, samples: &[f32], sample_rate: u32) -> Result<(
     };
     let mut w = WavWriter::create(path, spec)?;
     for &x in samples {
-        let v = (f64::from(x).clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        w.write_sample(v)?;
+        w.write_sample(cw_core::pcm::f32_to_i16(x))?;
     }
     w.finalize()?;
     Ok(())
@@ -37,7 +36,7 @@ mod tests {
         x.push(-2.0);
         let p = tmp("rt.wav");
         write_wav_i16(&p, &x, 8000).unwrap();
-        // read back with hound directly: reading WAV files for decoding lives in cw-engine
+        // read back with hound directly: reading WAV files for decoding lives in cw-dsp (cw_dsp::wav)
         let mut r = hound::WavReader::open(&p).unwrap();
         let sr = r.spec().sample_rate;
         let y: Vec<f32> = r

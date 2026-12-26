@@ -28,7 +28,7 @@ pub enum Role {
 /// What the sender of an exchange is known from. Strong evidence ([`Evidence::is_strong`]) is the sender who gave his callsign
 /// after `DE`, or the run station known from its `CQ` or the `TU` rule and heard within [`EXCHANGE_WINDOW_S`] seconds (
 /// decision 2026-12-01, narrower than before); every other attribution (a doubled callsign, a caller heard twice, the addressee,
-/// a near-miss callsign) is an inference from the order of the overs and gets a quiet note, never a warning.
+/// a near-miss callsign) is an inference from the order and the numbers of the reports and gets a quiet note, never a warning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Evidence {
     /// No station is named: the sender is not known.
@@ -36,7 +36,8 @@ pub enum Evidence {
     None,
     /// `<to> DE <from> ... <report>`: the text names the sender (strong).
     Named,
-    /// The caller sent his own callsign twice before the exchange (an inference: weak).
+    /// The caller sent his own callsign twice before the exchange, and it is not the answer of the run station to him ([`crate::sender`], rule 7; an
+    /// inference: weak).
     Doubled,
     /// A caller answers the station that called him by name, and his callsign was heard at least twice in the last
     /// [`EXCHANGE_WINDOW_S`] seconds (an inference: weak).
@@ -99,6 +100,11 @@ pub struct RunStation {
     test_open: bool,
     /// The QSO of the run station ended with a `TU` and no station has been taken since (the `TU` closes it, T38.20 CRA-2).
     closed: bool,
+    /// No word has been heard at all: what was sent before is not known.
+    first: bool,
+    /// The callsign after a `TEST` that was the first word heard, until a word other than it comes. It may be the end of an over that nobody
+    /// heard the start of (`(SP5QTH) TEST`, then `DL5QSL 5NN`): a report right after says that it was only called ([`RunStation::report`]).
+    after_first_test: Option<String>,
 }
 
 impl Default for RunStation {
@@ -122,6 +128,8 @@ impl RunStation {
             over_first: true,
             test_open: false,
             closed: false,
+            first: true,
+            after_first_test: None,
         }
     }
 
@@ -186,6 +194,11 @@ impl RunStation {
             .map(|(c, _, _)| c.as_str())
     }
 
+    /// Whether the run station at stream time `t_s` is known only from the `TU <CALL>` of rule 5: nobody heard its `CQ`.
+    pub fn known_by_tu(&self, t_s: f64) -> bool {
+        self.station(t_s).is_some() && matches!(self.call, Some((_, _, Origin::Tu)))
+    }
+
     /// The evidence for the run station as the sender of an exchange that begins at `t_s`: how it became known, and whether it
     /// was heard lately. `None` when nobody is known at `t_s`.
     pub fn evidence(&self, t_s: f64) -> Option<Evidence> {
@@ -212,9 +225,22 @@ impl RunStation {
         self.over_after_cq = true;
         self.over_first = true;
         self.test_open = false;
+        if gap > RUN_KEEP_GAP_S {
+            // what comes after so long a pause is no answer to the callsign (a bare `5NN 15` of a station that called unread)
+            self.after_first_test = None;
+        }
         if self.since_cq == 0 || self.up_last || self.look == 0 || gap > RUN_KEEP_GAP_S {
             self.look = 0;
             self.since_cq = u8::MAX;
+        }
+    }
+
+    /// A report comes next. The callsign right before it that was taken after a `TEST`, the first word heard, does not run: it was called.
+    /// Call before [`RunStation::word`] takes the report.
+    pub fn report(&mut self) {
+        let called = self.after_first_test.take().filter(|c| !c.is_empty());
+        if called.is_some_and(|c| self.call.as_ref().is_some_and(|(r, _, _)| *r == c)) {
+            self.call = None;
         }
     }
 
@@ -230,6 +256,13 @@ impl RunStation {
         over_no: u32,
     ) {
         let after_test = std::mem::take(&mut self.test_open);
+        let first = std::mem::take(&mut self.first);
+        // empty: the `TEST` itself was the last word
+        self.after_first_test = match self.after_first_test.take() {
+            Some(c) if call && (c.is_empty() || c == text) => Some(text.to_string()),
+            _ if first && text == "TEST" => Some(String::new()),
+            _ => None,
+        };
         if text == "TU" {
             self.closed = true;
         }
@@ -325,6 +358,38 @@ mod tests {
     }
 
     #[test]
+    fn a_callsign_with_a_report_after_the_first_test_heard_was_only_called() {
+        let station = |list: &[(f64, &str)], report: bool| {
+            let mut r = RunStation::new();
+            words(&mut r, list);
+            if report {
+                r.report();
+            }
+            r.station(5.0).map(str::to_string)
+        };
+        let some = |c: &str| Some(c.to_string());
+        // `SP5QTH TEST`, `DL5QSL 5NN`, heard from the `TEST` on
+        let cut = [(0.0, "TEST"), (1.0, "DL5QSL")];
+        assert_eq!(station(&cut, false), some("DL5QSL"));
+        assert_eq!(station(&cut, true), None);
+        let twice = [(0.0, "TEST"), (1.0, "DL5QSL"), (1.5, "DL5QSL")];
+        assert_eq!(station(&twice, true), None);
+        // another word between them, a `CQ`, or something heard before: it runs
+        let answered = [(0.0, "TEST"), (1.0, "SP5QTH"), (2.0, "DL5QSL")];
+        assert_eq!(station(&answered, true), some("SP5QTH"));
+        let cq = [(0.0, "CQ"), (0.5, "TEST"), (1.0, "SP5QTH")];
+        assert_eq!(station(&cq, true), some("SP5QTH"));
+        // a short pause between the callsign and the report is the hand of a slow sender, after a long one it is another station
+        for (gap, want) in [(1.6, None), (3.5, some("DL5QSL"))] {
+            let mut r = RunStation::new();
+            words(&mut r, &cut);
+            r.end_over(gap);
+            r.report();
+            assert_eq!(r.station(5.0).map(str::to_string), want, "{gap} s");
+        }
+    }
+
+    #[test]
     fn the_callsign_after_cq_runs_and_is_strong_while_it_is_fresh() {
         let mut r = RunStation::new();
         assert_eq!(r.station(0.0), None);
@@ -351,9 +416,16 @@ mod tests {
         assert_eq!(r.station(2.0), None, "one over is not enough");
         r.word("DL1ABC", 5.0, 5.3, true, true, 1);
         assert_eq!(r.station(6.0), None, "the same over twice is not enough");
+        assert!(!r.known_by_tu(6.0));
         r.word("DL1ABC", 20.0, 20.3, true, true, 2);
         assert_eq!(r.station(21.0), Some("DL1ABC"));
         assert_eq!(r.evidence(21.0), Some(Evidence::RunTu));
+        // as long as the station is remembered, and until its `CQ` is heard
+        assert!(r.known_by_tu(20.3 + CQ_CALL_MEMORY_S - 1.0));
+        assert!(!r.known_by_tu(20.3 + CQ_CALL_MEMORY_S + 1.0));
+        words(&mut r, &[(40.0, "CQ"), (40.5, "DL1ABC")]);
+        assert_eq!(r.station(41.0), Some("DL1ABC"));
+        assert!(!r.known_by_tu(41.0));
         // a caller waiting for his answer: the TU does not count
         let mut r = RunStation::new();
         r.word("DL1ABC", 1.0, 1.3, true, false, 1);

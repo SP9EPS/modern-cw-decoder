@@ -108,6 +108,11 @@ function bandOf(hz) {
   return BANDS.find(([, lo, hi]) => hz >= lo && hz <= hi);
 }
 
+/** The name of the amateur band a frequency in Hz is in (`20 m`), or an empty text. */
+export function bandName(hz) {
+  return bandOf(hz)?.[0] ?? '';
+}
+
 /** Whether the typed text has a unit of its own (`7 MHz`, `3528000 Hz`): the `kHz` beside the field does not apply (`cw_iq::info::center_has_unit`). */
 export function centerHasUnit(text) {
   return /[A-Za-z]/.test(String(text));

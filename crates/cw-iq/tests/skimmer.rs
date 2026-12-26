@@ -126,6 +126,60 @@ fn the_adc_stage_mixes_a_real_tone_to_the_band() {
     assert!((p - 0.093).abs() < 0.01, "power {p}");
 }
 
+/// T44.30: the stage says how many samples complete the next outputs, whatever waits in it.
+#[test]
+fn the_adc_stage_says_how_many_samples_complete_the_outputs() {
+    let x: Vec<i16> = (0..90_000i32)
+        .map(|i| ((i * 7919) % 20_001 - 10_000) as i16)
+        .collect();
+    let mut st = AdcStage::new(7_100_000.0).unwrap();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for outputs in [1usize, 3, 1, 250, 4_100, 1, 1_024, 33] {
+        let (need, before) = (st.samples_for(outputs), out.len());
+        st.process(&x[at..at + need - 1], &mut out);
+        assert_eq!(out.len(), before + outputs - 1, "one sample short");
+        assert_eq!(st.samples_for(1), 1);
+        st.process(&x[at + need - 1..at + need], &mut out);
+        assert_eq!(out.len(), before + outputs);
+        at += need;
+        // the next output takes ten more samples; four of them come now
+        assert_eq!(st.samples_for(1), 10);
+        st.process(&x[at..at + 4], &mut out);
+        at += 4;
+        assert_eq!((out.len(), st.samples_for(1)), (before + outputs, 6));
+    }
+}
+
+/// T44.30: the filter bank gives the same bits step by step and in pieces of any number of steps, and samples that do not complete
+/// a step are left out.
+#[test]
+fn the_bank_gives_the_same_bits_in_pieces_of_any_length() {
+    let pieces = [1usize, 31, 32, 33, 0, 64, 65, 7, 200, 2];
+    let mut rng = Rng::from_seed(4430);
+    let x: Vec<Complex32> = (0..STEP * pieces.iter().sum::<usize>())
+        .map(|_| Complex32::new(rng.normal() as f32, rng.normal() as f32))
+        .collect();
+    let want = run_bank(&x, 0);
+    let mut bank = Channelizer::new();
+    let mut got: Vec<Vec<Frame>> = vec![Vec::new(); WINDOWS];
+    let mut rest = &x[..];
+    for (i, steps) in pieces.into_iter().enumerate() {
+        let (now, later) = rest.split_at(steps * STEP);
+        rest = later;
+        let mut piece = now.to_vec();
+        piece.extend(vec![Complex32::new(9.0, -9.0); i % STEP]);
+        bank.run(&piece, &mut got);
+    }
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert_eq!(g.len(), w.len(), "window {k}");
+        let same = |(g, w): (&Frame, &Complex32)| {
+            g.0.to_bits() == w.re.to_bits() && g.1.to_bits() == w.im.to_bits()
+        };
+        assert!(g.iter().zip(w).all(same), "window {k}");
+    }
+}
+
 // ---- synthetic bands (the generator makes the signal block by block: a band of 6.144 MS/s does not fit in memory for long) ----
 
 use cw_core::rng::Rng;
@@ -690,7 +744,7 @@ fn t4419_rtty_in_the_skimmer_is_deterministic() {
     use cw_core::{ita2, token};
     let secs = 30.0;
     let mut w3 = window_scene(3, secs, 71, 16.0, 20.0);
-    // RTTY, 45.45 Bd, mark = lower tone, 30 kHz above the centre of the window
+    // RTTY, 45.45 Bd, mark = upper tone, 30 kHz above the centre of the window
     let sigma = (10f64.powf(NOISE_DBFS / 10.0) / 2.0).sqrt();
     let spec = cw_iq::spectrum::WideSpectrum::new(cw_iq::skimmer::WINDOW_RATE).unwrap();
     let floor_bin =
@@ -719,7 +773,7 @@ fn t4419_rtty_in_the_skimmer_is_deterministic() {
         while runs[cur].0 <= ts {
             cur += 1;
         }
-        let f = 30_000.0 + if runs[cur].1 { -85.0 } else { 85.0 };
+        let f = 30_000.0 + if runs[cur].1 { 85.0 } else { -85.0 };
         phase += 2.0 * PI * f / fs;
         let (sn, cs) = phase.sin_cos();
         o.0 += (a * cs) as f32;

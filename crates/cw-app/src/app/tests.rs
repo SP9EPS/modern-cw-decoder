@@ -21,11 +21,11 @@ fn the_panel_says_why_there_are_no_marks_of_the_callsign_book() {
     app.lm_available = true;
     app.extra.context = true;
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     assert_eq!(app.marks_note(), None, "the whole chain is there");
-    app.models[0] = None; // the model directory was not found: the classic decoder runs
+    app.model = None; // the model directory was not found: the classic decoder runs
     assert_eq!(app.marks_note().as_deref(), Some(txt().marks_off_classic));
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.lm_available = false;
     assert_eq!(app.marks_note().as_deref(), Some(txt().marks_off_lm));
     app.lm_available = true;
@@ -44,7 +44,7 @@ fn dimming_applies_to_the_neural_cw_decoder_in_the_single_mode_only() {
     // B2.7 (D-6): `dim_applicable` is what the setting, the drawing and the grey-out of the switch rest on
     let mut app = app_in("dim-applicable", Settings::default());
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.mode = ModeChoice::Single;
     app.extra.rtty_enabled = false;
     assert!(app.dim_applicable(), "neural CW, one signal");
@@ -56,7 +56,7 @@ fn dimming_applies_to_the_neural_cw_decoder_in_the_single_mode_only() {
     assert!(!app.dim_applicable(), "the Multi mode shows channels");
     assert_eq!(app.dim_inactive_reason(), txt().dim_multi_tip);
     app.mode = ModeChoice::Single;
-    app.models[0] = None; // the model was not found: the classic decoder runs
+    app.model = None; // the model was not found: the classic decoder runs
     assert!(!app.dim_applicable(), "the classic decoder");
     assert_eq!(app.dim_inactive_reason(), txt().dim_inactive_tip);
     app.decoder_by_mode = [DecoderChoice::Classic; 2];
@@ -181,6 +181,7 @@ fn the_status_bar_warns_only_for_the_many_signals_mode_of_a_single_ok_contest() 
     app.contest_entries = vec![
         entry("arrl", cw_lang::contest::DecoderRule::SingleOk),
         entry("cqww", cw_lang::contest::DecoderRule::Assisted),
+        entry("qrp", cw_lang::contest::DecoderRule::Forbidden),
     ];
     app.extra.profile = ProfileChoice::Contest;
     app.extra.contest_id = "arrl".into();
@@ -190,6 +191,19 @@ fn the_status_bar_warns_only_for_the_many_signals_mode_of_a_single_ok_contest() 
     assert!(app.rule_warning().is_some());
     app.extra.contest_id = "cqww".into();
     assert_eq!(app.rule_warning(), None);
+    assert!(!app.decoder_forbidden());
+    // a contest that forbids decoders says so in every mode, and is no Assisted category
+    app.extra.contest_id = "qrp".into();
+    app.switch_workspace(crate::workspace::Workspace::Contest);
+    app.extra.contest_id = "qrp".into();
+    for mode in [ModeChoice::Single, ModeChoice::Multi] {
+        app.mode = mode;
+        assert!(app.decoder_forbidden() && !app.assisted_tag_shown());
+        assert_eq!(app.rule_warning(), None);
+    }
+    app.extra.rtty_enabled = true;
+    assert!(!app.decoder_forbidden());
+    app.extra.rtty_enabled = false;
     // the rule is about CW decoders: with the RTTY receiver on there is no warning about the many-signals mode (L7-U6)
     app.extra.contest_id = "arrl".into();
     assert!(app.rule_warning().is_some());
@@ -304,6 +318,58 @@ fn an_alarm_is_written_to_the_session_log() {
         recs.iter().any(|r| matches!(r, LogRecord::Mycall { kind, heard, .. } if kind == "exact" && heard == "SP9XYZ")),
         "{recs:?}"
     );
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// The callsign that only the second opinion has, and after it the similar one of the first reading: the session log has each as what it is (T67.16).
+#[test]
+fn both_readings_of_a_call_are_in_the_session_log() {
+    use cw_core::decoder::DecodedChar;
+    use cw_core::token::{encode, SPACE};
+    use cw_engine::eventlog::{read_log, LogRecord};
+    let d = std::env::temp_dir().join(format!("cw-app-two-alarms-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    let settings = Settings {
+        my_call: "SP9XYZ".into(),
+        ..Settings::default()
+    };
+    let mut app = app_in("two-alarms", settings);
+    app.configure_alerts();
+    app.session = Some(
+        crate::session::SessionLog::open(&d, 1_700_000_000.0, 8000, "single", "classic").unwrap(),
+    );
+    let text = |text: &str| -> Vec<DecodedChar> {
+        let of = |(i, token)| DecodedChar::new(token, 1.0 + 0.1 * i as f64, 0.9);
+        let tokens = encode(text).unwrap();
+        tokens.into_iter().enumerate().map(of).collect()
+    };
+    let last = |t: f64, chars| EngineEvent::FinalText {
+        channel: 1,
+        t,
+        chars,
+        calls: vec![],
+    };
+    app.apply_event(EngineEvent::ChannelOpened {
+        channel: 1,
+        freq_hz: 600.0,
+        time_s: 0.0,
+    });
+    app.apply_event(last(0.0, vec![]));
+    let raw = |ch| EngineEvent::Char { channel: 1, ch };
+    for ch in text("TEST SP9XYG") {
+        app.apply_event(raw(ch));
+    }
+    app.apply_event(last(4.0, text("TEST SP9XYZ")));
+    // the end of the last word of the first reading is known only after the final text
+    app.apply_event(raw(DecodedChar::new(SPACE, 6.0, 1.0)));
+    let path = app.session.as_ref().unwrap().path().to_path_buf();
+    let recs = read_log(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+    let alarm = |r: &LogRecord| match r {
+        LogRecord::Mycall { kind, heard, .. } => Some(format!("{kind} {heard}")),
+        _ => None,
+    };
+    let alarms: Vec<String> = recs.iter().filter_map(alarm).collect();
+    assert_eq!(alarms, ["exact SP9XYZ", "near SP9XYG"]);
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -643,7 +709,7 @@ fn default_settings_without_models_say_so_and_with_small_model_use_it() {
         DecoderKind::Neural { model_dir } => assert!(model_dir.ends_with("cw-v1-s-v7")),
         other => panic!("{other:?}"),
     }
-    // an old file with neural-l and no large model is migrated on load
+    // an old file with neural-l (the retired large model) loads as the small model
     let old = Settings {
         decoder_single: "neural-l".into(),
         models_dir: "/nonexistent".into(),
@@ -665,7 +731,7 @@ fn missing_model_falls_back_to_classic() {
     );
     app.exe_dir = None;
     app.refresh_models();
-    assert!(!app.available(DecoderChoice::NeuralLarge));
+    assert!(!app.available(DecoderChoice::NeuralSmall));
     assert!(app.available(DecoderChoice::Classic));
     assert!(app.missing_model_message().unwrap().contains("cw-v1-s-v7"));
     assert_eq!(app.effective_decoder(), DecoderKind::Classic);
@@ -1021,7 +1087,9 @@ fn rtty_text_keeps_the_confidence_of_the_decoder_and_has_no_runner_up_marks() {
         mark: None,
         alarm: None,
         unsettled: false,
+        turned: false,
         alt: None,
+        second: None,
     };
     let chars = vec![ch("C", 0.95), ch("Q", 0.30)];
     let spans = display_spans(&chars, &[], &Policy::default());
@@ -1305,7 +1373,7 @@ fn the_status_names_the_callsign_book_when_it_is_the_reason() {
     app.lm_available = true;
     app.extra.context = true;
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.book_report = BookReport::NotFound {
         wanted: "data/MASTER.SCP".into(),
     };
@@ -1322,7 +1390,7 @@ fn the_context_tab_note_has_no_path_in_its_body_but_in_its_tooltip() {
     app.lm_available = true;
     app.extra.context = true;
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.book_report = BookReport::NotFound {
         wanted: "data/MASTER.SCP".into(),
     };
@@ -2202,15 +2270,48 @@ fn the_compact_bar_takes_the_exchange_line_of_the_channel_of_its_text() {
     // a channel with no card (or none named): the selected card, as before
     assert_eq!(app.exchange_line_of(None), app.exchange_line());
     assert_eq!(app.exchange_line_of(Some(7)), app.exchange_line());
-    assert_eq!(
-        app.newest_channel(),
-        Some(1),
-        "the text of the bar is the newest paragraph's channel"
-    );
+    // what the bar draws, and the channel whose line it puts beside it
+    let bar = |app: &mut CwApp| {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 90.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.compact_ui(ui));
+        out.textures_delta.clear();
+        let text = ctx.data(|d| d.get_temp::<String>(crate::compact::bar_tail_id()));
+        (app.bar_channel, text.unwrap_or_default())
+    };
+    let (channel, text) = bar(&mut app);
+    assert_eq!(channel, Some(1), "the channel of the newest paragraph");
+    assert!(text.contains("G3XYZ 5NN 05"), "{text}");
+    // T67.7: the second opinion says that nobody was sending there: not an empty line, but the newest paragraph that has a text, and the
+    // line of its channel; the bar has no sign
+    app.extra.context = true;
+    let raw = "SP9XYZ DE G3XYZ 5NN 05";
+    app.apply_event(EngineEvent::Revision {
+        channel: 1,
+        t_start: 4.0,
+        t_end: 6.4,
+        raw: raw.into(),
+        ctx: String::new(),
+        alternatives: Vec::new(),
+        raw_tokens: cw_core::token::encode(raw).unwrap(),
+        ctx_tokens: Vec::new(),
+        ctx_times: Vec::new(),
+        second: true,
+    });
+    let (channel, text) = bar(&mut app);
+    assert_eq!(channel, Some(0), "{text}");
+    assert!(text.contains("OK1ABC 5NN 14"), "{text}");
+    assert!(!text.contains(crate::revision::GONE_SIGN), "{text}");
 }
 
-/// T39.36: in the single mode the one open channel (the main track) is labelled with the call the exchange card holds, at its
-/// tone; with the cards per channel off nothing else is labelled.
+/// T39.36: in the single mode the one open channel (the main track) is labelled with the call heard on it, at its tone; with the cards per
+/// channel off nothing else is labelled.
 #[test]
 fn the_single_mode_labels_its_channel_with_the_call_it_heard() {
     let mut app = app_in("single-label", Settings::default());
@@ -2231,8 +2332,6 @@ fn the_single_mode_labels_its_channel_with_the_call_it_heard() {
             ch: cw_core::decoder::DecodedChar::new(tok, 1.0 + 0.1 * i as f64, 0.9),
         });
     }
-    // the exchange bank is fed each frame by the side panel (sync_exchange); the labels read it
-    app.sync_exchange();
     let labels = app.channel_call_labels();
     assert_eq!(labels, vec![(3, "CQ SP9XYZ".to_string())], "{labels:?}");
     // the Learn area names no callsign on the waterfall: it would give the answer away (T49.19)
@@ -2247,6 +2346,221 @@ fn the_single_mode_labels_its_channel_with_the_call_it_heard() {
         app.channel_call_labels().is_empty(),
         "multi without the cards per channel"
     );
+}
+
+/// The events of a channel that opens, closes, or gives `text` from `t0` on (one character every 0.1 s, the space that ends the text too).
+fn channel_opens(app: &mut CwApp, channel: u32, freq_hz: f64) {
+    app.apply_event(EngineEvent::ChannelOpened {
+        channel,
+        freq_hz,
+        time_s: 0.0,
+    });
+}
+
+fn channel_closes(app: &mut CwApp, channel: u32, time_s: f64) {
+    app.apply_event(EngineEvent::ChannelClosed { channel, time_s });
+}
+
+fn channel_says(app: &mut CwApp, channel: u32, t0: f64, text: &str) {
+    let mut tokens = cw_core::token::encode(text).unwrap();
+    if text.ends_with(' ') {
+        tokens.push(cw_core::token::SPACE);
+    }
+    for (i, tok) in tokens.into_iter().enumerate() {
+        let ch = cw_core::decoder::DecodedChar::new(tok, t0 + 0.1 * i as f64, 0.9);
+        app.apply_event(EngineEvent::Char { channel, ch });
+    }
+}
+
+/// The label at a tone is the callsign heard on that tone (found in FUNC6.3): after a click on one of many stations the exchange card still shows
+/// the last QSO heard, of another station, and its callsign stood at the tone of the station that was clicked.
+#[test]
+fn a_station_picked_from_many_keeps_its_own_label() {
+    let label = |channel, text: &str| (channel, text.to_string());
+    let mut app = app_in("label-from-many", Settings::default());
+    app.mode = ModeChoice::Multi;
+    channel_opens(&mut app, 0, 460.0);
+    channel_opens(&mut app, 1, 820.0);
+    channel_says(&mut app, 0, 1.0, "CQ CQ DE DL5QSL DL5QSL K ");
+    channel_says(&mut app, 1, 5.0, "CQ CQ DE G4QRN G4QRN K ");
+    let both = [label(0, "CQ DL5QSL"), label(1, "CQ G4QRN")];
+    assert_eq!(app.channel_call_labels(), both);
+    // the click at 455 Hz: the window follows one signal before the engine has closed the channels
+    app.mode = ModeChoice::Single;
+    assert_eq!(app.channel_call_labels(), both, "before the engine answers");
+    channel_closes(&mut app, 0, 9.0);
+    channel_closes(&mut app, 1, 9.0);
+    channel_opens(&mut app, 2, 455.0);
+    let clicked = [label(2, "CQ DL5QSL")];
+    assert_eq!(app.channel_call_labels(), clicked, "at once");
+    channel_says(&mut app, 2, 10.0, "TEST ");
+    assert_eq!(app.channel_call_labels(), clicked, "after its next words");
+    // the signal comes back on a new channel, a little off: the same station
+    channel_closes(&mut app, 2, 12.0);
+    channel_opens(&mut app, 3, 470.0);
+    assert_eq!(app.channel_call_labels(), [label(3, "CQ DL5QSL")], "15 Hz");
+    // a tone where nothing was read has no callsign (its frequency is written there) until one is read on it
+    channel_closes(&mut app, 3, 13.0);
+    channel_opens(&mut app, 4, 640.0);
+    assert!(app.channel_call_labels().is_empty(), "another tone");
+    channel_says(&mut app, 4, 14.0, "CQ CQ DE OH2QTH OH2QTH K ");
+    assert_eq!(app.channel_call_labels(), [label(4, "CQ OH2QTH")]);
+}
+
+/// The review of T39.36: no tuning gives a signal the callsign of the station that was at its tone. "Tune radio here" moves every tone; a turn of the
+/// knob is not known here, so with one signal a click even a few hertz away can be on another station: the callsign has a `?` until one is read.
+#[test]
+fn a_tuning_takes_no_callsign_of_another_station_to_the_tone() {
+    let label = |channel, text: &str| (channel, text.to_string());
+    let mut app = app_in("label-tuned", Settings::default());
+    app.mode = ModeChoice::Multi;
+    // a running engine is what gets the mode: one on 2 s of silence
+    let wav = std::env::temp_dir().join(format!("cw-app-label-tuned-{}.wav", std::process::id()));
+    cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
+    app.wav_path = wav.to_string_lossy().into_owned();
+    app.start_file();
+    assert!(app.worker.is_some(), "{:?}", app.ui_error);
+    let click = |app: &mut CwApp, hz: f64| {
+        app.mode = ModeChoice::Single;
+        app.freq_hz = hz;
+        app.pending_mode_send = true;
+        app.sync_engine(app.effective_decoder());
+    };
+    channel_opens(&mut app, 0, 600.0);
+    channel_opens(&mut app, 1, 1400.0);
+    channel_says(&mut app, 0, 1.0, "CQ CQ DE DL5QSL DL5QSL K ");
+    channel_says(&mut app, 1, 5.0, "CQ CQ DE G4QRN G4QRN K ");
+    click(&mut app, 1400.0);
+    channel_closes(&mut app, 0, 9.0);
+    channel_closes(&mut app, 1, 9.0);
+    channel_opens(&mut app, 2, 1400.0);
+    // the radio is tuned before its next word: G4QRN comes to 600 Hz, where DL5QSL was
+    app.shift_spectrum(-800.0);
+    assert!((app.freq_hz - 600.0).abs() < 1e-9 && (app.sent_freq_hz - 600.0).abs() < 1e-9);
+    let tuned = [label(2, "CQ G4QRN")];
+    assert_eq!(app.channel_call_labels(), tuned);
+    app.state.exch.set_channel_freq(2, 600.0); // as the next status of the engine says
+    assert_eq!(app.channel_call_labels(), tuned, "at its new tone");
+    channel_says(&mut app, 2, 10.0, "TEST ");
+    assert_eq!(app.channel_call_labels(), tuned, "after its next word");
+    // the same tone again is no tuning, one 10 Hz away is; the characters of the old channel that were on the way change nothing
+    for (hz, left, next, want) in [
+        (600.0, 2, 3, [label(3, "CQ G4QRN")]),
+        (610.0, 3, 4, [label(4, "CQ G4QRN?")]),
+    ] {
+        click(&mut app, hz);
+        channel_says(&mut app, left, 20.0, "DE G4QRN ");
+        channel_closes(&mut app, left, 22.0);
+        channel_opens(&mut app, next, hz);
+        assert_eq!(app.channel_call_labels(), want, "a click at {hz} Hz");
+        channel_says(&mut app, next, 23.0, "TEST ");
+        assert_eq!(app.channel_call_labels(), want, "{hz} Hz, after a word");
+    }
+    channel_says(&mut app, 4, 25.0, "CQ CQ DE DL5QSL DL5QSL K ");
+    assert_eq!(app.channel_call_labels(), [label(4, "CQ DL5QSL")]);
+    // a tone where nothing was heard has no callsign
+    click(&mut app, 900.0);
+    channel_closes(&mut app, 4, 30.0);
+    channel_opens(&mut app, 5, 900.0);
+    assert!(app.channel_call_labels().is_empty());
+    app.stop();
+    std::fs::remove_file(wav).ok();
+}
+
+/// The review of T39.36: after a Clear a new session, and a playback from the start, count their channels from below the old numbers. A signal tuned to
+/// then counted as left, so after a step of the tuning its callsign had a `?`.
+#[test]
+fn a_new_session_does_not_take_its_channels_for_those_of_the_old_one() {
+    type Start = fn(&mut crate::state::AppState);
+    let starts: [(&str, u32, Start); 2] = [
+        ("a session", 4, |state| {
+            state.begin_session();
+        }),
+        ("a playback", 0, |state| state.reset_playback()),
+    ];
+    for (name, first, start) in starts {
+        let mut app = app_in("label-session", Settings::default());
+        app.mode = ModeChoice::Multi;
+        for channel in 0..10 {
+            channel_opens(&mut app, channel, 400.0 + 100.0 * f64::from(channel));
+        }
+        for channel in 4..10 {
+            channel_closes(&mut app, channel, 5.0);
+        }
+        app.state.clear_text();
+        start(&mut app.state);
+        app.mode = ModeChoice::Single;
+        app.state.exch.tune_signal(400.0, 0.0);
+        channel_opens(&mut app, 0, 600.0);
+        channel_says(&mut app, 0, 1.0, "CQ CQ DE DL5QSL DL5QSL K ");
+        app.state.exch.tune_signal(10.0, 10.0);
+        channel_closes(&mut app, 0, 9.0);
+        channel_opens(&mut app, 1, 610.0);
+        let want = [(first + 1, "CQ DL5QSL".to_string())];
+        assert_eq!(app.channel_call_labels(), want, "{name}");
+    }
+}
+
+/// The UX review of T39.36: a step of the arrow keys or of the wheel is fine tuning and leaves the callsign at the tone. In a long QSO it would be gone
+/// until the station gives it again, and with it the mark of the DX station.
+#[test]
+fn a_step_of_the_keys_or_of_the_wheel_leaves_the_callsign_at_the_tone() {
+    use egui::{Key, Modifiers};
+    let mut app = app_in("label-step", Settings::default());
+    let wav = std::env::temp_dir().join(format!("cw-app-label-step-{}.wav", std::process::id()));
+    cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
+    app.wav_path = wav.to_string_lossy().into_owned();
+    app.start_file();
+    assert!(app.worker.is_some(), "{:?}", app.ui_error);
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let size = egui::vec2(900.0, 150.0);
+    let frame = |app: &mut CwApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.waterfall_panel(ui);
+        });
+        out.textures_delta.clear();
+        app.sync_engine(app.effective_decoder());
+    };
+    let wheel = |y: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    };
+    channel_opens(&mut app, 0, 600.0);
+    channel_says(&mut app, 0, 1.0, "CQ CQ DE DL5QSL DL5QSL K ");
+    // the pointer rests on the picture
+    for _ in 0..2 {
+        let over = egui::Event::PointerMoved((size * 0.5).to_pos2());
+        frame(&mut app, vec![over]);
+    }
+    let right = key_event(Key::ArrowRight, Modifiers::NONE);
+    let far_left = key_event(Key::ArrowLeft, Modifiers::SHIFT);
+    let tunings = [
+        ("a key", right, 610.0, true),
+        ("the wheel", wheel(1.0), 620.0, true),
+        ("the wheel back", wheel(-1.0), 610.0, true),
+        ("five steps at once", far_left, 560.0, false),
+    ];
+    for (n, (name, event, hz, kept)) in (0..).zip(tunings) {
+        frame(&mut app, vec![event]);
+        assert!((app.freq_hz - hz).abs() < 1e-9, "{name}: {}", app.freq_hz);
+        channel_closes(&mut app, n, 10.0 + f64::from(n));
+        channel_opens(&mut app, n + 1, hz);
+        let want = kept.then(|| (n + 1, "CQ DL5QSL".to_string()));
+        let want: Vec<_> = want.into_iter().collect();
+        assert_eq!(app.channel_call_labels(), want, "{name}");
+    }
+    app.stop();
+    std::fs::remove_file(wav).ok();
 }
 
 /// Deterministic text for the frame-time measurement (T39.55): words of a QSO, a paragraph break every eight words.
@@ -2577,6 +2891,45 @@ fn an_iq_file_opens_in_its_panel_and_a_wav_or_a_capture_takes_the_place_back() {
     // close
     app.close_iq_file();
     assert!(app.iq_file.is_none());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.19: a file opened while the band is received ends the band mode, as it ends a capture (the picture of the band would cover its text); the
+/// band started over an open IQ file takes the place of that file's view until Stop.
+#[test]
+fn a_file_opened_while_the_band_is_received_ends_the_band() {
+    use cw_iq::iqfile::SampleFormat;
+    let d = std::env::temp_dir().join(format!("cw-app-band-file-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Settings {
+        session_log: false,
+        ..Settings::default()
+    };
+    s.sdr.use_sdr = true;
+    s.sdr.mode = crate::sdr::MODE_BAND.into();
+    let mut app = app_in("band-file", s);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    app.model = Some(root.join(cw_iq::trackdec::DEFAULT_MODEL_DIR));
+    let wav = d.join("silence.wav");
+    cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
+    let iq = d.join("band.wav");
+    let center = Some(7_048_000.0);
+    write_iq_file(&iq, 96_000, SampleFormat::S24, 96_000 * 3, center);
+    for (path, audio) in [(&wav, true), (&iq, false)] {
+        app.start_band_with(false);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        app.wav_path = path.to_str().unwrap().into();
+        app.start_file();
+        assert!(app.band.is_none(), "audio {audio}");
+        assert_eq!(app.worker.is_some(), audio, "{:?}", app.ui_error);
+        assert_eq!(app.iq_panel_shown(), !audio);
+        app.stop();
+    }
+    app.start_band_with(false);
+    assert!(app.band.is_some() && !app.iq_panel_shown());
+    app.stop();
+    assert!(app.band.is_none() && app.iq_panel_shown());
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -3371,7 +3724,7 @@ fn a_live_source_started_over_an_open_file_keeps_its_index_and_its_view() {
     let view = app.wide.as_ref().unwrap().wf.view;
     // a source starts (the file stays open under it): the audio waterfall is drawn, the index is not dropped
     let mut cfg = app.current_settings().to_engine_config(8000);
-    cfg.decoder = cw_engine::DecoderKind::Classic;
+    cfg.decoder = DecoderKind::Classic;
     let (worker, events) = cw_engine::Worker::spawn(
         cfg,
         Box::new(cw_engine::FileSource::new(vec![0.0; 8000 * 30], 8000, true)),
@@ -3428,7 +3781,7 @@ fn an_iq_file_takes_the_all_view_and_the_view_comes_back_when_it_closes() {
 fn the_rolling_switch_says_why_it_is_off_and_the_state_follows_the_session() {
     let mut app = app_in("rolling-reason", Settings::default());
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.lm_available = true;
     app.extra.context = true;
     app.extra.context_rolling = true;
@@ -3442,12 +3795,12 @@ fn the_rolling_switch_says_why_it_is_off_and_the_state_follows_the_session() {
     );
     // the context is on but cannot work: not the neural decoder, or no language model
     app.extra.context = true;
-    app.models[0] = None;
+    app.model = None;
     assert_eq!(
         app.rolling_off_reason(),
         Some(txt().context_rolling_inactive)
     );
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.lm_available = false;
     assert_eq!(
         app.rolling_off_reason(),
@@ -3462,11 +3815,72 @@ fn the_rolling_switch_says_why_it_is_off_and_the_state_follows_the_session() {
             Some(txt().context_rolling_general_only)
         );
     }
+    // RTTY says so before anything else: no other area, no switch and no other decoder would help (T67.19)
+    app.extra.rtty_enabled = true;
+    for p in [ProfileChoice::General, ProfileChoice::Contest] {
+        for context in [true, false] {
+            app.extra.profile = p;
+            app.extra.context = context;
+            assert_eq!(app.rolling_off_reason(), Some(txt().second_opinion_cw));
+            assert!(!app.rolling_wanted_now());
+        }
+    }
+    app.extra.rtty_enabled = false;
+    app.extra.context = true;
     app.extra.profile = ProfileChoice::General;
+    assert_eq!(app.rolling_off_reason(), None);
     // no session: nothing to dim, whatever the switch says
     assert!(!app.rolling_in_force());
     app.sync_rolling_state();
     assert!(!app.state.rolling_active());
+}
+
+/// T67.7: the reason under the greyed-out "Second opinion" switch, in the order they are told: it works in every area and for an IQ file too.
+#[test]
+fn the_second_opinion_switch_says_why_it_is_off_and_works_in_every_area() {
+    let mut app = app_in("second-reason", Settings::default());
+    app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.lm_available = true;
+    app.extra.context = true;
+    assert_eq!(app.second_off_reason(), None);
+    // every area, with and without "revise as it goes"
+    for p in [
+        ProfileChoice::Contest,
+        ProfileChoice::Dx,
+        ProfileChoice::General,
+    ] {
+        app.extra.profile = p;
+        for rolling in [true, false] {
+            app.extra.context_rolling = rolling;
+            assert_eq!(app.second_off_reason(), None);
+        }
+    }
+    // the person switched the context off, or it has no language model
+    app.extra.context = false;
+    assert_eq!(
+        app.second_off_reason(),
+        Some(txt().context_rolling_needs_context)
+    );
+    app.extra.context = true;
+    app.lm_available = false;
+    assert_eq!(
+        app.second_off_reason(),
+        Some(txt().context_rolling_inactive)
+    );
+    app.lm_available = true;
+    // the classic decoder and RTTY: that is told also while the context is off (switching it on would not help)
+    for context in [true, false] {
+        app.extra.context = context;
+        app.model = None;
+        assert_eq!(app.second_off_reason(), Some(txt().second_opinion_cw));
+        app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
+        app.extra.rtty_enabled = true;
+        assert_eq!(app.second_off_reason(), Some(txt().second_opinion_cw));
+        app.extra.rtty_enabled = false;
+    }
+    app.extra.context = true;
+    assert_eq!(app.second_off_reason(), None);
 }
 
 /// T48.5b: an IQ file being decoded greys the switch out with its own reason (as the page does), whatever else holds.
@@ -3477,7 +3891,7 @@ fn an_iq_file_greys_the_rolling_switch_out_with_its_own_reason() {
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("rolling-iq", Settings::default());
     app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
-    app.models[0] = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
     app.lm_available = true;
     app.extra.context = true;
     app.extra.context_rolling = true;
@@ -3543,7 +3957,44 @@ fn an_iq_file_that_plays_in_the_wide_view_is_a_file_for_the_reception_state() {
 
 /// The texts drawn by one frame of the main window of `height` points (a window 1200 wide), the Learn area, English.
 fn learn_frame_texts(app: &mut CwApp, height: f32) -> String {
-    learn_frame(app, 1200.0, height).0
+    // just under the width of the side column of the new look (M66), so that the panels and their buttons are tested as they were
+    learn_frame(app, crate::learn_ui::SIDE_MIN_W - 20.0, height).0
+}
+
+/// M66: a wide window that is not low puts the controls of the Learn area in a column of cards on the right, always open: no panel buttons, the hints
+/// and the sound shown; a low or narrower window keeps the buttons.
+#[test]
+fn a_wide_learn_window_has_the_side_column_of_cards() {
+    let mut s = Settings::default();
+    s.normalize_workspaces();
+    let mut app = app_in("learn-side", s);
+    app.switch_workspace(crate::workspace::Workspace::Learn);
+    let t = crate::strings::s();
+    let has = |texts: &str, line: &str| texts.lines().any(|l| l == line);
+    let (wide, rows) = learn_frame(&mut app, 1366.0, 900.0);
+    assert!(
+        has(&wide, t.learn_keybar) && has(&wide, t.learn_farns),
+        "the cards are open: {wide}"
+    );
+    assert!(
+        !has(&wide, &format!("\u{25b8} {}", t.learn_aids)),
+        "no panel button: {wide}"
+    );
+    assert!(
+        rows.right() <= 1366.0 - crate::learn_ui::SIDE_W,
+        "the rows are left of the column: {rows:?}"
+    );
+    // the browser of a 1366 x 768 laptop: about 650 high, still the column (UX review of M66)
+    let (laptop, _) = learn_frame(&mut app, 1366.0, 650.0);
+    assert!(
+        !has(&laptop, &format!("\u{25b8} {}", t.learn_aids)),
+        "a 650 high window has the column: {laptop}"
+    );
+    let (low, _) = learn_frame(&mut app, 1366.0, 600.0);
+    assert!(
+        has(&low, &format!("\u{25b8} {}", t.learn_aids)),
+        "a low window keeps the buttons: {low}"
+    );
 }
 
 /// The texts and the rectangle of the field of the rows of one frame of the Learn area in a window `width` by `height` points.
@@ -3772,6 +4223,82 @@ fn end_in_the_learn_area_goes_to_the_newest_row() {
     }
     let end = frame(&mut app, vec![]);
     assert!(end.abs() < 2.0, "End scrolled the rows to the end: {end}");
+}
+
+/// M66 (T66.8c): the question of the quiz lies over the lower edge of the field of the rows: the field keeps its rectangle, and the newest
+/// row stays above the question (the field is at its end), in a window 900 by 600 as in a large one.
+#[test]
+fn the_quiz_lies_over_the_rows_and_the_newest_row_stays_in_view() {
+    for (w, h) in [(1200.0_f32, 800.0_f32), (900.0, 600.0), (800.0, 600.0)] {
+        let mut s = Settings::default();
+        s.normalize_workspaces();
+        let mut app = app_in("quiz-overlay", s);
+        app.switch_workspace(crate::workspace::Workspace::Learn);
+        let mut tm = 1.0;
+        for _ in 0..1500 {
+            for c in ['C', 'Q', ' '] {
+                let tok = if c == ' ' {
+                    cw_core::token::SPACE
+                } else {
+                    cw_core::token::encode(&c.to_string()).unwrap()[0]
+                };
+                app.state
+                    .learn
+                    .on_char(1, &cw_core::decoder::DecodedChar::new(tok, tm, 0.9));
+                tm += 0.2;
+            }
+        }
+        app.state.learn.show_all();
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let kind = app.effective_decoder();
+        let frame = |app: &mut CwApp| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.main_layout(ui, kind.clone()),
+            );
+            out.textures_delta.clear();
+        };
+        let read = || {
+            (
+                ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("learn-rows")))
+                    .unwrap_or(egui::Rect::NOTHING),
+                ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("learn-rows-from-end")))
+                    .unwrap_or(f32::NAN),
+            )
+        };
+        for _ in 0..5 {
+            frame(&mut app);
+        }
+        let (before, fe0) = read();
+        assert!(
+            fe0.abs() < 2.0,
+            "{w}x{h}: the text fills the field and is at its end: {fe0}"
+        );
+        app.extra.learn_quiz = true;
+        app.state.quiz.open_for_test(cw_lang::quiz::Question {
+            options: vec!["DL1ABC".into(), "DL1ABD".into(), "DL7ABC".into()],
+            correct: 0,
+        });
+        for _ in 0..30 {
+            frame(&mut app);
+        }
+        let (after, from_end) = read();
+        assert!(
+            after.height() > 0.0 && (after.height() - before.height()).abs() < 1.0,
+            "{w}x{h}: the field of the rows keeps its height: {before:?} -> {after:?}"
+        );
+        assert!(
+            from_end.abs() < 2.0,
+            "{w}x{h}: the newest row is in view, {from_end} points from the end"
+        );
+    }
 }
 
 // ---- T61.1, T61.2, T62.1, T59.2: modal windows and the window of Ctrl+Shift+B ----
@@ -4117,7 +4644,7 @@ fn the_mark_window_of_the_compact_bar_is_drawn_so_esc_closes_it_and_the_keys_wor
 /// Starts an engine thread on 30 s of silence, so that the app is "receiving" (the marks of the operator need a run, T62.3).
 fn receive_silence(app: &mut CwApp) {
     let mut cfg = app.current_settings().to_engine_config(8000);
-    cfg.decoder = cw_engine::DecoderKind::Classic;
+    cfg.decoder = DecoderKind::Classic;
     let (worker, events) = cw_engine::Worker::spawn(
         cfg,
         Box::new(cw_engine::FileSource::new(vec![0.0; 8000 * 30], 8000, true)),
@@ -4339,4 +4866,1445 @@ fn a_24_bit_file_plays_as_audio_and_the_channel_setting_applies_to_a_file() {
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app.stop();
     std::fs::remove_dir_all(d).ok();
+}
+
+/// Outside the Contest area nothing of the Radar stays on the waterfall (review 2026-12-21): the stations of the labels of the Contest are dropped
+/// when the area changes (the page drops `lastRadar` the same way).
+#[test]
+fn leaving_the_contest_area_drops_the_stations_of_the_radar_labels() {
+    let mut s = Settings::default();
+    s.normalize_workspaces();
+    let mut app = app_in("radar-leave", s);
+    app.switch_workspace(crate::workspace::Workspace::Contest);
+    app.wf_stations.push(crate::waterfall_ui::WfStation {
+        channel: 1,
+        call: Some("DL1ABC".into()),
+        left_s: Some(5),
+        group: None,
+        role: None,
+        dx: None,
+        worked: false,
+    });
+    app.drain_events();
+    assert_eq!(app.wf_stations.len(), 1, "the Contest keeps them");
+    app.switch_workspace(crate::workspace::Workspace::Dx);
+    app.drain_events();
+    assert!(
+        app.wf_stations.is_empty(),
+        "the DX area has none of the Radar"
+    );
+    assert!(app.state.sap.queue().view().slots.is_empty());
+}
+
+/// T66.7, lost on 2026-12-21: the mark of the DX station was made with the DX card, after the waterfall was drawn, and dropped at the start of the
+/// next frame. A frame is run here in its real order: the events, the waterfall, the side panel.
+#[test]
+fn the_dx_station_is_marked_on_the_waterfall_in_a_real_frame() {
+    let mut s = Settings::default();
+    s.normalize_workspaces();
+    let mut app = app_in("dx-mark", s);
+    app.switch_workspace(crate::workspace::Workspace::Dx);
+    app.extra.wf_orient = "vertical".into();
+    app.extra.dx_call = " zl7dx".into();
+    app.mode = ModeChoice::Multi;
+    for (channel, freq_hz, text) in [
+        (0, 600.0, "CQ CQ DE ZL7DX ZL7DX K "),
+        (1, 900.0, "CQ CQ DE DL1ABC DL1ABC K "),
+    ] {
+        app.apply_event(EngineEvent::ChannelOpened {
+            channel,
+            freq_hz,
+            time_s: 0.0,
+        });
+        for (i, tok) in cw_core::token::encode(text)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            let ch = cw_core::decoder::DecodedChar::new(tok, 1.0 + 0.1 * i as f64, 0.9);
+            app.apply_event(EngineEvent::Char { channel, ch });
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    // the labels of the two stations and the heavy lines in the colour of "ok"
+    let frame = |app: &mut CwApp, width: f32| -> (Vec<String>, usize) {
+        let size = egui::vec2(width, 700.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.drain_events();
+            app.waterfall_panel(ui);
+            app.side_panel(ui);
+        });
+        out.textures_delta.clear();
+        let mut labels = Vec::new();
+        let mut heavy = 0;
+        for c in &out.shapes {
+            match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("CQ ") => {
+                    labels.push(t.galley.text().to_string());
+                }
+                egui::Shape::LineSegment { stroke, .. }
+                    if stroke.color == app.theme.ok && (stroke.width - 3.0).abs() < 1e-3 =>
+                {
+                    heavy += 1;
+                }
+                _ => {}
+            }
+        }
+        labels.sort();
+        (labels, heavy)
+    };
+    let both = |dx: &str| vec!["CQ DL1ABC".to_string(), dx.to_string()];
+    // free to call since its CQ, in the first frame and in every next one, also in a window too narrow for the card
+    app.state.stream_time_s = 5.0;
+    for width in [1200.0, 1200.0, 500.0] {
+        assert_eq!(
+            frame(&mut app, width),
+            (both("DX CQ ZL7DX"), 1),
+            "{width} px"
+        );
+    }
+    // a choice made on the Radar of the Contest area does not fill its label
+    app.radar_focus = (Some(0), None);
+    assert_eq!(app.chosen_fill(0), None);
+    // later it is still the DX station, with a line like the others
+    app.state.stream_time_s = 60.0;
+    assert_eq!(frame(&mut app, 1200.0), (both("DX CQ ZL7DX"), 0));
+    // without labels there is no mark, as on the page
+    app.state.stream_time_s = 5.0;
+    app.extra.wf_label_level = "off".into();
+    assert_eq!(frame(&mut app, 1200.0), (vec![], 0));
+    app.extra.wf_label_level = "call".into();
+    // no DX callsign, another one, another area: no mark
+    app.extra.dx_call = String::new();
+    assert_eq!(frame(&mut app, 1200.0), (both("CQ ZL7DX"), 0));
+    app.extra.dx_call = "ZL7D".into();
+    assert_eq!(frame(&mut app, 1200.0), (both("CQ ZL7DX"), 0));
+    app.extra.dx_call = "ZL7DX".into();
+    app.switch_workspace(crate::workspace::Workspace::Ragchew);
+    assert_eq!(frame(&mut app, 1200.0), (both("CQ ZL7DX"), 0));
+    // the Contest area keeps the stations of its Radar, which a narrow window does not write again: the mark goes with the area
+    app.switch_workspace(crate::workspace::Workspace::Dx);
+    assert_eq!(frame(&mut app, 800.0), (both("DX CQ ZL7DX"), 1));
+    app.switch_workspace(crate::workspace::Workspace::Contest);
+    app.extra.wf_orient = "vertical".into();
+    app.mode = ModeChoice::Multi;
+    assert_eq!(frame(&mut app, 800.0), (both("CQ ZL7DX"), 0));
+}
+
+/// The UX review of T66.7: a DX station that works split names itself after `TU` and before `UP`, seldom with `CQ`. Its tone had no callsign or that of
+/// the station it worked, and never the mark.
+#[test]
+fn the_dx_station_that_works_split_is_marked_without_a_cq() {
+    use crate::workspace::Workspace;
+    let label = |channel, text: &str| (channel, text.to_string());
+    for mode in [ModeChoice::Single, ModeChoice::Multi] {
+        let mut s = Settings::default();
+        s.normalize_workspaces();
+        let mut app = app_in("dx-split", s);
+        app.switch_workspace(Workspace::Dx);
+        app.extra.dx_call = "zl7dx".into();
+        app.mode = mode;
+        let marks = |app: &mut CwApp| -> Vec<(u32, String)> {
+            app.mark_dx_station();
+            let marked = app.wf_stations.iter().filter(|s| s.dx.is_some());
+            marked
+                .map(|s| (s.channel, s.call.clone().unwrap_or_default()))
+                .collect()
+        };
+        channel_opens(&mut app, 0, 600.0);
+        channel_says(&mut app, 0, 1.0, "SP9QSO 5NN ");
+        assert_eq!(app.channel_call_labels(), [], "{mode:?}: the one it works");
+        channel_says(&mut app, 0, 5.0, "TU ZL7DX UP ");
+        channel_says(&mut app, 0, 12.0, "DL5QSL 5NN ");
+        app.state.stream_time_s = 14.0;
+        assert_eq!(app.channel_call_labels(), [label(0, "ZL7DX")], "{mode:?}");
+        assert_eq!(marks(&mut app), [label(0, "ZL7DX")], "{mode:?}");
+        // a click on a caller and back, or the station after a pause: its callsign is at the tone at once, and in the mode with one signal it is
+        // doubtful after a click until the station names itself again
+        if mode == ModeChoice::Single {
+            app.state.exch.leave_signal();
+        }
+        channel_closes(&mut app, 0, 15.0);
+        channel_opens(&mut app, 1, 605.0);
+        let (back, sure) = match mode {
+            ModeChoice::Single => ("ZL7DX?", false),
+            _ => ("ZL7DX", true),
+        };
+        channel_says(&mut app, 1, 16.0, "F6QTH 5NN ");
+        app.state.stream_time_s = 18.0;
+        assert_eq!(app.channel_call_labels(), [label(1, back)], "{mode:?}");
+        assert_eq!(marks(&mut app).len(), usize::from(sure), "{mode:?}");
+        channel_says(&mut app, 1, 20.0, "TU ZL7DX UP ");
+        app.state.stream_time_s = 23.0;
+        assert_eq!(marks(&mut app), [label(1, "ZL7DX")], "{mode:?}");
+        // only the DX area knows the DX station; the callsign it signs with (`TU ZL7DX UP`) is at its tone in every area, in doubt until it signs
+        // again (after the click it did so once)
+        app.switch_workspace(Workspace::Ragchew);
+        app.mode = mode;
+        let signed = [label(1, back)];
+        assert_eq!(app.channel_call_labels(), signed, "{mode:?}, Ragchew");
+        assert_eq!(marks(&mut app), [], "{mode:?}, Ragchew");
+    }
+}
+
+/// D9: the old "labels on" gives the callsign; since T66.12b (the points are not shown) that holds in the Contest area
+/// too, where it was "callsign + points"; a stored level stays as it is in every area, and the stored old word `points` is the callsign.
+#[test]
+fn the_old_labels_setting_gives_the_callsign_in_every_area() {
+    use cw_lang::wf_label::LabelLevel;
+    let mut s = Settings::default();
+    s.normalize_workspaces();
+    let mut app = app_in("d9-labels", s);
+    app.extra.wf_labels = true;
+    app.extra.wf_label_level.clear();
+    app.switch_workspace(crate::workspace::Workspace::Contest);
+    assert_eq!(app.wf_label_level(), LabelLevel::Call);
+    app.switch_workspace(crate::workspace::Workspace::Dx);
+    assert_eq!(app.wf_label_level(), LabelLevel::Call);
+    app.extra.wf_label_level = "points".into();
+    assert_eq!(app.wf_label_level(), LabelLevel::Call);
+    app.extra.wf_label_level = "full".into();
+    assert_eq!(app.wf_label_level(), LabelLevel::Full);
+}
+
+/// The card of the next stations with the buttons of the queue is the first thing of the panel of the Contest area, over the exchange card (
+/// decisions 2026-12-22 and 2026-12-23): they stay there when the Radar card is folded and when there is no station, and a click on one reaches the queue.
+#[test]
+fn the_buttons_of_the_queue_stand_over_the_exchange_card_and_act() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    let mut app = app_in("queue-strip", Settings::default());
+    app.extra.side_card = "exchange".into();
+    app.state.radar_on = true;
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let frame = |app: &mut CwApp, events: Vec<egui::Event>| {
+        let size = egui::vec2(1366.0, 900.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.side_panel(ui));
+        out.textures_delta.clear();
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+        all
+    };
+    let at = |all: &[(String, egui::Rect)], text: &str| {
+        let found = all.iter().find(|t| t.0 == text);
+        found.unwrap_or_else(|| panic!("{text} is not drawn")).1
+    };
+    frame(&mut app, vec![]);
+    let empty = at(&frame(&mut app, vec![]), txt().sap_q_next);
+    // a session that hears silence (a list of a stopped receiver proposes nothing) and a station that has called CQ
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 80_000],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+    app.state.radar.on_opened(3, 640.0, 0.0);
+    let mut t = 1.0;
+    for c in "CQ TEST DL1ABC TEST ".chars() {
+        let token = match c {
+            ' ' => cw_core::token::SPACE,
+            c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+        };
+        let ch = crate::state::tests::ch(token, t);
+        app.state.radar.on_char(3, &ch);
+        t += 0.2;
+    }
+    app.state.stream_time_s = t;
+    for collapsed in [false, true] {
+        app.extra.radar_collapsed = collapsed;
+        frame(&mut app, vec![]);
+        let all = frame(&mut app, vec![]);
+        let (next, card) = (at(&all, txt().sap_q_next), at(&all, txt().card_exchange));
+        let title = at(&all, txt().next_title);
+        assert!(title.top() < 40.0, "at the top of the panel: {title:?}");
+        assert!(title.bottom() < next.top(), "{title:?} over {next:?}");
+        assert!(next.bottom() < card.top(), "{next:?} over {card:?}");
+        assert!((next.top() - empty.top()).abs() < 0.5, "{next:?} {empty:?}");
+    }
+    let slots = app.state.sap.queue().view().slots;
+    assert_eq!(slots, vec![3], "the station is proposed");
+    let pos = at(&frame(&mut app, vec![]), txt().sap_q_next).center();
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), press]);
+    }
+    assert_eq!(app.state.sap.queue().view().selected, Some(3), "the click");
+    // the card is folded: its line is brought into view when the list is there again
+    frame(&mut app, vec![]);
+    assert!(app.radar_reveal, "a folded card keeps the request");
+    app.extra.radar_collapsed = false;
+    frame(&mut app, vec![]);
+    assert!(!app.radar_reveal, "the open card has taken it");
+}
+
+/// The card of the next stations has one height whatever it says: the buttons and the cards under it stay where they are (decision
+/// 2026-12-22), with three stations or none, a lost or a pinned one, one left out, and whatever the check of the radio says.
+#[test]
+fn the_card_of_the_next_stations_keeps_its_height_and_its_buttons() {
+    use crate::next_ui::HereLine;
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let theme = Theme::dark();
+    let mut radar = cw_lang::radar::RadarBoard::new();
+    for ch in 1..=3 {
+        radar.on_opened(ch, 400.0 + 200.0 * f64::from(ch), 0.0);
+        let mut t = 0.0;
+        for c in format!("CQ TEST DL{ch}ABC TEST ").chars() {
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            t += 0.1;
+            radar.on_char(ch, &crate::state::tests::ch(token, t));
+        }
+    }
+    let rows = radar.rows(3.0, true);
+    let line = |word: &str| HereLine {
+        name: if word.is_empty() { "" } else { "DL9ABC" }.into(),
+        khz: "7 030,0".into(),
+        word: word.into(),
+        tone: crate::rig::NoteTone::Warn,
+        sdr_off: false,
+        home: None,
+    };
+    for window_h in [900.0, 690.0] {
+        for radio in [false, true] {
+            let mut heights = Vec::new();
+            for (k, full) in [(0, false), (0, true), (1, true), (2, true), (3, true)] {
+                let mut view =
+                    cw_lang::sap::SapBoard::new().update(3.0, 0, if full { &rows } else { &[] });
+                assert_eq!(view.queue.slots.len(), if full { 3 } else { 0 });
+                match k {
+                    1 => view.queue.pinned = view.queue.slots.pop(),
+                    2 => view.queue.lost = Some(9),
+                    3 => {
+                        let channel = view.queue.slots.remove(0);
+                        let left_s = Some(74);
+                        view.queue.away = vec![cw_lang::sap::AwayView { channel, left_s }];
+                    }
+                    _ => {}
+                }
+                let mut here = line(
+                    [
+                        "",
+                        "x",
+                        "a long word that does not fit in the line of the card at all, by far",
+                    ][k % 3],
+                );
+                here.home = (k % 2 == 1).then(|| "7 025,0".into());
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1366.0, window_h),
+                    )),
+                    ..Default::default()
+                };
+                let mut h = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.set_width(300.0);
+                    let r = ui.scope(|ui| {
+                        crate::cards::show_queue_strip(
+                            ui,
+                            &rows,
+                            &view,
+                            radio.then_some(&here),
+                            &|r| format!("{:.0}", r.freq_hz),
+                            &theme,
+                        )
+                    });
+                    h = r.response.rect.height();
+                });
+                out.textures_delta.clear();
+                heights.push(h);
+            }
+            assert!(
+                heights.iter().all(|h| (h - heights[0]).abs() < 0.5),
+                "{window_h} {radio}: {heights:?}"
+            );
+            // a low window keeps the exchange card on the screen
+            let most = if window_h < crate::next_ui::LOW_CARD_H {
+                250.0
+            } else {
+                330.0
+            };
+            assert!(heights[0] <= most, "{window_h} {radio}: {heights:?}");
+        }
+    }
+}
+
+/// FUNC2.7: `Ctrl+Enter` sets the radio once to the station the queue names, and nothing else does.
+#[test]
+fn ctrl_enter_tunes_the_radio_once_to_the_next_station_of_the_queue() {
+    use std::time::{Duration, Instant};
+    let (addr, sets, dial) = crate::rig::tests::radio("0");
+    let mut app = app_in("tune-next", Settings::default());
+    app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
+    app.state.radar_on = true;
+    app.extra.rig_source = "rigctld".into();
+    app.extra.rig_addr = addr;
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 80_000],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+    app.test_live = true;
+    let ctx = egui::Context::default();
+    let clicks = std::cell::Cell::new(0);
+    let frame = |app: &mut CwApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.sync_rig(ui.ctx());
+            // the strip of the queue is on the screen in the Contest area, and a button has the focus all the time
+            app.queue_shown = app.radar_frame().on;
+            app.home_shown = app.queue_shown && app.home_khz().is_some();
+            let r = ui.button("focused");
+            r.request_focus();
+            clicks.set(clicks.get() + i32::from(r.clicked()));
+        });
+        out.textures_delta.clear();
+    };
+    // the key down and up; `held` is the key that stays down
+    let held = vec![key_event(egui::Key::Enter, egui::Modifiers::COMMAND)];
+    let press = || {
+        let mut up = key_event(egui::Key::Enter, egui::Modifiers::COMMAND);
+        if let egui::Event::Key { pressed, .. } = &mut up {
+            *pressed = false;
+        }
+        vec![key_event(egui::Key::Enter, egui::Modifiers::COMMAND), up]
+    };
+    let count = || sets.lock().unwrap().len();
+    let note = |app: &CwApp| app.rig_note.as_ref().map(|n| n.0.clone());
+    let end = Instant::now() + Duration::from_secs(4);
+    while app.radio_reading().is_none() && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // the setting is off, then there is no station
+    frame(&mut app, press());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_off));
+    app.extra.rig_tune = true;
+    frame(&mut app, press());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_target));
+    // a station calls CQ: it is proposed, and neither that nor the time sets the radio
+    app.state.radar.on_opened(3, 640.0, 0.0);
+    let mut t = 1.0;
+    for c in "CQ TEST DL1ABC TEST ".chars() {
+        let token = match c {
+            ' ' => cw_core::token::SPACE,
+            c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+        };
+        app.state
+            .radar
+            .on_char(3, &crate::state::tests::ch(token, t));
+        t += 0.2;
+    }
+    app.state.stream_time_s = t;
+    frame(&mut app, vec![]);
+    frame(&mut app, press());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_changed));
+    for _ in 0..60 {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.state.sap.queue().view().next_station(), Some(3));
+    assert_eq!(count(), 0, "only the key");
+    // another area has no queue on the screen
+    app.extra.workspace = crate::workspace::Workspace::Dx.as_str().into();
+    frame(&mut app, press());
+    app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
+    assert!(app.rig_pending.is_none());
+    // the key, held and pressed again at once
+    frame(&mut app, press());
+    assert!(app.rig_pending.is_some());
+    frame(&mut app, press());
+    frame(&mut app, held.clone());
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.rig_pending.is_some() && Instant::now() < end {
+        frame(&mut app, held.clone());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sets.lock().unwrap().as_slice(), ["F 7030040"]);
+    // still down after the radio is there and after a second: nothing more
+    let end = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < end {
+        frame(&mut app, held.clone());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(), 1, "a held key");
+    frame(&mut app, press().split_off(1));
+    app.rig_asked = Some(Instant::now());
+    frame(&mut app, press());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_soon));
+    // the radio is on it: it is in the queue no more, and the card says where the radio is
+    let q = app.state.sap.queue().view();
+    assert_eq!((q.here, q.next_station()), (Some(3), None));
+    let here = app.here_line().unwrap();
+    assert_eq!(
+        (here.name.as_str(), here.khz),
+        ("DL1ABC", crate::rig::khz_text(7_030_040.0))
+    );
+    // the next one calls 300 Hz higher
+    app.state.radar.on_opened(4, 900.0, t);
+    for c in "CQ TEST OK1XYZ TEST ".chars() {
+        let token = match c {
+            ' ' => cw_core::token::SPACE,
+            c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+        };
+        t += 0.2;
+        app.state
+            .radar
+            .on_char(4, &crate::state::tests::ch(token, t));
+    }
+    app.state.stream_time_s = t;
+    for _ in 0..60 {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.state.sap.queue().view().next_station(), Some(4));
+    // a station not read for half a minute is no target
+    app.rig_asked = None;
+    app.state.stream_time_s = t + 31.0;
+    assert!(app.rig_pending.is_none());
+    app.rig_tune_next(true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_heard));
+    // nor is one while the queue is not on the screen, or from a file
+    app.state.stream_time_s = t;
+    app.rig_tune_next(false);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_hidden));
+    app.test_live = false;
+    app.rig_tune_next(true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_file));
+    app.test_live = true;
+    assert_eq!(count(), 1);
+    // the operator turns the dial by hand: the station of the row is not on that tone any more
+    *dial.lock().unwrap() = 7_035_000;
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.radio_reading().unwrap().state.freq_hz < 7_034_000.0 && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.rig_tune_next(true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_heard));
+    assert_eq!(count(), 1);
+    assert_eq!(clicks.get(), 0, "the button with the focus is not clicked");
+    frame(&mut app, vec![]);
+    // the radio has left the first station: it is left out for its time
+    let q = app.state.sap.queue().view();
+    assert!(app.on_radio.is_none() && q.here.is_none());
+    assert_eq!(
+        q.away.iter().map(|a| a.channel).collect::<Vec<_>>(),
+        vec![3]
+    );
+    // the button of the card is the key: the same refusal, and one click is one try
+    *dial.lock().unwrap() = 7_030_040;
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.radio_reading().unwrap().state.freq_hz > 7_031_000.0 && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.extra.rig_tune = false;
+    let click =
+        |app: &mut CwApp| app.tune_clicked = Some((app.state.radar.epoch(), 4, Instant::now()));
+    click(&mut app);
+    frame(&mut app, vec![]);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_off));
+    app.extra.rig_tune = true;
+    // a click for another station than the next one, or an old one, is none
+    let old = Instant::now() - Duration::from_secs(1);
+    for (channel, at) in [(3, Instant::now()), (4, old)] {
+        app.tune_clicked = Some((app.state.radar.epoch(), channel, at));
+        frame(&mut app, vec![]);
+        assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_changed));
+        assert!(app.rig_pending.is_none() && app.tune_clicked.is_none());
+    }
+    click(&mut app);
+    frame(&mut app, vec![]);
+    assert!(app.rig_pending.is_some() && app.tune_clicked.is_none());
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.rig_pending.is_some() && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(count(), 2);
+    assert_eq!(app.state.sap.queue().view().here, Some(4));
+    // FUNC2.13: Ctrl+R takes the radio back to where it stood, once, and nothing else does
+    let back = || {
+        let mut up = key_event(egui::Key::R, egui::Modifiers::COMMAND);
+        if let egui::Event::Key { pressed, .. } = &mut up {
+            *pressed = false;
+        }
+        vec![key_event(egui::Key::R, egui::Modifiers::COMMAND), up]
+    };
+    let wait = |app: &mut CwApp| {
+        let end = Instant::now() + Duration::from_secs(3);
+        while app.rig_pending.is_some() && Instant::now() < end {
+            frame(app, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    assert!((app.home.unwrap().hz - 7_030_040.0).abs() < 1e-6);
+    let home = app.here_line().unwrap().home;
+    assert_eq!(home, Some(crate::rig::khz_text(7_030_040.0)));
+    app.rig_asked = Some(Instant::now());
+    frame(&mut app, back());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_soon));
+    app.rig_asked = None;
+    app.home.as_mut().unwrap().since = Instant::now();
+    app.rig_tune_back(true, true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_changed));
+    app.home.as_mut().unwrap().since = old;
+    app.rig_tune_back(false, true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_home_hidden));
+    // a place on another band is not shown and not used
+    app.home.as_mut().unwrap().hz = 14_030_000.0;
+    assert_eq!(app.home_khz(), None);
+    app.rig_tune_back(true, true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_home_band));
+    app.home.as_mut().unwrap().hz = 7_030_040.0;
+    // an old click is none; the setting off
+    app.home_clicked = Some((7_030_040.0, old));
+    frame(&mut app, vec![]);
+    app.extra.rig_tune = false;
+    app.rig_tune_back(true, true);
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_off));
+    app.extra.rig_tune = true;
+    assert_eq!(count(), 2);
+    // in the mode "One" the window listens at the pitch again
+    let queue_epoch = app.state.radar.epoch();
+    app.freq_hz = 900.0;
+    app.home_clicked = Some((7_030_040.0, Instant::now()));
+    frame(&mut app, vec![]);
+    assert!(app.rig_pending.is_some());
+    frame(&mut app, back());
+    wait(&mut app);
+    assert_eq!(sets.lock().unwrap().last().unwrap(), "F 7030040");
+    assert_eq!(count(), 3);
+    assert!(app.on_radio.is_none() && app.home.is_none());
+    let said = app.rig_note_text().unwrap();
+    assert!(said.0.starts_with("\u{21a9} ") && said.0.contains(&crate::rig::khz_text(7_030_040.0)));
+    let away = app.state.sap.queue().view().away;
+    assert!(away.iter().any(|a| a.channel == 4) || app.state.radar.epoch() != queue_epoch);
+    if app.mode == crate::settings::ModeChoice::Single {
+        assert!((app.freq_hz - app.extra.rig_pitch_hz).abs() < 1e-9);
+    }
+    // back already: the key says so; where there is no queue it says nothing
+    app.rig_asked = None;
+    frame(&mut app, back());
+    assert_eq!(note(&app).as_deref(), Some(txt().rig_refuse_home));
+    // a key that stays down is one press
+    frame(&mut app, back().drain(..1).collect());
+    app.rig_note = None;
+    frame(&mut app, back().drain(..1).collect());
+    assert!(app.rig_note.is_none(), "held");
+    app.rig_tune_back(false, false);
+    assert!(app.rig_note.is_none());
+    // back by hand
+    app.note_jump(7_020_000.0, 7_030_040.0);
+    frame(&mut app, vec![]);
+    assert!(app.home.is_some());
+    *dial.lock().unwrap() = 7_020_010;
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.home.is_some() && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.home.is_none());
+    // a jump that was not confirmed and did move the radio leaves the way back too
+    app.doubt_jump = true;
+    app.rig_doubt = Some((7_055_000.0, Instant::now()));
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.rig_doubt.is_some() && Instant::now() < end {
+        frame(&mut app, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((app.home.unwrap().hz - 7_055_000.0).abs() < 1e-6);
+    assert_eq!(count(), 3);
+}
+
+/// FUNC2.8: what the check after a tuning does with the window: the note, the queue, the log. The radio is asked nothing.
+#[test]
+fn the_check_after_a_tuning_says_who_is_there_and_the_queue_goes_on() {
+    use crate::rig::NoteTone::{Good, Warn};
+    use cw_engine::eventlog::{read_log, LogRecord};
+    let mut app = app_in("tune-check", Settings::default());
+    let dir = std::env::temp_dir().join(format!("cw-app-tune-check-log-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
+    app.state.radar_on = true;
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = crate::demo::DemoSource::with_rate(vec![0.0; 80_000], 1.0, 8000);
+    app.worker = Some(Worker::spawn(cfg, Box::new(silence)).unwrap().0);
+    let say = |app: &mut CwApp, channel: u32, text: &str| {
+        for c in text.chars() {
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            app.state.stream_time_s += 0.2;
+            let ch = crate::state::tests::ch(token, app.state.stream_time_s);
+            app.state.apply(EngineEvent::Char { channel, ch });
+        }
+    };
+    let ctx = egui::Context::default();
+    let wait = |app: &mut CwApp, s: usize| {
+        for _ in 0..2 * s {
+            app.state.stream_time_s += 0.5;
+            app.radar_frame();
+            app.sync_rig(&ctx);
+        }
+    };
+    // the station of channel 3 is the next one, the radio has just been tuned to it
+    let tuned = |app: &mut CwApp| {
+        app.rig_station = Some(crate::rig::TunedStation {
+            key: (app.state.radar.epoch(), 3),
+            rf_hz: 7_030_040.0,
+            tone_hz: 600.0,
+            reason: "window",
+            name: "DL1ABC".into(),
+            target_hz: 7_030_040.0,
+            at: std::time::Instant::now(),
+        });
+        app.start_check();
+    };
+    let said = |app: &CwApp| app.check_note.as_ref().map(|n| (n.0.clone(), n.1));
+    app.state.apply(EngineEvent::ChannelOpened {
+        channel: 3,
+        freq_hz: 600.0,
+        time_s: 0.0,
+    });
+    say(&mut app, 3, "CQ TEST DL1ABC TEST ");
+    app.radar_frame();
+    assert_eq!(app.state.sap.queue().view().slots, vec![3]);
+    app.session =
+        Some(crate::session::SessionLog::open(&dir, 1.7e9, 8000, "multi", "classic").unwrap());
+    // the text of before says nothing: silence after ten seconds, and the queue goes on
+    tuned(&mut app);
+    wait(&mut app, 9);
+    assert_eq!(said(&app), None);
+    wait(&mut app, 2);
+    assert_eq!(
+        said(&app),
+        Some((fill(txt().check_silence, &["DL1ABC"]), Warn))
+    );
+    let queue = |app: &CwApp| app.state.sap.queue().view();
+    assert!(
+        queue(&app).slots.is_empty() && queue(&app).here == Some(3),
+        "the radio is on it"
+    );
+    // it calls after all: the result is put right
+    say(&mut app, 3, "CQ TEST DL1ABC TEST ");
+    wait(&mut app, 2);
+    assert_eq!(
+        said(&app),
+        Some((fill(txt().check_target, &["DL1ABC"]), Good))
+    );
+    assert!(
+        queue(&app).slots.is_empty(),
+        "the key goes on, not back to it"
+    );
+    // another station is there
+    tuned(&mut app);
+    wait(&mut app, 2);
+    say(&mut app, 3, "CQ S52X S52X TEST ");
+    wait(&mut app, 4);
+    let other = fill(txt().check_other, &["S52X", "DL1ABC"]);
+    assert_eq!(said(&app), Some((other.clone(), Warn)));
+    assert!(
+        app.state.sap.queue().view().slots.is_empty(),
+        "the CQ that is on does not bring it back"
+    );
+    // a key that is refused does not end the check
+    app.rig_tune_next(true);
+    assert!(app.rig_station.is_some() && app.state.tune_check.is_some());
+    app.rig_note = None;
+    assert_eq!(app.rig_note_text().map(|n| n.0), Some(other));
+    // the watch ends by itself, and what it said stays with the radio
+    wait(&mut app, 61);
+    assert!(app.state.tune_check.is_none());
+    assert!(matches!(
+        app.on_radio.as_ref().and_then(|o| o.verdict.as_ref()),
+        Some(cw_lang::tunecheck::Verdict::Other(o)) if o == "S52X"
+    ));
+    let path = app.session.as_ref().unwrap().path().to_path_buf();
+    drop(app.session.take());
+    let results: Vec<(String, Option<String>)> =
+        read_log(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r {
+                LogRecord::Tune { result, heard, .. } => Some((result, heard)),
+                _ => None,
+            })
+            .collect();
+    let want = [("silence", None), ("target", None), ("other", Some("S52X"))]
+        .map(|(a, b): (&str, Option<&str>)| (a.to_string(), b.map(str::to_string)));
+    assert_eq!(results, want);
+    // a tuning that fails gives the check and the station back
+    tuned(&mut app);
+    let station = app.rig_station.clone();
+    app.tune_before = (app.state.tune_check.take(), app.rig_station.take());
+    app.rig_pending = Some(crate::rig::PendingTune {
+        id: 99,
+        plan: crate::rig::TunePlan {
+            target_hz: 7_031_000.0,
+            shift_audio_hz: 0.0,
+        },
+        from_hz: 7_030_000.0,
+        kind: crate::rig::TuneKind::Here,
+        since: Instant::now() - Duration::from_secs(60),
+    });
+    app.take_tune_outcome();
+    assert!(app.rig_pending.is_none() && app.state.tune_check.is_some());
+    assert_eq!(app.rig_station, station);
+    assert_eq!(queue(&app).here, Some(3));
+    // a stop ends the check
+    tuned(&mut app);
+    assert!(app.state.tune_check.is_some());
+    app.stop();
+    assert!(app.state.tune_check.is_none());
+    app.sync_rig(&ctx);
+    assert!(app.on_radio.is_none() && queue(&app).here.is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// FUNC2.13: the button of the way back is on the screen, a click on it is one command, its neighbour keeps its place, a failed way back can be tried
+/// again, and another radio has no place of the old one.
+#[test]
+fn the_button_of_the_way_back_is_the_key_and_keeps_its_place() {
+    use std::time::{Duration, Instant};
+    let (addr, sets, dial) = crate::rig::tests::radio("0");
+    let mut settings = Settings::default();
+    settings.switch_workspace(crate::workspace::Workspace::Contest);
+    let mut app = app_in("radio-back", settings);
+    app.state.radar_on = true;
+    app.extra.rig_source = "rigctld".into();
+    app.extra.rig_addr = addr;
+    app.extra.rig_tune = true;
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 80_000],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+    app.test_live = true;
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let frame = |app: &mut CwApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.data_mut(|d| {
+            d.remove::<Vec<(&'static str, egui::Rect)>>(crate::topbar::rects_id());
+        });
+        let mut out = ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.sync_rig(ui.ctx());
+            app.main_layout(ui, app.effective_decoder());
+        });
+        out.textures_delta.clear();
+    };
+    let until = |app: &mut CwApp, done: &dyn Fn(&CwApp) -> bool| {
+        let end = Instant::now() + Duration::from_secs(4);
+        while !done(app) && Instant::now() < end {
+            frame(app, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(done(app));
+        frame(app, vec![]);
+    };
+    let place = |name: &str| {
+        ctx.data(|d| d.get_temp::<Vec<(&'static str, egui::Rect)>>(crate::topbar::rects_id()))
+            .and_then(|v| v.into_iter().find(|(n, _)| *n == name))
+            .map(|(_, r)| r)
+            .expect("on the screen")
+    };
+    let click = |app: &mut CwApp, at: egui::Pos2| {
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::NONE;
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers,
+            };
+            frame(app, vec![egui::Event::PointerMoved(at), press]);
+        }
+        frame(app, vec![]);
+    };
+    until(&mut app, &|a| a.radio_reading().is_some());
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let before = (place("radio-tune"), place("radio-back"));
+    assert!(before.0.right() <= before.1.left());
+    // nothing to come back to: the button is dead
+    click(&mut app, before.1.center());
+    assert!(app.rig_pending.is_none() && !app.home_shown);
+    app.home = Some(crate::home::Home {
+        hz: 7_025_000.0,
+        to_hz: 7_030_000.0,
+        rx_hz: 7_030_000.0,
+        since: Instant::now() - Duration::from_secs(2),
+    });
+    frame(&mut app, vec![]);
+    assert!(app.home_shown);
+    assert_eq!(
+        (place("radio-tune"), place("radio-back")),
+        before,
+        "nothing moves under the pointer"
+    );
+    click(&mut app, before.1.center());
+    assert!(
+        app.rig_pending
+            .is_some_and(|p| p.kind == crate::rig::TuneKind::Back),
+        "{:?}",
+        app.rig_note
+    );
+    until(&mut app, &|a| a.rig_pending.is_none());
+    assert_eq!(sets.lock().unwrap().as_slice(), ["F 7025000"]);
+    assert!(app.home.is_none() && !app.home_shown);
+    // the same click once more: the radio stays
+    app.rig_asked = None;
+    click(&mut app, before.1.center());
+    assert!(app.rig_pending.is_none());
+    // a way back that fails leaves the place
+    *dial.lock().unwrap() = 7_030_000;
+    until(&mut app, &|a| {
+        a.radio_reading().unwrap().state.freq_hz > 7_029_000.0
+    });
+    app.note_jump(7_025_000.0, 7_030_000.0);
+    app.rig_pending = Some(crate::rig::PendingTune {
+        id: 99,
+        plan: crate::rig::TunePlan {
+            target_hz: 7_025_000.0,
+            shift_audio_hz: 0.0,
+        },
+        since: Instant::now() - Duration::from_secs(60),
+        from_hz: 7_030_000.0,
+        kind: crate::rig::TuneKind::Back,
+    });
+    frame(&mut app, vec![]);
+    assert!(app.rig_pending.is_none() && app.home.is_some() && !app.doubt_jump);
+    // another radio
+    app.doubt_jump = true;
+    app.rig_doubt = Some((7_055_000.0, Instant::now()));
+    app.extra.rig_addr = crate::rig::tests::radio("0").0;
+    until(&mut app, &|a| a.radio_reading().is_some());
+    assert!(app.home.is_none() && app.rig_doubt.is_none() && !app.doubt_jump);
+    assert_eq!(sets.lock().unwrap().len(), 1);
+}
+
+/// FUNC2.14: the radio itself says that the operator transmits: at the station of the jump the way back stays, elsewhere it ends.
+#[test]
+fn the_way_back_ends_when_the_radio_transmits_at_a_new_place() {
+    use std::time::{Duration, Instant};
+    let mut app = app_in("home-tx", Settings::default());
+    app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
+    app.extra.rig_source = "rigctld".into();
+    app.extra.rig_addr = crate::rig::tests::radio("1").0;
+    let ctx = egui::Context::default();
+    let end = Instant::now() + Duration::from_secs(4);
+    while app.radio_reading().is_none() && Instant::now() < end {
+        app.sync_rig(&ctx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = app.radio_reading().unwrap();
+    assert_eq!(
+        (r.state.ptt, r.state.freq_hz as u64),
+        (Some(true), 7_030_000)
+    );
+    app.note_jump(7_025_000.0, 7_030_000.0);
+    app.sync_rig(&ctx);
+    assert!(app.home.is_some(), "the station is called");
+    // the radio gives 7030 kHz while it transmits: with the last reception at the station that is split operation
+    (
+        app.home.as_mut().unwrap().to_hz,
+        app.home.as_mut().unwrap().rx_hz,
+    ) = (7_058_000.0, 7_058_000.0);
+    app.sync_rig(&ctx);
+    assert!(app.home.is_some(), "split");
+    // it listened elsewhere: not while a tuning waits
+    app.home.as_mut().unwrap().rx_hz = 7_030_000.0;
+    app.rig_pending = Some(crate::rig::PendingTune {
+        id: 99,
+        plan: crate::rig::TunePlan {
+            target_hz: 7_058_000.0,
+            shift_audio_hz: 0.0,
+        },
+        since: Instant::now(),
+        from_hz: 7_030_000.0,
+        kind: crate::rig::TuneKind::Here,
+    });
+    app.sync_rig(&ctx);
+    assert!(app.home.is_some(), "a tuning waits");
+    app.rig_pending = None;
+    app.sync_rig(&ctx);
+    assert!(app.home.is_none());
+}
+
+#[test]
+fn the_callers_are_read_in_the_dx_area_only_and_only_when_switched_on() {
+    let mut app = app_in("dx-listen", Settings::default());
+    assert!(!app.extra.dx_listen, "off by default");
+    for (area, on, want) in [
+        ("dx", false, false),
+        ("dx", true, true),
+        ("contest", true, false),
+        ("learn", true, false),
+    ] {
+        app.extra.workspace = area.into();
+        app.extra.dx_listen = on;
+        assert_eq!(app.pileup_wanted(), want, "{area:?} {on}");
+    }
+    app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.mode = crate::settings::ModeChoice::Single;
+    assert!(app.pileup_possible());
+    app.mode = crate::settings::ModeChoice::Multi;
+    assert!(!app.pileup_possible());
+}
+
+/// A stretch of 40 m of 60 kHz with signals at some places, listened to for `seconds`.
+fn quiet_band(seconds: usize, signals_hz: &[f64]) -> crate::ears::Quiet {
+    let (first, col) = (7_000_000.0, 40.0);
+    let mut q = cw_lang::cqplace::QuietPlaces::new(first, col, 1500);
+    let mut row = vec![0.0f32; 1500];
+    for hz in signals_hz {
+        row[((hz - first) / col).round() as usize] = 25.0;
+    }
+    for _ in 0..seconds {
+        q.push_row(1.0, &row);
+    }
+    (std::sync::Arc::new(q), std::time::Instant::now())
+}
+
+struct CqBench {
+    app: CwApp,
+    ctx: egui::Context,
+    radio: crate::rig::tests::Radio,
+    /// The receiver goes on: its last row is always a new one.
+    hears: bool,
+}
+
+impl CqBench {
+    /// A ragchew operator with a radio that may be tuned and a receiver that has listened to the band.
+    fn new(dir: &str, ptt: &'static str) -> CqBench {
+        let radio = crate::rig::tests::radio(ptt);
+        let mut settings = Settings::default();
+        settings.switch_workspace(crate::workspace::Workspace::Ragchew);
+        let mut app = app_in(dir, settings);
+        app.extra.rig_source = "rigctld".into();
+        app.extra.rig_addr = radio.0.clone();
+        app.extra.rig_tune = true;
+        app.extra.sdr.ears_ppm = Some(0.0);
+        let mut cfg = Settings::default().to_engine_config(8000);
+        cfg.decoder = DecoderKind::Classic;
+        let silence = Box::new(crate::demo::DemoSource::with_rate(
+            vec![0.0; 80_000],
+            1.0,
+            8000,
+        ));
+        app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+        app.test_live = true;
+        app.ears.view.quiet = Some(quiet_band(300, &[7_003_000.0, 7_030_000.0]));
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let mut b = CqBench {
+            app,
+            ctx,
+            radio,
+            hears: true,
+        };
+        b.until(|a| a.radio_reading().is_some());
+        b
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        if let (true, Some(q)) = (self.hears, &mut app.ears.view.quiet) {
+            q.1 = std::time::Instant::now();
+        }
+        let mut out = self.ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.sync_rig(ui.ctx());
+            app.main_layout(ui, app.effective_decoder());
+        });
+        out.textures_delta.clear();
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        self.frame(vec![key_event(key, egui::Modifiers::NONE)]);
+        self.release(key);
+    }
+
+    /// egui takes a second press without this for a held key.
+    fn release(&mut self, key: egui::Key) {
+        self.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+
+    fn until(&mut self, done: impl Fn(&CwApp) -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !done(&self.app) && std::time::Instant::now() < end {
+            self.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done(&self.app), "{:?}", self.app.rig_note);
+        self.frame(vec![]);
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.radio.1.lock().unwrap().clone()
+    }
+
+    /// Opens the panel and lets the choice get old enough.
+    fn open(&mut self) {
+        self.key(egui::Key::Q);
+        self.frame(vec![]);
+        assert!(self.app.cq.open && self.app.cq.drawn);
+        std::thread::sleep(std::time::Duration::from_millis(550));
+        self.frame(vec![]);
+    }
+}
+
+/// FUNC4.3: one press of Enter in the panel is one command, a held key none, and the way back is there also outside the Contest area.
+#[test]
+fn enter_in_the_panel_of_quiet_places_tunes_the_radio_once() {
+    use crate::cqplace_ui::CqView;
+    use egui::{Key, Modifiers};
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let mut b = CqBench::new("cq-enter", "0");
+    b.key(Key::Enter);
+    assert!(b.app.rig_pending.is_none(), "the panel is closed");
+    b.key(Key::Q);
+    b.frame(vec![]);
+    assert_eq!(b.app.cq_view(), CqView::List);
+    // the list is a moment old; the key stays down, which is no second press
+    b.frame(vec![key_event(Key::Enter, Modifiers::NONE)]);
+    assert!(b.app.rig_pending.is_none());
+    assert_eq!(b.app.rig_note.take().unwrap().0, txt().cq_changed);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    b.frame(vec![key_event(Key::Enter, Modifiers::NONE)]);
+    assert!(b.app.rig_pending.is_none(), "a held key");
+    b.release(Key::Enter);
+    b.frame(vec![key_event(Key::Enter, ctrl)]);
+    assert!(b.app.rig_pending.is_none(), "another key");
+    b.release(Key::Enter);
+    b.app.rig_note = None;
+    let first = b.app.cq.sel_hz().unwrap();
+    b.key(Key::ArrowDown);
+    let second = b.app.cq.sel_hz().unwrap();
+    assert!((first - second).abs() > 500.0);
+    // the choice of the operator needs no wait
+    b.key(Key::Enter);
+    b.key(Key::Enter);
+    assert!(b.app.rig_pending.is_some(), "{:?}", b.app.rig_note);
+    b.until(|a| a.rig_pending.is_none());
+    let sent = b.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let to: f64 = sent[0][2..].parse().unwrap();
+    assert!((to - second).abs() <= 50.0, "{to} {second}");
+    assert!((to - 7_030_000.0).abs() > 400.0 && to < 7_040_000.0);
+    assert!(matches!(b.app.cq_view(), CqView::Tuned(f) if (f - to).abs() < 1.0));
+    b.until(|a| {
+        a.radio_reading()
+            .is_some_and(|r| (r.state.freq_hz - to).abs() < 1.0)
+    });
+    b.key(Key::Enter);
+    assert_eq!(b.sent().len(), 1, "nothing is chosen any more");
+    // the way back
+    assert!(b.app.cq.back_shown);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    b.app.rig_asked = None;
+    b.frame(vec![key_event(Key::R, ctrl)]);
+    b.release(Key::R);
+    b.until(|a| a.rig_pending.is_none());
+    assert_eq!(b.sent()[1..], ["F 7030000"], "{:?}", b.app.rig_note);
+    assert_eq!(b.app.cq_view(), CqView::List);
+    // one Esc does one thing: a banner of an error goes first
+    if !b.app.visible_errors().is_empty() {
+        b.key(Key::Escape);
+        assert!(b.app.cq.open);
+    }
+    b.key(Key::Escape);
+    b.frame(vec![]);
+    assert!(!b.app.cq.open && !b.app.cq.drawn);
+    // closed, the panel shows no way back and the key does nothing
+    b.app.note_jump(7_025_000.0, 7_030_000.0);
+    b.app.rig_asked = None;
+    b.frame(vec![key_event(Key::R, ctrl)]);
+    b.frame(vec![]);
+    assert_eq!(b.sent().len(), 2);
+}
+
+/// FUNC4.3: what stops `Ctrl+Enter` stops the panel too, and a click on its button is the key.
+#[test]
+fn the_panel_of_quiet_places_refuses_like_the_next_station() {
+    use egui::Key;
+    let mut b = CqBench::new("cq-refuse", "1");
+    b.open();
+    b.key(Key::Enter);
+    let note = |b: &mut CqBench| b.app.rig_note.take().map(|n| n.0);
+    assert_eq!(note(&mut b).as_deref(), Some(txt().rig_refuse_tx));
+    let mut b = CqBench::new("cq-refuse2", "0");
+    b.open();
+    b.app.extra.rig_tune = false;
+    b.key(Key::Enter);
+    assert_eq!(note(&mut b).as_deref(), Some(txt().rig_refuse_off));
+    b.app.extra.rig_tune = true;
+    // the radio went to another band
+    *b.radio.2.lock().unwrap() = 14_030_000;
+    b.until(|a| a.radio_reading().unwrap().state.freq_hz > 14e6);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    b.frame(vec![]);
+    b.key(Key::Enter);
+    assert_eq!(note(&mut b).as_deref(), Some(txt().cq_refuse_band));
+    *b.radio.2.lock().unwrap() = 7_030_000;
+    b.until(|a| a.radio_reading().unwrap().state.freq_hz < 14e6);
+    // a field that is being typed in keeps its keys: Q opens nothing there (the shortcuts ask `editing`), here a click on another place
+    // than the button names nothing
+    b.app.cq.clicked = Some((7_001_000.0, std::time::Instant::now()));
+    b.frame(vec![]);
+    assert!(b.app.rig_pending.is_none());
+    let hz = b.app.cq.sel_hz().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    b.app.cq.clicked = Some((hz, std::time::Instant::now()));
+    b.frame(vec![]);
+    assert!(b.app.rig_pending.is_some(), "{:?}", b.app.rig_note);
+    b.until(|a| a.rig_pending.is_none());
+    assert_eq!(b.sent().len(), 1);
+}
+
+/// FUNC4.3: the panel says what it knows: too short, no place, no segment, the frequency of the radio, a file.
+#[test]
+fn the_panel_of_quiet_places_says_what_it_knows() {
+    use crate::cqplace_ui::CqView;
+    use egui::Key;
+    let mut b = CqBench::new("cq-views", "0");
+    b.app.ears.view.quiet = Some(quiet_band(45, &[]));
+    b.key(Key::Q);
+    b.frame(vec![]);
+    assert_eq!(b.app.cq_view(), CqView::Early(45.0));
+    let crowd: Vec<f64> = (0..75).map(|i| 7_000_200.0 + 800.0 * i as f64).collect();
+    b.app.ears.view.quiet = Some(quiet_band(200, &crowd));
+    b.frame(vec![]);
+    assert!(
+        matches!(b.app.cq_view(), CqView::Crowd(..)),
+        "{:?}",
+        b.app.cq_view()
+    );
+    let mut ssb = cw_lang::cqplace::QuietPlaces::new(7_100_000.0, 40.0, 1000);
+    (0..200).for_each(|_| ssb.push_row(1.0, &[0.0; 1000]));
+    b.app.ears.view.quiet = Some((std::sync::Arc::new(ssb), std::time::Instant::now()));
+    b.frame(vec![]);
+    assert!(matches!(b.app.cq_view(), CqView::NoSegment(..)));
+    b.app.ears.view.quiet = None;
+    b.frame(vec![]);
+    assert!(matches!(b.app.cq_view(), CqView::Here(_)));
+    b.app.stop();
+    assert_eq!(b.app.cq_view(), CqView::NotLive);
+    // not in the Learn area
+    b.app.extra.workspace = "learn".into();
+    b.frame(vec![]);
+    assert!(!b.app.cq.open);
+    b.key(Key::Q);
+    assert!(!b.app.cq.open);
+}
+
+/// FUNC4.3: a receiver that gives no rows any more has no list, however long its last averages stay in the view, and opening the panel anew
+/// does not bring them back.
+#[test]
+fn the_list_of_a_receiver_that_fell_silent_goes_and_stays_away() {
+    use crate::cqplace_ui::CqView;
+    use egui::Key;
+    let mut b = CqBench::new("cq-stale", "0");
+    b.open();
+    assert_eq!(b.app.cq_view(), CqView::List);
+    b.hears = false;
+    let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(6));
+    b.app.ears.view.quiet.as_mut().unwrap().1 = old.unwrap();
+    for _ in 0..3 {
+        b.frame(vec![]);
+        assert_ne!(b.app.cq_view(), CqView::List);
+        assert_eq!(b.app.cq.sel_hz(), None);
+    }
+    b.key(Key::Q);
+    b.key(Key::Q);
+    b.frame(vec![]);
+    assert!(b.app.cq.open);
+    assert_ne!(b.app.cq_view(), CqView::List);
+}
+
+/// FUNC4.3: the radio went to the place but its answer was lost: the panel still says so and has the way back.
+#[test]
+fn a_place_whose_tuning_was_not_confirmed_has_the_way_back() {
+    use crate::cqplace_ui::CqView;
+    let mut b = CqBench::new("cq-doubt", "0");
+    b.open();
+    let from = b.app.radio_reading().unwrap().state.freq_hz;
+    let to = 7_012_000.0;
+    b.app.rig_doubt = Some((from, std::time::Instant::now()));
+    (b.app.doubt_jump, b.app.doubt_place) = (true, Some(to));
+    *b.radio.2.lock().unwrap() = to as _;
+    b.until(|a| a.rig_doubt.is_none());
+    b.until(|a| a.cq.back_shown);
+    assert!(matches!(b.app.cq_view(), CqView::Tuned(f) if (f - to).abs() < 1.0));
+    // another radio knows nothing of it
+    b.app.extra.rig_source = "none".into();
+    b.frame(vec![]);
+    assert_eq!(b.app.cq.tuned_hz, None);
+}
+
+/// FUNC4.3: Esc closes the panel and does nothing else, and the focus goes back to the button of the bar.
+#[test]
+fn esc_closes_the_panel_and_gives_the_focus_back() {
+    use egui::Key;
+    let mut b = CqBench::new("cq-esc", "0");
+    b.open();
+    b.key(Key::ArrowDown);
+    for _ in 0..40 {
+        if b.app.cq.focused_in() {
+            break;
+        }
+        b.key(Key::Tab);
+    }
+    assert!(b.app.cq.focused_in());
+    // the first Esc is for the banner that says that there is no model
+    b.app.close_error_banner();
+    b.key(Key::Escape);
+    assert!(!b.app.cq.open);
+    assert_eq!(b.ctx.memory(|m| m.focused()), b.app.cq.button);
+}
+
+/// FUNC4.3: the panel stands over the card of the next stations: `Ctrl+Enter` sends the radio to no station that is not seen, and `K` puts
+/// none away.
+#[test]
+fn the_keys_of_a_covered_queue_do_nothing() {
+    use egui::{Key, Modifiers};
+    let mut b = CqBench::new("cq-over-queue", "0");
+    b.app.switch_workspace(crate::workspace::Workspace::Contest);
+    b.app.state.radar_on = true;
+    b.frame(vec![]);
+    assert!(b.app.queue_shown, "the card is on the screen");
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::COMMAND
+    };
+    let press = |b: &mut CqBench| {
+        b.app.rig_note = None;
+        b.frame(vec![key_event(Key::Enter, ctrl)]);
+        b.release(Key::Enter);
+        b.app.rig_note.take().map(|n| n.0)
+    };
+    assert_eq!(press(&mut b).as_deref(), Some(txt().rig_refuse_target));
+    b.open();
+    assert_eq!(press(&mut b).as_deref(), Some(txt().rig_refuse_hidden));
+    assert!(b.app.rig_pending.is_none());
+}
+
+/// FUNC4.3: at the place the panel says whether it is still quiet there; the arrow and `Q` give the other places, and the way back stays.
+#[test]
+fn the_panel_goes_on_listening_at_the_place_and_a_key_shows_the_others() {
+    use crate::cqplace_ui::CqView;
+    use egui::Key;
+    let mut b = CqBench::new("cq-more", "0");
+    b.open();
+    b.key(Key::Enter);
+    b.until(|a| matches!(a.cq_view(), CqView::Tuned(_)));
+    b.until(|a| a.cq.back_shown);
+    b.key(Key::ArrowDown);
+    b.frame(vec![]);
+    assert_eq!(b.app.cq_view(), CqView::List);
+    assert!(b.app.cq.back_shown, "the way back stays");
+    b.key(Key::Q);
+    b.key(Key::Q);
+    b.frame(vec![]);
+    assert_eq!(b.app.cq_view(), CqView::List);
+}
+
+/// FUNC7.5: a settings file that can be neither read nor renamed is not written over, neither by a change nor at the exit.
+#[test]
+fn an_unreadable_settings_file_that_cannot_be_set_aside_stays() {
+    let dir = std::env::temp_dir().join(format!("cw-app-held-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s.json.bak/full")).unwrap(); // the rename to .bak fails
+    let path = dir.join("s.json");
+    std::fs::write(&path, b"\xff precious").unwrap();
+    let mut app = CwApp::open(path.clone());
+    let told = |a: &CwApp| {
+        a.banner_errors()
+            .iter()
+            .any(|e| e.text == crate::strings::s().settings_held)
+    };
+    assert!(told(&app));
+    app.toggle_run();
+    app.stop();
+    app.save_now();
+    assert!(told(&app), "said, not kept in silence");
+    assert_eq!(std::fs::read(&path).unwrap(), b"\xff precious");
+    // once the file can be set aside, the settings are saved again
+    std::fs::remove_dir_all(dir.join("s.json.bak")).unwrap();
+    app.save_now();
+    assert_eq!(
+        std::fs::read(dir.join("s.json.bak")).unwrap(),
+        b"\xff precious"
+    );
+    assert!(!told(&app) && app.settings_note.is_some());
+    assert!(Settings::load_checked(&path).1.is_none() && path.exists());
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -5,6 +5,8 @@
 //!   GET  /api/sdr/audio?since=N    -> 16 bytes (u64 first sample, f64 dial of the axis, little endian) and up to 2 s of 8 kHz mono `i16`
 //!   GET  /api/sdr/key              -> {key}   (a session key for the settings, as the spots key)
 //!   POST /api/sdr/set (X-CW-Sdr)   -> {"dial_hz": N, "gain_db": N, "agc": bool}, each optional
+//!                                     -> {ok, gain_db, agc}: done, with the values in force; 409 {error}: the receiver refused, with its reason; 504: no
+//!                                        answer within 6 s (it may still be carried out: the state says)
 //!
 //! A chunk of audio never crosses a change of the axis (the dial moved or the SDR was retuned): its dial is the one the samples are on,
 //! and a chunk that straddles a change is tagged `NaN` and the page does not draw it (the rule of the program, threshold U1b). The
@@ -12,7 +14,7 @@
 
 use cw_engine::AudioSource;
 use cw_sdr::rx::{SdrAudioSource, SdrHandle, SdrStatus, AUDIO_RATE};
-use cw_sdr::spec::open_source;
+use cw_sdr::spec::{demo_receiver, open_source};
 use cw_sdr::{Command, Receiver, ReceiverConfig};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,8 @@ const KEEP_S: usize = 8;
 pub const MAX_CHUNK: usize = 2 * AUDIO_RATE as usize;
 /// The pump reads this many samples at a time (64 ms): the unit of the axis tags.
 const BLOCK: usize = 512;
+/// How long an answer of the receiver to a change is waited for (longer than a helper waits for its device, so that its reason comes through).
+const ANSWER_WAIT: Duration = Duration::from_secs(6);
 /// How often the state of the receiver is read.
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 /// The dial range the page may ask for, Hz (as the radio's).
@@ -67,6 +71,20 @@ pub struct SetRequest {
     pub agc: Option<bool>,
 }
 
+/// Why a change was not made.
+#[derive(Debug, PartialEq)]
+pub enum SetFailure {
+    /// The receiver refused it; the reason for the person.
+    Refused(String),
+    /// The receiver has not answered in time.
+    NoAnswer,
+}
+
+/// A text of a driver as an answer to the page may carry it.
+fn short(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
 /// Reads a settings body: only the three fields, each checked; anything else (a number out of range, a wrong type, an unknown field) is `Err`
 /// with the word for the refusal.
 pub fn parse_set(body: &[u8]) -> Result<SetRequest, &'static str> {
@@ -103,7 +121,8 @@ pub fn parse_set(body: &[u8]) -> Result<SetRequest, &'static str> {
 }
 
 impl SdrBridge {
-    /// Opens `device` (`sim`, `file:`, `helper:`; plain `sim` has keyed tones above the dial) and starts reading its audio.
+    /// Opens `device` (`sim`, `file:`, `helper:`; plain `sim` is the Demo of the program: three stations above the dial) and starts reading its
+    /// audio.
     pub fn start(
         device: &str,
         dial_hz: f64,
@@ -121,14 +140,8 @@ impl SdrBridge {
                 return Err(format!("--sdr-gain {g} is outside 0 to 100 dB"));
             }
         }
-        let up = cw_sdr::rx::CENTER_BELOW_DIAL_HZ;
         let spec = if device == "sim" {
-            format!(
-                "sim:noise=0.02,seed=7,tone={}/0.30/180/120+{}/0.22/90/110+{}/0.26/300/200",
-                up + 700.0,
-                up + 1200.0,
-                up + 1900.0
-            )
+            demo_receiver()
         } else {
             device.to_string()
         };
@@ -161,8 +174,9 @@ impl SdrBridge {
             handle,
             quit,
             thread: Some(thread),
-            // never the device text of the command line (it may hold local paths): the page shows this name
-            name: if device == "sim" {
+            // never the device text of the command line (it may hold local paths): the page shows this name. No simulated station is on the
+            // air, so every one of them has the name for which the page makes no spots
+            name: if device == "sim" || device.starts_with("sim:") {
                 "Demo".into()
             } else {
                 "SDR".into()
@@ -176,6 +190,7 @@ impl SdrBridge {
         let Ok(st) = self.shared.lock() else {
             return serde_json::json!({"error": "internal"});
         };
+        let now = self.handle.settings();
         let link = st.status.as_ref().map_or("connecting", |s| match s.link {
             cw_sdr::LinkState::Connecting => "connecting",
             cw_sdr::LinkState::Running => "running",
@@ -185,18 +200,15 @@ impl SdrBridge {
         });
         let (center, gain, agc, overload, peak, lost, dial, error) = match &st.status {
             Some(s) => (
-                s.settings.center_hz,
-                s.settings.gain_db,
-                s.settings.agc,
+                // now, not at the last look: the page that has just changed them must not see the old ones
+                now.center_hz,
+                now.gain_db,
+                now.agc,
                 s.overload,
                 s.peak_dbfs,
                 s.counters.lost_frames.saturating_add(s.counters.ring_drops),
                 self.handle.dial_hz(),
-                s.error
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(200)
-                    .collect::<String>(),
+                short(&s.error),
             ),
             None => (
                 0.0,
@@ -268,15 +280,37 @@ impl SdrBridge {
     }
 
     /// Applies a checked request: the dial (the SDR is retuned when the window would leave the stream), the gain, the AGC.
-    pub fn apply(&self, r: &SetRequest) {
-        if let Some(d) = r.dial_hz {
-            self.handle.move_dial(d, self.rate);
+    /// Waits for the answers of the receiver (the audio goes on meanwhile) and returns the settings in force, or the first refusal.
+    pub fn apply(&self, r: &SetRequest) -> Result<cw_sdr::Settings, SetFailure> {
+        let mut ids: Vec<u64> = Vec::new();
+        let retune = r.dial_hz.and_then(|d| self.handle.move_dial(d, self.rate));
+        ids.extend(retune);
+        ids.extend(r.gain_db.map(|g| self.handle.command(Command::Gain(g))));
+        ids.extend(r.agc.map(|a| self.handle.command(Command::Agc(a))));
+        let end = Instant::now() + ANSWER_WAIT;
+        let mut refused = None;
+        while let Some(&first) = ids.first() {
+            for a in self.handle.answers_after(first - 1) {
+                if ids.contains(&a.id) {
+                    ids.retain(|id| *id != a.id);
+                    // a refused centre does not matter when the dial is received on the old one
+                    let received = Some(a.id) == retune && r.dial_hz == Some(self.handle.dial_hz());
+                    if !received {
+                        refused = refused.or(a.result.err());
+                    }
+                }
+            }
+            if ids.is_empty() {
+                break;
+            }
+            if Instant::now() >= end {
+                return Err(SetFailure::NoAnswer);
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        if let Some(g) = r.gain_db {
-            self.handle.command(Command::Gain(g));
-        }
-        if let Some(a) = r.agc {
-            self.handle.command(Command::Agc(a));
+        match refused {
+            Some(why) => Err(SetFailure::Refused(short(&why))),
+            None => Ok(self.handle.settings()),
         }
     }
 }
@@ -365,6 +399,31 @@ mod tests {
     }
 
     #[test]
+    fn a_change_the_receiver_refuses_is_an_error_and_the_dial_stays() {
+        let b = SdrBridge::start("sim", 7_030_000.0, 96_000, None, true).unwrap();
+        // the simulator receives up to 30 MHz
+        let e = b.apply(&SetRequest {
+            dial_hz: Some(50.0e6),
+            ..SetRequest::default()
+        });
+        assert!(
+            matches!(&e, Err(SetFailure::Refused(why)) if why.contains("out of range")),
+            "{e:?}"
+        );
+        assert_eq!(b.state_json()["dial_hz"], 7_030_000.0);
+        let now = b
+            .apply(&SetRequest {
+                dial_hz: Some(14_030_000.0),
+                gain_db: Some(33.0),
+                agc: Some(true),
+            })
+            .unwrap();
+        assert_eq!((now.gain_db, now.agc), (Some(33.0), true));
+        assert_eq!(now.center_hz, cw_sdr::rx::center_for(14_030_000.0));
+        assert_eq!(b.state_json()["dial_hz"], 14_030_000.0);
+    }
+
+    #[test]
     fn the_audio_comes_in_chunks_that_do_not_cross_a_change_of_the_dial_and_the_page_can_follow() {
         assert!(SdrBridge::start("sim", 0.0, 96_000, None, true).is_err());
         assert!(SdrBridge::start("sim", 1e12, 96_000, None, true).is_err());
@@ -391,7 +450,8 @@ mod tests {
                 b.apply(&SetRequest {
                     dial_hz: Some(7_031_000.0),
                     ..SetRequest::default()
-                });
+                })
+                .unwrap();
                 moved = true;
             }
             if moved && got.iter().any(|g| (g.1 - 7_031_000.0).abs() < 0.5) && next > 24_000 {
@@ -414,6 +474,10 @@ mod tests {
         assert!(got.iter().all(|g| g.2 <= MAX_CHUNK));
         let s = b.state_json();
         assert_eq!(s["name"], "Demo");
+        // a scene of the command line is not on the air either: the page makes spots of an "SDR" only
+        let own = "sim:noise=0.01,cw=2700/0.3/20/CQ DE DL1ABC K";
+        let own = SdrBridge::start(own, 7_030_000.0, 96_000, None, true).unwrap();
+        assert_eq!(own.state_json()["name"], "Demo");
         assert_eq!(s["rate"], 96_000);
         assert!(s["audio_end"].as_u64().unwrap() >= at);
     }

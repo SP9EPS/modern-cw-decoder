@@ -4,6 +4,7 @@
 // environment variable WEB_SHOTS_DIR, relative to the repository root or absolute). Normal test runs give none and
 // save nothing; the page is still captured, so the checks see the same page as before.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,59 @@ const CLIPS = {
   dxup: 'scene-dxup-8k.wav',
 };
 
+/** The clips at 48 kHz (Float32Array), each read and resampled when it is first asked for: a test uses one or two of the eight. */
+function makeClips() {
+  const made = {};
+  const clips = {};
+  for (const [k, f] of Object.entries(CLIPS)) {
+    Object.defineProperty(clips, k, {
+      enumerable: true,
+      get() {
+        if (!made[k]) {
+          const w = readWav(fs.readFileSync(path.join(root, 'testdata/web', f)));
+          made[k] = upsample(w.samples, w.rate, 48000);
+        }
+        return made[k];
+      },
+    });
+  }
+  return clips;
+}
+
+/** How many pages `eachOf` works with at once: WEB_TEST_PAGES (test-all.sh sets it for its parallel runs), else one per core and at most four. */
+const PAGES = Math.max(1, Number(process.env.WEB_TEST_PAGES) || Math.min(4, os.availableParallelism()));
+
+/**
+ * Runs `fn(item, check)` for every item, up to `pages` at once, and gives the results in the order of the items. For items with a page of their own and a
+ * result that does not depend on how fast the page is (the layout in every language and width). The `check` that `fn` gets waits with its line until the
+ * items before are done and then goes to `check`, so the lines come in one order whatever the order of the runs. An error stops the items that have not begun
+ * and is thrown when the others have ended. The tests call it as `t.each(items, fn)`.
+ */
+export async function eachOf(items, fn, check, pages = PAGES) {
+  const results = [];
+  const errors = [];
+  const waiting = items.map(() => []); // the checks of an item until it is its turn
+  const done = items.map(() => false);
+  let next = 0;
+  let shown = 0;
+  const work = async () => {
+    while (next < items.length && errors.length === 0) {
+      const i = next++;
+      try {
+        // (a line that comes after its turn, from something the item did not wait for, goes out at once: no check is lost)
+        results[i] = await fn(items[i], (...args) => (i < shown ? check(...args) : waiting[i].push(args)));
+      } catch (e) {
+        errors.push(e);
+      }
+      done[i] = true;
+      while (done[shown]) for (const args of waiting[shown++]) check(...args);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(pages, items.length) }, work));
+  if (errors.length > 0) throw errors[0];
+  return results;
+}
+
 /** Starts the server and the browser; `open()` gives a fresh page (a new browser context). */
 export async function start(title, { fakeAudio = false, shotsDir = process.env.WEB_SHOTS_DIR || '', rig = null, audioFile = '' } = {}) {
   let failures = 0;
@@ -32,22 +86,39 @@ export async function start(title, { fakeAudio = false, shotsDir = process.env.W
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`);
     if (!ok) failures++;
   };
+  /** `eachOf` with the checks of this test. */
+  const each = (items, fn) => eachOf(items, fn, check);
   // '' = save no screenshots (the normal test run)
   const outDir = shotsDir ? path.resolve(root, shotsDir) : '';
-  const server = await startServer({ root: path.join(root, 'web'), rig });
+  const clips = makeClips();
+  // the clips come from the server of the test (`/clip/<name>.f32`), not from a `page.route`: a route makes the browser ask the test about every request of the page
+  const extra = (file) => {
+    const name = /^\/clip\/(\w+)\.f32$/.exec(file)?.[1];
+    if (!name || !Object.hasOwn(CLIPS, name)) return null;
+    const c = clips[name];
+    return Buffer.from(c.buffer, c.byteOffset, c.byteLength);
+  };
+  const server = await startServer({ root: path.join(root, 'web'), rig, extra });
   // fakeAudio: Chromium's fake microphone (a beep) and no permission window
   // audioFile: a WAV that the fake microphone plays in a loop instead of its beep (the screenshots of a live input with a synthetic scene)
   const browser = await chromium.launch(fakeAudio || audioFile ? { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(audioFile ? [`--use-file-for-fake-audio-capture=${path.resolve(root, audioFile)}`] : [])] } : {});
-  const clips = {};
-  for (const [k, f] of Object.entries(CLIPS)) {
-    const w = readWav(fs.readFileSync(path.join(root, 'testdata/web', f)));
-    clips[k] = upsample(w.samples, w.rate, 48000);
-  }
 
-  async function open({ width = 1200, height = 700, lang = 'pl', theme = 'dark', init, search = '?nosw=1', permissions, tutorial = false, defaults = false, panelsDefault = false, touch = false, scale = 1 } = {}) {
+  // `storage`: what an earlier visit left in the storage of the page, by the names of the page (`{ ws: 'contest' }` is the key `cw.ws`), there before
+  // the page first loads: a test that starts from a stored setting needs no second load. null = the key is not there. It is written once, so what the
+  // page or the test stores later is still there after a `reload()`
+  async function open({ width = 1200, height = 700, lang = 'pl', theme = 'dark', init, storage = {}, search = '?nosw=1', permissions, tutorial = false, defaults = false, panelsDefault = false, touch = false, scale = 1 } = {}) {
     // `touch`: a finger screen (`(pointer: coarse)` is true there), as a tablet or phone
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, permissions, hasTouch: touch, isMobile: false });
     if (init) await ctx.addInitScript(init);
+    if (Object.keys(storage).length > 0) {
+      await ctx.addInitScript((entries) => {
+        try {
+          if (sessionStorage.getItem('harness.stored')) return;
+          sessionStorage.setItem('harness.stored', '1');
+          for (const [k, v] of entries) if (v === null) localStorage.removeItem('cw.' + k); else localStorage.setItem('cw.' + k, String(v));
+        } catch {}
+      }, Object.entries(storage));
+    }
     // keep the language of the test whatever the browser says
     await ctx.addInitScript(([l, th, tut, def, pd]) => {
       try {
@@ -68,9 +139,6 @@ export async function start(title, { fakeAudio = false, shotsDir = process.env.W
     page.on('console', (m) => {
       if (m.type() === 'error') page.errors.push(m.text());
     });
-    for (const [k, samples] of Object.entries(clips)) {
-      await page.route(`**/clip/${k}.f32`, (route) => route.fulfill({ body: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength), contentType: 'application/octet-stream' }));
-    }
     await page.goto(server.url + search);
     await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
     /** Decodes a clip through the page's own path; `options` as for `feedPcm`. */
@@ -83,6 +151,25 @@ export async function start(title, { fakeAudio = false, shotsDir = process.env.W
         },
         [clip, options],
       );
+    /**
+     * The language of the page, changed as the list in the Settings changes it. A test of all languages opens and decodes once and goes through them on
+     * that page: a change takes about a tenth of a second, a page with a decode of its own about three. What is read after a change is what a page
+     * opened in that language shows: test-lang-switch holds the page to it.
+     */
+    page.setLang = async (code) => {
+      await page.evaluate((c) => {
+        const list = document.getElementById('lang-select');
+        list.value = c;
+        list.dispatchEvent(new Event('change', { bubbles: true }));
+      }, code);
+      await page.waitForFunction((c) => window.__cw.lang === c, code, { timeout: 15000 }); // (the texts of a language are a file of their own)
+      await page.evaluate(async () => {
+        const drawn = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        await drawn(); // Japanese, Chinese and Korean have fonts of their own: the first drawing asks for them
+        await document.fonts.ready;
+        await drawn();
+      });
+    };
     page.shot = async (file) => {
       await page.evaluate(() => {
         window.scrollTo(0, 0);
@@ -104,5 +191,5 @@ export async function start(title, { fakeAudio = false, shotsDir = process.env.W
     console.log(failures === 0 ? `ALL PASS (${title})` : `${failures} FAILED (${title})`);
     process.exit(failures === 0 ? 0 : 1);
   }
-  return { check, open, finish, server, browser, clips };
+  return { check, each, open, finish, server, browser, clips };
 }

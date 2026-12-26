@@ -157,6 +157,7 @@ fn scene() -> SimScene {
             amp: 0.3,
             on_frames: 0,
             off_frames: 0,
+            runs: Vec::new(),
         }],
         rates: Vec::new(),
     }
