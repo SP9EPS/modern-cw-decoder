@@ -3794,7 +3794,7 @@ function syncRolling() {
   if (app.transcript) app.transcript.setRollingActive(rollingInForce());
 }
 
-/** The switch "Second opinion" (T67.7; on by default, kept in `second_opinion`, one value for all areas as in the program). */
+/** The switch "Second opinion" (T67.7; off by default since T67.25, kept in `second_opinion`, one value for all areas as in the program). */
 function secondWanted() {
   return $('second-check').checked;
 }
@@ -8167,7 +8167,7 @@ function init() {
     syncRolling();
     sendModeChange(); // as a change of the profile: a running session gets the new context, `contextKey` holds the switch
   });
-  $('second-check').checked = store.get('second_opinion', '1') === '1';
+  $('second-check').checked = store.get('second_opinion', '0') === '1';
   $('second-check').addEventListener('change', () => {
     store.set('second_opinion', $('second-check').checked ? '1' : '0');
     syncSecond();

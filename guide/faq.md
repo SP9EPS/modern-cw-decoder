@@ -77,9 +77,9 @@ and a quiz. See [Modes and work areas](modes.md#learn). The answer key is the de
 ### Why did a word change after I had read it?
 
 The first reading comes at once, letter by letter, like live copy. When the transmission is over the program looks at it again: first at what usually stands
-there (**Context**), and if it was not sure, it reads the whole transmission once more from the sound (**Second opinion**).
-Changed letters and digits are underlined, and the first reading of such a word is one hover away. When this happens, which parts of the program wait for it and how to
-switch it off: [Second opinion](features.md#second-opinion). Why it helps: [How it reads CW](how-it-reads.md).
+there (**Context**). If you switched on the **Second opinion**, it also reads a transmission of which it was not sure once more from the sound.
+Changed letters and digits are underlined, and the first reading of such a word is one hover away. What the second opinion does, which parts of the program wait for it and how to
+switch it on: [Second opinion](features.md#second-opinion). Why it helps: [How it reads CW](how-it-reads.md).
 
 ### How accurate is it on the air?
 
@@ -87,9 +87,8 @@ It depends on the signal: strength, interference, fading, the sender's fist and 
 number that applies to your station and your band.
 
 What was measured: on real recordings of a contest Saturday, from one receiver, the callsign of the calling station stood in the program's text in
-64.9% of 33,702 logged contacts, in most cases because the run station repeated it. Without the second opinion it was 58.7%. In more than half of
-these contacts the run station was very weak at that receiver. Ordinary traffic outside contests has not been measured, nor has a comparison with a
-human operator. All the numbers:
+58.7% of 33,702 logged contacts, in most cases because the run station repeated it. With the second opinion switched on it was 64.9%. In more than half of
+these contacts the run station was very weak at that receiver. Ordinary traffic outside contests has not been measured. All the numbers:
 [What each idea gave](how-it-reads.md#what-each-idea-gave).
 
 Treat the text as help, check what matters (callsigns, exchanges), and send us recordings where it fails.

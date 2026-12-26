@@ -131,6 +131,29 @@ fn the_old_default_of_eight_channels_becomes_sixteen_once() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// T67.25: a file written while the second opinion was on by default stores that value, though nobody chose it: it goes off once.
+#[test]
+fn a_second_opinion_saved_with_the_old_default_goes_off_once() {
+    let d = tmp("second-default");
+    let p = d.join("s.json");
+    std::fs::write(
+        &p,
+        r#"{"defaults_rev": 1, "max_channels": 8, "second_opinion": true}"#,
+    )
+    .unwrap();
+    let mut s = Settings::load_checked(&p).0;
+    assert!(!s.second_opinion);
+    assert_eq!(
+        s.max_channels, 8,
+        "a default taken over before is left alone"
+    );
+    // switched on afterwards: it stays on
+    s.second_opinion = true;
+    s.save(&p).unwrap();
+    assert!(Settings::load_checked(&p).0.second_opinion);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
@@ -1366,18 +1389,23 @@ fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() 
     std::fs::remove_dir_all(&e).ok();
 }
 
-/// T67.7: the second opinion is on by default (a missing value; a saved one stays), the old settings file reads without error, and the
+/// T67.7, T67.25: the second opinion is off by default (a missing value; a saved one stays), the old settings file reads without error, and the
 /// configuration of the live engine, of an IQ file and of the band carry the model of the second opinion with the right limit of readings.
 #[test]
-fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model() {
+fn the_second_opinion_is_off_by_default_and_every_configuration_carries_its_model() {
     let d = repo_root();
     let old: Settings = serde_json::from_str(r#"{"context": true, "profile": "general"}"#).unwrap();
-    assert!(old.second_opinion, "no saved value: the default, on");
-    assert!(Settings::default().second_opinion);
+    assert!(!old.second_opinion, "no saved value: the default, off");
+    assert!(!Settings::default().second_opinion);
     let saved_off: Settings =
         serde_json::from_str(r#"{"context": true, "second_opinion": false}"#).unwrap();
     assert!(!saved_off.second_opinion, "a saved off stays off");
-    let mut s = Settings::default();
+    // switched on in every case below that does not say otherwise
+    let on = Settings {
+        second_opinion: true,
+        ..Settings::default()
+    };
+    let mut s = on.clone();
     let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert!(back.second_opinion);
     s.second_opinion = false;
@@ -1396,7 +1424,7 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     assert!(live.talk && live.lm_path == plain.lm_path);
     let plain_live = Settings {
         context_rolling: false,
-        ..Settings::default()
+        ..on.clone()
     };
     assert!(
         !plain_live
@@ -1410,13 +1438,13 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     for profile in [ProfileChoice::Contest, ProfileChoice::Dx] {
         let o = Settings {
             profile,
-            ..Settings::default()
+            ..on.clone()
         };
         assert!(o.context_config(None, &d).unwrap().second.is_some());
     }
     let no_rolling = Settings {
         context_rolling: false,
-        ..Settings::default()
+        ..on.clone()
     };
     assert!(no_rolling
         .context_config(None, &d)
@@ -1438,7 +1466,7 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     for rtty_context in [false, true] {
         let s = Settings {
             rtty_context,
-            ..Settings::default()
+            ..on.clone()
         };
         assert!(s
             .rtty_context_config(None, &d)
@@ -1447,7 +1475,7 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     // the context off: no configuration at all
     let no_context = Settings {
         context: false,
-        ..Settings::default()
+        ..on
     };
     assert!(no_context.context_config(None, &d).is_none());
     assert!(no_context.context_config_band(None, &d).is_none());
@@ -1471,7 +1499,10 @@ fn a_missing_model_of_the_second_opinion_leaves_the_context_without_it() {
     let d = tmp("second-missing");
     std::fs::create_dir_all(d.join("models")).unwrap();
     std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
-    let s = Settings::default();
+    let s = Settings {
+        second_opinion: true,
+        ..Settings::default()
+    };
     assert_eq!(
         s.second_lm_file(None, &d),
         Some(d.join("models/lm-v1.json"))
@@ -1482,7 +1513,7 @@ fn a_missing_model_of_the_second_opinion_leaves_the_context_without_it() {
     std::fs::write(d.join("mine/own.json"), "{}").unwrap();
     let own = Settings {
         lm_path: "mine/own.json".into(),
-        ..Settings::default()
+        ..s.clone()
     };
     assert_eq!(
         own.second_lm_file(None, &d),
@@ -1517,7 +1548,10 @@ fn a_missing_model_of_the_second_opinion_leaves_the_context_without_it() {
 #[test]
 fn the_band_gets_the_plain_context_only_with_the_second_opinion_on() {
     let d = repo_root();
-    let s = Settings::default();
+    let s = Settings {
+        second_opinion: true,
+        ..Settings::default()
+    };
     let band = s.context_config_band(None, &d).unwrap();
     assert!(!band.rolling && band.words_path.is_none());
     let second = band.second.unwrap();
@@ -1533,7 +1567,7 @@ fn the_band_gets_the_plain_context_only_with_the_second_opinion_on() {
     assert!(off.context_config_band(None, &d).is_none());
     let no_context = Settings {
         context: false,
-        ..Settings::default()
+        ..s
     };
     assert!(no_context.context_config_band(None, &d).is_none());
 }

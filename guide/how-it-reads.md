@@ -31,13 +31,15 @@ transmission once more in your head before you answer. The program works in the 
 |---|---|---|
 | **1. First reading** | while the station is sending, about 0.6 s behind the key | A neural network (Machine Learning), trained on millions of simulated transmissions, writes down letter by letter what it hears. |
 | **2. Context** | after the transmission; in a conversation every few seconds | The program knows what usually stands in an exchange or in a conversation and has a list of known callsigns (Super Check Partial). It corrects what does not fit. |
-| **3. Second opinion** | after the transmission, when the network was not sure | A second decoder, built in quite a different way, reads the whole transmission again from the sound. |
+| **3. Second opinion**, when you switch it on | after the transmission, when the network was not sure | A second decoder, built in quite a different way, reads the whole transmission again from the sound. |
 
 You never wait for the text: the first reading is on the screen at once, and the other two correct
 it in place. Changed letters and digits are underlined, and what stood there first is one hover away.
 Only a space that was moved has no mark.
 
 ## The second opinion
+
+It is off at the start. You switch it on in Settings, **Context**, **Second opinion**.
 
 The neural network hears the signal go by once, like an operator who copies live. The second
 decoder has more to go on: the transmission from its first dot to its last. It finds the speed, the
@@ -59,7 +61,7 @@ That takes more work than the first reading, so it is done only where it pays:
 
 <p align="center"><img src="../assets/screenshots/app-second-opinion-light.png" alt="The second opinion at work in the Contest area: changed letters underlined in the text, and on the exchange card the new serial number underlined with the first reading small and struck through beside it" width="860"></p>
 
-What you see on the screen, which parts of the program wait for it, and how to switch it off:
+What you see on the screen, which parts of the program wait for it, and how to switch it on:
 [Second opinion](features.md#second-opinion) in the manual.
 
 ### What it costs
@@ -108,7 +110,7 @@ sent by hand 28 to 48% of the mistakes went away, in English 71%.
 
 Each line is one idea: what was measured, before and after it. **Do not add the lines together.**
 They come from different tests, and some ideas are part of others: the lost first letter, the
-callsigns heard lately and the glued words belong to the second opinion.
+callsigns heard lately and the glued words belong to the second opinion, which is off at the start.
 
 ### On real contest recordings
 

@@ -52,12 +52,12 @@ Dodane w grudniu 2026. Większość tytułów prowadzi do opisu w podręczniku.
   kropki do ostatniej. Na prawdziwych nagraniach z zawodów znak stacji wołającej był dzięki niej
   w tekście w **64,9%** łączności z logów, a bez niej w 58,7%. W nadaniach, które przeczytała
   drugi raz, było o jedną trzecią mniej znaków, których nie ma żadna znana stacja. Poprawione
-  litery i cyfry są podkreślone, a pierwszy odczyt zobaczysz po najechaniu myszą. Druga opinia
-  jest domyślnie włączona.
+  litery i cyfry są podkreślone, a pierwszy odczyt zobaczysz po najechaniu myszą. Na początku
+  jest wyłączona: włączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**.
 - **[Rozmowy, klucz sztorcowy i bug](guide/features.pl.md#druga-opinia).** Rozmowa poprawia się
-  już w trakcie nadawania. Teraz pomaga w tym także druga opinia: wie, jak rozmawiają
+  już w trakcie nadawania. Gdy włączysz drugą opinię, pomaga w tym także ona: wie, jak rozmawiają
   krótkofalowcy, i czyta też to, co nadano ręcznie, gdzie litery są często dobre, a odstępy
-  błędne. W symulowanych rozmowach udział błędnych liter spadł z 8,44% do **2,43%** przy nadawaniu
+  błędne. W symulowanych rozmowach udział błędnych liter spadł dzięki niej z 8,44% do **2,43%** przy nadawaniu
   ręcznym i z 2,24% do **0,29%** przy kluczu elektronicznym.
 - **[RTTY w zanikach](guide/features.pl.md#zawody-rtty).** Odczyt śledzi poziom każdego z dwóch
   tonów, więc zaniki selektywne mniej mu szkodzą. Poprawianie tekstu po końcu nadania jest do
@@ -177,7 +177,7 @@ nad nim. **Nie dodawaj wierszy do siebie.** Pochodzą z różnych pomiarów, a n
 *Odczytane stacje wołające* to łączności z logów, w których znak stacji wołającej był w tekście programu,
 najczęściej dlatego, że powtórzyła go stacja na CQ. W kolumnie *O ile* „punkty” to różnica między dwoma wynikami
 w procentach (58,7% → 64,9% to +6,2 punktu), a „%” liczy się od wartości sprzed zmiany. Przy błędach i przy czasie
-minus oznacza poprawę.
+minus oznacza poprawę. Druga opinia jest na początku wyłączona: wiersze, które ją wymieniają, pokazują, co daje po włączeniu.
 
 | Pomysł i co robi | Przed → po | O ile | Na czym zmierzono |
 |---|---|---|---|
@@ -239,7 +239,7 @@ Dwa niezależne wybory na górnym pasku: **co dekodować** (Jeden / Wiele / RTTY
 - **Pokazuje, na ile jest pewny.** Niepewne litery są szare, nieczytelne zamieniają się w `?`, a drugi wybór dekodera
   może stać obok litery.
 - **Lekki dla komputera.** Nie potrzebuje karty graficznej: pierwszy odczyt zajmuje poniżej 1% jednego rdzenia
-  procesora na sygnał. Druga opinia pracuje tylko wtedy, gdy program nie jest pewien.
+  procesora na sygnał. Druga opinia, jeśli ją włączysz, pracuje tylko wtedy, gdy program nie jest pewien.
 - **Prywatny z założenia.** Dźwięk i tekst nie opuszczają Twojego komputera. Program na Windows rozmawia tylko z
   tym, co sam do niego podłączysz: z loggerem, radiem i odbiornikiem SDR.
 - **Zawsze wiesz, co robi.** Pierwszy element paska stanu mówi to jednym słowem i jednym symbolem.
@@ -549,8 +549,9 @@ Odbiornik i Pasmo; opis po angielsku: [SDR](guide/sdr.md). Częstotliwość radi
 <details>
 <summary><b>Dlaczego słowo zmieniło się po kilku sekundach?</b></summary>
 
-Program nie był go pewien i przeczytał nadanie jeszcze raz. Zmienione litery i cyfry są podkreślone; najedź na nie myszą,
-a zobaczysz pierwszy odczyt. Wyłącznik: Ustawienia, **Kontekst**, **Druga opinia**. Więcej: [podręcznik](guide/features.pl.md#druga-opinia).
+Po nadaniu, a w rozmowie co kilka sekund, kontekst poprawia to, co nie pasuje. Jeśli włączysz **Drugą opinię**, drugi
+dekoder czyta też niepewne nadanie jeszcze raz z dźwięku. Zmienione litery i cyfry są podkreślone; najedź na nie myszą, a
+zobaczysz pierwszy odczyt. Przełączniki są w Ustawieniach, karta **Kontekst**. Więcej: [podręcznik](guide/features.pl.md#druga-opinia).
 </details>
 
 <details>

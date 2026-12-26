@@ -1,4 +1,4 @@
-// T67.7: the "Second opinion" on the page: the switch (on by default, kept in `cw.second_opinion`, greyed out with the reason under it, in every area), the
+// T67.7: the "Second opinion" on the page: the switch (off by default since T67.25, kept in `cw.second_opinion`, greyed out with the reason under it, in every area), the
 // character model that is read for it (`models/lm-v1.json`, also when the context has the ragchew model), a session with a badly heard transmission (the
 // text of the second decoder takes the place of the network's, the changed characters tell in their tip which words stood there), an empty text (a
 // small word "noise" with the text in its tip takes its place, inside a line a faint sign; nothing is copied) and a confirmed one (every character certain, no underline, no tip).
@@ -29,15 +29,17 @@ try {
   const stored = () => page.evaluate(() => localStorage.getItem('cw.second_opinion'));
   const note = () => page.textContent('#second-note');
 
-  // the switch: on by default, after "Revise as it goes"
+  // the switch: off by default, after "Revise as it goes"
   await openSettings(page, 'context');
-  check('on by default (no saved value)', (await page.isChecked('#second-check')) === true && (await stored()) === null);
+  check('off by default (no saved value)', (await page.isChecked('#second-check')) === false && (await stored()) === null);
   check('the switch stands after "Revise as it goes" and its note', await page.evaluate(() => !!(document.getElementById('rolling-field').compareDocumentPosition(document.getElementById('second-field')) & Node.DOCUMENT_POSITION_FOLLOWING)));
   check('the name of the switch', (await page.textContent('#second-label')).trim() === 'Second opinion', await page.textContent('#second-label'));
   check('greyed out while the context is off, with the reason under it', (await page.isDisabled('#second-check')) && (await note()) === 'switch the context on first' && (await page.isVisible('#second-note')), await note());
   check('... and in its tip', (await page.getAttribute('#second-label', 'title')) === 'switch the context on first');
   await page.check('#context-check');
   check('usable with the context on', await page.isEnabled('#second-check'));
+  check('... still off, no line under it', (await page.isChecked('#second-check')) === false && (await page.isHidden('#second-note')));
+  await page.check('#second-check');
   check('... the tip is the text of the option', (await page.getAttribute('#second-label', 'title')) === TIP, await page.getAttribute('#second-label', 'title'));
   check('... the standing line under it says what waits for it and what keeps the first reading', (await page.isVisible('#second-note')) && (await note()) === HINT, await note());
   await page.uncheck('#second-check');
@@ -362,7 +364,7 @@ try {
   check('no errors on the page', page.errors.length === 0, page.errors.join(' | '));
 
   // the character model is missing: the context works, the second opinion says so and is not asked for
-  const lost = await t.open({ width: 1200, height: 700, lang: 'en', init: spy });
+  const lost = await t.open({ width: 1200, height: 700, lang: 'en', init: spy, storage: { second_opinion: '1' } });
   await lost.route('**/models/lm-v1.json', (route) => route.fulfill({ status: 404, body: 'no' }));
   await openSettings(lost, 'context');
   await lost.check('#context-check');

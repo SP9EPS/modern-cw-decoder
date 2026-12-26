@@ -984,12 +984,13 @@ mod tests {
         app.cwd = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         app.lm_available = true;
         app.extra.context = true;
+        app.extra.second_opinion = true;
         app.decoder_by_mode = [crate::settings::DecoderChoice::Classic; 2];
         assert!(app.second_off_reason().is_some(), "the classic decoder");
         assert!(!app.band_second_is_old(), "no band runs");
         app.start_band_with(true);
         assert!(app.band.is_some(), "{:?}", app.ui_error);
-        assert!(app.band_ui.second, "on by default");
+        assert!(app.band_ui.second, "switched on");
         assert!(app.second_off_reason().is_none());
         app.extra.rtty_enabled = true;
         assert!(app.second_off_reason().is_none());

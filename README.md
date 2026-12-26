@@ -52,11 +52,11 @@ Added in December 2026. Most titles lead to the description in the manual.
   sound, from the first dot to the last. On real contest recordings the callsign of the calling
   station then stood in the text in **64.9%** of the logged contacts instead of 58.7%. In the
   transmissions that it read again there were a third fewer callsigns that no known station has.
-  Corrected letters and digits are underlined, and the first reading is one hover away. It is on
-  by default.
+  Corrected letters and digits are underlined, and the first reading is one hover away. It is off
+  at the start: switch it on in Settings, **Context**, **Second opinion**.
 - **[Conversations, straight keys and bugs](guide/how-it-reads.md#conversations-corrected-as-they-go).**
-  A ragchew is corrected while the station is still sending. The second opinion now helps there,
-  too: it knows how radio amateurs talk, and it also reads what was sent by hand, where the letters
+  A ragchew is corrected while the station is still sending. The second opinion, when you
+  switch it on, helps there, too: it knows how radio amateurs talk, and it also reads what was sent by hand, where the letters
   are often right and the spaces wrong. In simulated conversations wrong characters fell from 8.44%
   to **2.43%** in hand keying, and from 2.24% to **0.29%** with a keyer.
 - **[RTTY in fading](guide/features.md#rtty-contests).** The reading follows the level of each
@@ -178,7 +178,8 @@ name belongs to the idea above it. **Do not add the lines together.** They come 
 ideas are part of others. *Calling stations read* counts the logged contacts in which the callsign of the calling
 station stood in the program's text, in most cases because the run station repeated it. In the column *Change*,
 "points" are the difference between two percentages (58.7% → 64.9% is +6.2 points), and "%" is counted from the
-value before. For mistakes and for time a minus is the gain.
+value before. For mistakes and for time a minus is the gain. The second opinion is off at the start: the lines
+that name it show what you get when you switch it on.
 
 | Idea, and what it does | Before → after | Change | Measured on |
 |---|---|---|---|
@@ -241,7 +242,7 @@ operating you are doing** (Ragchew / Contest / DX / Learn).
 - **It shows how sure it is.** Uncertain characters are grey, unreadable ones become `?`, and the decoder's second
   choice can be shown next to a character.
 - **Light on your PC.** No graphics card needed: the first reading takes under 1% of one processor core per
-  signal. The second opinion works only when the program is not sure.
+  signal. The second opinion, if you switch it on, works only when the program is not sure.
 - **Private by design.** Your audio and text never leave your computer. The desktop app talks only to the programs
   you connect yourself: the logger, the radio, the SDR.
 - **Always know what it is doing.** The first item in the status bar says it in one word and one symbol.
@@ -549,9 +550,10 @@ Hamlib (`rigctld`), flrig or N1MM Logger+.
 <details>
 <summary><b>Why did a word change after a few seconds?</b></summary>
 
-The program was not sure of it and read the transmission once more. Changed letters and digits are underlined; hover over
-them to see the first reading. More: [How it reads CW](guide/how-it-reads.md). To switch it off: Settings, **Context**,
-**Second opinion**.
+After a transmission, and in a conversation every few seconds, the context corrects what does not fit. If you switched on
+the **Second opinion**, a second decoder also reads an uncertain transmission once more from the sound. Changed letters and
+digits are underlined; hover over them to see the first reading. The switches are in Settings, **Context**. More:
+[How it reads CW](guide/how-it-reads.md).
 </details>
 
 <details>

@@ -182,7 +182,7 @@ podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.**
 2. W obszarze Ragchew zostaw włączone **Poprawiaj na bieżąco**: tekst jest poprawiany, gdy stacja
    jeszcze nadaje (do około 12 sekund wstecz). Program korzysta przy tym z modelu tego, jak rozmawiają krótkofalowcy, i z
    listy zwykłych słów i skrótów CW.
-3. Zostaw włączoną **Drugą opinię** (następny rozdział).
+3. **Druga opinia** jest na początku wyłączona. Co daje i ile kosztuje, mówi następny rozdział.
 4. W karcie **Wygląd** wybierz, jak oznaczać niepewne litery, czy alternatywne odczyty pokazywać
    w podpowiedzi czy w tekście i czy przygaszać nadania o niskiej pewności.
 5. Kliknij znak w tekście, na liście **Znaki wywoławcze** albo na karcie, by go skopiować;
@@ -193,6 +193,8 @@ klasycznym. RTTY ma oznaczenia znaków, a jeśli chcesz spróbować, także wła
 [Zawody RTTY](#zawody-rtty)). Poprawiony tekst to propozycja: sprawdzaj znaki i wymiany, na których Ci zależy.
 
 ## Druga opinia
+
+Na początku jest wyłączona. Włączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**.
 
 **Co daje.** Gdy sieć neuronowa nie jest pewna nadania, drugi dekoder, zbudowany zupełnie inaczej, czyta je jeszcze raz
 z dźwięku, od pierwszej kropki do ostatniej, a jego tekst zastępuje pierwszy. Na prawdziwych nagraniach z zawodów znak
@@ -233,10 +235,9 @@ Do schowka trafia sam znak.
 
 **Jak użyć**
 
-1. Nic nie trzeba robić: druga opinia jest włączona od początku, we wszystkich obszarach, dla CW z dekoderem neuronowym i
+1. Ustawienia, karta **Kontekst**: włącz **Drugą opinię**. Działa we wszystkich obszarach, dla CW z dekoderem neuronowym i
    włączonym kontekstem.
-2. Wyłączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**. Lista znaków, notatnik i spoty biorą wtedy od razu
-   pierwszy odczyt.
+2. Dopóki jest wyłączona, lista znaków, notatnik i spoty biorą od razu pierwszy odczyt.
 
 **Warto wiedzieć**
 

@@ -55,7 +55,7 @@ text automatically. Check them: any field can be corrected by hand, and a correc
 note** copies the card, **New QSO** starts a new one, and earlier QSOs stay in a list.
 
 The context uses a language model of conversation and the callsign database. **Revise as it goes** (on by default)
-corrects the text while the station is still sending. **Second opinion** (on by default, in every area) has a second decoder
+corrects the text while the station is still sending. **Second opinion** (off by default, one switch for every area) has a second decoder
 read again, from the sound, a transmission the neural network was not sure of, and its text takes the place of the first one.
 While **Revise as it goes** is on, it also rereads text from straight keys and bugs of which the first decoder was sure, because
 the spaces in it are often wrong.

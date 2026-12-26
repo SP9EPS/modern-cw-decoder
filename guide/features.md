@@ -181,7 +181,7 @@ reading of such a word is one hover away.** A space that was only moved has no m
 2. In the Ragchew area, leave **Revise as it goes** on: the text is corrected while the station is still
    sending (up to about 12 seconds back). It uses a model of how radio amateurs talk and a list of ordinary
    words and CW abbreviations.
-3. Leave **Second opinion** on (next chapter).
+3. **Second opinion** is off at the start. The next chapter says what it gives and what it costs.
 4. In **Appearance** choose how uncertain characters are marked and whether alternative
    readings show as a hint or in the text, and whether low-confidence transmissions are dimmed.
 5. Click a callsign in the text, in the **Callsigns** list or on a card to copy it; Ctrl+Shift+C
@@ -192,6 +192,8 @@ one. RTTY has the callsign marks and, if you want to try it, a correction of its
 [RTTY contests](#rtty-contests)). The corrected text is a suggestion: check callsigns and exchanges that matter to you.
 
 ## Second opinion
+
+It is off at the start. You switch it on in Settings, **Context**, **Second opinion**.
 
 **What it gives you.** When the neural network is not sure of a transmission, a second decoder, built in
 quite a different way, reads it once more from the sound, from the first dot to the last, and its text takes the
@@ -232,9 +234,9 @@ Only the callsign goes to the clipboard.
 
 **How to use**
 
-1. Nothing to do: it is on by default, in all work areas, for CW with the neural decoder and the context on.
-2. To switch it off: Settings, **Context**, **Second opinion**. The list, the notes and the spots then take the
-   first reading at once.
+1. Settings, **Context**: switch **Second opinion** on. It works in all work areas, for CW with the neural decoder and
+   the context on.
+2. While it is off, the list, the notes and the spots take the first reading at once.
 
 **Good to know**
 

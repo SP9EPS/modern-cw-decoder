@@ -2645,6 +2645,7 @@ mod tests {
         app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
         app.lm_available = true;
         app.extra.context = true;
+        app.extra.second_opinion = true;
         let has = |texts: &[String], t: &str| texts.iter().any(|x| x == t);
         let texts = context_tab_texts(&mut app);
         assert!(has(&texts, txt().second_opinion), "{texts:?}");
@@ -2698,9 +2699,9 @@ mod tests {
         assert!(!has(&texts, txt().second_opinion_band), "{texts:?}");
         // the switch of the person is a setting of its own
         let mut s = Settings::default();
-        assert!(apply_setting(&mut s, Setting::SecondOpinion(false)));
-        assert!(!s.second_opinion);
-        assert!(!apply_setting(&mut s, Setting::SecondOpinion(false)));
+        assert!(apply_setting(&mut s, Setting::SecondOpinion(true)));
+        assert!(s.second_opinion);
+        assert!(!apply_setting(&mut s, Setting::SecondOpinion(true)));
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -2852,6 +2853,7 @@ mod tests {
         app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
         app.lm_available = true;
         app.extra.context = true;
+        app.extra.second_opinion = true;
         let said = |app: &mut CwApp| {
             let texts = tab_texts(app, |app, ui| app.tab_n1mm(ui));
             assert!(texts.iter().any(|t| t == txt().tnc_help), "{texts:?}");
