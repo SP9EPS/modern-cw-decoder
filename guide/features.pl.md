@@ -12,10 +12,6 @@ Nazwy przycisków podajemy tak, jak widać je w polskim interfejsie. Pozostałe 
 > CW gra wygenerowany tekst. Tu ćwiczysz na stacjach, które nadają w tej chwili, z prawdziwym
 > szumem, QSB i prawdziwymi „fistami”, a dekoder jest Twoim kluczem odpowiedzi. Szczegóły w
 > rozdziale [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
->
-> **Cel projektu to human level performance**, czyli czytanie CW na poziomie wprawnego
-> operatora. To cel, a nie wynik, którym możemy się dziś pochwalić. Co zmierzono, a czego
-> jeszcze nie, jest w README, rozdział [Jak dobrze działa](../README.pl.md#jak-dobrze-działa).
 
 Wszystkie zrzuty ekranu pokazują sygnały symulowane, a znaki wywoławcze to tylko przykłady. Na zrzutach
 jest angielski interfejs albo ten, który wskazuje podpis.

@@ -70,7 +70,7 @@ impl FistMeasure {
     }
 
     fn ratio(num: u64, den: u64) -> Option<f64> {
-        (den > 0).then(|| num as f64 / den as f64)
+        (den > 0).then_some(num as f64 / den as f64)
     }
 
     /// Share of reference callsigns found exactly (`None` without calls).

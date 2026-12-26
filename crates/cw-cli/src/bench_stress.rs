@@ -287,7 +287,7 @@ pub(crate) fn run(
             .map(|&cov| {
                 let (ok, taken) = precision_at_coverage(&cands, cov);
                 json!({"coverage": cov, "correct": ok, "taken": taken,
-                       "precision": (taken > 0).then(|| ok as f64 / taken as f64)})
+                       "precision": (taken > 0).then_some(ok as f64 / taken as f64)})
             })
             .collect();
         let mut by_minute = Vec::new();

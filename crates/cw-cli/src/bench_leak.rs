@@ -273,7 +273,7 @@ pub(crate) fn tchars(chars: &[DecodedChar]) -> Vec<TChar> {
 
 fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
     let (s, n) = v.fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
-    (n > 0).then(|| s / n as f64)
+    (n > 0).then_some(s / n as f64)
 }
 
 fn nearest_track(tracks: &TrackSnap, freq_hz: f64) -> Option<(u32, f32)> {
@@ -520,7 +520,7 @@ impl LeakMeasure {
     }
 
     fn ratio(num: u64, den: u64) -> Option<f64> {
-        (den > 0).then(|| num as f64 / den as f64)
+        (den > 0).then_some(num as f64 / den as f64)
     }
 
     fn per_min(&self, n: u64) -> f64 {

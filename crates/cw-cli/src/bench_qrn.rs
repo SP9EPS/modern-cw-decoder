@@ -115,7 +115,7 @@ fn char_feat(c: &ChanRec, horizon_s: f64) -> CharFeat {
     CharFeat {
         n_chars: n,
         conf_mean,
-        frac_te: (n > 0).then(|| te as f64 / n as f64),
+        frac_te: (n > 0).then_some(te as f64 / n as f64),
         wpm_cv,
         wpm_mean,
         chars_per_s: n as f64 / span,
@@ -347,7 +347,7 @@ impl QrnMeasure {
     }
 
     fn ratio(num: u64, den: u64) -> Option<f64> {
-        (den > 0).then(|| num as f64 / den as f64)
+        (den > 0).then_some(num as f64 / den as f64)
     }
 
     /// The counters as JSON; with `guard` (the interference guard is on) also those of the guard.

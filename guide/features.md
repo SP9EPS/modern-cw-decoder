@@ -11,10 +11,6 @@ them differs, the text says so.
 > play generated text. Here you practise on the stations that are on the air right now, with
 > real noise, fading and real fists, and the decoder is your answer key. Details in
 > [Learn](#learn-practise-reading-cw-on-the-live-band).
->
-> **The goal is human level performance**: reading CW as well as a skilled operator. It is a
-> goal, not a result we can claim yet. What has been measured, and what has not, is on the
-> README page [How well it works](../README.md#how-well-it-works).
 
 All screenshots show simulated signals; the callsigns are only examples.
 

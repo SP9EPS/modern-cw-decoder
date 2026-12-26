@@ -24,7 +24,7 @@ const STATIONS: f64 = 100.0;
 const WARM_S: f64 = 900.0;
 const LIFE_S: f64 = 900.0;
 const COUNTRIES: usize = 100;
-/// 40 % of the events spotted by European skimmers had no signal in our recording (`wnioski-pomiary-cqww26.md`).
+/// 40 % of the events spotted by European skimmers had no signal in our recording.
 const P_AUDIBLE: f64 = 0.6;
 /// The share of false callsigns in the own reading: precision 0,706 (`m20-sat.md`), a lower bound.
 const PRECISION: f64 = 0.706;

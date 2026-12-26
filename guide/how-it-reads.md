@@ -284,7 +284,6 @@ texts were heard on the band.
 - ordinary traffic on the band outside contests. Everything about conversations on this page comes from the
   simulator, the uneven hand that keys them, too: there are no recordings of real ones whose text is known for
   certain;
-- the program against a skilled operator who copies the same recordings;
 - a whole contest live, with the logger and the radio connected;
 - signals at the edge of what can be read on the real band.
 

@@ -893,7 +893,7 @@ pub fn run(a: &BenchArgs) -> Result<()> {
             .collect();
         for (k, &c) in COVERAGES.iter().enumerate() {
             let (ok, taken) = precision_at_coverage(&cands, c);
-            let p = (taken > 0).then(|| ok as f64 / taken as f64);
+            let p = (taken > 0).then_some(ok as f64 / taken as f64);
             coverage.push(json!({
                 "cond": cond_name(cond), "coverage": c, "correct": ok, "taken": taken,
                 "precision": p,

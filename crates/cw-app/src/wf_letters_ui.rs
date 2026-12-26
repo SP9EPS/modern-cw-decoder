@@ -127,7 +127,7 @@ fn letter_view(
 ) -> Option<LetterView> {
     let c = choices?;
     let room = w >= LETTER_MIN_W && h >= LETTER_MIN_H && char_w > 0.0 && tones.1 > tones.0;
-    room.then(|| LetterView {
+    room.then_some(LetterView {
         letter_cols: char_w * across as f64 / w,
         height: h,
         lo_hz: tones.0,
@@ -152,7 +152,7 @@ fn line_view(
 ) -> Option<LineView> {
     let c = choices?;
     let room = w >= LETTER_MIN_W && h >= LETTER_MIN_H && char_w > 0.0 && tones.1 > tones.0;
-    room.then(|| LineView {
+    room.then_some(LineView {
         letter_w: char_w,
         width: w,
         lo_hz: tones.0,

@@ -292,7 +292,7 @@ fn share(
     let (n, d) = (num.iter().sum::<u64>(), den.iter().sum::<u64>());
     let mut rng = Rng::from_seed(mix(DXPILE_SEED));
     let (lo, hi) = bootstrap_ratio_ci(&num, &den, REPS, &mut rng);
-    let value = (d > 0).then(|| n as f64 / d as f64);
+    let value = (d > 0).then_some(n as f64 / d as f64);
     json!({"hits": n, "of": d, "share": value, "ci95": [lo, hi]})
 }
 

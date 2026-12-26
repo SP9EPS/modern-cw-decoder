@@ -429,7 +429,7 @@ pub fn transmission_start(first_char_time: f64, first_token: u8, wpm: Option<f64
 
 fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
     let (s, n) = v.fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
-    (n > 0).then(|| s / n as f64)
+    (n > 0).then_some(s / n as f64)
 }
 
 /// The transmissions of one decoded track, by the rules of `annotate` (`ANN_GAP_S`, `ANN_MIN_CHARS`,

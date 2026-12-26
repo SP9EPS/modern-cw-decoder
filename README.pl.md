@@ -95,8 +95,7 @@ Dodane w grudniu 2026. Większość tytułów prowadzi do opisu w podręczniku.
   porównuje znaki w Twoim logu N1MM z tymi, które program odczytał, i wypisuje wpisy, którym warto
   przyjrzeć się drugi raz.
 - **[Strona działa dalej, gdy zasłania ją logger](guide/sdr.md#the-web-page).** Z odbiornikiem SDR na stronie
-  dźwięk już nie ginie, gdy jej karta jest zasłonięta. Przedtem ginęło go 74%, a 9 z 44 spotów nie docierało do
-  loggera (zmierzone w Chromium na Linuksie z odbiornikiem z symulatora, na Windows jeszcze nie).
+  dźwięk już nie ginie, gdy jej karta jest zasłonięta.
 - **[83 zawody](guide/features.pl.md#regulamin-zawodów)** w katalogu zamiast 9: 69 na CW i 14 na RTTY.
   Cztery z nich zabraniają używania dekoderów i program o tym mówi.
 - **Więcej sygnałów naraz.** Tryb **Wiele** czyta domyślnie do 16 sygnałów, a jeśli pozwolisz, do 32

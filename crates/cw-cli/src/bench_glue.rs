@@ -159,7 +159,7 @@ impl GlueMeasure {
 
     /// JSON of the counters and the four rates (recall `null` when there are no such gaps).
     pub(crate) fn to_json(&self) -> serde_json::Value {
-        let rec = |f: u64, g: u64| (g > 0).then(|| f as f64 / g as f64);
+        let rec = |f: u64, g: u64| (g > 0).then_some(f as f64 / g as f64);
         json!({
             "clips": self.clips,
             "gaps": self.gaps, "gaps_found": self.found,

@@ -129,7 +129,7 @@ All screenshots show simulated signals; the callsigns are only examples.
 
 ### On real contest recordings
 
-Eight half-hours of the Saturday of CW contest, on 160, 40, 20 and 10 m, from one
+Eight half-hours of the Saturday of a CW contest, on 160, 40, 20 and 10 m, from one
 wideband receiver. The program (neural network v7) decoded every signal on them, once without and once
 with the second opinion. The right answers come from the public contest logs, not from any decoder: a
 station counts as read when its callsign stands in the text at the time and on the frequency of the
