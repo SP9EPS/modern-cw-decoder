@@ -775,6 +775,7 @@ tut_panel_where | Knappen ”Vattenfall” till höger på listen under vattenfa
 tut_panel_now | Varje ändring gäller direkt, och inställningarna är desamma som på fliken Utseende i Inställningar. Vattenfall har tio utseenden; Papper är en ljus bakgrund för dagen.
 tut_panel_presets | Färdiga animationsinställningar: Lugn (mjuk rullning, lite tonande), Levande (glöd och blixt vid kanten när en station tastar), Retro CRT (stegvis, skarpa pixlar, kraftig tonande). En inställning ändrar bara animationen, inte utseendet.
 side_split_aria | Ändra bredden på sidopanelen
+wf_split_aria | Ändra höjden på vattenfallet
 tut_about | Version, författare och licens finns på sista fliken i Inställningar: Om (Ctrl+F1).
 tut_panel_esc | Panelen stängs med krysset (✕) i dess rubrik, eller med Esc, så länge tangentbordet är i panelen.
 tut_rtty_head | RTTY (fjärrskrivare)

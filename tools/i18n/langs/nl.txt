@@ -775,6 +775,7 @@ tut_panel_where | De knop „Waterval” rechts op de balk onder de waterval ope
 tut_panel_now | Elke wijziging werkt direct, en de instellingen zijn dezelfde als op het tabblad Uiterlijk van Instellingen. De waterval heeft tien weergaven; Papier is een lichte achtergrond voor overdag.
 tut_panel_presets | Kant-en-klare animatie-instellingen: Rustig (vloeiend scrollen, licht vervagen), Levendig (gloed en een flits op de rand bij tikken), Retro CRT (in stappen, scherpe pixels, sterk vervagen). Een instelling wijzigt alleen de animatie, niet het uiterlijk.
 side_split_aria | Breedte van het zijpaneel wijzigen
+wf_split_aria | Hoogte van de waterval wijzigen
 tut_about | Versie, auteur en licentie staan op het laatste tabblad van Instellingen: Info (Ctrl+F1).
 tut_panel_esc | Het paneel sluit met het kruisje (✕) in de kop, of met Esc zolang het toetsenbord in het paneel is.
 tut_rtty_head | RTTY (telex)

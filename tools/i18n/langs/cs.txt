@@ -775,6 +775,7 @@ tut_panel_where | Tlačítko „Vodopád“ na liště pod vodopádem, vpravo, o
 tut_panel_now | Každá změna platí hned a nastavení jsou stejná jako na kartě Vzhled v Nastavení. Vodopád má deset vzhledů; Papír je světlé pozadí pro den.
 tut_panel_presets | Hotové animační sady: Klidná (plynulý posun, lehké doznívání), Živá (záře a záblesk na okraji při klíčování), Retro CRT (po krocích, ostré pixely, silné doznívání). Sada mění jen animaci, ne vzhled.
 side_split_aria | Změnit šířku postranního panelu
+wf_split_aria | Změnit výšku vodopádu
 tut_about | Verze, autor a licence jsou na poslední záložce Nastavení: O programu (Ctrl+F1).
 tut_panel_esc | Panel se zavře křížkem (✕) v jeho záhlaví nebo klávesou Esc, dokud je klávesnice v panelu.
 tut_rtty_head | RTTY (dálnopis)

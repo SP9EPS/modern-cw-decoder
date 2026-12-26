@@ -260,6 +260,8 @@ dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez i
 
 **[Otwórz Modern CW Decoder w przeglądarce](https://sp9eps.github.io/modern-cw-decoder/)**
 
+Krótki opis, który możesz komuś wysłać: [Dekoder CW dla krótkofalowców](https://sp9eps.github.io/modern-cw-decoder/dekoder-cw/).
+
 Użyj Chrome lub Edge na komputerze. Podaj dźwięk z radia na wejście mikrofonowe albo otwórz plik WAV. To, co
 wymaga bezpośredniego połączenia z innymi programami, jest tylko w programie na Windows: przestrajanie radia na
 następną stację, dane z N1MM, SDR w tle i obraz całego pasma. Strona potrafi wysyłać tekst do N1MM, a z małym

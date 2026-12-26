@@ -51,8 +51,8 @@ for i in "${!par[@]}"; do case " ${order[*]:-} " in *" $i "*) ;; *) order+=("$i"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 run() { # run <index> <command>: the output, the verdict and the seconds go to files, so that parallel runs do not mix
   local from=$SECONDS
-  if out=$(eval "$2" 2>&1); then echo ok > "$tmp/$1.rc"; else echo FAIL > "$tmp/$1.rc"; fi
-  printf '%s\n' "$out" > "$tmp/$1.out"
+  # into the file at once, not through a pipe: a process that a failed test leaves behind would keep the pipe open, and this script would wait for ever
+  if eval "$2" > "$tmp/$1.out" 2>&1; then echo ok > "$tmp/$1.rc"; else echo FAIL > "$tmp/$1.rc"; fi
   echo $((SECONDS - from)) > "$tmp/$1.s"
 }
 for i in "${order[@]}"; do
@@ -80,5 +80,12 @@ done
 echo "$n runs, $checks checks passed, $SECONDS s"
 if [ "${#skipped[@]}" -gt 0 ]; then
   echo "NOTE: ${#skipped[@]} test(s) SKIPPED (not run): build the bridge first with: cargo build --release -p cw-cli" >&2
+fi
+# the checks of the layout are written for Noto Sans: with a wider font a few of them fail although the page works
+if [ "$fail" -ne 0 ] && command -v fc-match > /dev/null; then
+  font=$(fc-match -f '%{family[0]}' system-ui)
+  if [ "$font" != "Noto Sans" ]; then
+    echo "NOTE: the checks of the layout are written for Noto Sans (package fonts-noto-core); the page is drawn in $font here, and a few of them fail for the width of its words alone" >&2
+  fi
 fi
 exit $fail

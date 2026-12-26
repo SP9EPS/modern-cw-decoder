@@ -22,6 +22,7 @@ const origin = new URL(t.server.url).origin;
 
 async function bridge(extra) {
   const child = spawn(BIN, ['bridge', '--port', '0', '--allow-origin', origin, ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+  process.on('exit', () => child.kill()); // also when the test ends with an error
   let out = '';
   const port = await new Promise((resolve, reject) => {
     child.stdout.on('data', (d) => {
@@ -175,8 +176,7 @@ try {
   await page.focus('#sdr-agc');
   await page.click('#sdr-agc');
   check('a refused AGC is said and its box is off again', await until(page, () => document.getElementById('sdr-refused').textContent.includes('no automatic gain') && !document.getElementById('sdr-agc').checked), await page.textContent('#sdr-refused'));
-  await page.unroute('**/api/sdr/set');
-  await page.unroute('**/api/sdr/state');
+  await page.unrouteAll({ behavior: 'wait' }); // an answer on its way must not meet a route that is gone
   await closeSettings(page);
   await page.click('#sdr-plus');
   check('the next change that works takes the words away', await bridgeDial(7041000) && await until(page, () => document.getElementById('sdr-strip-refused').textContent === ''));

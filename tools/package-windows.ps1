@@ -1,10 +1,10 @@
-# Assembles and verifies the Windows package locally (the steps of .github/workflows/release.yml,
-# which is not run: GitHub Actions is not used for this repository). Run from the repository
+# Assembles and verifies the Windows package, on the computer of a developer or in the release workflow of the public
+# repository (.github/workflows/release.yml there; the private one uses no GitHub Actions). Run from the repository
 # root after: cargo build --profile dist -p cw-app -p cw-cli --features cw-cli/audio
 # The SDR helper cw-sdr-soapy.exe is built here (cargo build --profile dist -p cw-sdr-soapy --features soapy) and always goes
 # into the package. That needs SoapySDR (headers and SoapySDR.lib, e.g. PothosSDR) on the build machine; without it the
-# script stops. -SkipSdr leaves the helper out (a machine without SoapySDR, e.g. a GitHub runner).
-# Not yet executed on Windows: the first run is the test.
+# script stops. -SkipSdr leaves the helper out (a machine without SoapySDR).
+# Whatever goes wrong throws; the script ends with exit code 0 only when the package is ready.
 param([switch]$SkipSdr)
 
 Remove-Item ModernCwDecoder -Recurse -Force -ErrorAction SilentlyContinue
@@ -193,8 +193,8 @@ $code1 = $LASTEXITCODE
 $p = Start-Process -FilePath .\cw-app.exe -ArgumentList $selfcheck -Wait -PassThru
 # the SDR helper (M44), when it is in the package: informational only, never fails the package.
 # --version needs no device (it does show the "stub" build); --self-check needs SoapySDR.dll on PATH and a connected
-# SDR, so on a machine without them it reports FAILED or does not start at all. That is expected and is not a package defect
-# (docs/sdr.md). Not yet executed on Windows.
+# SDR, so on a machine without them it reports FAIL and ends with exit code 1 (a GitHub runner does), or does not start at
+# all. That is expected and is not a package defect (docs/sdr.md).
 $sdrReport = ""
 if (Test-Path .\cw-sdr-soapy.exe) {
   try {
@@ -234,3 +234,6 @@ for ($try = 1; $try -le 8; $try++) {
 Remove-Item ModernCwDecoder -Recurse -Force
 Copy-Item verify/ModernCwDecoder ModernCwDecoder -Recurse
 Write-Host "OK: ModernCwDecoder\ and ModernCwDecoder-windows-x64.zip are ready"
+# GitHub ends a PowerShell step with the exit code of the last program that ran. Here that is the informational check of the SDR
+# helper, 1 without a receiver: the release v0.0.3 stopped on it with a package that was ready.
+$global:LASTEXITCODE = 0

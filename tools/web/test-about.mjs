@@ -20,6 +20,7 @@ try {
   check('licence link to the LICENSE file', hrefs.some((h) => h.endsWith('/blob/main/LICENSE')));
   check('repository link', hrefs.includes('https://github.com/SP9EPS/modern-cw-decoder'));
   check('web links open in a new tab without opener', links.filter((l) => l[0].startsWith('https:')).every((l) => l[1] === '_blank' && l[2].includes('noopener')));
+  check('links to the two description pages, in a new tab without opener', ['morse-code-decoder/', 'dekoder-cw/'].every((h) => links.some((l) => l[0] === h && l[1] === '_blank' && l[2].includes('noopener'))), JSON.stringify(links));
   check('the Buy Me a Coffee button is hidden while the address is empty', !(await page.isVisible('#about-coffee')));
   const name = await page.textContent('#about-name');
   check('the name line shows the program', name.includes('Modern CW Decoder'), name);

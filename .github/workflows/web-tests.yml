@@ -76,6 +76,13 @@ jobs:
           echo "NODE_PATH=$RUNNER_TEMP/playwright/node_modules" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium
 
+      # the checks of the layout are written for Noto Sans; without it the runner gives the page DejaVu Sans, whose words are
+      # about a tenth wider, and rows that fit on a computer with Noto Sans do not fit
+      - name: Install the font of the layout checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-core
+
       # the bridge tests (radio, SDR, spots) run against target/release/cw-cli; without it test-all.sh reports them as SKIPPED
       - name: Build the bridge
         run: cargo build --release --locked -p cw-cli

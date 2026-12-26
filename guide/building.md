@@ -155,4 +155,7 @@ npm install --prefix ~/playwright playwright@1
 export NODE_PATH=~/playwright/node_modules      # Git Bash on Windows: export NODE_PATH=/c/Users/<you>/playwright/node_modules
 ```
 
+The checks of the layout are written for the font Noto Sans (on Debian and Ubuntu the package `fonts-noto-core`). With a wider
+font, such as DejaVu Sans, a few of them fail although the page works; `test-all.sh` says so at the end.
+
 Changes to the user interface go into both the desktop app and the web version, with the same layout and wording.

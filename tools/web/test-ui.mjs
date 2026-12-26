@@ -42,7 +42,7 @@ try {
     } catch {}
   });
   await page.goto(server.url);
-  check('title', (await page.title()) === 'Modern CW Decoder');
+  check('title', (await page.title()) === 'Modern CW Decoder – free online Morse code decoder');
   await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
   const loaded = await page.evaluate(() => window.__cw.loaded);
   check('model loaded', loaded.model === 'cw-v1-s-v7', `${loaded.ms} ms, simd ${loaded.simd}`);

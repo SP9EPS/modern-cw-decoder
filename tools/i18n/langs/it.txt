@@ -775,6 +775,7 @@ tut_panel_where | Il pulsante «Cascata», a destra della barra sotto la cascata
 tut_panel_now | Ogni modifica si applica subito, e le impostazioni sono le stesse della scheda Aspetto nelle Impostazioni. La cascata ha dieci stili; Carta è uno sfondo chiaro per il giorno.
 tut_panel_presets | Impostazioni pronte per l'animazione: Calma (scorrimento fluido, un po' di dissolvenza), Vivace (alone e lampo al bordo quando si manipola), Retro CRT (a scatti, pixel netti, forte dissolvenza). Un'impostazione cambia solo l'animazione, non l'aspetto.
 side_split_aria | Cambia la larghezza del pannello laterale
+wf_split_aria | Cambia l'altezza della cascata
 tut_about | Versione, autore e licenza sono nell’ultima scheda delle Impostazioni: Informazioni (Ctrl+F1).
 tut_panel_esc | Il pannello si chiude con la croce (✕) della sua intestazione, o con Esc, finché la tastiera è nel pannello.
 tut_rtty_head | RTTY (telescrivente)

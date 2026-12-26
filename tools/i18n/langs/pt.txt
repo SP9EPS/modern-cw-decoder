@@ -775,6 +775,7 @@ tut_panel_where | O botão «Cascata», à direita da barra debaixo da cascata, 
 tut_panel_now | Cada alteração funciona logo, e as definições são as mesmas do separador Aspeto em Definições. A cascata tem dez aspetos; Papel é um fundo claro para o dia.
 tut_panel_presets | Predefinições de animação: Calma (deslocamento suave, um pouco de desvanecimento), Viva (brilho e relâmpago na borda ao manipular), Retro CRT (por passos, pixels nítidos, desvanecimento forte). Uma predefinição muda só a animação, não o aspeto.
 side_split_aria | Alterar a largura do painel lateral
+wf_split_aria | Alterar a altura da cascata
 tut_about | Versão, autor e licença estão no último separador das Configurações: Sobre (Ctrl+F1).
 tut_panel_esc | O painel fecha-se com a cruz (✕) do seu cabeçalho, ou com Esc, enquanto o teclado estiver no painel.
 tut_rtty_head | RTTY (teleimpressora)

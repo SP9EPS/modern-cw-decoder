@@ -775,6 +775,7 @@ tut_panel_where | Le bouton « Cascade », à droite de la barre sous la cascade
 tut_panel_now | Chaque modification agit tout de suite, et les réglages sont les mêmes que dans l’onglet Aspect des Réglages. La cascade a dix styles ; Papier est un fond clair pour le jour.
 tut_panel_presets | Réglages d'animation prêts : Calme (défilement fluide, léger estompage), Vivant (halo et éclair au bord lors de la manipulation), Retro CRT (par pas, pixels nets, fort estompage). Un réglage ne change que l'animation, pas l'aspect.
 side_split_aria | Modifier la largeur du panneau latéral
+wf_split_aria | Modifier la hauteur de la cascade
 tut_about | La version, l’auteur et la licence sont dans le dernier onglet des Réglages : À propos (Ctrl+F1).
 tut_panel_esc | Le panneau se ferme avec la croix (✕) de son en-tête, ou avec Échap, tant que le clavier est dans le panneau.
 tut_rtty_head | RTTY (téléimprimeur)

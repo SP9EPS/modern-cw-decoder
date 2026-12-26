@@ -263,6 +263,8 @@ stays in your browser. After the first visit it also works offline.
 
 **[Open Modern CW Decoder in your browser](https://sp9eps.github.io/modern-cw-decoder/)**
 
+A short description to share: [Morse code (CW) decoder for ham radio](https://sp9eps.github.io/modern-cw-decoder/morse-code-decoder/).
+
 Use Chrome or Edge on a computer. Feed it from the microphone input (your radio's audio)
 or open a WAV file. What needs a direct connection to other programs is in the desktop app: tuning
 the radio to the next station, the data from N1MM, the SDR in the background and the picture of the whole

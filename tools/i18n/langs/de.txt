@@ -775,6 +775,7 @@ tut_panel_where | Die Schaltfläche „Wasserfall“ rechts in der Leiste unter 
 tut_panel_now | Jede Änderung wirkt sofort, und die Einstellungen sind dieselben wie auf dem Reiter Darstellung in den Einstellungen. Der Wasserfall hat zehn Looks; Papier ist ein heller Hintergrund für den Tag.
 tut_panel_presets | Fertige Animationssätze: Ruhig (weiches Scrollen, leichtes Verblassen), Lebhaft (Leuchten und Aufblitzen beim Tasten), Retro CRT (stufenweise, scharfe Pixel, starkes Verblassen). Ein Satz ändert nur die Animation, nicht die Darstellung.
 side_split_aria | Breite der Seitenleiste ändern
+wf_split_aria | Höhe des Wasserfalls ändern
 tut_about | Version, Autor und Lizenz stehen auf dem letzten Reiter der Einstellungen: Info (Strg+F1).
 tut_panel_esc | Das Panel schließt sich mit dem Kreuz (✕) in seiner Kopfzeile oder mit Esc, solange die Tastatur im Panel ist.
 tut_rtty_head | RTTY (Funkfernschreiben)

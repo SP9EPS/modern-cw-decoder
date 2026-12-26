@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morse code (CW) decoder for ham radio, free – Modern CW Decoder</title>
+  <meta name="description" content="Free Morse code (CW) and RTTY decoder for ham radio, based on a neural network. Works in Chrome and Edge from your radio's audio or a WAV file, or as a Windows program.">
+  <meta name="color-scheme" content="dark light">
+  <link rel="canonical" href="https://sp9eps.github.io/modern-cw-decoder/morse-code-decoder/">
+  <link rel="alternate" hreflang="en" href="https://sp9eps.github.io/modern-cw-decoder/morse-code-decoder/">
+  <link rel="alternate" hreflang="pl" href="https://sp9eps.github.io/modern-cw-decoder/dekoder-cw/">
+  <link rel="alternate" hreflang="x-default" href="https://sp9eps.github.io/modern-cw-decoder/morse-code-decoder/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Modern CW Decoder">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Morse code (CW) decoder for ham radio, free">
+  <meta property="og:description" content="Reads CW and RTTY from your radio's audio or a WAV file. In the browser, or as a Windows program. The audio stays on your computer.">
+  <meta property="og:url" content="https://sp9eps.github.io/modern-cw-decoder/morse-code-decoder/">
+  <meta property="og:image" content="https://sp9eps.github.io/modern-cw-decoder/img/share.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Modern CW Decoder: signals on the waterfall and the decoded Morse code as text">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../landing.css">
+</head>
+<body>
+  <header>
+    <strong>Modern CW Decoder</strong>
+    <nav><a href="../dekoder-cw/" hreflang="pl" lang="pl">Polski</a></nav>
+  </header>
+  <main>
+    <h1>Morse code (CW) decoder for ham radio</h1>
+    <p class="lead">Modern CW Decoder turns Morse code from your radio into text with a neural network. It runs in your web browser with nothing to install, and as a Windows program. It is free and open source.</p>
+    <p class="actions">
+      <a href="../">Open the decoder</a>
+      <a href="https://github.com/SP9EPS/modern-cw-decoder/releases/latest">Download for Windows</a>
+    </p>
+    <figure>
+      <img src="../img/contest-dark.webp" width="1400" height="800" alt="The CW decoder in a contest: five Morse code signals on the waterfall, their text, the callsigns heard and the next stations to call">
+      <figcaption>Several stations decoded at once. The signals on the pictures are simulated, the callsigns are examples.</figcaption>
+    </figure>
+
+    <h2>How to decode Morse code from your radio</h2>
+    <ol>
+      <li>Open the <a href="../">decoder</a> in Chrome or Edge on a computer.</li>
+      <li>Bring the audio of your radio to the computer: a USB audio codec, a cable to the microphone input, or a virtual audio cable. A WAV recording works, too: use <b>Open WAV…</b>.</li>
+      <li>Press <b>Start</b> and allow the page to use the audio input.</li>
+      <li>Click a signal on the waterfall and read the text. You do not set the speed.</li>
+    </ol>
+    <p>A CW filter of about 500 Hz to 2.4 kHz, fast AGC or AGC off, and no overload give the best results.</p>
+
+    <h2>What it does</h2>
+    <ul>
+      <li><b>One signal or the whole passband.</b> It follows one station, or finds every CW signal and reads up to 16 of them at once (32 at most).</li>
+      <li><b>8 to 50 WPM</b>, keyer or hand keying, with noise, fading and neighbouring stations.</li>
+      <li><b>RTTY</b> at 45.45, 50 and 75 baud.</li>
+      <li><b>Ragchew:</b> notes with the name, QTH, RST, rig and antenna, picked out of the conversation.</li>
+      <li><b>16 languages</b> of the interface.</li>
+    </ul>
+    <figure>
+      <img src="../img/ragchew-light.webp" width="1400" height="800" loading="lazy" alt="A Morse code conversation decoded to text, with the notes about the contact filled in beside it">
+      <figcaption>A conversation as text, with the notes of the contact.</figcaption>
+    </figure>
+
+    <h2>Learn to read CW on the live band</h2>
+    <p>In the <b>Learn</b> area the decoder is your answer key. You listen to real stations and read by ear; the text appears after a delay that you set. You can repeat the last word, slow the sound down and see the dots and dashes.</p>
+    <figure>
+      <img src="../img/learn-light.webp" width="1400" height="900" loading="lazy" alt="The Learn area: dots and dashes above the text, which appears after a delay, and the controls to repeat and slow down the sound">
+      <figcaption>Learn: the dots and dashes, the delayed text and the slower replay.</figcaption>
+    </figure>
+
+    <h2>DX and pile-ups: where the DX listens, and an alarm for your callsign</h2>
+    <p>In the <b>DX</b> area the program reads what the DX station sends and puts the essentials on one card:</p>
+    <ul>
+      <li><b>How far UP.</b> When the DX sends <code>UP 2</code>, the card shows it in large letters, with the time since it was heard.</li>
+      <li><b>Where it really listens.</b> Switch <b>Read the callers</b> on, and the program also reads up to 32 calling stations. It finds the one the DX has just answered and shows where that station was calling, for example <code>+0.9 kHz</code>, and which way the DX is moving. This works for a split that fits into the passband of your receiver.</li>
+      <li><b>An alarm for your callsign.</b> A banner appears when your callsign is heard, with a sound if you like, and also for something one character away from it or a part of it, like <code>SP9?</code>. You can watch other callsigns, too, for example a DXpedition.</li>
+      <li><b>Rate and worked stations.</b> How many contacts an hour the DX makes, and with whom.</li>
+    </ul>
+    <figure>
+      <img src="../img/dx-light.webp" width="1200" height="760" loading="lazy" alt="The DX area: the banner YOUR CALLSIGN above the waterfall, and the DX card with UP 2 and the rate in contacts per hour">
+      <figcaption>The DX answers SP9XYZ: the alarm above the waterfall, and UP 2 on the DX card.</figcaption>
+    </figure>
+
+    <h2>Contests: find the stations that are calling CQ</h2>
+    <p>In the <b>Contest</b> area, with <b>All</b> switched on, the program follows the CW signals it hears and recognises the phase each station is in: CQ, exchange, request to repeat, or probably the end of the contact.</p>
+    <ul>
+      <li><b>Next stations.</b> Up to three stations to call, the best one first, with what each is doing: <b>calling CQ</b>, <b>CQ ended, waiting</b> (the moment to call) or <b>contact probably ending</b>.</li>
+      <li><b>Radar.</b> All the stations heard, on a frequency axis, with callsign, speed, strength and phase.</li>
+      <li><b>Exchange card.</b> The callsign, the report and the zone, serial number or another field, collected from the text.</li>
+      <li><b>83 contests</b> in the catalogue. Some contests restrict decoders or forbid them, so check the current rules.</li>
+    </ul>
+    <figure>
+      <img src="../img/radar-light.webp" width="1400" height="1200" loading="lazy" alt="The Contest area: the next stations with calling CQ and CQ ended, waiting, and the Radar with the phase of each station">
+      <figcaption>Next stations and the Radar: who is calling CQ and who is waiting for a call.</figcaption>
+    </figure>
+
+    <h2>How accurate is it?</h2>
+    <p>No decoder reads everything, and on a crowded band some of the text is wrong. One hard simulated test, the same for all three, with contest texts from very weak to strong signals (53,947 characters):</p>
+    <div class="table"><table>
+      <thead><tr><th>Decoder</th><th>Wrong characters</th></tr></thead>
+      <tbody>
+        <tr><td>Classic decoder, which times dots and dashes</td><td>73.2%</td></tr>
+        <tr><td>The neural network, with context</td><td>8.95%</td></tr>
+        <tr><td>The same, with the second opinion (off at the start, you switch it on in Settings)</td><td>4.06%</td></tr>
+      </tbody>
+    </table></div>
+    <p>The results on real contest recordings, and how they were measured, are in <a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/guide/how-it-reads.md">How it reads CW</a>.</p>
+
+    <h2>Questions</h2>
+    <h3>Is my audio sent anywhere?</h3>
+    <p>No. The page decodes in your browser, and the audio and the text stay on your computer.</p>
+    <h3>Does it work offline?</h3>
+    <p>Yes. After the first visit the page also works without the internet.</p>
+    <h3>Does it work on a phone?</h3>
+    <p>The page has a layout for a phone, but the supported browsers are Chrome and Edge on a computer. It has not been tested on real phones.</p>
+    <h3>Does it transmit?</h3>
+    <p>No, it only receives.</p>
+    <h3>Does it work with N1MM Logger+ and an SDR?</h3>
+    <p>Yes. The Windows program has the most connections; the page can send text to N1MM. See the guides for <a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/guide/n1mm.md">N1MM Logger+</a> and <a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/guide/sdr.md">SDR</a>.</p>
+
+    <p class="actions"><a href="../">Open the decoder</a></p>
+  </main>
+  <footer>
+    <a href="https://github.com/SP9EPS/modern-cw-decoder">Source code</a> (Apache-2.0) ·
+    <a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/guide/features.md">Manual</a> ·
+    <a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/guide/faq.md">FAQ</a> ·
+    Author: <a href="https://www.qrz.com/db/SP9EPS">SP9EPS</a>
+  </footer>
+</body>
+</html>

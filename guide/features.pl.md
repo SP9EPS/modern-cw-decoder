@@ -133,14 +133,16 @@ wyświetlania: nigdy nie zmienia tego, co jest dekodowane.
 
 **Jak użyć**
 
-1. Otwórz Ustawienia (Ctrl+,), karta **Wygląd**. Wybierz **Kierunek waterfalla**: pionowy lub poziomy.
-2. Wybierz **Wygląd waterfalla**. Jest ich dziesięć: Klasyk (domyślny), Lód, Żar, Neon, Bursztyn CRT,
+1. Przeciągnij dolną krawędź waterfalla, aby obraz był wyższy albo niższy. Każdy obszar pracy
+   pamięta swoją wysokość.
+2. Otwórz Ustawienia (Ctrl+,), karta **Wygląd**. Wybierz **Kierunek waterfalla**: pionowy lub poziomy.
+3. Wybierz **Wygląd waterfalla**. Jest ich dziesięć: Klasyk (domyślny), Lód, Żar, Neon, Bursztyn CRT,
    Zielony fosfor, Viridis, Zorza, Papier (jasne tło, na dzień) i Grzbiety.
-3. Wybierz gotowy zestaw w **Gotowe zestawy**: **Spokojna**, **Żywa** albo **Retro CRT**
+4. Wybierz gotowy zestaw w **Gotowe zestawy**: **Spokojna**, **Żywa** albo **Retro CRT**
    (przewijanie, wygasanie starych wierszy, poświata, błysk na krawędzi, gdy stacja kluczuje).
-4. Zostaw **Auto** włączone: szum pozostanie ciemny, a sygnały będą się wyróżniać niezależnie od
+5. Zostaw **Auto** włączone: szum pozostanie ciemny, a sygnały będą się wyróżniać niezależnie od
    wzmocnienia odbiornika. **Kontrast waterfalla** i **Jasność waterfalla** ustawisz według gustu.
-5. **Zakres waterfalla** ogranicza obraz do całego pasma, szerokiego CW albo wąskiego CW.
+6. **Zakres waterfalla** ogranicza obraz do całego pasma, szerokiego CW albo wąskiego CW.
    Klawisze **+** i **−** zmieniają szybkość przewijania.
 
 **Warto wiedzieć.** Program ma te same widoki i ustawienia. W trybie **Wiele** poziomy waterfall

@@ -2519,7 +2519,11 @@ function fitCqButton() {
 }
 
 let levelSlotKey = '';
-/** Measures the widest text beside the level meter (`-99 dBFS` or the word of an overload) and gives the box of both that width (L8-C1). */
+/**
+ * Measures the widest text beside the level meter (`-99 dBFS` or the word of an overload) and gives the box of both that width (L8-C1).
+ * The level is measured also when the bar has no room for it now (`level-narrow`, `fit-no-meter`): the style sheet hides it then, and a
+ * hidden text is 0 px wide, which would stay the width of the box when the window grows again.
+ */
 function setLevelSlot() {
   const readout = $('signal-readout');
   if (!readout) return;
@@ -2529,7 +2533,7 @@ function setLevelSlot() {
     const el = document.createElement('span');
     el.className = cls;
     el.textContent = text;
-    el.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;min-width:0;left:-9999px;top:0';
+    el.style.cssText = 'display:inline-block;position:absolute;visibility:hidden;white-space:nowrap;min-width:0;left:-9999px;top:0';
     readout.appendChild(el);
     const w = el.getBoundingClientRect().width;
     el.remove();
@@ -3898,16 +3902,19 @@ function setWorkArea(ws) {
   if (app.tutorial) renderTutorial(); // step 4 frames the paragraph of the work area on screen (T39.20)
 }
 
+/** The height of the waterfall panel in pixels: the one the person set for this area and direction, else the default. */
 function updateWaterfallHeight() {
+  const kept = keptWfHeight();
+  document.documentElement.classList.toggle('wf-own', kept !== null);
+  showWfHeight(kept ?? defaultWfHeight());
+}
+
+function defaultWfHeight() {
+  if (rttySelected()) return 150;
   // the horizontal view of the Ragchew area is taller (T39.40, as the program's `horizontal_px_default`); the others keep theirs
-  const horizontal = $('wf-orient').value === 'horizontal';
-  const height = rttySelected()
-    ? 150
-    : horizontal
-      ? { ragchew: 170, contest: 150, dx: 190, learn: 170 }[app.ws]
-      : { ragchew: 110, contest: 150, dx: 190, learn: 140 }[app.ws];
-  // as the program: `height` is the whole panel (picture + axis 18 + bar 26), so the canvas (picture + axis) is 26 px lower
-  document.documentElement.style.setProperty('--wf-h', `${height - 26}px`);
+  return $('wf-orient').value === 'horizontal'
+    ? { ragchew: 170, contest: 150, dx: 190, learn: 170 }[app.ws]
+    : { ragchew: 110, contest: 150, dx: 190, learn: 140 }[app.ws];
 }
 
 /**
@@ -7196,7 +7203,7 @@ function isTextField(el) {
 
 /** The focused control uses the arrow keys itself (a list, a slider, a text field): they do not tune then. */
 function ownsArrows(el) {
-  return isTextField(el) || (el instanceof HTMLElement && el.id === 'side-split') || (el instanceof HTMLElement && (el.tagName === 'SELECT' || (el.tagName === 'BUTTON' && el.closest('.segmented') !== null) || (el.tagName === 'INPUT' && ['range', 'radio'].includes(el.type))));
+  return isTextField(el) || (el instanceof HTMLElement && ['side-split', 'wf-split'].includes(el.id)) || (el instanceof HTMLElement && (el.tagName === 'SELECT' || (el.tagName === 'BUTTON' && el.closest('.segmented') !== null) || (el.tagName === 'INPUT' && ['range', 'radio'].includes(el.type))));
 }
 
 // ---------- text actions ----------
@@ -7459,6 +7466,73 @@ function initSideSplit() {
     const step = (e.shiftKey ? 50 : 10) * (e.key === 'ArrowLeft' ? 1 : -1);
     showSideWidth(currentSideWidth() + step);
     keepSideWidth();
+  });
+}
+
+// ---------- the height of the waterfall (T67.26) ----------
+
+/** The range of the panel in pixels, picture + axis + bar (the program's 60-400 points), and the bar's part of it. */
+const WF_MIN = 60;
+const WF_MAX = 400;
+const WF_BAR = 26;
+
+/** Each work area and each direction of the picture has a height of its own, as in the program (`waterfall_px`, `waterfall_px_h`). */
+function wfHeightKey() {
+  return `wf.h.${app.ws}.${$('wf-orient').value}`;
+}
+
+/** The height the person set for what is on the screen, or null. */
+function keptWfHeight() {
+  const v = Number(store.get(wfHeightKey(), ''));
+  return v > 0 ? Math.min(WF_MAX, Math.max(WF_MIN, v)) : null;
+}
+
+/** The height the panel has now, in pixels. */
+function currentWfHeight() {
+  return $('waterfall').getBoundingClientRect().height + WF_BAR;
+}
+
+/** Sets the height of the panel (the canvas, picture and axis, through the CSS variable `--wf-h`) and tells it to the edge. */
+function showWfHeight(px) {
+  document.documentElement.style.setProperty('--wf-h', `${px - WF_BAR}px`);
+  $('wf-split').setAttribute('aria-valuenow', String(Math.round(px)));
+}
+
+/** The person sets the height: within the range, and at most half of the window (the style holds it there too, so the edge stays under the pointer). */
+function setWfHeight(px) {
+  document.documentElement.classList.add('wf-own');
+  showWfHeight(Math.max(WF_MIN, Math.min(px, WF_MAX, innerHeight / 2 + WF_BAR)));
+}
+
+function keepWfHeight() {
+  store.set(wfHeightKey(), String(Math.round(currentWfHeight())));
+}
+
+function initWfSplit() {
+  const split = $('wf-split');
+  let drag = null; // where the drag began and the height of the panel then
+  split.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    drag = { y: e.clientY, height: currentWfHeight(), moved: false };
+    split.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  split.addEventListener('pointermove', (e) => {
+    if (!drag || (!drag.moved && e.clientY === drag.y)) return;
+    drag.moved = true;
+    setWfHeight(drag.height + e.clientY - drag.y);
+  });
+  const endDrag = () => {
+    if (drag?.moved) keepWfHeight(); // when the drag ends, not on every move of it; a mere click sets nothing
+    drag = null;
+  };
+  split.addEventListener('pointerup', endDrag);
+  split.addEventListener('pointercancel', endDrag);
+  split.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    setWfHeight(currentWfHeight() + (e.shiftKey ? 50 : 10) * (e.key === 'ArrowDown' ? 1 : -1));
+    keepWfHeight();
   });
 }
 
@@ -8419,6 +8493,7 @@ function init() {
   }
   initSettingsDialog();
   initSideSplit();
+  initWfSplit();
   initWfMenu();
   initRig();
   initSdr();

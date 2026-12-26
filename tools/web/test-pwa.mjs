@@ -100,7 +100,7 @@ try {
   await context.setOffline(true);
   await page.reload();
   await page.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
-  check('offline: the page and the model load', (await page.title()) === 'Modern CW Decoder' && (await page.evaluate(() => window.__cw.loaded.model)) === 'cw-v1-s-v7');
+  check('offline: the page and the model load', (await page.title()) === 'Modern CW Decoder – free online Morse code decoder' && (await page.evaluate(() => window.__cw.loaded.model)) === 'cw-v1-s-v7');
   await page.evaluate(async (b64) => {
     // the clip is handed over inline: with the server gone there is nothing to fetch it from
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));

@@ -3,17 +3,52 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Modern CW Decoder</title>
-  <meta name="description" content="CW and RTTY decoder running in the browser. Audio stays on this device.">
+  <title>Modern CW Decoder – free online Morse code decoder</title>
+  <meta name="description" content="Decode Morse code (CW) and RTTY in your browser, from your radio's audio or a WAV file. Free neural-network decoder for ham radio; the audio stays on your computer.">
   <meta name="google-site-verification" content="0mmdCdjMGfqQAMBv74sefxCd8XuAhrnXviqcGNF0fPk" />
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0e1116">
   <link rel="manifest" href="manifest.webmanifest">
+  <!-- for search engines and link previews (docs/web.md); absolute addresses of the public page -->
+  <link rel="canonical" href="https://sp9eps.github.io/modern-cw-decoder/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Modern CW Decoder">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Modern CW Decoder – free online Morse code decoder">
+  <meta property="og:description" content="Reads CW and RTTY from your radio's audio or a WAV file, right in the browser. Free, for ham radio; the audio stays on your computer.">
+  <meta property="og:url" content="https://sp9eps.github.io/modern-cw-decoder/">
+  <meta property="og:image" content="https://sp9eps.github.io/modern-cw-decoder/img/share.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Modern CW Decoder: signals on the waterfall and the decoded Morse code as text">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Modern CW Decoder",
+    "url": "https://sp9eps.github.io/modern-cw-decoder/",
+    "description": "Free Morse code (CW) and RTTY decoder for ham radio, based on a neural network. The audio is processed in the browser and stays on the computer.",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Any",
+    "browserRequirements": "Chrome or Edge on a computer",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "inLanguage": ["pl", "en", "de", "es", "fr", "it", "pt-BR", "pt", "ru", "uk", "cs", "nl", "sv", "ja", "zh", "ko"],
+    "image": "https://sp9eps.github.io/modern-cw-decoder/img/share.png",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "author": { "@type": "Person", "name": "SP9EPS", "url": "https://www.qrz.com/db/SP9EPS" },
+    "sameAs": "https://github.com/SP9EPS/modern-cw-decoder"
+  }
+  </script>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <noscript>
+    <p>Modern CW Decoder needs JavaScript. What it is: <a href="morse-code-decoder/">Morse code (CW) decoder for ham radio</a>, <a href="dekoder-cw/" lang="pl">Dekoder CW dla krótkofalowców</a>.</p>
+  </noscript>
   <header class="topbar" id="topbar">
     <div class="bar-group" id="bar-main">
       <button id="run-btn" type="button" class="bar-btn" data-running="false" data-i18n="start">Start</button>
@@ -102,6 +137,7 @@
       </div>
       <button type="button" id="wf-panel-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="wf-settings" data-i18n="wf_panel_button" data-i18n-title="wf_panel_tip" title="">Wygląd</button>
     </div>
+    <div id="wf-split" class="wf-split" role="separator" aria-orientation="horizontal" aria-valuemin="60" aria-valuemax="400" tabindex="0" data-i18n-aria="wf_split_aria"></div>
   </section>
 
   <section id="wide-panel" class="wide-panel" aria-label="Waterfall pliku IQ (widok RF)" data-i18n-aria="wide_title" hidden>
@@ -947,6 +983,8 @@
           <dt data-i18n="about_data_label">Podziękowania</dt>
           <dd id="about-data"></dd>
         </dl>
+        <!-- the description pages, each link in the language of its page (docs/web.md); a new tab, so reception goes on -->
+        <p id="about-pages"><a href="morse-code-decoder/" target="_blank" rel="noopener" lang="en">Morse code (CW) decoder</a> · <a href="dekoder-cw/" target="_blank" rel="noopener" lang="pl">Dekoder CW (alfabetu Morse'a)</a></p>
         <p><a id="about-coffee" class="button-link" target="_blank" rel="noopener" hidden data-i18n="about_coffee">Postaw mi kawę</a></p>
         <p><button id="tutorial-btn" type="button" data-i18n="tut_show_again">Pokaż samouczek ponownie</button></p>
       </section>

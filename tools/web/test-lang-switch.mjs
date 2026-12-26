@@ -33,11 +33,15 @@ const moreRows = (hz) => {
 /** A page of the scene in the language `lang`, with a clip decoded and with more rows. */
 async function ready({ area, storage }, lang) {
   const page = await t.open({ width: 1366, height: 768, lang, storage: { ws: area, ...storage } });
+  // the banner of an alarm goes after ten seconds: here each one stays to be looked at, however long a loaded computer takes for the clip
+  await page.evaluate(() => {
+    let banner = window.__cw.banner;
+    Object.defineProperty(window.__cw, 'banner', { get: () => banner, set: (b) => { banner = b && { ...b, shownAt: Infinity }; } });
+  });
   await page.feed(area === 'learn' ? 'contest' : area, { config: { mode: 'fixed', freq_hz: 600 } });
   await page.evaluate(moreRows, 600);
   await page.evaluate(() => {
     window.__cw.learnView.render(); // (as the page does after a mark: a row of the Learn area that it covers says so)
-    if (window.__cw.banner) window.__cw.banner.shownAt = Infinity; // the banner of an alarm goes after ten seconds: here it stays to be looked at
     document.querySelector('#settings-tabs [data-tab="about"]').click(); // the texts of this tab are made when it is opened
     window.__cw.sideCards.render(); // the chip of a station that is no longer in the queue goes with the next drawing of the card
   });
@@ -210,6 +214,29 @@ try {
   check('pl -> en: a text that comes back with "Undo", the card of a hidden area, a warning, the buttons and notes, the small window', before.length === 0 && after.length === 0, `pl: ${before.join(' | ')} -- en: ${after.join(' | ')}`);
   check('... and no page errors', p.errors.length === 0, p.errors.join(' | '));
   await p.context().close();
+
+  // a window with no room for the level text: a change of the language there measures the place of that text all the same, so it is right when the window grows
+  const slot = (page) => page.evaluate(() => {
+    const readout = document.getElementById('signal-readout');
+    const text = document.getElementById('level-db');
+    const was = text.textContent;
+    text.textContent = '-99 dBFS';
+    const needs = Math.round(text.getBoundingClientRect().width); // (the box is at least as wide as its place)
+    text.textContent = was;
+    return { place: readout.style.getPropertyValue('--level-text-w'), needs: `${needs}px` };
+  });
+  const wide = await t.open({ width: 1366, height: 768, lang: 'ja' });
+  const small = await t.open({ width: 1000, height: 768, lang: 'pl' });
+  const hidden = await small.evaluate(() => getComputedStyle(document.getElementById('level-db')).display);
+  await small.setLang('ja');
+  await small.setViewportSize({ width: 1366, height: 768 });
+  await small.waitForFunction(() => getComputedStyle(document.getElementById('level-db')).display !== 'none');
+  await small.waitForTimeout(300); // (the bar is fitted in the next frame)
+  const [there, here] = [await slot(wide), await slot(small)];
+  check('pl -> ja in a window without the level text: its place is as wide as on a page opened in ja, and the text fits in it',
+    hidden === 'none' && there.place === there.needs && here.place === there.place && here.needs === there.needs, `${hidden}, opened ${JSON.stringify(there)}, changed ${JSON.stringify(here)}`);
+  await wide.context().close();
+  await small.context().close();
 
   // the picture of an IQ file says on its canvas that the centre frequency is not known: it is painted again, also when nothing plays and no pointer moves
   const iq = await t.open({

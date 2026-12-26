@@ -129,14 +129,16 @@ display only: it never changes what is decoded.
 
 **How to use**
 
-1. Open Settings (Ctrl+,), **Appearance**. Choose **Waterfall direction**: vertical or horizontal.
-2. Choose a **Waterfall look**. There are ten: Classic (the default), Ice, Magma, Neon, Amber CRT,
+1. Drag the lower edge of the waterfall to make the picture higher or lower. Each work area keeps
+   its own height.
+2. Open Settings (Ctrl+,), **Appearance**. Choose **Waterfall direction**: vertical or horizontal.
+3. Choose a **Waterfall look**. There are ten: Classic (the default), Ice, Magma, Neon, Amber CRT,
    Green phosphor, Viridis, Aurora, Paper (light background, for daylight) and Ridges.
-3. Pick a ready set under **Ready sets**: **Calm**, **Lively** or **Retro CRT** (scrolling,
+4. Pick a ready set under **Ready sets**: **Calm**, **Lively** or **Retro CRT** (scrolling,
    fading of old rows, glow, a flash at the edge when a station keys).
-4. Keep **Auto** on and the noise stays dark, the signals stand out whatever the receiver's
+5. Keep **Auto** on and the noise stays dark, the signals stand out whatever the receiver's
    gain; adjust **Waterfall contrast** and **Waterfall brightness** to taste.
-5. **Waterfall span** limits the picture to the whole band, wide CW or narrow CW. The keys
+6. **Waterfall span** limits the picture to the whole band, wide CW or narrow CW. The keys
    **+** and **−** change the scrolling speed.
 
 **Good to know.** The desktop app has the same views and settings. In **All** mode the

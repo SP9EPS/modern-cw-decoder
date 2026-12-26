@@ -775,6 +775,7 @@ tut_panel_where | El botón «Cascada», a la derecha de la barra bajo la cascad
 tut_panel_now | Cada cambio se aplica al instante, y los ajustes son los mismos que en la pestaña Aspecto de Ajustes. La cascada tiene diez aspectos; Papel es un fondo claro para el día.
 tut_panel_presets | Ajustes de animación listos: Tranquila (desplazamiento suave, un poco de desvanecimiento), Viva (resplandor y destello al manipular), Retro CRT (a saltos, píxeles nítidos, desvanecimiento fuerte). Un ajuste solo cambia la animación, no el aspecto.
 side_split_aria | Cambiar el ancho del panel lateral
+wf_split_aria | Cambiar la altura de la cascada
 tut_about | La versión, el autor y la licencia están en la última pestaña de Ajustes: Acerca de (Ctrl+F1).
 tut_panel_esc | El panel se cierra con la cruz (✕) de su cabecera, o con Esc, mientras el teclado esté en el panel.
 tut_rtty_head | RTTY (teletipo)

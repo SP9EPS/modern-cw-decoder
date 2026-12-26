@@ -174,6 +174,15 @@ body.level-narrow #clip-indicator { position: absolute; top: calc(100% + 2px); l
 /* the waterfall sits right under the bar, edge to edge */
 .wf-panel { position: relative; flex: none; background: #000; border-bottom: 1px solid var(--line); }
 .waterfall { display: block; width: 100%; height: var(--wf-h, 124px); cursor: crosshair; background: var(--bg-panel); }
+/* the lower edge of the waterfall (T67.26): dragged, or moved with the arrow keys, it changes the height of the picture, as the edge of the panel does in
+   the program. The strip lies over the line of the edge and takes no room of its own; on hover and focus the edge takes the call colour */
+.wf-split { position: absolute; z-index: 3; left: 0; right: 0; bottom: -5px; height: 9px; cursor: row-resize; touch-action: none; }
+.wf-split:hover, .wf-split:focus-visible { background: linear-gradient(var(--call), var(--call)) center / 100% 3px no-repeat; }
+@media (pointer: coarse) { .wf-split { bottom: -11px; height: 16px; } }
+/* a height the person set stays whatever the window is, up to half of it, so that the text keeps its place (the default of a short window is lower, below);
+   on a phone the picture keeps its share of the screen and the edge is not dragged */
+@media (min-width: 601px) { :root.wf-own #waterfall { height: min(var(--wf-h), 50vh); } }
+@media (max-width: 600px) { .wf-split { display: none; } }
 /* the bar under the picture (T39.25): the quick choice of the span at the left, the button of the settings panel at the right.
    It is outside the picture, so it covers neither the signal, nor the labels, nor the axis, in both views and on every look */
 .wf-bar { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 2px 4px; background: var(--bg-panel); border-top: 1px solid var(--line); }
@@ -418,6 +427,7 @@ details.adv[open] > summary { margin-bottom: 6px; }
 .about-list dd { margin: 0; overflow-wrap: anywhere; }
 /* links are the colour of callsigns in both editions (the program's hyperlink colour), visited or not */
 a, a:visited { color: var(--call); }
+@media (max-width: 600px) { #about-pages a { display: inline-block; padding: 10px 0; } }
 .button-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .dialog-head h2 { margin: 0; font-size: 17px; font-weight: 500; color: var(--text); flex: 1; text-align: left; } /* the title is on the left, as the program's windows (U11) */

@@ -79,6 +79,9 @@ try {
   check('a click above 3500 Hz tunes nothing and keeps the many-signals mode', (await page.inputValue('#mode-select')) === 'multi' && Math.abs(Number(await page.inputValue('#freq-input')) - 700) <= 5, `${await page.inputValue('#mode-select')} ${await page.inputValue('#freq-input')}`);
   check('... and the status bar names the range and the tuning that stays', /200–3500 Hz, zostaje \d+ Hz/.test(await page.textContent('#status-note')), await page.textContent('#status-note'));
   await setMode(page, 'fixed');
+  // the mouse still stands at 3800 Hz: its label is drawn over the part that is measured
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(300);
   const dimmed = await page.evaluate(([fx0, fx1]) => {
     const c = document.getElementById('waterfall');
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height - 18).data;
