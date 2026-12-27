@@ -8,7 +8,7 @@ pub(super) const FB: f64 = FS_BB as f64;
 /// Samples between two frames of spectra, levels and output of the network (16 ms).
 pub(super) const HOP: usize = 8;
 /// The least noise power: that of digital silence.
-const LEAST_NOISE: f64 = 1e-14;
+pub(super) const LEAST_NOISE: f64 = 1e-14;
 
 /// A complex sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -64,7 +64,7 @@ impl Parts {
 
 /// The sum of the products.
 #[inline]
-fn dot(x: &[f32], y: &[f32]) -> f32 {
+pub(super) fn dot(x: &[f32], y: &[f32]) -> f32 {
     const N: usize = 8;
     let ((x, x_rest), (y, y_rest)) = (x.as_chunks::<N>(), y.as_chunks::<N>());
     let mut sum = [0f32; N];
@@ -267,23 +267,66 @@ pub(super) fn moving_mean(b: &[Cx], r: usize) -> Vec<Cx> {
         .collect()
 }
 
+/// Samples from one window of [`noise_level`] and [`near_powers`] to the next.
+pub(super) const LEVEL_STEP: usize = 32;
+/// Tones near the one of the station: 39 to 62 Hz above it and below.
+pub(super) const NEAR: usize = 8;
+
+/// The powers at these tones, for every window.
+pub(super) fn near_powers(b: &[Cx], banks: &Banks) -> Vec<[f64; NEAR]> {
+    (1..=b.len() / LEVEL_STEP)
+        .map(|i| {
+            let mut p = [0f64; NEAR];
+            banks.level.power(b, i * LEVEL_STEP, |k, plus, minus| {
+                if k < NEAR / 2 {
+                    (p[k], p[k + NEAR / 2]) = (f64::from(plus), f64::from(minus));
+                }
+            });
+            p
+        })
+        .collect()
+}
+
+/// The guards beside the channel: 93.75, 125, 156.25 and 187.5 Hz above the tone, then below it.
+pub(super) const GUARDS: usize = 8;
+/// Samples from one of their windows to the next.
+pub(super) const GUARD_STEP: usize = 4;
+
+/// The powers at the guards, for every window.
+pub(super) fn guard_powers(b: &[Cx], banks: &Banks) -> Vec<[f64; GUARDS]> {
+    (0..b.len().div_ceil(GUARD_STEP))
+        .map(|i| {
+            let mut p = [0f64; GUARDS];
+            let centre = i * GUARD_STEP + GUARD_STEP / 2;
+            banks.track.power(b, centre, |k, plus, minus| {
+                if k < GUARDS / 2 {
+                    (p[k], p[k + GUARDS / 2]) = (f64::from(plus), f64::from(minus));
+                }
+            });
+            p
+        })
+        .collect()
+}
+
 /// Noise variance of a sample: the 30th percentile in time of the power 39 to 172 Hz away, the median over the frequencies.
 /// Digital silence (a receiver that is muted) is no noise and does not count.
 pub(super) fn noise_level(b: &[Cx], banks: &Banks) -> f64 {
     /// The 30th percentile of an exponential distribution of mean 1.
     const QUANTILE: f64 = 0.3567;
-    let windows = b.len() / 32;
+    let windows = b.len() / LEVEL_STEP;
     if windows == 0 {
         return LEAST_NOISE;
     }
     // a row over time for every tone, above and below ours
     let mut p = vec![0f32; 2 * LEVEL_TONES * windows];
     for i in 0..windows {
-        banks.level.power(b, i * 32 + 32, |k, plus, minus| {
-            if k < LEVEL_TONES {
-                (p[2 * k * windows + i], p[(2 * k + 1) * windows + i]) = (plus, minus);
-            }
-        });
+        banks
+            .level
+            .power(b, (i + 1) * LEVEL_STEP, |k, plus, minus| {
+                if k < LEVEL_TONES {
+                    (p[2 * k * windows + i], p[(2 * k + 1) * windows + i]) = (plus, minus);
+                }
+            });
     }
     let mut levels: Vec<f64> = p
         .chunks_exact_mut(windows)
@@ -301,32 +344,21 @@ pub(super) fn noise_level(b: &[Cx], banks: &Banks) -> f64 {
 /// Noise variance of every sample: a slow level (0.3 s; low among eight frequencies beside the channel, so that a few keyed
 /// neighbours do not count), raised at once where nearly all of them rise together (an impulse). `v0` = [`noise_level`].
 pub(super) fn noise_track(b: &[Cx], v0: f64, banks: &Banks) -> Vec<f64> {
-    const STEP: usize = 4;
-    let n = b.len().div_ceil(STEP);
-    let p: Vec<[f64; 8]> = (0..n)
-        .map(|i| {
-            let mut p = [0f64; 8];
-            banks.track.power(b, i * STEP + STEP / 2, |k, plus, minus| {
-                if k < 4 {
-                    (p[k], p[k + 4]) = (f64::from(plus), f64::from(minus));
-                }
-            });
-            p
-        })
-        .collect();
-    let mut sums = vec![[0f64; 8]; n + 1];
+    let p = guard_powers(b, banks);
+    let n = p.len();
+    let mut sums = vec![[0f64; GUARDS]; n + 1];
     for i in 0..n {
-        for k in 0..8 {
+        for k in 0..GUARDS {
             // impulses are handled below, not here
             sums[i + 1][k] = sums[i][k] + p[i][k].min(8.0 * v0);
         }
     }
-    let half = (0.15 * FB / STEP as f64) as usize;
-    let mut out = Vec::with_capacity(n * STEP);
+    let half = (0.15 * FB / GUARD_STEP as f64) as usize;
+    let mut out = Vec::with_capacity(n * GUARD_STEP);
     for (i, now) in p.iter().enumerate() {
         let (a, e) = (i.saturating_sub(half), (i + half + 1).min(n));
-        let mut mean = [0f64; 8];
-        for k in 0..8 {
+        let mut mean = [0f64; GUARDS];
+        for k in 0..GUARDS {
             mean[k] = (sums[e][k] - sums[a][k]) / (e - a) as f64;
         }
         mean.sort_by(f64::total_cmp);
@@ -336,7 +368,7 @@ pub(super) fn noise_track(b: &[Cx], v0: f64, banks: &Banks) -> Vec<f64> {
         // the second smallest of eight exponential values has 1/8 + 1/7 of their mean
         let sudden = now[1] / (1.0 / 8.0 + 1.0 / 7.0);
         let level = if sudden > 4.0 * slow { sudden } else { slow };
-        out.extend([level; STEP]);
+        out.extend([level; GUARD_STEP]);
     }
     out.truncate(b.len());
     out

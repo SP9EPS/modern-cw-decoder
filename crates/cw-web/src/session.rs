@@ -3,7 +3,7 @@
 use crate::assets::Assets;
 use crate::cards::{note_field, Cards};
 use crate::config::{check_my_call, check_view, parse_view, WebMode};
-use crate::config::{parse_config, WebConfig, WebDecoder};
+use crate::config::{parse_config, WebConfig, WebContext, WebDecoder};
 use crate::error::WebError;
 use crate::journal::{Journal, LIMIT_BYTES};
 use crate::json::{channels_to_json, event_to_json, join_objects, mycall_json, paragraph_json};
@@ -14,6 +14,7 @@ use crate::senders::{sender_json, SenderTracker};
 use crate::spectrum::SpectrumRows;
 use crate::words::{revised_words_json, words_json, Word, WordTracker};
 use cw_core::token::{token_str, SPACE};
+use cw_decode::second::SecondReader;
 use cw_engine::engine::peak_dbfs as engine_peak_dbfs;
 use cw_engine::text_sink::{finish_line, write_event, write_tick};
 use cw_engine::waterfall::TUNE_BAND_HZ;
@@ -28,7 +29,7 @@ use cw_lang::cty::CtyTable;
 use cw_lang::reread::Judged;
 use cw_lang::wf_letters::Stamp;
 use cw_lang::workspace::Workspace;
-use cw_lang::CallBook;
+use cw_lang::{CallBook, NgramModel, WordList};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -229,6 +230,98 @@ struct LearnState {
     gap_version: u32,
 }
 
+/// The context of the CW decoder and the data it is made of.
+struct CwContext {
+    config: ContextConfig,
+    lm: NgramModel,
+    book: Option<CallBook>,
+    words: Option<Arc<WordList>>,
+}
+
+impl CwContext {
+    fn new(c: &WebContext, assets: &Assets) -> Result<CwContext, WebError> {
+        let mut cc = ContextConfig {
+            lm_path: "<memory>".into(),
+            scp_path: None,
+            lm_weight: c.lm_weight,
+            call_bonus: c.call_bonus,
+            profile: c.profile.clone(),
+            cty_path: None,
+            length_bonus: c.length_bonus,
+            beam: c.beam,
+            n_best: c.n_best,
+            lm_mode: c.lm_mode,
+            memory: c.memory,
+            rolling: c.rolling,
+            words_path: None,
+            abbrev_path: None,
+            word_bonus: 0.0,
+            word_letter_bonus: 0.0,
+            // no limit on the readings at the same time: there is one thread
+            second: c.second.then(|| SecondOpinion {
+                lm_path: "<memory>".into(),
+                at_once: 0,
+                talk: false,
+                in_parts: true,
+            }),
+        };
+        // the configuration of `rolling_context` (T48.10, T48.13): the general profile with the segments, the page's choice
+        let mut words = None;
+        if c.rolling && c.rolling_preset && matches!(c.profile, cw_engine::ContextProfile::General)
+        {
+            words = assets.word_list()?.map(Arc::new);
+            let path = |on: bool| on.then(|| std::path::PathBuf::from("<memory>"));
+            cc = cw_engine::rolling_context(
+                cc,
+                "<memory>".into(),
+                path(words.is_some()),
+                path(words.is_some() && assets.abbrev.is_some()),
+            );
+        }
+        Ok(CwContext {
+            config: cc,
+            lm: assets.lm()?,
+            book: assets.book(),
+            words,
+        })
+    }
+
+    /// The reader of the second opinion, when the context has one.
+    fn reader(&self, assets: &Assets) -> Result<Option<SecondReader>, WebError> {
+        let Some(s) = &self.config.second else {
+            return Ok(None);
+        };
+        let own = assets.second_lm()?;
+        let talk = Some((&self.lm, self.words.as_deref()));
+        Ok(Some(second_reader(&own, self.book.as_ref(), talk, s)?))
+    }
+}
+
+/// The second opinion in a worker of its own (T67.27; SPEC §35, "Osobny wątek roboczy strony"): the same reader as that of a [`Session`] with this configuration
+/// and these assets, which makes the readings that the session has ordered at [`Assets::desk`].
+pub struct Second {
+    reader: SecondReader,
+}
+
+impl Second {
+    /// The reader for a configuration whose context has the second opinion; anything else is an error.
+    pub fn new(config: &WebConfig, assets: &Assets) -> Result<Second, WebError> {
+        config.validate()?;
+        let reader = match (&config.context, config.decoder) {
+            (Some(c), WebDecoder::Neural) => CwContext::new(c, assets)?.reader(assets)?,
+            _ => None,
+        };
+        let none = || WebError::Config("the configuration has no second opinion".into());
+        reader.map(|reader| Second { reader }).ok_or_else(none)
+    }
+
+    /// Makes the reading of an order ([`Desk::take`](cw_decode::second::Desk::take)); the result is for
+    /// [`Desk::answer`](cw_decode::second::Desk::answer).
+    pub fn read(&self, order: &[u8]) -> Vec<u8> {
+        self.reader.answer(order)
+    }
+}
+
 /// What the engine of a session is made of: its configuration and the loaded data (the model, the
 /// scorer of the context, the callsign book, the country table).
 fn engine_setup(
@@ -267,56 +360,21 @@ fn engine_setup(
             Some(cc)
         }
         (Some(c), None) => {
-            let mut cc = ContextConfig {
-                lm_path: "<memory>".into(),
-                scp_path: None,
-                lm_weight: c.lm_weight,
-                call_bonus: c.call_bonus,
-                profile: c.profile.clone(),
-                cty_path: None,
-                length_bonus: c.length_bonus,
-                beam: c.beam,
-                n_best: c.n_best,
-                lm_mode: c.lm_mode,
-                memory: c.memory,
-                rolling: c.rolling,
-                words_path: None,
-                abbrev_path: None,
-                word_bonus: 0.0,
-                word_letter_bonus: 0.0,
-                // no limit on the readings at the same time: there is one thread
-                second: c.second.then(|| SecondOpinion {
-                    lm_path: "<memory>".into(),
-                    at_once: 0,
-                    talk: false,
-                }),
-            };
-            // the configuration of `rolling_context` (T48.10, T48.13): the general profile with the segments, the page's choice
-            let mut words = None;
-            if c.rolling
-                && c.rolling_preset
-                && matches!(c.profile, cw_engine::ContextProfile::General)
-            {
-                words = assets.word_list()?.map(Arc::new);
-                let path = |on: bool| on.then(|| std::path::PathBuf::from("<memory>"));
-                cc = cw_engine::rolling_context(
-                    cc,
-                    "<memory>".into(),
-                    path(words.is_some()),
-                    path(words.is_some() && assets.abbrev.is_some()),
-                );
+            let cw = CwContext::new(c, assets)?;
+            if let Some(reader) = cw.reader(assets)? {
+                parts.second = Some(Arc::new(reader.with_desk(Arc::clone(&assets.desk))));
             }
-            let book = assets.book();
-            let lm = assets.lm()?;
-            if let Some(s) = &cc.second {
-                let own = assets.second_lm()?;
-                let talk = Some((&lm, words.as_deref()));
-                parts.second = Some(second_reader(&own, book.as_ref(), talk, s)?);
-            }
-            parts.scorer = Some(scorer_from_parts_with_words(&cc, lm, book.as_ref(), words)?);
+            let CwContext {
+                config,
+                lm,
+                book,
+                words,
+            } = cw;
+            let scorer = scorer_from_parts_with_words(&config, lm, book.as_ref(), words)?;
+            parts.scorer = Some(scorer);
             parts.book = book.map(Arc::new);
             parts.cty = cty.clone();
-            Some(cc)
+            Some(config)
         }
         _ => None,
     };

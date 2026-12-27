@@ -334,6 +334,13 @@ impl NeuralDecoder {
         self
     }
 
+    /// Reads the transmissions in short parts while they go on (T67.29; see [`ContextBuf::in_parts`]). For a channel that listens to one station;
+    /// no effect without a second reader, so call it after [`NeuralDecoder::with_second`].
+    pub fn with_parts(mut self, on: bool) -> Self {
+        self.context = self.context.map(|c| c.in_parts(on));
+        self
+    }
+
     /// Tells the context the speed of the channel in WPM (`None` when unknown), for the longest
     /// silence inside a word of the rolling segments (see [`ContextBuf::set_wpm`]). The owner of
     /// the decoder calls it as its estimate changes; the decoder has no estimate of its own

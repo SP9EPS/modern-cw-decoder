@@ -349,6 +349,7 @@ fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads(
         lm_path: root().join("models").join(SECOND_LM_FILE),
         at_once: 0,
         talk: false,
+        in_parts: false,
     });
     let ctx = ContextConfig {
         second,

@@ -6,7 +6,7 @@ use super::code::{has_dash, marks, tokens, ERR};
 use super::config::SecondConfig;
 use super::fist::DOT_S;
 use super::net::NetVoice;
-use super::signal::{Cx, FB};
+use super::signal::{Cx, FB, HOP, LEAST_NOISE};
 use super::words::WordTree;
 use super::SecondChar;
 use cw_core::token::{self, SPACE};
@@ -17,6 +17,10 @@ use std::ops::Range;
 const LETTERS: Range<u8> = 2..28;
 /// The token of the stroke.
 const STROKE: u8 = 38;
+/// What the noise of a pause has written stands that much (dB) less above the noise than the characters beside it (those of a station: at most 4 dB),
+const PAUSE_DB: f64 = 5.0;
+/// and has less evidence than this (nats).
+const PAUSE_NATS: f64 = 25.0;
 /// `K` (over) and `R` (received), the letters that stand alone beside a callsign.
 const ALONE: [u8; 2] = [12, 19];
 
@@ -170,6 +174,54 @@ pub(super) fn drop_ghosts(chars: &mut Vec<SecondChar>, db: f64) {
     if let Some(j) = tail {
         chars.truncate(w[j]);
     }
+}
+
+/// Behind the filter of a receiver: drops one or two characters at an end that the noise has written. The AGC makes the noise of a pause about as loud as the
+/// station, so that their level tells nothing; but the marks of the station press the noise down, and these do not. They stand more than [`PAUSE_DB`] less above the noise of their
+/// time than those beside them. `noise` = its variance at every sample.
+pub(super) fn drop_pauses(chars: &mut Vec<SecondChar>, noise: &[f64]) {
+    let at = |t: f64| ((t * FB) as usize).min(noise.len());
+    // the level of a character over the noise (dB), and its evidence
+    let mut heights: Vec<(f64, f64)> = (chars.iter())
+        .map(|c| {
+            let (from, to) = (at(c.start_s), at(c.end_s).max(at(c.start_s)));
+            // the noise is still loud at the start of a mark that presses it down
+            let after = noise.get(to + HOP).copied().unwrap_or(f64::MAX);
+            let v = middle(&mut noise[from..to].to_vec()).min(after);
+            (c.level_db - 10.0 * v.max(LEAST_NOISE).log10(), c.evidence)
+        })
+        .collect();
+    let head = of_a_pause(&heights);
+    heights.reverse();
+    let tail = of_a_pause(&heights);
+    chars.truncate(chars.len() - tail);
+    chars.drain(..head.min(chars.len()));
+    if let (Some(c), true) = (chars.first_mut(), head > 0) {
+        (c.starts_word, c.starts_transmission) = (true, true);
+    }
+}
+
+/// The value in the middle; 0 without values.
+fn middle(x: &mut [f64]) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
+    let nth = x.len() / 2;
+    *x.select_nth_unstable_by(nth, f64::total_cmp).1
+}
+
+/// How many characters at the start the noise of a pause has written. `heights` = level over the noise (dB) and evidence (nats) of every character.
+fn of_a_pause(heights: &[(f64, f64)]) -> usize {
+    let is_low = |n: &usize| {
+        let (ends, beside) = heights.split_at((*n).min(heights.len()));
+        let mut beside: Vec<f64> = beside.iter().take(5).map(|x| x.0).collect();
+        beside.sort_by(f64::total_cmp);
+        beside.len() >= 3 && {
+            let least = beside[beside.len() / 2] - PAUSE_DB;
+            ends.iter().all(|x| x.0 < least && x.1 < PAUSE_NATS)
+        }
+    };
+    [2, 1].into_iter().find(is_low).unwrap_or(0)
 }
 
 /// The sign of an error stays one where the network hears it, although a longer gap between two of its dots has made characters of it: as few
@@ -574,6 +626,54 @@ mod tests {
         drop_ghosts(&mut c, 12.0);
         assert_eq!(text(&c), "SP5 TU");
         drop_ghosts(&mut Vec::new(), 12.0);
+    }
+
+    #[test]
+    fn what_the_noise_of_a_pause_has_written_is_dropped_at_both_ends() {
+        // every character stands `level` dB above the noise of its time: in the pauses both are 20 dB higher, at the first one except for the
+        // time `quiet` (s)
+        let read_from = |quiet: [f64; 2], signs: &[(&str, f64)], evidence: f64| {
+            let mut c = chars(signs);
+            let mut noise = Vec::new();
+            for (i, c) in c.iter_mut().enumerate() {
+                let loud = if (2..6).contains(&i) { 0.0 } else { 20.0 };
+                noise.extend(vec![10f64.powf((loud - 60.0) / 10.0); FB as usize]);
+                (c.level_db, c.evidence) = (c.level_db + loud - 60.0, evidence);
+            }
+            noise[(quiet[0] * FB) as usize..(quiet[1] * FB) as usize].fill(1e-6);
+            drop_pauses(&mut c, &noise);
+            (text(&c), c.first().is_some_and(|c| c.starts_transmission))
+        };
+        let read = |signs: &[(&str, f64)], evidence: f64| read_from([1.0; 2], signs, evidence);
+        let signs = [
+            ("E", 0.0),
+            ("T", 1.0),
+            (" K", 8.0),
+            ("1", 7.0),
+            ("A", 9.0),
+            ("B", 8.0),
+            (" E", 2.0),
+        ];
+        assert_eq!(read(&signs, 20.0), ("K1AB".to_owned(), true));
+        // what has more evidence was sent, by a weaker station
+        assert_eq!(read(&signs, 30.0), ("ET K1AB E".to_owned(), false));
+        // a mark that the station has sent presses the noise down until it ends (at 0.5 s)
+        for (from_s, want) in [(0.1, "ET K1AB"), (0.5, "ET K1AB"), (0.52, "K1AB")] {
+            assert_eq!(read_from([from_s, 1.0], &signs, 20.0).0, want, "{from_s}");
+        }
+        // also when the noise is loud again after it: what counts is the noise of most of its time, not the mean
+        let mut weaker = signs;
+        weaker[0].1 = -1.0;
+        assert_eq!(read_from([0.2, 0.5], &weaker, 20.0).0, "ET K1AB");
+        // the first sign of a word that fades, and a text of three characters
+        let mut fades = signs;
+        (fades[0].1, fades[1].1, fades[6].1) = (5.0, 4.0, 4.0);
+        assert_eq!(read(&fades, 20.0).0, "ET K1AB E");
+        assert_eq!(read(&signs[..3], 20.0).0, "ET K");
+        // the second one alone does not count
+        fades[1].1 = 0.0;
+        assert_eq!(read(&fades, 20.0).0, "ET K1AB E");
+        drop_pauses(&mut Vec::new(), &[]);
     }
 
     #[test]

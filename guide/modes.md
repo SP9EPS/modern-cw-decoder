@@ -55,8 +55,9 @@ text automatically. Check them: any field can be corrected by hand, and a correc
 note** copies the card, **New QSO** starts a new one, and earlier QSOs stay in a list.
 
 The context uses a language model of conversation and the callsign database. **Revise as it goes** (on by default)
-corrects the text while the station is still sending. **Second opinion** (off by default, one switch for every area) has a second decoder
-read again, from the sound, a transmission the neural network was not sure of, and its text takes the place of the first one.
+corrects the text while the station is still sending. **Second opinion** (on by default, in every area) has a second decoder
+read again, from the sound, the text the neural network was not sure of. The correction comes a few seconds later, while the
+station is still sending. To switch it off: Settings, tab **Context**.
 While **Revise as it goes** is on, it also rereads text from straight keys and bugs of which the first decoder was sure, because
 the spaces in it are often wrong.
 
@@ -170,8 +171,8 @@ not been checked on real hardware or on Windows.
 - **Watched callsigns.** The same alarm for any list of callsigns (e.g. `3Y0J, ZL7DX`).
 - **Callsign chips.** Callsigns heard recently, with the country, a mark when the callsign is in the Super Check
   Partial database, and how many times it was heard. Click to copy (Ctrl+Shift+C copies the newest). The list stands still while your
-  pointer moves over it. With the second opinion on, a callsign joins it when that has judged the transmission.
-- **Context.** After a transmission ends, a language model and the callsign database can correct it. Changed
+  pointer moves over it. With the second opinion on, a callsign joins it when that has judged the text.
+- **Context.** A few seconds after the first reading a language model and the callsign database can correct the text. Changed
   letters and digits have an orange underline; hover to see the first reading. A space that was only moved has no mark. A small, faint `noise`
   (or `…` inside a line) stands where the second opinion took a text away because nobody was sending. Context needs the neural decoder.
 - **Uncertain characters.** Grey below a confidence threshold, `?` when unreadable, and optionally the decoder's

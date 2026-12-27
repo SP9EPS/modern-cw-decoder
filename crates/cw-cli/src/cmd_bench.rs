@@ -150,7 +150,7 @@ pub struct BenchArgs {
     /// which the dump also holds the envelope features of every channel (names `h<seconds>`).
     #[arg(long, requires = "dump_clips", value_name = "LIST")]
     pub(crate) dump_horizons: Option<String>,
-    /// Profile suites (`contest-zone-v1`, `contest-serial-v1`, `dx-v1`, `ragchew-v1`,
+    /// `oov-v1` and the profile suites (`contest-zone-v1`, `contest-serial-v1`, `dx-v1`, `ragchew-v1`,
     /// `ragchew-open-v1-draft`, `ragchew-long-v1-draft`): write the timeline of every clip here (JSON
     /// lines, one per clip in the order of `--dump-clips`, with `--dump-cell` the same cells): the sent
     /// characters with their times, every character and revision event with the stream time at which
@@ -717,10 +717,11 @@ pub fn run(a: &BenchArgs) -> Result<()> {
         );
     }
     if a.timeline_out.is_some() {
-        if runner != Some(Runner::Profile) {
+        let with_times = |r| matches!(r, Runner::Oov | Runner::Profile);
+        if !runner.is_some_and(with_times) {
             bail!(
-                "--timeline-out applies to the profile suites only ({})",
-                suite_names(|r| r == Runner::Profile).join(", ")
+                "--timeline-out applies to the suites {} only",
+                suite_names(with_times).join(", ")
             );
         }
         if a.tune {

@@ -170,8 +170,9 @@ pub struct ToldCall {
     put: Option<Put>,
 }
 
-/// A callsign that is told now and was known this long ago comes from a text that was read again, seconds: the final text comes at the earliest 1.5 s after the
-/// last letter, and the stream time goes in steps of 0.5 s.
+/// A callsign that is told now and was known this long ago comes from a text that was read again, seconds; the stream time goes in steps of 0.5 s. The
+/// final text of a whole transmission comes at the earliest 1.5 s after the last letter, that of a short part already 0.64 s after its end: a callsign
+/// at the end of a part that is corrected so soon may count as one of the first reading.
 const TOLD_LATE_S: f64 = 0.75;
 
 impl ToldCall {

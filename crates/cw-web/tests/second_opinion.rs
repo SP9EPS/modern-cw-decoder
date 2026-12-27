@@ -13,7 +13,7 @@ use cw_engine::engine::ChannelInfo;
 use cw_engine::EngineEvent;
 use cw_lang::revised::place;
 use cw_lang::{CallTracker, TrackerConfig};
-use cw_web::{parse_config, Assets, Session};
+use cw_web::{parse_config, Assets, Second, Session};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -984,6 +984,96 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The files of the page for a context with the second opinion.
+fn real_assets() -> Assets {
+    let d = root().join("models/cw-v1-s-v7");
+    let text = |file: &str| std::fs::read_to_string(root().join(file)).unwrap();
+    Assets {
+        model_meta: std::fs::read_to_string(d.join("model.json")).unwrap(),
+        model_stream: std::fs::read(d.join("model-stream.onnx")).unwrap(),
+        lm_json: Some(text("models/lm-ragchew-open-v2.json")),
+        second_lm_json: Some(text("models/lm-v1.json")),
+        scp: Some(b"DL1XYZ\nSP9ABC\n".to_vec()),
+        words: Some(text("databases/scowl-60.txt")),
+        abbrev: Some(text("databases/cw-abbrev.txt")),
+        ..Assets::default()
+    }
+}
+
+/// T67.27: with the readings made by the reader of another worker, whenever the answers come, the page gets the same revisions bit for bit, and the text of
+/// none is lost when that worker answers no more.
+#[test]
+fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
+    let text = "CQ TEST SP9ABC SP9ABC TEST";
+    let audio: Vec<f32> = (2..5).flat_map(|seed| weak(text, seed)).collect();
+    let rolling = r#"{"mode":"fixed","sample_rate":8000,"context":{"second":true,"rolling":true,"rolling_preset":true,"profile":"General"}}"#;
+    let plain =
+        r#"{"mode":"fixed","sample_rate":8000,"context":{"second":true,"profile":"General"}}"#;
+    for json in [rolling, plain] {
+        let config = parse_config(json).unwrap();
+        // the answer to an order comes `late` blocks after it; from the block `shut` on nobody answers
+        let run = |late: Option<usize>, shut: usize| {
+            let assets = real_assets();
+            // (it has assets of its own, as in a worker)
+            let there = Second::new(&config, &real_assets()).unwrap();
+            assets.desk.set_open(late.is_some());
+            let mut s = Session::new(&config, &assets).unwrap();
+            let (mut revisions, mut made) = (Vec::new(), 0);
+            let mut take = |json: String| {
+                let events: Vec<Value> = serde_json::from_str(&json).unwrap();
+                let one = |e: Value| (e["type"] == "revision").then(|| e.to_string());
+                revisions.extend(events.into_iter().filter_map(one));
+            };
+            let mut open: Vec<(usize, Vec<u8>)> = Vec::new();
+            for (i, block) in audio.chunks(341).enumerate() {
+                take(s.push_audio(block));
+                if i == shut {
+                    assets.desk.set_open(false);
+                    open.clear();
+                }
+                open.extend(assets.desk.take().map(|order| (i, order)));
+                while open
+                    .first()
+                    .is_some_and(|x| i >= x.0 + late.unwrap_or_default())
+                {
+                    assets.desk.answer(there.read(&open.remove(0).1));
+                    made += 1;
+                }
+            }
+            take(s.finish());
+            assert_eq!(assets.desk.waiting(), 0);
+            (revisions, made)
+        };
+        let (here, made) = run(None, usize::MAX);
+        assert!(here.len() >= 3 && made == 0, "{here:?}");
+        for late in [0, 30] {
+            let (there, made) = run(Some(late), usize::MAX);
+            assert_eq!(there, here);
+            // (without segments the last one may still be open at the end)
+            assert!(made >= 2, "{made}");
+        }
+        // it stops answering
+        assert_eq!(run(Some(400), audio.len() / 341 / 2).0, here);
+    }
+}
+
+#[test]
+fn a_worker_for_the_second_opinion_needs_a_configuration_with_one() {
+    let assets = real_assets();
+    for json in [
+        "{}",
+        r#"{"decoder":"classic"}"#,
+        r#"{"context":{"profile":"General"}}"#,
+    ] {
+        assert!(Second::new(&parse_config(json).unwrap(), &assets).is_err());
+    }
+    let config = parse_config(r#"{"context":{"second":true,"profile":"General"}}"#).unwrap();
+    assert!(Second::new(&config, &Assets::default()).is_err());
+    // what is no order is refused
+    let second = Second::new(&config, &assets).unwrap();
+    assert_eq!(second.read(&[1, 0, 0, 0, 0, 0, 0, 0, 5]).last(), Some(&0));
+}
+
 /// The real decoder, on a transmission that the network hears badly: the list and the card have the callsign of the text that stands on the page in the end.
 #[test]
 fn the_list_and_the_card_have_the_text_that_the_page_shows_in_the_end() {
@@ -1002,12 +1092,22 @@ fn the_list_and_the_card_have_the_text_that_the_page_shows_in_the_end() {
             r#"{{"mode":"fixed","sample_rate":8000,"workspace":"contest","exchange":"RstZone","context":{{"second":{second},"profile":"General"}}}}"#
         );
         let mut s = Session::new(&parse_config(&config).unwrap(), &assets).unwrap();
-        // every callsign that was on the list, the stations of the card in the order in which they came, and the text of the second opinion
-        let (mut listed, mut card, mut text) = (Vec::new(), Vec::new(), String::new());
+        // every callsign that was on the list, the stations of the card in the order in which they came, and the text on the page: the characters
+        // with the revisions in their places
+        let (mut listed, mut card) = (Vec::new(), Vec::new());
+        let (mut shown, mut read): (Vec<(f64, String)>, usize) = (Vec::new(), 0);
         let mut take = |s: &mut Session, json: String| {
             for e in serde_json::from_str::<Vec<Value>>(&json).unwrap() {
-                if e["type"] == "revision" && e["second"] == true {
-                    text.push_str(e["ctx"].as_str().unwrap());
+                let time = |name: &str| e[name].as_f64().unwrap();
+                if e["type"] == "char" {
+                    shown.push((time("time_s"), e["text"].as_str().unwrap().into()));
+                }
+                if e["type"] == "revision" {
+                    read += usize::from(e["second"] == true);
+                    let (from, to) = (time("t_start"), time("t_end"));
+                    shown.retain(|c| !(from..=to).contains(&c.0));
+                    let at = shown.partition_point(|c| c.0 < from);
+                    shown.insert(at, (from, e["ctx"].as_str().unwrap().into()));
                 }
             }
             let Some(json) = s.take_cards() else { return };
@@ -1030,15 +1130,18 @@ fn the_list_and_the_card_have_the_text_that_the_page_shows_in_the_end() {
         take(&mut s, json);
         listed.sort();
         listed.dedup();
-        (listed, card, text)
+        let text: String = shown.into_iter().map(|c| c.1).collect();
+        (listed, card, text, read)
     };
-    let (listed, card, text) = run(true);
+    let (listed, card, text, read) = run(true);
     assert_eq!(text, "CQ TEST SP9ABC SP9ABC TEST");
+    assert!(read > 1, "it is read in parts: {read}");
     assert_eq!(listed, ["SP9ABC"], "the list waited for it");
     assert_eq!(card, ["SP9ATBC", "SP9ABC"], "the card did not wait");
     // without the second opinion the first reading stays
-    let (listed, card, text) = run(false);
-    assert_eq!((card, text.as_str()), (vec![json!("SP9ATBC")], ""));
+    let (listed, card, text, read) = run(false);
+    assert_eq!((card, read), (vec![json!("SP9ATBC")], 0));
+    assert!(text.contains("SP9ATBC"), "{text}");
     assert_eq!(listed, ["SP9ABC", "SP9ATBC"]);
 }
 

@@ -163,13 +163,13 @@ vertical **Ridges** look.
 ## Context, callsign hints and alternative readings
 
 **What it gives you.** Experienced operators read the rhythm and the context; the decoder
-does too. After a transmission ends, a language model and the Super Check Partial callsign
+does too. A few seconds after the first reading, a language model and the Super Check Partial callsign
 database (SCP) can correct the text. **Changed letters and digits are underlined, and the first
 reading of such a word is one hover away.** A space that was only moved has no mark.
 
-<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Two callsigns and a number corrected after the transmission: the corrected characters are underlined, and the first reading shows when you hover over them" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Two callsigns and a number corrected a moment later: the corrected characters are underlined, and the first reading shows when you hover over them" width="760"></p>
 
-- **Corrected characters** have an orange underline; hover to see the first reading.
+- **Corrected characters** have an orange underline; hover, or tap on a phone, to see the first reading.
 - **Callsign marks**: **√** means the callsign is in the SCP database, **≈** means a close
   match; the list of recent callsigns shows the country and how often each was heard.
 - **Uncertain characters** are grey, unreadable ones become `?`, and the decoder's second
@@ -183,7 +183,7 @@ reading of such a word is one hover away.** A space that was only moved has no m
 2. In the Ragchew area, leave **Revise as it goes** on: the text is corrected while the station is still
    sending (up to about 12 seconds back). It uses a model of how radio amateurs talk and a list of ordinary
    words and CW abbreviations.
-3. **Second opinion** is off at the start. The next chapter says what it gives and what it costs.
+3. Leave **Second opinion** on (next chapter).
 4. In **Appearance** choose how uncertain characters are marked and whether alternative
    readings show as a hint or in the text, and whether low-confidence transmissions are dimmed.
 5. Click a callsign in the text, in the **Callsigns** list or on a card to copy it; Ctrl+Shift+C
@@ -195,11 +195,9 @@ one. RTTY has the callsign marks and, if you want to try it, a correction of its
 
 ## Second opinion
 
-It is off at the start. You switch it on in Settings, **Context**, **Second opinion**.
-
-**What it gives you.** When the neural network is not sure of a transmission, a second decoder, built in
-quite a different way, reads it once more from the sound, from the first dot to the last, and its text takes the
-place of the first one. On real contest recordings the callsign of the calling station then stood in the text in 64.9%
+**What it gives you.** When the neural network is not sure of the text, a second decoder, built in
+quite a different way, reads it once more from the sound. It corrects the text a few seconds later, while the
+station is still sending. On real contest recordings the callsign of the calling station then stood in the text in 64.9%
 of the logged contacts instead of 58.7%. How it works, and what each part of it gave: [How it reads CW](how-it-reads.md).
 
 <p align="center"><img src="../assets/screenshots/app-second-opinion-light.png" alt="The second opinion at work in the Contest area: changed letters underlined in the text, and on the exchange card the new serial number underlined with the first reading small and struck through beside it" width="860"></p>
@@ -208,9 +206,9 @@ of the logged contacts instead of 58.7%. How it works, and what each part of it 
 
 | On the screen | What it means |
 |---|---|
-| **Orange underline** in the text | This letter or digit was changed or added after the first reading. Hover over it: the hint says **second opinion** and shows the words that stood there before. A space that was only moved has no mark. |
+| **Orange underline** in the text | This letter or digit was changed or added after the first reading. Hover over it: the hint says **second opinion** and shows the words that stood there before; on a phone, tap it. A space that was only moved has no mark. |
 | The small word **noise**, or **…** inside a line | The second opinion found that nobody was sending there, and took the text away. Hover over it to see what stood there. It is not copied with the text. |
-| **1st reading** beside the title of the exchange card | Some value on the card still waits for the second opinion. |
+| **1st reading** beside the title of the exchange card or the DX card | Something on the card still waits for the second opinion. |
 | **✓ G4XYA ≠ G4XYZ?** in place of that title, the second callsign in orange | Desktop app with [data from N1MM](#data-from-n1mm-logger): you logged G4XYA, and the second opinion reads G4XYZ. Check the entry in your log. |
 | An underlined value on the card, with a small struck-through one beside it | The second opinion changed it. Struck through is what the card showed before. |
 | **waiting for the second opinion…** in the callsign list, or a pale **…** beside its title | A callsign was read that is not checked yet. |
@@ -222,7 +220,7 @@ of the logged contacts instead of 58.7%. How it works, and what each part of it 
 |---|---|
 | Text on the screen, letters on the waterfall | the first reading at once, then the corrections in its place |
 | Exchange card, cards per channel, DX card, Radar | the first reading at once, then the final text in its place |
-| List of callsigns, QSO notes, spots for your logger | only the final text: a few seconds later, up to a minute when a station sends without a pause |
+| List of callsigns, QSO notes, spots for your logger | only the final text: a few seconds later, in **All** and for a whole band up to a minute |
 | Alarm for your callsign and for watched callsigns | rings with the first reading, and once more when only the second opinion has the exact callsign |
 | Text for N1MM Logger+, the exercise in Learn (except the quiz), the film of the replay | only the first reading |
 | Session log | both: the first reading as it came, and after it every correction |
@@ -236,24 +234,27 @@ Only the callsign goes to the clipboard.
 
 **How to use**
 
-1. Settings, **Context**: switch **Second opinion** on. It works in all work areas, for CW with the neural decoder and
-   the context on.
-2. While it is off, the list, the notes and the spots take the first reading at once.
+1. Nothing to do: it is on by default, in all work areas, for CW with the neural decoder and the context on.
+2. To switch it off: Settings, **Context**, **Second opinion**. The list, the notes and the spots then take the
+   first reading at once.
 
 **Good to know**
 
 - **In a conversation** it knows how radio amateurs talk. While **Revise as it goes** is on, the second decoder also
   rereads text from straight keys and bugs of which the first one was sure, because the spaces in it are often wrong.
-- It reads after the end of a transmission (1.5 seconds without a letter). A station that sends without a pause is
-  read about once a minute, a conversation with **Revise as it goes** every few seconds.
+- It reads piece by piece, every few seconds, while the station is still sending; in a conversation mostly every 8 to 10
+  seconds, sooner where the text is very uncertain. In **All**, and when the whole band is decoded at once (the **Band**
+  mode, an IQ file), it reads after the end of a transmission: a station that sends without a pause is read about once a
+  minute there.
 - **It prefers callsigns that it knows.** A callsign that is not in the database may turn into a similar one that is.
   Look at the first reading before you log a callsign that you do not expect.
-- **It costs processor time:** about 0.11 s of one core for a transmission of 10 seconds. The desktop app gives it at
-  most half of the processor; a transmission whose turn does not come within half a second keeps its first reading,
+- **It costs processor time:** about 0.12 s of one core for a transmission of 10 seconds. The desktop app gives it at
+  most half of the processor; a piece whose turn does not come within half a second keeps its first reading,
   and the live text does not wait. A noisy band at night costs most, because the noise is read, too. If the computer
   is slow or the fan gets loud, switch it off.
-- In the web version the text can stand still for up to about two seconds after a long transmission, on a slow
-  computer longer. No sound is lost.
+- In the web version it reads in the background, as in the desktop app: the text and the waterfall go on meanwhile.
+- **Behind the CW filter of your receiver** it reads down to about 150 Hz. Behind a narrower one there is no noise beside
+  the station to compare with, so the first reading stays.
 - RTTY has no second opinion. An IQ file has it in the desktop app, not in the web version. The **Band** mode of the
   SDR keeps the setting it was started with.
 

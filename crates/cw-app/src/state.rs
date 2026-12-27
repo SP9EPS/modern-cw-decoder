@@ -9,6 +9,7 @@ use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_engine::{CallCandidate, EngineEvent};
 use cw_lang::firstwords::{AreaFirst, FirstWords};
 use cw_lang::revised::stretch;
+use std::collections::VecDeque;
 
 /// Callsign candidates the panel keeps (newest first).
 pub const MAX_CALLS: usize = 12;
@@ -132,6 +133,8 @@ pub struct AppState {
     last_wpm: Vec<(f64, f32, f64)>,
     /// How far the second opinion has judged the text of each channel (T67.16): what of the first reading waits for it.
     judged: cw_lang::reread::Judged,
+    /// The channel and the time of the characters that wait for the second opinion, for [`AppState::dx_unjudged`].
+    dx_heard: VecDeque<(u32, f64)>,
     /// The final text of what was sent before the last Clear, for the undo.
     cleared: cw_lang::reread::Cleared,
     /// What the first reading had where only the second opinion read a value of the card.
@@ -226,6 +229,17 @@ pub struct AppState {
     /// How the running decoder stamps its letters; `None` for the RTTY receiver, whose characters are not drawn on the picture. Set by the
     /// app before the events of a frame; a channel keeps what was in force when it opened.
     pub letter_stamp: Option<cw_lang::wf_letters::Stamp>,
+}
+
+/// Whether the DX card shows something that only the first reading has (T67.30; `dx_unjudged` of `cw-web` is the twin): a station it answered, where it listens or
+/// "free now" was read from one of the characters `heard`, which the second opinion has not judged yet.
+fn dx_unjudged(v: &cw_lang::dxwatch::DxView, now_s: f64, heard: &VecDeque<(u32, f64)>) -> bool {
+    let cq = v
+        .last_cq_or_qrz_t
+        .filter(|t| now_s - t < cw_lang::dxwatch::FREE_SHOWN_S);
+    let shown = (v.worked.iter().map(|w| w.t)).chain(v.listening.iter().map(|l| l.t));
+    let waits = |t: f64| heard.iter().any(|(_, h)| (h - t).abs() < 1e-3);
+    shown.chain(cq).any(waits)
 }
 
 impl AppState {
@@ -556,6 +570,10 @@ impl AppState {
                     let waits = self.judged.hear(channel, ch.time_s);
                     if waits {
                         self.first.push(channel, &ch);
+                        self.dx_heard.push_back((channel, ch.time_s));
+                        // [`AppState::dx_unjudged`] tidies up only while the DX card is on the screen
+                        let from = ch.time_s - cw_lang::reread::KEEP_S;
+                        while self.dx_heard.pop_front_if(|(_, t)| *t < from).is_some() {}
                     }
                     self.alert.on_char(channel, &ch, freq_hz);
                     self.exch.hear(channel, &ch, waits);
@@ -898,6 +916,16 @@ impl AppState {
         self.judged.calls_wait(&self.cleared, self.stream_time_s)
     }
 
+    /// Whether the DX card, which shows `view`, has something that the second opinion has not judged yet (T67.30).
+    pub fn dx_unjudged(&mut self, view: &cw_lang::dxwatch::DxView) -> bool {
+        let (now, judged) = (self.stream_time_s, &self.judged);
+        let waits = |c: u32, t: f64| {
+            t >= now - cw_lang::reread::KEEP_S && judged.awaits(c) && !judged.covers(c, t)
+        };
+        self.dx_heard.retain(|(c, t)| waits(*c, *t));
+        dx_unjudged(view, now, &self.dx_heard)
+    }
+
     /// Puts a callsign at the top of the list. One chip per callsign: the same reading from an earlier session ("Set", a new file) is the same station
     /// (RU5-16).
     fn list_call(&mut self, c: CallCandidate) {
@@ -964,6 +992,7 @@ impl AppState {
         self.judged = Default::default();
         self.cleared = Default::default();
         self.first = Default::default();
+        self.dx_heard.clear();
         self.stream_time_s = 0.0;
         self.overload_until_s = 0.0;
         self.last_char_s = None;
@@ -2359,6 +2388,51 @@ pub(crate) mod tests {
         assert_eq!(s.notes.view().text(call), "DL1ABC", "the notes from before");
         clock(&mut s, 24.0);
         assert_eq!(run_station(&mut s).0.as_deref(), Some("DL1ABC"));
+    }
+
+    /// T67.30: the DX card says that it shows the first reading until the second opinion has judged what it shows, and after 90 s no more.
+    #[test]
+    fn the_dx_card_tells_that_it_shows_the_first_reading() {
+        for second in [false, true] {
+            let mut s = AppState::default();
+            s.apply(opened(0));
+            s.dx.set_dx_call(Some("ZL7DX".into()));
+            if second {
+                judge(&mut s, "", 0.0, &[]);
+            }
+            let marked = |s: &mut AppState| {
+                let view = s.dx.view(s.stream_time_s);
+                (view.worked.len(), s.dx_unjudged(&view))
+            };
+            assert_eq!(marked(&mut s), (0, false));
+            say(&mut s, "DL1ABC 5NN TU ZL7DX UP ", 2.0);
+            clock(&mut s, 5.0);
+            assert_eq!(marked(&mut s), (1, second));
+            if second {
+                judge(&mut s, "DL1ABC 5NN TU ZL7DX UP", 2.0, &[(1, "DL1ABC")]);
+                clock(&mut s, 6.0);
+                assert_eq!(marked(&mut s), (1, false), "judged");
+                // a text that is never judged (a silenced channel)
+                say(&mut s, "DL2ABC 5NN TU ", 20.0);
+                clock(&mut s, 22.0);
+                assert_eq!(marked(&mut s), (2, true));
+                clock(&mut s, 120.0);
+                assert_eq!(marked(&mut s), (2, false));
+            }
+        }
+    }
+
+    /// T67.30: what waits for the second opinion is forgotten after 90 s also in the areas without the DX card.
+    #[test]
+    fn the_letters_that_wait_do_not_pile_up_while_the_dx_card_is_not_shown() {
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        judge(&mut s, "", 0.0, &[]);
+        for i in 0..20 {
+            say(&mut s, "CQ TEST ", 10.0 + 60.0 * f64::from(i));
+        }
+        let kept = s.dx_heard.len();
+        assert!((1..=3 * "CQ TEST ".len()).contains(&kept), "{kept}");
     }
 
     /// T67.16: the copy guard and the one against interference silence a channel, and no final text of it comes any more.

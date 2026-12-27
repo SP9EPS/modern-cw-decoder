@@ -524,7 +524,11 @@ impl CwApp {
                     crate::topbar::bar_gap(ui);
                     let s = (n as f64 / f64::from(c.sample_rate().max(1))).max(0.1);
                     let s = crate::settings_ui::decimal_text(s, 1);
-                    ui.colored_label(self.theme.warn, fill(txt().overruns, &[&s]));
+                    let r = ui.colored_label(self.theme.warn, fill(txt().overruns, &[&s]));
+                    // what costs the most processor time and can be left out (T67.30)
+                    if self.extra.second_opinion && self.second_off_reason().is_none() {
+                        r.on_hover_text(txt().overruns_tip);
+                    }
                 }
             }
             // the marks are those of the text of one session; the table of the band has none

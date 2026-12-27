@@ -1,4 +1,4 @@
-// T67.7: the "Second opinion" on the page: the switch (off by default since T67.25, kept in `cw.second_opinion`, greyed out with the reason under it, in every area), the
+// T67.7: the "Second opinion" on the page: the switch (on by default, kept in `cw.second_opinion`, greyed out with the reason under it, in every area), the
 // character model that is read for it (`models/lm-v1.json`, also when the context has the ragchew model), a session with a badly heard transmission (the
 // text of the second decoder takes the place of the network's, the changed characters tell in their tip which words stood there), an empty text (a
 // small word "noise" with the text in its tip takes its place, inside a line a faint sign; nothing is copied) and a confirmed one (every character certain, no underline, no tip).
@@ -20,8 +20,8 @@ const spy = () => {
   };
 };
 
-const TIP = 'A second decoder reads the text again from the sound when the first one was not sure, and puts in its own reading. It does so after the transmission ends, or every few seconds with "Revise as it goes"; then it also rereads all text from straight keys and bugs, because the spaces in it are often wrong. Changed letters and digits are underlined; a moved space has no mark. Where nobody was sending, the small word "noise" is left. Note: it may change a callsign, too, above all one that is not in the database. CW only. Needs more processor time.';
-const HINT = 'The callsign list, notes and spots wait for the second opinion: a few seconds after a transmission ends, up to a minute when there are no pauses. Cards and the alarm start with the first reading. N1MM gets only the first reading.';
+const TIP = 'A second decoder reads the text again from the sound when the first one was not sure, and puts in its own reading; with "Revise as it goes" it also rereads all text from straight keys and bugs. Changed letters and digits are underlined; a moved space has no mark. Where nobody was sending, the small word "noise" is left. Behind a CW filter of the receiver narrower than about 150 Hz the first reading stays. CW only. Needs more processor time.';
+const HINT = 'A second decoder reads uncertain text again from the sound and corrects it a few seconds later, in the mode "All" after the transmission ends. A callsign outside the database may turn into a similar one that is in it: hover over it or tap it to see the first reading. The callsign list, notes and spots wait for that correction; cards and the alarm do not. N1MM gets only the first reading. On a slow computer, switch it off.';
 const CW_ONLY = 'CW only, with the neural decoder (Decoder tab)';
 
 try {
@@ -29,17 +29,16 @@ try {
   const stored = () => page.evaluate(() => localStorage.getItem('cw.second_opinion'));
   const note = () => page.textContent('#second-note');
 
-  // the switch: off by default, after "Revise as it goes"
+  // the switch: on by default, after "Revise as it goes"
   await openSettings(page, 'context');
-  check('off by default (no saved value)', (await page.isChecked('#second-check')) === false && (await stored()) === null);
+  check('on by default (no saved value)', (await page.isChecked('#second-check')) === true && (await stored()) === null);
   check('the switch stands after "Revise as it goes" and its note', await page.evaluate(() => !!(document.getElementById('rolling-field').compareDocumentPosition(document.getElementById('second-field')) & Node.DOCUMENT_POSITION_FOLLOWING)));
   check('the name of the switch', (await page.textContent('#second-label')).trim() === 'Second opinion', await page.textContent('#second-label'));
   check('greyed out while the context is off, with the reason under it', (await page.isDisabled('#second-check')) && (await note()) === 'switch the context on first' && (await page.isVisible('#second-note')), await note());
   check('... and in its tip', (await page.getAttribute('#second-label', 'title')) === 'switch the context on first');
   await page.check('#context-check');
   check('usable with the context on', await page.isEnabled('#second-check'));
-  check('... still off, no line under it', (await page.isChecked('#second-check')) === false && (await page.isHidden('#second-note')));
-  await page.check('#second-check');
+  check('... still on, and nothing is saved before a click', (await page.isChecked('#second-check')) === true && (await stored()) === null);
   check('... the tip is the text of the option', (await page.getAttribute('#second-label', 'title')) === TIP, await page.getAttribute('#second-label', 'title'));
   check('... the standing line under it says what waits for it and what keeps the first reading', (await page.isVisible('#second-note')) && (await note()) === HINT, await note());
   await page.uncheck('#second-check');

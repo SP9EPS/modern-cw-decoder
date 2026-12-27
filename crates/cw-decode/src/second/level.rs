@@ -84,14 +84,14 @@ pub(super) fn local_level(p: &[f64], near: f64) -> Vec<f64> {
 }
 
 /// The values of a window that only moves on, the lowest first.
-struct Sorted<'a> {
+pub(super) struct Sorted<'a> {
     of: &'a [f64],
     range: Range<usize>,
-    x: Vec<f64>,
+    pub x: Vec<f64>,
 }
 
 impl<'a> Sorted<'a> {
-    fn new(of: &'a [f64]) -> Sorted<'a> {
+    pub fn new(of: &'a [f64]) -> Sorted<'a> {
         Sorted {
             of,
             range: 0..0,
@@ -99,7 +99,7 @@ impl<'a> Sorted<'a> {
         }
     }
 
-    fn move_to(&mut self, range: Range<usize>) {
+    pub fn move_to(&mut self, range: Range<usize>) {
         let place = |x: &[f64], v: f64| x.partition_point(|y| y.total_cmp(&v).is_lt());
         for v in &self.of[self.range.end..range.end] {
             self.x.insert(place(&self.x, *v), *v);

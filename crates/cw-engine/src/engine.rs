@@ -226,10 +226,7 @@ fn revision_event(r: Revision, channel: u32, start_time_s: f64) -> EngineEvent {
     }
 }
 
-/// How far behind the stream a revision may still change text, seconds (T48.3; M48, the
-/// hard limit): with [`ContextConfig::rolling`] on, a revision whose first frame is older than this
-/// when it is handed out is dropped and counted, never reported.
-pub const ROLLING_HORIZON_S: f64 = 12.0;
+pub use cw_decode::context::ROLLING_HORIZON_S;
 
 /// The late-revision counts of a channel with [`ContextConfig::rolling`] on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -384,7 +381,7 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
             let p = &s.lm_path;
             let own = NgramModel::load(p).map_err(|e| ctx(&p.display().to_string(), &e))?;
             let talk = Some((&lm, words.as_deref()));
-            Some(second_reader(&own, book.as_deref(), talk, s)?)
+            Some(Arc::new(second_reader(&own, book.as_deref(), talk, s)?))
         }
         None => None,
     };
@@ -500,7 +497,7 @@ pub fn second_reader(
     book: Option<&CallBook>,
     talk: Option<(&NgramModel, Option<&WordList>)>,
     opinion: &SecondOpinion,
-) -> Result<Arc<SecondReader>, EngineError> {
+) -> Result<SecondReader, EngineError> {
     let wrong = |e| EngineError::Context(format!("the second opinion: {e}"));
     let talk = talk.filter(|_| opinion.talk);
     let cfg = match talk {
@@ -522,7 +519,7 @@ pub fn second_reader(
     if opinion.at_once > 0 {
         reader = reader.in_turns(opinion.at_once, Duration::from_secs_f64(SECOND_WAIT_S));
     }
-    Ok(Arc::new(reader))
+    Ok(reader)
 }
 
 /// Share of "every letter is possible" in the character model of the second opinion.
@@ -547,7 +544,7 @@ struct NeuralWithSpeed {
     neural: NeuralDecoder,
     classic: ClassicDecoder,
     discard: Vec<DecodedChar>,
-    /// The context cuts transmissions into segments (T48.3): it is told the speed of the channel.
+    /// The context cuts transmissions into segments (T48.3) or parts (T67.29): it is told the speed of the channel.
     rolling: bool,
 }
 
@@ -717,6 +714,10 @@ pub struct SecondOpinion {
     /// The reader knows conversations as well: the language model and the word lists of the context, with the settings for them. It also reads
     /// what was keyed by hand and the network is sure of. [`rolling_context`] turns it on.
     pub talk: bool,
+    /// Read a transmission in parts of 2 to 5 s while it goes on, so that the corrections come soon (T67.29; SPEC §35, "Części"). For an engine that listens
+    /// to one station: with [`Mode::Multi`] it is ignored. `false` reads whole transmissions, or the segments of [`ContextConfig::rolling`]
+    /// (the tracks of a band and of an IQ file).
+    pub in_parts: bool,
 }
 
 /// File name of the character model of the second opinion (`models/`).
@@ -2426,6 +2427,11 @@ impl Engine {
                 .context
                 .as_ref()
                 .is_some_and(|c| c.rolling && matches!(c.profile, ContextProfile::General));
+        let in_parts = self.scorer.is_some()
+            && !matches!(self.cfg.mode, Mode::Multi { .. })
+            && (self.cfg.context.as_ref())
+                .and_then(|c| c.second.as_ref())
+                .is_some_and(|s| s.in_parts);
         let mut decoder: Box<dyn ChannelDecoder> = match &self.model {
             Some(m) => Box::new(NeuralWithSpeed {
                 neural: match &self.scorer {
@@ -2442,7 +2448,9 @@ impl Engine {
                         );
                         let decoder = decoder.with_rolling(rolling);
                         let decoder = match &self.second {
-                            Some(r) => decoder.with_second(Arc::clone(r), self.heard.channel()),
+                            Some(r) => decoder
+                                .with_second(Arc::clone(r), self.heard.channel())
+                                .with_parts(in_parts),
                             None => decoder,
                         };
                         match &self.cfg.context {
@@ -2456,7 +2464,7 @@ impl Engine {
                 },
                 classic: ClassicDecoder::new(),
                 discard: Vec::new(),
-                rolling,
+                rolling: rolling || in_parts,
             }),
             None => Box::new(ClassicDecoder::new()),
         };
@@ -3566,10 +3574,11 @@ mod tests {
             lm_path: PathBuf::from("models").join(SECOND_LM_FILE),
             at_once: 2,
             talk: false,
+            in_parts: true,
         });
         let second = rolling_context(two, PathBuf::from("m.json"), None, None).second;
         let second = second.unwrap();
-        assert!(second.talk && second.at_once == 2);
+        assert!(second.talk && second.in_parts && second.at_once == 2);
         assert_eq!(second.lm_path, PathBuf::from("models/lm-v1.json"));
         // no word list: no bonus and no lists at all, the rest as before
         let n = rolling_context(

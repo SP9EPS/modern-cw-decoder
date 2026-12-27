@@ -161,7 +161,7 @@ pub const DEFAULT_RIG_PITCH_HZ: f64 = 600.0;
 pub const RIG_PITCH_RANGE: (f64, f64) = (300.0, 1500.0);
 
 /// The number of changed defaults a settings file can take over (see [`Settings::defaults_rev`]).
-const DEFAULTS_REV: u32 = 2;
+const DEFAULTS_REV: u32 = 3;
 
 /// User settings; missing fields fall back to the defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,8 +210,9 @@ pub struct Settings {
     /// Correct the text of an RTTY transmission after its end (T69.2); off until its checkpoint M69-1. Independent of `context`.
     pub rtty_context: bool,
     /// The second opinion (T67.7, SPEC §35): after a transmission of which the network is not sure, another decoder reads it once more
-    /// from its sound and its text takes the place of the network's. Off by default since T67.25; in force with the context on (and the neural
-    /// decoder), in every area, with and without `context_rolling`; with it, hand keying is read again also when the network is sure.
+    /// from its sound and its text takes the place of the network's. On by default (T67.7; off for a while with T67.25, on again since T67.30);
+    /// in force with the context on (and the neural decoder), in every area, with and without `context_rolling`; with it, hand keying is read
+    /// again also when the network is sure.
     pub second_opinion: bool,
     /// n-gram language model (the data command `lm-train`), searched like the models directory.
     pub lm_path: String,
@@ -608,7 +609,7 @@ impl Default for Settings {
             context: true,
             context_rolling: true,
             rtty_context: false,
-            second_opinion: false,
+            second_opinion: true,
             lm_path: "models/lm-v1.json".into(),
             scp_path: "data/MASTER.SCP".into(),
             cty_path: "data/cty.dat".into(),
@@ -806,13 +807,14 @@ impl Settings {
     }
 
     /// Takes over, once, a default that changed after the file was written: a stored 8 channels, the old default, becomes 16
-    ///. Any other number stays, and so does an 8 chosen afterwards. The second opinion, on by
-    /// default for a few days (T67.7), goes off (T67.25); one switched on afterwards stays on.
+    ///. Any other number stays, and so does an 8 chosen afterwards. The second opinion goes on:
+    /// it was off by default for a while (T67.25), every setting is stored, and so a stored `false` does not tell who chose it (T67.30,
+    /// decision of 2026-12-26). One switched off afterwards stays off.
     fn with_new_defaults(mut self) -> Settings {
         if self.defaults_rev < 1 && self.max_channels == 8 {
             self.max_channels = Settings::default().max_channels;
         }
-        if self.defaults_rev < 2 {
+        if self.defaults_rev < 3 {
             self.second_opinion = Settings::default().second_opinion;
         }
         self.defaults_rev = DEFAULTS_REV;
@@ -1254,7 +1256,8 @@ impl Settings {
     }
 
     /// The second opinion for a context: `None` when the switch is off or the character model file is missing (never a failed
-    /// start). `at_once` is how many readings may run at the same time (0 = no limit).
+    /// start). `at_once` is how many readings may run at the same time (0 = no limit). It reads whole transmissions, as for the tracks
+    /// of a band; [`Settings::context_config`] has it read parts.
     fn second_opinion_for(
         &self,
         at_once: usize,
@@ -1268,6 +1271,7 @@ impl Settings {
             lm_path: self.second_lm_file(exe_dir, cwd)?,
             at_once,
             talk: false,
+            in_parts: false,
         })
     }
 
@@ -1334,8 +1338,13 @@ impl Settings {
     /// weight and no word bonus; a missing word list leaves its values without the word bonus ([`Settings::rolling_setup`]).
     /// A contest or DX area is as before.
     pub fn context_config(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
+        let second = self.second_opinion_for(live_second_readings(), exe_dir, cwd);
         let base = ContextConfig {
-            second: self.second_opinion_for(live_second_readings(), exe_dir, cwd),
+            // one station: its text is read in parts, so that the corrections come soon
+            second: second.map(|s| cw_engine::SecondOpinion {
+                in_parts: true,
+                ..s
+            }),
             ..self.context_config_plain(exe_dir, cwd)?
         };
         if !(self.context_rolling && self.profile == ProfileChoice::General) {

@@ -38,6 +38,21 @@ jobs:
             exit 1
           fi
 
+      # the programs and the page show the version of Cargo.toml: a tag with another number stops here, before the build.
+      # v0.0.5 and its trial tags (v0.0.5-rc1) belong to version 0.0.5
+      - name: The tag names the version of Cargo.toml
+        shell: bash
+        run: |
+          version="$(awk -F'"' '/^\[/ {s = $0} s ~ /^\[workspace\.package\]/ && /^version = / {print $2; exit}' Cargo.toml)"
+          [ -n "$version" ] || { echo "no version in [workspace.package] of Cargo.toml" >&2; exit 1; }
+          case "$GITHUB_REF_NAME" in
+            "v$version" | "v$version"-*) echo "version $version" ;;
+            *)
+              echo "the tag is $GITHUB_REF_NAME, but Cargo.toml has version $version: no release" >&2
+              exit 1
+              ;;
+          esac
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # branch stable
         with:
           toolchain: stable

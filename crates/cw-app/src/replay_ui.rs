@@ -113,6 +113,17 @@ pub(crate) struct ReplayLink {
 }
 
 impl ReplayLink {
+    /// The width that the button takes at the right end of a heading, with the gap before it.
+    pub(crate) fn room(&self, ui: &egui::Ui) -> f32 {
+        if !self.shown {
+            return 0.0;
+        }
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text =
+            (ui.painter()).layout_no_wrap(txt().replay_btn.into(), font, egui::Color32::WHITE);
+        text.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+    }
+
     /// Draws the button at the right end of a heading whose place is `row`.
     pub(crate) fn button_at(&mut self, ui: &mut egui::Ui, row: egui::Rect) {
         if !self.shown {

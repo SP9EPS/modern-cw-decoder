@@ -131,25 +131,38 @@ fn the_old_default_of_eight_channels_becomes_sixteen_once() {
     std::fs::remove_dir_all(&d).ok();
 }
 
-/// T67.25: a file written while the second opinion was on by default stores that value, though nobody chose it: it goes off once.
+/// T67.30: a file written while the second opinion was off by default (T67.25) stores that value, though nobody may have chosen it: it goes on
+/// once, whatever the revision of the file. One switched off afterwards stays off.
 #[test]
-fn a_second_opinion_saved_with_the_old_default_goes_off_once() {
+fn a_second_opinion_saved_as_off_goes_on_once() {
     let d = tmp("second-default");
     let p = d.join("s.json");
-    std::fs::write(
-        &p,
-        r#"{"defaults_rev": 1, "max_channels": 8, "second_opinion": true}"#,
-    )
-    .unwrap();
-    let mut s = Settings::load_checked(&p).0;
-    assert!(!s.second_opinion);
+    let load = |text: &str| {
+        std::fs::write(&p, text).unwrap();
+        Settings::load_checked(&p).0
+    };
+    for rev in ["", r#""defaults_rev": 1, "#, r#""defaults_rev": 2, "#] {
+        for stored in ["true", "false"] {
+            let s = load(&format!(r#"{{{rev}"second_opinion": {stored}}}"#));
+            assert!(s.second_opinion, "{rev}{stored}");
+        }
+        assert!(load(&format!(r#"{{{rev}"context": true}}"#)).second_opinion);
+    }
+    let mut s = load(r#"{"defaults_rev": 2, "max_channels": 8, "second_opinion": false}"#);
     assert_eq!(
         s.max_channels, 8,
         "a default taken over before is left alone"
     );
-    // switched on afterwards: it stays on
-    s.second_opinion = true;
-    s.save(&p).unwrap();
+    // switched off afterwards: it stays off, also after another load and save
+    s.second_opinion = false;
+    for _ in 0..2 {
+        s.save(&p).unwrap();
+        s = Settings::load_checked(&p).0;
+        assert!(!s.second_opinion);
+    }
+    assert!(!load(r#"{"defaults_rev": 3, "second_opinion": false}"#).second_opinion);
+    // no file: the default
+    std::fs::remove_file(&p).unwrap();
     assert!(Settings::load_checked(&p).0.second_opinion);
     std::fs::remove_dir_all(&d).ok();
 }
@@ -1389,14 +1402,14 @@ fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() 
     std::fs::remove_dir_all(&e).ok();
 }
 
-/// T67.7, T67.25: the second opinion is off by default (a missing value; a saved one stays), the old settings file reads without error, and the
+/// T67.7, T67.30: the second opinion is on by default (a missing value; a saved one stays), the old settings file reads without error, and the
 /// configuration of the live engine, of an IQ file and of the band carry the model of the second opinion with the right limit of readings.
 #[test]
-fn the_second_opinion_is_off_by_default_and_every_configuration_carries_its_model() {
+fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model() {
     let d = repo_root();
     let old: Settings = serde_json::from_str(r#"{"context": true, "profile": "general"}"#).unwrap();
-    assert!(!old.second_opinion, "no saved value: the default, off");
-    assert!(!Settings::default().second_opinion);
+    assert!(old.second_opinion, "no saved value: the default, on");
+    assert!(Settings::default().second_opinion);
     let saved_off: Settings =
         serde_json::from_str(r#"{"context": true, "second_opinion": false}"#).unwrap();
     assert!(!saved_off.second_opinion, "a saved off stays off");
@@ -1416,12 +1429,16 @@ fn the_second_opinion_is_off_by_default_and_every_configuration_carries_its_mode
     let plain = s.context_config_plain(None, &d).unwrap().second.unwrap();
     assert_eq!(plain.at_once, 0);
     assert!(plain.lm_path.ends_with("models/lm-v1.json") && !plain.talk);
+    // parts are for one station: not for the tracks of an IQ file or of a band
+    assert!(!plain.in_parts);
+    let band = s.context_config_band(None, &d).unwrap().second.unwrap();
+    assert!(!band.in_parts);
     let live = s.context_config(None, &d).unwrap().second.unwrap();
     assert_eq!(live.at_once, live_second_readings());
     assert!(live.at_once >= 1);
     // with "revise as it goes" the second opinion knows conversations (`rolling_context` turns that on by itself); without it it is the
     // plain one
-    assert!(live.talk && live.lm_path == plain.lm_path);
+    assert!(live.talk && live.in_parts && live.lm_path == plain.lm_path);
     let plain_live = Settings {
         context_rolling: false,
         ..on.clone()
@@ -1440,7 +1457,8 @@ fn the_second_opinion_is_off_by_default_and_every_configuration_carries_its_mode
             profile,
             ..on.clone()
         };
-        assert!(o.context_config(None, &d).unwrap().second.is_some());
+        let second = o.context_config(None, &d).unwrap().second;
+        assert!(second.unwrap().in_parts);
     }
     let no_rolling = Settings {
         context_rolling: false,

@@ -1312,7 +1312,7 @@ fn head_width(ui: &egui::Ui, theme: &Theme, text: &str) -> f32 {
     galley.size().x
 }
 
-/// Puts "1st reading" at the left end of the room that is left in the heading of the exchange card, beside the title, while the second opinion has not
+/// Puts "1st reading" at the left end of the room that is left in the heading of the exchange card or the DX card, beside the title, while the second opinion has not
 /// judged a value of the card (T67.16): always at one place, and only where it is whole. Returns the width of the room that is left right of it.
 fn first_reading_mark(ui: &mut egui::Ui, theme: &Theme) -> f32 {
     let font = egui::FontId::proportional(f32::from(theme.caption_pt));
@@ -1330,6 +1330,17 @@ fn first_reading_mark(ui: &mut egui::Ui, theme: &Theme) -> f32 {
     r.on_hover_text(txt().card_first_tip);
     ui.painter().galley(at, mark, theme.text_dim);
     (left.right() - rect.right() - ui.spacing().item_spacing.x).max(0.0)
+}
+
+/// [`first_reading_mark`] in the heading `head` of the DX card (T67.30), left of the room `taken` by the button at its right end. The rows under the heading
+/// stay where they are.
+fn dx_first_mark(ui: &mut egui::Ui, theme: &Theme, head: egui::Rect, taken: f32) {
+    let left = head.right() + ui.spacing().item_spacing.x;
+    let room = egui::Rect::from_x_y_ranges(left..=ui.max_rect().right() - taken, head.y_range());
+    first_reading_mark(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(room)),
+        theme,
+    );
 }
 
 /// The words of the button of the steps and the previous exchanges (review T66.12; `moreText` of `web/cards.js` is the twin): the mark of the fold,
@@ -2721,6 +2732,7 @@ impl crate::app::CwApp {
             .set_dx_call((!call.is_empty()).then(|| call.clone()));
         let now = self.state.stream_time_s;
         let view = self.state.dx.view(now);
+        let unjudged = self.state.dx_unjudged(&view);
         let countries: std::collections::BTreeMap<String, String> = view
             .worked
             .iter()
@@ -2771,6 +2783,9 @@ impl crate::app::CwApp {
                                 )
                                 .on_hover_text(txt().card_dx_tip);
                             films.button_at(ui, head.rect);
+                            if unjudged {
+                                dx_first_mark(ui, theme, head.rect, films.room(ui));
+                            }
                             // the callsign field large, in the callsign colour, as the mock-up
                             ui.label(
                                 egui::RichText::new(txt().card_dx_call)
@@ -5310,6 +5325,35 @@ mod tests {
         assert!(line.text.starts_with("ZL7DX"), "{}", line.text);
         app.extra.side_card = "exchange".into();
         assert!(app.narrow_dx_line(800.0).is_none());
+    }
+
+    #[test]
+    fn the_mark_of_the_dx_card_stands_beside_the_title_and_moves_nothing() {
+        // T67.30: (left, top, right) of each text of the heading and of the row under it
+        let draw = |marked: bool| {
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(240.0);
+                let head = ui.label("DX");
+                if marked {
+                    dx_first_mark(ui, &Theme::dark(), head.rect, 60.0);
+                }
+                ui.label("under");
+            });
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    let r = t.visual_bounding_rect();
+                    Some((t.galley.text().to_string(), r))
+                }
+                _ => None,
+            });
+            texts.collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (plain, marked) = (draw(false), draw(true));
+        assert!(!plain.contains_key(txt().card_first));
+        assert_eq!(plain["under"], marked["under"]);
+        let (mark, head) = (marked[txt().card_first], marked["DX"]);
+        assert!(mark.left() > head.right() && mark.bottom() <= marked["under"].top() + 1.0);
     }
 
     #[test]

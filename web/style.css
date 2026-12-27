@@ -646,6 +646,7 @@ button.big { font-size: 26px; }
 #card-exchange .exchange-call-hint { display: block; font-size: var(--cap); color: var(--text-dim); margin: 0 0 6px; background: none; border: 0; padding: 0; min-height: 0; text-align: left; cursor: pointer; text-decoration: underline dotted; }
 #card-exchange .exchange-call-hint[hidden] { display: none; }
 /* the note of the swap sits in the heading row, beside the button: the card keeps its height (UX38b-7); it is cut, not wrapped */
+#card-dx .card-head .exchange-first { margin-right: auto; } /* beside the title, the button at the right end */
 #card-exchange .card-head .exchange-swapped { flex: 1 1 0; min-width: 0; margin: 0; font-size: var(--cap); color: var(--text-dim); text-align: right; container-type: inline-size; }
 #card-exchange .exchange-swapped > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* with less room only its "…" would be seen */
@@ -653,11 +654,11 @@ button.big { font-size: 26px; }
 #card-exchange .exchange-swapped[hidden] { display: none; }
 /* T67.16: the card has a value that the second opinion has not judged yet. It stands beside the title where it is whole (else it goes under the strut, out of sight),
    and the note of the swap has the rest. The gap before it is its own, so without room it takes none */
-#card-exchange .card-head .exchange-first { flex: 1000000 1 0; margin-left: -8px; min-width: 0; max-width: max-content; height: 16px; display: flex; flex-wrap: wrap; overflow: hidden;
+.card .card-head .exchange-first { flex: 1000000 1 0; margin-left: -8px; min-width: 0; max-width: max-content; height: 16px; display: flex; flex-wrap: wrap; overflow: hidden;
   font-size: var(--cap, 12px); line-height: 16px; color: var(--text-dim); white-space: nowrap; }
-#card-exchange .card-head .exchange-first::before { content: '\200b'; }
-#card-exchange .card-head .exchange-first > span { flex: none; margin-left: 8px; }
-#card-exchange .exchange-first[hidden], #card-exchange.folded .exchange-first { display: none; }
+.card .card-head .exchange-first::before { content: '\200b'; }
+.card .card-head .exchange-first > span { flex: none; margin-left: 8px; }
+.card .card-head .exchange-first[hidden], #card-exchange.folded .card-head .exchange-first { display: none; }
 #card-exchange .exchange-swap[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
 #card-exchange .exchange-swap { margin-left: auto; font-size: var(--cap, 12px); padding: 0 6px; min-height: 0; } /* at the right end, whether a note stands before it or not */
 /* UX38-12, UX38b-1: a finger-sized target; after the base rule, which it must override (the same specificity) */
@@ -941,6 +942,8 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 .learn-txt .gl { text-decoration: underline; text-decoration-color: var(--text-faint); text-underline-offset: 3px; cursor: help; }
 .learn-txt .gl:focus-visible { outline: 2px solid var(--focus, var(--call)); outline-offset: 1px; border-radius: 2px; }
 .learn-gloss { position: fixed; z-index: 30; max-width: min(36ch, 90vw); padding: 4px 8px; background: var(--bg-widget); color: var(--text); border: 1px solid var(--line); border-radius: 4px; font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); pointer-events: none; }
+
+.touch-tip { white-space: pre-line; }
 
 /* the Radar card of the Contest area (M50, T50.1 and T50.2; the card itself is the map of M66, below) */
 .radar-summary { flex: 1; font-size: var(--small); color: var(--text-dim); text-align: right; }

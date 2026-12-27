@@ -740,30 +740,33 @@ pub fn show_transcript(
     ) {
         view.jump = true;
     }
-    // the sender label column exists only when some paragraph has a label (L6-B3)
-    let label_column = cx.sender_labels && {
-        let key = [
-            paras.len(),
-            texts.iter().flatten().map(Vec::len).sum::<usize>(),
-            // (a revision may put a callsign in the place of as many other letters)
-            shown
-                .iter()
-                .filter(|_| revised)
-                .map(|c| c.revisions.len())
-                .sum::<usize>(),
-        ];
-        let by_text = match view.labels {
-            Some((k, any)) if k == key => any,
-            _ => {
-                let any = any_sender_label(&texts);
-                view.labels = Some((key, any));
-                any
-            }
-        };
-        // a paragraph sent while the radio's PTT was on is the operator's own whatever it says (T40.9)
-        by_text
-            || (!cx.tx.is_empty() && paras.iter().any(|p| cx.tx.overlaps(p.t_start_s, p.t_end_s)))
-    };
+    // the column of the senders is there from the start, as on the page: opened by the first callsign it would move the text that is being read (T67.30).
+    // In RTTY, whose texts have two senders in a paragraph, it exists only when some paragraph has a label (L6-B3)
+    let label_column = cx.sender_labels
+        && (!cx.hide_noise || {
+            let key = [
+                paras.len(),
+                texts.iter().flatten().map(Vec::len).sum::<usize>(),
+                // (a revision may put a callsign in the place of as many other letters)
+                shown
+                    .iter()
+                    .filter(|_| revised)
+                    .map(|c| c.revisions.len())
+                    .sum::<usize>(),
+            ];
+            let by_text = match view.labels {
+                Some((k, any)) if k == key => any,
+                _ => {
+                    let any = any_sender_label(&texts);
+                    view.labels = Some((key, any));
+                    any
+                }
+            };
+            // a paragraph sent while the radio's PTT was on is the operator's own whatever it says (T40.9)
+            by_text
+                || (!cx.tx.is_empty()
+                    && paras.iter().any(|p| cx.tx.overlaps(p.t_start_s, p.t_end_s)))
+        });
     let width = ui.available_width();
     if (width - view.width).abs() > 0.5
         || view.heights.len() != paras.len()
@@ -914,12 +917,18 @@ pub fn boundary_paragraph(texts: &[Vec<DChar>]) -> Option<usize> {
 
 /// The thin vertical line before the first dimmed word (T48.5): a second sign beside the colour, which in some themes is close to the
 /// colour of the procedure words. Drawn, not a character: it is in no copy, file, TNC or spot text. `rect` is the label of the word; the
-/// line stands just before its first character, one row high, in the dimmed-caption colour of the theme, and never blinks.
-pub fn paint_boundary(ui: &egui::Ui, rect: egui::Rect, size: f32, theme: &Theme) {
+/// line stands just before its first character, one row high, in the dimmed-caption colour of the theme, and never blinks. `below`: the word had no
+/// room in the row that was being filled ([`crate::textpanel::goes_below`]); its label begins in that row all the same, and the word in the next one.
+pub fn paint_boundary(ui: &egui::Ui, rect: egui::Rect, below: bool, size: f32, theme: &Theme) {
     let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(size)));
     let x = rect.left() - 1.0;
+    let top = if below {
+        rect.bottom() - row
+    } else {
+        rect.top()
+    };
     ui.painter().line_segment(
-        [egui::pos2(x, rect.top()), egui::pos2(x, rect.top() + row)],
+        [egui::pos2(x, top), egui::pos2(x, top + row)],
         egui::Stroke::new(1.0, theme.text_dim),
     );
 }
@@ -1073,7 +1082,7 @@ fn draw_paragraph(
                     let job = layout_job(only, size, text_theme);
                     let r = ui.add(egui::Label::new(job).wrap().selectable(true));
                     if mark.is_some() {
-                        paint_boundary(ui, r.rect, size, text_theme);
+                        paint_boundary(ui, r.rect, false, size, text_theme);
                     }
                     return;
                 }
@@ -1085,6 +1094,8 @@ fn draw_paragraph(
                         if crate::textpanel::gap_has_no_room(ui, seg, size, text_theme) {
                             continue;
                         }
+                        let below = mark == Some(si)
+                            && crate::textpanel::goes_below(ui, seg, size, text_theme);
                         match seg {
                             Segment::Job(v) => {
                                 let r = ui.add(
@@ -1092,7 +1103,7 @@ fn draw_paragraph(
                                         .selectable(true),
                                 );
                                 if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, size, text_theme);
+                                    paint_boundary(ui, r.rect, below, size, text_theme);
                                 }
                             }
                             Segment::Hovered(s) => {
@@ -1112,7 +1123,7 @@ fn draw_paragraph(
                                 );
                                 ui.add_space(room(beside(si + 1, true)));
                                 if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, size, text_theme);
+                                    paint_boundary(ui, r.rect, below, size, text_theme);
                                 }
                                 if let Some(h) = &s.hover {
                                     r.on_hover_text(h);
@@ -1131,7 +1142,7 @@ fn draw_paragraph(
                                     tip = format!("{place}\n{tip}");
                                 }
                                 if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, size, text_theme);
+                                    paint_boundary(ui, r.rect, below, size, text_theme);
                                 }
                                 if !alts.is_empty() {
                                     tip = format!("{}\n{tip}", alts.join("\n"));
@@ -2166,6 +2177,37 @@ mod tests {
         cx: &TranscriptCtx,
         at_s: f64,
     ) -> Vec<(String, f32)> {
+        let of = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => {
+                // the line the letters stand on: a line of a galley may be higher than its letters
+                let row = t.galley.rows.first()?;
+                let line = row.pos.y + row.glyphs.first()?.pos.y;
+                Some((t.galley.text().to_string(), t.pos.y + line))
+            }
+            _ => None,
+        };
+        let seen = |x: &(String, f32)| (0.0..300.0).contains(&x.1);
+        let shapes = shapes(ctx, view, v, cx, at_s);
+        shapes.iter().filter_map(of).filter(seen).collect()
+    }
+
+    /// One channel with the characters of `text`.
+    fn view_of(text: &str) -> ChannelView {
+        let mut v = view(0, &vec![1.0; text.len()]);
+        for (c, token) in v.chars.iter_mut().zip(tok(text)) {
+            c.token = token;
+        }
+        v
+    }
+
+    /// What such a frame draws.
+    fn shapes(
+        ctx: &egui::Context,
+        view: &mut TranscriptView,
+        v: &ChannelView,
+        cx: &TranscriptCtx,
+        at_s: f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 300.0));
         let input = egui::RawInput {
             screen_rect: Some(screen),
@@ -2178,17 +2220,7 @@ mod tests {
             });
         });
         out.textures_delta.clear();
-        let of = |s: &egui::epaint::ClippedShape| match &s.shape {
-            egui::Shape::Text(t) => {
-                // the line the letters stand on: a line of a galley may be higher than its letters
-                let row = t.galley.rows.first()?;
-                let line = row.pos.y + row.glyphs.first()?.pos.y;
-                Some((t.galley.text().to_string(), t.pos.y + line))
-            }
-            _ => None,
-        };
-        let seen = |x: &(String, f32)| (0.0..300.0).contains(&x.1);
-        out.shapes.iter().filter_map(of).filter(seen).collect()
+        out.shapes
     }
 
     /// The rectangle of one drawn row (a paragraph of 40 letters), headless, `avail` points wide.
@@ -2488,6 +2520,7 @@ mod tests {
         let (plain, ctx) = (Plain::default(), egui::Context::default());
         let cx = TranscriptCtx {
             sender_labels: true,
+            hide_noise: true, // RTTY: the column opens with the first label
             ..plain.cx()
         };
         let mut view = TranscriptView::default();
@@ -2498,6 +2531,71 @@ mod tests {
         assert!(!label(&mut view, &v));
         revise(&mut v, (1.0, 1.0), text, "CQ DE SP9ABC SP9ABC K", true);
         assert!(label(&mut view, &v));
+    }
+
+    /// T67.30: the room of the sender is there before the callsign is known, and the text stays where it is when it comes.
+    #[test]
+    fn the_text_does_not_move_when_the_sender_becomes_known() {
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        let cx = TranscriptCtx {
+            sender_labels: true,
+            ..plain.cx()
+        };
+        let mut view = TranscriptView::default();
+        let mut x = |text: &str| {
+            let mut v = view_of(text);
+            v.chars.iter_mut().for_each(|c| c.confidence = 1.0);
+            let shapes = shapes(&ctx, &mut view, &v, &cx, 0.0);
+            let texts = shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("CQ") => Some(t.pos.x),
+                _ => None,
+            });
+            let sender = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "SP9ABC");
+            (
+                texts.fold(f32::INFINITY, f32::min),
+                shapes.iter().any(sender),
+            )
+        };
+        let (before, named) = x("CQ CQ DE");
+        assert!(before.is_finite() && !named);
+        let (after, named) = x("CQ CQ DE SP9ABC SP9ABC K");
+        assert!(named, "the sender is known");
+        assert!((before - after).abs() < 0.1, "{before} then {after}");
+    }
+
+    /// T67.30: the line before the first unsettled word stands in the row of that word, also when the word had no room in the row above.
+    #[test]
+    fn the_line_of_the_boundary_stands_in_the_row_of_its_word() {
+        let (plain, ctx) = (Plain::default(), egui::Context::default());
+        let mut below = 0;
+        for lead in 20..60 {
+            let text = format!("{} HOWCOPY TU", "E".repeat(lead));
+            let mut v = view_of(&text);
+            for (i, c) in v.chars.iter_mut().enumerate() {
+                c.time_s = 1.0 + 0.01 * i as f64;
+            }
+            v.settled_t = Some(v.chars[lead].time_s);
+            let shapes = shapes(&ctx, &mut TranscriptView::default(), &v, &plain.cx(), 0.0);
+            let word = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().trim() == "HOWCOPY" => {
+                    let row = t.galley.rows.iter().find(|r| !r.glyphs.is_empty())?;
+                    below += usize::from(t.galley.rows.len() > 1);
+                    Some(t.pos + row.pos.to_vec2() + row.glyphs[0].pos.to_vec2())
+                }
+                _ => None,
+            });
+            let line = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some(*points)
+                }
+                _ => None,
+            });
+            let (word, line) = (word.expect("the word"), line.expect("the line"));
+            let place = format!("{lead}: the word at {word:?}, the line {line:?}");
+            assert!((line[0].x - word.x).abs() < 2.0, "{place}");
+            assert!(line[0].y < word.y && word.y < line[1].y + 1.0, "{place}");
+        }
+        assert!(below > 0, "a word went to the next row");
     }
 
     #[test]

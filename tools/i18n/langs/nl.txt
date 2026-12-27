@@ -5,7 +5,7 @@ stop | Stop
 record | Rec
 recording | Opname
 context | Context
-context_tip | corrigeert afgeronde uitzendingen met een taalmodel; gecorrigeerde tekens zijn onderstreept en de ruwe versie verschijnt onder de muis
+context_tip | corrigeert de tekst met een taalmodel, met «Doorlopend corrigeren» of de tweede mening al tijdens de uitzending; gecorrigeerde tekens zijn onderstreept en de ruwe versie verschijnt onder de muis
 context_needs_neural | context werkt alleen met de neurale decoder
 context_rolling | Doorlopend corrigeren
 context_rolling_tip | De context corrigeert de tekst tijdens het uitzenden, tot 12 s terug, in plaats van na afloop. Alleen in het gebied Ragchew. Tekst die nog kan veranderen is gedimd.
@@ -19,9 +19,10 @@ context_rolling_fixed | vast zolang Doorlopend corrigeren aan staat
 context_rolling_no_lm | {} niet gevonden: doorlopend corrigeren met het gebruikelijke taalmodel en zonder woordbonus.
 context_rolling_no_words | {} niet gevonden: doorlopend corrigeren zonder woordbonus.
 second_opinion | Tweede mening
-second_opinion_tip | Een tweede decoder leest de tekst nog eens uit het geluid als de eerste niet zeker was, en zet er zijn eigen lezing voor in de plaats. Dat gebeurt na afloop van de uitzending, of bij «Doorlopend corrigeren» om de paar seconden; dan leest hij ook alle tekst van handsleutels en bugs opnieuw, omdat de spaties daarin vaak niet kloppen. Gewijzigde letters en cijfers zijn onderstreept; een verschoven spatie wordt niet gemarkeerd. Waar niemand zond, blijft een klein «ruis» staan. Let op: ook een roepnaam kan veranderen, vooral als die niet in de database staat. Alleen CW. Kost meer processortijd.
+second_opinion_tip | Een tweede decoder leest de tekst nog eens uit het geluid als de eerste niet zeker was, en zet er zijn eigen lezing voor in de plaats; bij «Doorlopend corrigeren» leest hij ook alle tekst van handsleutels en bugs opnieuw. Gewijzigde letters en cijfers zijn onderstreept; een verschoven spatie wordt niet gemarkeerd. Waar niemand zond, blijft een klein «ruis» staan. Achter een CW-filter van de ontvanger dat smaller is dan ongeveer 150 Hz blijft de eerste lezing staan. Alleen CW. Kost meer processortijd.
 second_opinion_cw | alleen CW, met de neurale decoder (tabblad Decoder)
-second_opinion_hint | De lijst met roepnamen, de notities en de spots wachten op de tweede mening: een paar seconden na het einde van een uitzending, zonder pauzes tot een minuut. De kaarten en het alarm beginnen met de eerste lezing. N1MM krijgt alleen de eerste lezing.
+app:second_opinion_hint | Een tweede decoder leest onzekere tekst nog eens uit het geluid en verbetert die na een paar seconden, in de modus «Alle» na afloop van de uitzending. Een roepnaam die niet in de database staat, kan veranderen in een die erop lijkt en er wel in staat: ga met de muis erover om de eerste lezing te zien. De lijst met roepnamen, de notities en de spots wachten op die verbetering; de kaarten en het alarm niet. N1MM krijgt alleen de eerste lezing. Zet dit uit op een trage computer.
+web:second_opinion_hint | Een tweede decoder leest onzekere tekst nog eens uit het geluid en verbetert die na een paar seconden, in de modus «Alle» na afloop van de uitzending. Een roepnaam die niet in de database staat, kan veranderen in een die erop lijkt en er wel in staat: ga met de muis erover of tik erop om de eerste lezing te zien. De lijst met roepnamen, de notities en de spots wachten op die verbetering; de kaarten en het alarm niet. N1MM krijgt alleen de eerste lezing. Zet dit uit op een trage computer.
 second_opinion_no_lm | {} niet gevonden: geen tweede mening.
 second_opinion_band | De band wordt gedecodeerd met de instelling van de start. Een wijziging werkt als de band opnieuw wordt gestart.
 context_missing_file | {} ontbreekt naast het programma en in de werkmap
@@ -49,7 +50,8 @@ tut_marks_text | De decoder geeft aan hoe zeker hij van elk teken is; een zeker 
 tut_marks_example | Voorbeeld, verzonnen om elke markering te tonen: in CQ DE SP9ABC? is de 9 gelezen met 45 % zekerheid (grijs); de A is de correctie van de context voor een H (oranje onderstreping; de eerste lezing staat in de tooltip); de B is gelezen met 58 % en de tweede keuze 8 met 37 % (paarse onderstreping, verhoogde 8); het ? kon niet worden gelezen (zekerheid onder 30 %).
 tut_marks_grey | Grijs (9): de decoder is niet zeker van het teken; de zekerheid ligt onder de grensswaarde voor grijs (standaard 60 %).
 tut_marks_q | ? : de zekerheid ligt onder de grens voor het vraagteken (standaard 30 %), dus het teken is onleesbaar en het programma raadt niet.
-tut_marks_orange | Oranje onderstreping (A): de context of de tweede mening heeft dit teken veranderd nadat de uitzending was afgelopen. Ga met de muis erover om de eerste lezing te zien.
+app:tut_marks_orange | Oranje onderstreping (A): dit teken is even later veranderd. Het is verbeterd door de context of door de tweede mening: een tweede decoder die onzekere tekst nog eens uit het geluid leest. Ga met de muis erover om de eerste lezing te zien.
+web:tut_marks_orange | Oranje onderstreping (A): dit teken is even later veranderd. Het is verbeterd door de context of door de tweede mening: een tweede decoder die onzekere tekst nog eens uit het geluid leest. Ga met de muis erover of tik erop om de eerste lezing te zien.
 tut_marks_noise | … in een regel, of een klein «ruis» in plaats van een hele tekst: volgens de tweede mening zond daar niemand. Ga met de muis erover om de eerste lezing te zien.
 tut_marks_purple | Paarse onderstreping met een klein verhoogd teken (B en 8): de tweede keuze van de decoder. Bij „in de tekst” wordt het verhoogde teken getoond; bij „bij aanwijzen” alleen in de tooltip („B 58 % · 8 37 %”); bij „uit” helemaal niet.
 tut_next | Volgende
@@ -79,6 +81,7 @@ settings_backup_note | \s(oud bestand: settings.json.bak)
 settings_save_error | instellingen opslaan: {}
 time | Tijd: {} s
 overruns | verloren geluid: {} s
+overruns_tip | De computer kan het niet bijhouden. Zet de tweede mening uit: Instellingen, tabblad Context.
 clear | Wissen
 uncertain_lt | onzeker <
 unreadable_for | "?" voor

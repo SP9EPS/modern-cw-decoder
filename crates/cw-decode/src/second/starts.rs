@@ -40,6 +40,18 @@ fn evidence(x: f32, left: Left) -> f32 {
     }
 }
 
+/// The usual log-odds of a sign that nobody sends, where a transmission begins.
+const USUAL_ODDS: f32 = -12.6;
+
+/// The log-odds of the network for a `token` behind the filter of a receiver: `odds(token)` less what most signs have there more than usual. The AGC makes the noise before a
+/// transmission as loud as the station, and the network takes its end for that of a sign, of any one.
+pub(super) fn odds_behind(odds: impl Fn(u8) -> Option<f32>, token: u8) -> Option<f32> {
+    let mut all: Vec<f32> = SIGNS.filter_map(&odds).collect();
+    all.sort_by(f32::total_cmp);
+    let most = all.get(all.len() / 2)?;
+    odds(token).map(|x| x - (most - USUAL_ODDS).max(0.0))
+}
+
 /// Whether the sign `whole` turns into `left` when it loses its first marks, or when its first dash is cut to a dot.
 fn turns_into(whole: u8, left: u8) -> bool {
     let (Some(x), Some(y)) = (morse::pattern(whole), morse::pattern(left)) else {
@@ -457,12 +469,33 @@ mod tests {
     }
 
     #[test]
+    fn behind_a_filter_a_sign_has_to_stand_out_from_the_others() {
+        let odds = |usual: f32| {
+            move |t: u8| {
+                (t < 40).then_some(match t {
+                    7 => usual + 5.0,
+                    8 => 9.0,
+                    _ => usual,
+                })
+            }
+        };
+        let near = |x: Option<f32>, want: f32| assert!((x.unwrap() - want).abs() < 1e-5, "{x:?}");
+        // the noise before a transmission is loud, and the network hears any sign more easily
+        near(odds_behind(odds(-8.6), 7), -7.6);
+        near(odds_behind(odds(-8.6), 9), -12.6);
+        // as usual, or less
+        near(odds_behind(odds(-12.6), 7), -7.6);
+        near(odds_behind(odds(-15.0), 7), -10.0);
+        assert!(odds_behind(odds(-8.6), 45).is_none() && odds_behind(|_| None, 7).is_none());
+    }
+
+    #[test]
     fn a_callsign_in_the_text_of_the_network_is_put_right() {
         let r = super::super::tests::reader(SecondConfig::default(), &["EA4XYZ", "K1ABC"]);
         let text = |s: &str| token::encode(s).unwrap();
         let net = rows(&chars("A4XYZ 5NN K1ABC"));
         let right = |s: &str| {
-            r.put_right(&net, 0, &text(s), None)
+            r.put_right(&net, 0, &text(s), None, false)
                 .map(|t| token::decode(&t))
         };
         assert_eq!(
@@ -470,7 +503,7 @@ mod tests {
             Some("EA4XYZ 5NN K1ABC")
         );
         assert_eq!(
-            r.put_right(&net, 0, &text(" A4XYZ 5NN K1ABC "), None),
+            r.put_right(&net, 0, &text(" A4XYZ 5NN K1ABC "), None, false),
             Some(text(" EA4XYZ 5NN K1ABC "))
         );
         assert!(right("EA4XYZ 5NN K1ABC").is_none() && right("A4XYZ").is_none());
@@ -487,9 +520,9 @@ mod tests {
             ..SecondConfig::default()
         };
         let r = super::super::tests::reader(cfg, &["EA4XYZ", "K1ABC"]);
-        let got = r.put_right(&net, 0, &text("A4XYZ 5NN K1ABC5NN"), None);
+        let got = r.put_right(&net, 0, &text("A4XYZ 5NN K1ABC5NN"), None, false);
         assert_eq!(got, Some(text("EA4XYZ 5NN K1ABC5NN")));
-        assert_eq!(r.put_right(&net, 0, &text("K1ABC5NN"), None), None);
+        assert_eq!(r.put_right(&net, 0, &text("K1ABC5NN"), None, false), None);
     }
 
     /// A long sign of a slow station takes more than the silence that ends a transmission: the text before has the first signs of the
@@ -505,7 +538,7 @@ mod tests {
             let a = real.len() - 5;
             let from = ((real[a].start_s - 0.189) / 0.016).round() as usize + 1;
             assert_eq!(is_joined(&net, from), right.is_none());
-            let got = r.put_right(&net, from, &text("A4XYZ"), None);
+            let got = r.put_right(&net, from, &text("A4XYZ"), None, false);
             assert_eq!(got, right.map(text));
         }
         // the speed of a single sign is that of the text before it

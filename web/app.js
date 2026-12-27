@@ -160,6 +160,7 @@ const app = {
   source: null,
   node: null,
   wavRun: null,
+  secondPlace: null, // {on, why} from the decoder worker, null before the first session
   sdrRun: null, // the SDR of the bridge that is received (the same object as `wavRun`: it swaps sessions and stops like a file) or null
   tracks: [], // the confirmed tracks (Hz) seen in the spectrum, from the decoder (T39.67)
   textKept: false, // the text of an earlier session stays under a file that was opened over a capture (its cards start fresh)
@@ -550,6 +551,8 @@ function renderStatus() {
   if (note.textContent !== noteText) note.textContent = noteText;
   $('status-offline').textContent = app.offlineReady ? t('offline_ready') : '';
   $('status-overruns').textContent = app.stats.dropped > 0 ? t('overruns', decimalText(Math.max(0.1, app.stats.dropped / (app.rate || 48000)), 1)) : '';
+  // what costs the most processor time and can be left out (T67.30)
+  $('status-overruns').title = app.stats.dropped > 0 && secondWanted() && secondOffReason() === null ? t('overruns_tip') : '';
   $('context-note').textContent = app.contextNote?.() ?? '';
   renderTnc();
 }
@@ -845,9 +848,11 @@ function ensureWorker() {
     return m;
   });
   app.workerReady.catch(() => {});
-  const noSimd = new URLSearchParams(location.search).has('nosimd');
+  const params = new URLSearchParams(location.search);
+  const noSimd = params.has('nosimd');
   app.wf?.newClock();
-  worker.postMessage({ type: 'init', base: './dist/', simd: !noSimd });
+  // `noplace`: the second opinion is made in the decoder worker, as in a browser that cannot start a worker in it (T67.27; tests and measurements)
+  worker.postMessage({ type: 'init', base: './dist/', simd: !noSimd, place: !params.has('noplace') });
   worker.postMessage({ type: 'contrast', db: Number(store.get('contrast', '45')) });
   return app.workerReady;
 }
@@ -903,6 +908,9 @@ function onWorkerMessage(m) {
       if (m.seq !== app.scpSeq) break; // the answer to an older question (the book changed meanwhile)
       app.scpInfo = m;
       fillAboutTab();
+      break;
+    case 'second':
+      app.secondPlace = { on: m.on, why: m.why }; // whether a worker of its own makes the second opinion; read by the tests (T67.27)
       break;
     case 'tnc':
       if (app.onTnc) app.onTnc(m.bytes);
@@ -1043,7 +1051,7 @@ function onWorkerMessage(m) {
     case 'level':
       app.level = Math.max(app.level - 3, m.db); // peaks rise at once and fall slowly
       if (m.db > -1) app.clipUntil = performance.now() + 2000;
-      app.stats = { dropped: m.dropped, streamTime: m.streamTime, busyMs: m.busyMs, audioS: m.audioS, calls: m.calls, maxCallMs: m.maxCallMs };
+      app.stats = { dropped: m.dropped, streamTime: m.streamTime, busyMs: m.busyMs, audioS: m.audioS, calls: m.calls, maxCallMs: m.maxCallMs, elsewhere: m.elsewhere };
       app.transcript?.setNow(m.streamTime); // B2: a pause closes the newest transmission, which is then dimmed by its mean
       renderStatus();
       updateCompact();
@@ -3798,7 +3806,7 @@ function syncRolling() {
   if (app.transcript) app.transcript.setRollingActive(rollingInForce());
 }
 
-/** The switch "Second opinion" (T67.7; off by default since T67.25, kept in `second_opinion`, one value for all areas as in the program). */
+/** The switch "Second opinion" (T67.7; on by default, kept in `second_opinion`, one value for all areas as in the program). */
 function secondWanted() {
   return $('second-check').checked;
 }
@@ -3830,6 +3838,36 @@ function syncSecond() {
   $('second-note').hidden = note === '';
   $('second-note').textContent = note;
   renderTnc(); // which reading N1MM gets
+}
+
+/**
+ * A finger has no hover: a tap on an underlined letter or a sign of the transcript shows its tip (what the first reading had, T67.30) until the next
+ * touch or a scroll. A letter is narrower than a finger, so the nearest one within half a finger counts.
+ */
+function initTouchTips(box) {
+  let tip = null;
+  const hide = () => {
+    tip?.remove();
+    tip = null;
+  };
+  document.addEventListener('pointerdown', hide, true);
+  box.addEventListener('scroll', hide);
+  box.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse' || !(e.target instanceof Element)) return;
+    const away = (r) => Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom));
+    let best = null;
+    for (const el of e.target.closest('.row')?.querySelectorAll('.txt .rev[title], .txt .gone[title]') ?? []) {
+      const [d, r] = [away(el.getBoundingClientRect()), el.getBoundingClientRect()];
+      if (d <= 16 && !(best?.d <= d)) best = { d, r, text: el.title };
+    }
+    if (!best) return;
+    tip = Object.assign(document.createElement('div'), { className: 'learn-gloss touch-tip', textContent: best.text.replace(`\n${t('call_tip')}`, '') });
+    tip.setAttribute('role', 'tooltip');
+    document.body.append(tip);
+    tip.style.left = `${Math.max(4, Math.min(best.r.left, window.innerWidth - tip.offsetWidth - 4))}px`;
+    const under = best.r.bottom + 4;
+    tip.style.top = `${under + tip.offsetHeight > window.innerHeight ? best.r.top - tip.offsetHeight - 4 : under}px`;
+  });
 }
 
 /** The running session has another receiver (RTTY or CW, neural or classic) than the page wants now: that needs a new session. */
@@ -6120,7 +6158,9 @@ async function finishSession() {
  * microphone path, as fast as the worker takes them. Used by the browser tests and the
  * performance measurement; nothing is sent anywhere. Returns timing and the worker's statistics.
  * `options.config` overrides fields of the configuration, `options.context` turns on decoding
- * with context (loads the language model first).
+ * with context (loads the language model first). The second opinion is made in the decoder worker, so that the text does not depend on the speed of the
+ * computer; `options.elsewhere` has its own worker make it, as on the air (T67.27): then give `options.pace`, how many times faster than on the air the
+ * blocks come at most, and `options.answerMs` shortens the time that worker has for an answer.
  */
 async function feedPcm(samples, rate = 48000, options = {}) {
   if (app.state !== 'idle') throw new Error('the decoder is busy');
@@ -6135,6 +6175,11 @@ async function feedPcm(samples, rate = 48000, options = {}) {
   }
 }
 
+/** Waits until the worker of the second opinion is there, or is known not to come. */
+async function placeKnown() {
+  while (!app.secondPlace) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 async function feedPcmRun(samples, rate, options) {
   const ready = ensureWorker();
   await ready;
@@ -6145,8 +6190,10 @@ async function feedPcmRun(samples, rate, options) {
   const { sourceEnd, workerEnd } = makeChannel();
   const started = waitFor('started');
   const tStart = performance.now();
-  app.worker.postMessage({ type: 'start', config, port: workerEnd }, [workerEnd]);
+  app.secondPlace = null;
+  app.worker.postMessage({ type: 'start', config, port: workerEnd, place: options.elsewhere === true, answerMs: options.answerMs }, [workerEnd]);
   await started;
+  if (options.elsewhere) await placeKnown();
   const startMs = performance.now() - tStart;
   app.stats = { dropped: 0, streamTime: 0, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0 };
   app.inputLabel = 'test';
@@ -6157,9 +6204,17 @@ async function feedPcmRun(samples, rate, options) {
   let inflight = 0;
   let next = 0;
   const t0 = performance.now();
+  const due = (n) => (options.pace ? t0 + (n * BLOCK * 1000) / rate / options.pace : 0);
   await new Promise((resolve) => {
+    let timer = 0;
     const pump = () => {
       while (inflight < POOL && next < blocks) {
+        const early = due(next) - performance.now();
+        if (early > 0) {
+          clearTimeout(timer);
+          timer = setTimeout(pump, early);
+          return;
+        }
         const buffer = free.pop() || new ArrayBuffer((HEADER + BLOCK) * 4);
         const view = new Float32Array(buffer);
         view[0] = 0;
@@ -7384,6 +7439,14 @@ function aboutLink(label, href) {
   return a;
 }
 
+/** A line of the About tab with a link in it. The link stays the same element when the text around it changes, so that it keeps the focus. */
+function fillAboutLine(line, before, label, href, after) {
+  if (!line.firstElementChild) line.replaceChildren('', aboutLink(label, href), '');
+  const link = line.firstElementChild;
+  link.previousSibling.data = before;
+  link.nextSibling.data = after;
+}
+
 /** Asks the worker which callsign book the decoding would use and its release (answered by `scprelease`). */
 function requestScpRelease() {
   app.scpSeq += 1;
@@ -7402,9 +7465,9 @@ function fillAboutTab() {
   if (!coffee.hidden) coffee.href = BUY_ME_A_COFFEE_URL;
   const info = app.scpInfo || { loaded: false, release: null };
   const line = scpLine(t, info.release, info.loaded);
-  $('about-scp').replaceChildren(aboutLink(SCP_NAME, SCP_URL), document.createTextNode(line.slice(SCP_NAME.length)));
+  fillAboutLine($('about-scp'), '', SCP_NAME, SCP_URL, line.slice(SCP_NAME.length));
   const [before, after] = splitAtLink(t('about_rbn'));
-  $('about-data').replaceChildren(document.createTextNode(before), aboutLink(RBN_DOMAIN, RBN_URL), document.createTextNode(after));
+  fillAboutLine($('about-data'), before, RBN_DOMAIN, RBN_URL, after);
 }
 
 // ---------- the width of the side panel (T39.4) ----------
@@ -8241,7 +8304,7 @@ function init() {
     syncRolling();
     sendModeChange(); // as a change of the profile: a running session gets the new context, `contextKey` holds the switch
   });
-  $('second-check').checked = store.get('second_opinion', '0') === '1';
+  $('second-check').checked = store.get('second_opinion', '1') === '1';
   $('second-check').addEventListener('change', () => {
     store.set('second_opinion', $('second-check').checked ? '1' : '0');
     syncSecond();
@@ -8589,6 +8652,7 @@ function init() {
     const shown = el ? app.transcript.shownWord(el) : null;
     if (shown) copyCall(shown);
   });
+  initTouchTips($('decoded-text'));
   $('copy-btn').addEventListener('click', copyAll);
   $('download-btn').addEventListener('click', download);
   initMarkButton();

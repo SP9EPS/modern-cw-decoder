@@ -47,17 +47,18 @@ Dodane w grudniu 2026. Większość tytułów prowadzi do opisu w podręczniku.
 
 **Czyta więcej, a zmyśla mniej**
 
-- **[Druga opinia](guide/features.pl.md#druga-opinia).** Gdy program nie jest pewien nadania,
-  drugi dekoder, zbudowany zupełnie inaczej, czyta je jeszcze raz z dźwięku, od pierwszej
-  kropki do ostatniej. Na prawdziwych nagraniach z zawodów znak stacji wołającej był dzięki niej
+- **[Druga opinia](guide/features.pl.md#druga-opinia).** Gdy program nie jest pewien tekstu,
+  drugi dekoder, zbudowany zupełnie inaczej, czyta go jeszcze raz z dźwięku i poprawia po kilku
+  sekundach, jeszcze w trakcie nadawania. Na prawdziwych nagraniach z zawodów znak stacji wołającej był dzięki niej
   w tekście w **64,9%** łączności z logów, a bez niej w 58,7%. W nadaniach, które przeczytała
   drugi raz, było o jedną trzecią mniej znaków, których nie ma żadna znana stacja. Poprawione
-  litery i cyfry są podkreślone, a pierwszy odczyt zobaczysz po najechaniu myszą. Na początku
-  jest wyłączona: włączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**.
+  litery i cyfry są podkreślone, a pierwszy odczyt zobaczysz po najechaniu myszą. Druga opinia
+  czyta też za filtrem CW odbiornika, do około 150 Hz. Jest domyślnie włączona; wyłączysz ją
+  w Ustawieniach, karta **Kontekst**.
 - **[Rozmowy, klucz sztorcowy i bug](guide/features.pl.md#druga-opinia).** Rozmowa poprawia się
-  już w trakcie nadawania. Gdy włączysz drugą opinię, pomaga w tym także ona: wie, jak rozmawiają
+  już w trakcie nadawania. Teraz pomaga w tym także druga opinia: wie, jak rozmawiają
   krótkofalowcy, i czyta też to, co nadano ręcznie, gdzie litery są często dobre, a odstępy
-  błędne. W symulowanych rozmowach udział błędnych liter spadł dzięki niej z 8,44% do **2,43%** przy nadawaniu
+  błędne. W symulowanych rozmowach udział błędnych liter spadł z 8,44% do **2,43%** przy nadawaniu
   ręcznym i z 2,24% do **0,29%** przy kluczu elektronicznym.
 - **[RTTY w zanikach](guide/features.pl.md#zawody-rtty).** Odczyt śledzi poziom każdego z dwóch
   tonów, więc zaniki selektywne mniej mu szkodzą. Poprawianie tekstu po końcu nadania jest do
@@ -177,11 +178,11 @@ nad nim. **Nie dodawaj wierszy do siebie.** Pochodzą z różnych pomiarów, a n
 *Odczytane stacje wołające* to łączności z logów, w których znak stacji wołającej był w tekście programu,
 najczęściej dlatego, że powtórzyła go stacja na CQ. W kolumnie *O ile* „punkty” to różnica między dwoma wynikami
 w procentach (58,7% → 64,9% to +6,2 punktu), a „%” liczy się od wartości sprzed zmiany. Przy błędach i przy czasie
-minus oznacza poprawę. Druga opinia jest na początku wyłączona: wiersze, które ją wymieniają, pokazują, co daje po włączeniu.
+minus oznacza poprawę.
 
 | Pomysł i co robi | Przed → po | O ile | Na czym zmierzono |
 |---|---|---|---|
-| **Druga opinia.** Drugi dekoder czyta niepewne nadanie jeszcze raz, z dźwięku. | odczytane stacje wołające: 58,7%&nbsp;→&nbsp;**64,9%** | +6,2&nbsp;punktu | prawdziwe nagrania |
+| **Druga opinia.** Drugi dekoder czyta niepewny tekst jeszcze raz, z dźwięku. | odczytane stacje wołające: 58,7%&nbsp;→&nbsp;**64,9%** | +6,2&nbsp;punktu | prawdziwe nagrania |
 | | znaki w tekście, których nie ma żadna znana stacja (na godzinę jednego sygnału, w nadaniach czytanych drugi raz): 72,75&nbsp;→&nbsp;**49,00** | −33% | prawdziwe nagrania |
 | **Zgubiona pierwsza litera.** `L1ABC` znów staje się `DL1ABC`, gdy zgadzają się lista znaków, język i ślad w dźwięku. | odczytane stacje wołające, z&nbsp;2902: 2062&nbsp;→&nbsp;**2070** | +0,4% | prawdziwe nagrania |
 | **Znaki słyszane niedawno.** Stacja, która była tu przed minutą, jest bardziej prawdopodobna niż podobna, której nie było. | odczytane stacje wołające, z&nbsp;2902: 2070&nbsp;→&nbsp;**2091** | +1,0% | prawdziwe nagrania |
@@ -234,12 +235,12 @@ Dwa niezależne wybory na górnym pasku: **co dekodować** (Jeden / Wiele / RTTY
   sąsiednie stacje.
 - **Alarm własnego znaku.** Pasek (i dźwięk, jeśli chcesz), gdy słychać Twój znak, coś różniącego się od niego
   o jeden znak albo fragment typu `SP9?`. Możesz też obserwować inne znaki, na przykład wyprawę DX.
-- **Kontekst, który zaznacza poprawki.** Po każdym nadaniu model językowy i baza znaków Super Check Partial mogą
+- **Kontekst, który zaznacza poprawki.** Kilka sekund po pierwszym odczycie model językowy i baza znaków Super Check Partial mogą
   poprawić tekst. Poprawione litery i cyfry są podkreślone, a oryginalny odczyt takiego słowa widać po najechaniu myszą.
 - **Pokazuje, na ile jest pewny.** Niepewne litery są szare, nieczytelne zamieniają się w `?`, a drugi wybór dekodera
   może stać obok litery.
 - **Lekki dla komputera.** Nie potrzebuje karty graficznej: pierwszy odczyt zajmuje poniżej 1% jednego rdzenia
-  procesora na sygnał. Druga opinia, jeśli ją włączysz, pracuje tylko wtedy, gdy program nie jest pewien.
+  procesora na sygnał. Druga opinia pracuje tylko wtedy, gdy program nie jest pewien.
 - **Prywatny z założenia.** Dźwięk i tekst nie opuszczają Twojego komputera. Program na Windows rozmawia tylko z
   tym, co sam do niego podłączysz: z loggerem, radiem i odbiornikiem SDR.
 - **Zawsze wiesz, co robi.** Pierwszy element paska stanu mówi to jednym słowem i jednym symbolem.
@@ -551,9 +552,9 @@ Odbiornik i Pasmo; opis po angielsku: [SDR](guide/sdr.md). Częstotliwość radi
 <details>
 <summary><b>Dlaczego słowo zmieniło się po kilku sekundach?</b></summary>
 
-Po nadaniu, a w rozmowie co kilka sekund, kontekst poprawia to, co nie pasuje. Jeśli włączysz **Drugą opinię**, drugi
-dekoder czyta też niepewne nadanie jeszcze raz z dźwięku. Zmienione litery i cyfry są podkreślone; najedź na nie myszą, a
-zobaczysz pierwszy odczyt. Przełączniki są w Ustawieniach, karta **Kontekst**. Więcej: [podręcznik](guide/features.pl.md#druga-opinia).
+Co kilka sekund, jeszcze w trakcie nadawania, kontekst poprawia to, co nie pasuje, a drugi dekoder czyta niepewny tekst
+jeszcze raz z dźwięku (**Druga opinia**). Zmienione litery i cyfry są podkreślone; najedź na nie myszą, a zobaczysz pierwszy
+odczyt. Przełączniki są w Ustawieniach, karta **Kontekst**. Więcej: [podręcznik](guide/features.pl.md#druga-opinia).
 </details>
 
 <details>

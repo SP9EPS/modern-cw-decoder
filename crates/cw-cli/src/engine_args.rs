@@ -563,12 +563,13 @@ pub fn rolling_applies(profile: &ContextProfile) -> bool {
 }
 
 /// The second opinion of `--second-lm`: every transmission that needs one is read again, however long it takes; with `--rolling` it
-/// knows conversations as well, as in the programs.
+/// knows conversations as well, as in the programs. A transmission is read in parts, as for one station in the programs.
 pub(crate) fn second_opinion(lm: Option<&Path>, rolling: bool) -> Option<SecondOpinion> {
     lm.map(|p| SecondOpinion {
         lm_path: p.to_path_buf(),
         at_once: 0,
         talk: rolling,
+        in_parts: true,
     })
 }
 
@@ -589,6 +590,18 @@ impl ContextArgs {
             bail!("--words, --abbrev and the word bonuses do not apply to {command}");
         }
         Ok(())
+    }
+
+    /// [`ContextArgs::config`] for the tracks of a band (the `iq` commands of `cw-lab`): the second opinion reads whole transmissions, as the
+    /// programs do there. With `parts` it reads them in parts, as the programs do for one station; an error without `--second-lm`.
+    pub fn config_of_tracks(&self, parts: bool) -> Result<Option<ContextConfig>> {
+        let mut config = self.config()?;
+        match config.as_mut().and_then(|c| c.second.as_mut()) {
+            Some(second) => second.in_parts = parts,
+            None if parts => bail!("--second-parts needs --second-lm"),
+            None => {}
+        }
+        Ok(config)
     }
 
     /// The context these flags ask for (`None` without `--context`). Without `--context` the
@@ -800,6 +813,27 @@ mod tests {
             rolling: false,
             second_lm: None,
             words: WordsArgs::default(),
+        }
+    }
+
+    #[test]
+    fn one_station_is_read_in_parts_and_the_tracks_of_a_band_are_not() {
+        let mut a = ctx_args();
+        a.context = true;
+        a.lm = Some(PathBuf::from("lm.json"));
+        // nothing to say without a second opinion
+        assert!(a.config_of_tracks(false).unwrap().unwrap().second.is_none());
+        assert_eq!(
+            a.config_of_tracks(true).unwrap_err().to_string(),
+            "--second-parts needs --second-lm"
+        );
+        a.second_lm = Some(PathBuf::from("models/lm-v1.json"));
+        let parts = |c: Option<ContextConfig>| c.unwrap().second.unwrap().in_parts;
+        for rolling in [false, true] {
+            a.rolling = rolling;
+            assert!(parts(a.config().unwrap()));
+            assert!(!parts(a.config_of_tracks(false).unwrap()));
+            assert!(parts(a.config_of_tracks(true).unwrap()));
         }
     }
 

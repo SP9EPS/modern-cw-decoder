@@ -165,13 +165,13 @@ Oba widoki są na dwóch zrzutach na początku tego rozdziału.
 
 ## Kontekst, podpowiedzi znaków i alternatywne odczyty
 
-**Co daje.** Doświadczony operator czyta rytm i kontekst; dekoder też. Po zakończeniu nadania
+**Co daje.** Doświadczony operator czyta rytm i kontekst; dekoder też. Kilka sekund po pierwszym odczycie
 model językowy i baza znaków Super Check Partial (SCP) mogą poprawić tekst. **Zmienione litery i cyfry są
 podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.** Sam przesunięty odstęp nie ma oznaczenia.
 
-<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Dwa znaki i numer poprawione po końcu nadania: zmienione litery i cyfra są podkreślone, a pierwszy odczyt pokazuje się po najechaniu myszą" width="760"></p>
+<p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Dwa znaki i numer poprawione po chwili: zmienione litery i cyfra są podkreślone, a pierwszy odczyt pokazuje się po najechaniu myszą" width="760"></p>
 
-- **Poprawione litery** mają pomarańczowe podkreślenie; po najechaniu zobaczysz pierwszy odczyt.
+- **Poprawione litery** mają pomarańczowe podkreślenie; po najechaniu (na telefonie: po dotknięciu) zobaczysz pierwszy odczyt.
 - **Oznaczenia znaków wywoławczych**: **√** znaczy, że znak jest w bazie SCP, **≈** że jest w niej bardzo podobny; lista
   ostatnich znaków pokazuje kraj i to, ile razy znak usłyszano.
 - **Niepewne litery** są szare, nieczytelne zamieniają się w `?`, a drugi wybór dekodera można
@@ -184,7 +184,7 @@ podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.**
 2. W obszarze Ragchew zostaw włączone **Poprawiaj na bieżąco**: tekst jest poprawiany, gdy stacja
    jeszcze nadaje (do około 12 sekund wstecz). Program korzysta przy tym z modelu tego, jak rozmawiają krótkofalowcy, i z
    listy zwykłych słów i skrótów CW.
-3. **Druga opinia** jest na początku wyłączona. Co daje i ile kosztuje, mówi następny rozdział.
+3. Zostaw włączoną **Drugą opinię** (następny rozdział).
 4. W karcie **Wygląd** wybierz, jak oznaczać niepewne litery, czy alternatywne odczyty pokazywać
    w podpowiedzi czy w tekście i czy przygaszać nadania o niskiej pewności.
 5. Kliknij znak w tekście, na liście **Znaki wywoławcze** albo na karcie, by go skopiować;
@@ -196,10 +196,8 @@ klasycznym. RTTY ma oznaczenia znaków, a jeśli chcesz spróbować, także wła
 
 ## Druga opinia
 
-Na początku jest wyłączona. Włączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**.
-
-**Co daje.** Gdy sieć neuronowa nie jest pewna nadania, drugi dekoder, zbudowany zupełnie inaczej, czyta je jeszcze raz
-z dźwięku, od pierwszej kropki do ostatniej, a jego tekst zastępuje pierwszy. Na prawdziwych nagraniach z zawodów znak
+**Co daje.** Gdy sieć neuronowa nie jest pewna tekstu, drugi dekoder, zbudowany zupełnie inaczej, czyta go jeszcze raz
+z dźwięku i poprawia po kilku sekundach, jeszcze w trakcie nadawania. Na prawdziwych nagraniach z zawodów znak
 stacji wołającej był dzięki niej w tekście w 64,9% łączności z logów, a bez niej w 58,7%. Jak to działa i co dała każda jej
 część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-reads.md).
 
@@ -209,9 +207,9 @@ część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-rea
 
 | Na ekranie | Co to znaczy |
 |---|---|
-| **Pomarańczowe podkreślenie** w tekście | Ta litera lub cyfra została zmieniona albo dodana po pierwszym odczycie. Po najechaniu myszą podpowiedź mówi **druga opinia** i pokazuje słowa, które stały tu wcześniej. Sam przesunięty odstęp nie ma oznaczenia. |
+| **Pomarańczowe podkreślenie** w tekście | Ta litera lub cyfra została zmieniona albo dodana po pierwszym odczycie. Po najechaniu myszą podpowiedź mówi **druga opinia** i pokazuje słowa, które stały tu wcześniej; na telefonie dotknij litery. Sam przesunięty odstęp nie ma oznaczenia. |
 | Mały napis **szum**, a wewnątrz wiersza **…** | Druga opinia uznała, że nikt tam nie nadawał, i zabrała tekst. Po najechaniu zobaczysz, co tam stało. Ten napis nie jest kopiowany razem z tekstem. |
-| **1. odczyt** obok tytułu karty wymiany | Któraś wartość na karcie czeka jeszcze na drugą opinię. |
+| **1. odczyt** obok tytułu karty wymiany albo karty DX | Coś na karcie czeka jeszcze na drugą opinię. |
 | **✓ G4XYA ≠ G4XYZ?** w miejscu tego tytułu, drugi znak na pomarańczowo | Program na komputer z [danymi z N1MM](#dane-z-n1mm-logger): w logu masz G4XYA, a druga opinia czyta G4XYZ. Sprawdź wpis w logu. |
 | Podkreślona wartość na karcie, a obok mała i przekreślona | Zmieniła ją druga opinia. Przekreślone jest to, co karta pokazywała wcześniej. |
 | **czekam na drugą opinię…** na liście znaków albo blady **…** przy jej tytule | Program odczytał znak, którego druga opinia jeszcze nie sprawdziła. |
@@ -223,7 +221,7 @@ część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-rea
 |---|---|
 | Tekst na ekranie, litery na waterfallu | od razu pierwszy odczyt, potem w jego miejscu poprawki |
 | Karta wymiany, karty kanałów, karta DX, Radar | od razu pierwszy odczyt, potem w jego miejscu tekst końcowy |
-| Lista znaków, Notatnik QSO, spoty dla loggera | tylko tekst końcowy: kilka sekund później, a gdy stacja nadaje bez przerw, najwyżej po minucie |
+| Lista znaków, Notatnik QSO, spoty dla loggera | tylko tekst końcowy: kilka sekund później, w trybie **Wiele** i przy całym paśmie do minuty |
 | Alarm Twojego znaku i znaków obserwowanych | dzwoni przy pierwszym odczycie i jeszcze raz, gdy dokładny znak ma dopiero druga opinia |
 | Tekst dla N1MM Logger+, ćwiczenie w Nauce (oprócz quizu), film z powtórki | tylko pierwszy odczyt |
 | Dziennik sesji | jedno i drugie: pierwszy odczyt tak, jak przychodził, a po nim każdą poprawkę |
@@ -237,24 +235,27 @@ Do schowka trafia sam znak.
 
 **Jak użyć**
 
-1. Ustawienia, karta **Kontekst**: włącz **Drugą opinię**. Działa we wszystkich obszarach, dla CW z dekoderem neuronowym i
+1. Nic nie trzeba robić: druga opinia jest włączona od początku, we wszystkich obszarach, dla CW z dekoderem neuronowym i
    włączonym kontekstem.
-2. Dopóki jest wyłączona, lista znaków, notatnik i spoty biorą od razu pierwszy odczyt.
+2. Wyłączysz ją w Ustawieniach, karta **Kontekst**, **Druga opinia**. Lista znaków, notatnik i spoty biorą wtedy od razu
+   pierwszy odczyt.
 
 **Warto wiedzieć**
 
 - **W rozmowie** wie, jak rozmawiają krótkofalowcy. Przy włączonym **Poprawiaj na bieżąco** drugi dekoder czyta jeszcze raz
   także te teksty z klucza sztorcowego i buga, których pierwszy był pewny, bo odstępy są w nich często błędne.
-- Czyta po końcu nadania (1,5 sekundy bez litery). Stację, która nadaje bez przerw, czyta mniej więcej raz na minutę, a
-  rozmowę z włączonym **Poprawiaj na bieżąco** co kilka sekund.
+- Czyta kawałkami, co kilka sekund, jeszcze w trakcie nadawania; w rozmowie zwykle co 8–10 sekund, a wcześniej tam, gdzie
+  tekst jest bardzo niepewny. W trybie **Wiele** i przy dekodowaniu całego pasma naraz (tryb **Pasmo**, plik IQ) czyta
+  po końcu nadania: stację, która nadaje bez przerw, mniej więcej raz na minutę.
 - **Woli znaki, które zna.** Znak spoza bazy może zamienić się w podobny z bazy. Zanim wpiszesz do logu znak, którego się nie
   spodziewasz, zobacz pierwszy odczyt.
-- **Kosztuje czas procesora:** około 0,11 s jednego rdzenia na nadanie długości 10 sekund. Program oddaje jej najwyżej połowę
-  procesora; nadanie, na które w ciągu pół sekundy nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
+- **Kosztuje czas procesora:** około 0,12 s jednego rdzenia na nadanie długości 10 sekund. Program oddaje jej najwyżej połowę
+  procesora; kawałek, na który w ciągu pół sekundy nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
   na nią nie czeka. Najwięcej kosztuje zaszumione pasmo w nocy, bo szum też jest czytany. Gdy komputer jest wolny albo
   wentylator robi się głośny, wyłącz ją.
-- W wersji w przeglądarce tekst może po długim nadaniu stanąć na około dwie sekundy, na wolnym komputerze na dłużej. Dźwięk
-  się nie gubi.
+- W wersji w przeglądarce czyta w tle, tak jak w programie: tekst i waterfall w tym czasie idą dalej.
+- **Za filtrem CW odbiornika** czyta do około 150 Hz. Za węższym nie słychać obok stacji szumu, z którym mogłaby ją
+  porównać, więc zostaje pierwszy odczyt.
 - W RTTY drugiej opinii nie ma. Plik IQ czyta z nią program, a strona bez niej. Tryb **Pasmo** odbiornika SDR zachowuje
   ustawienie, z którym został uruchomiony.
 

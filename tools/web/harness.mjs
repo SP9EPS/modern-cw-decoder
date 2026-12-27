@@ -80,7 +80,7 @@ export async function eachOf(items, fn, check, pages = PAGES) {
 }
 
 /** Starts the server and the browser; `open()` gives a fresh page (a new browser context). */
-export async function start(title, { fakeAudio = false, shotsDir = process.env.WEB_SHOTS_DIR || '', rig = null, audioFile = '' } = {}) {
+export async function start(title, { fakeAudio = false, shotsDir = process.env.WEB_SHOTS_DIR || '', rig = null, audioFile = '', files = {} } = {}) {
   let failures = 0;
   const check = (name, ok, detail = '') => {
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`);
@@ -92,7 +92,9 @@ export async function start(title, { fakeAudio = false, shotsDir = process.env.W
   const outDir = shotsDir ? path.resolve(root, shotsDir) : '';
   const clips = makeClips();
   // the clips come from the server of the test (`/clip/<name>.f32`), not from a `page.route`: a route makes the browser ask the test about every request of the page
+  // `files`: other contents for files of the page, by path (`{ '/second-worker.js': text }`), false = the file is not there; a test may change them between two pages
   const extra = (file) => {
+    if (Object.hasOwn(files, file)) return files[file] === false ? false : Buffer.from(files[file]);
     const name = /^\/clip\/(\w+)\.f32$/.exec(file)?.[1];
     if (!name || !Object.hasOwn(CLIPS, name)) return null;
     const c = clips[name];

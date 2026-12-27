@@ -346,6 +346,7 @@ try {
     init: () => {
       try {
         localStorage.setItem('cw.context', '1');
+        localStorage.setItem('cw.second_opinion', '0'); // one model to wait for, not two
       } catch {}
     },
   });

@@ -1,5 +1,6 @@
 // CR/UX38b-1, UX38b-8, D-6: on a finger screen (`(pointer: coarse)`) the swap button is at least 32 px high, and the one-line form
 // of the exchange card has the small swap button too (the "⇄" of D-6). Without touch the button keeps its compact size.
+// T67.30: a tap on an underlined letter of the transcript, or beside it, shows the first reading; a mouse has the tip of the browser.
 // usage: node tools/web/test-touch-swap.mjs (after tools/web/build.sh)
 import { start } from './harness.mjs';
 
@@ -63,6 +64,33 @@ try {
   check('UX38c-2: without touch the note names the key X', noteMouse === 'swapped by hand (X undoes it)', noteMouse);
   const noteMouseLine = await mouse.evaluate(() => window.__cw.sideCards.swapNote(true));
   check('CR38c-2: without touch the one-line form also names the key X', noteMouseLine === 'swapped by hand (X undoes it)', noteMouseLine);
+
+  // the tips of the transcript
+  const text = (page) => page.evaluate(() => {
+    const letters = [...'CQ DE SP9ABD K'].map((x, i) => ({ type: 'char', channel: 12, time_s: 1 + i * 0.5, text: x, conf: 0.9, alt: null, alt_prob: 0 }));
+    const rev = (from, raw, ctx) => ({ type: 'revision', channel: 12, t_start: from, t_end: from, raw, ctx, alternatives: [], second: true });
+    window.__cwTest.inject([{ type: 'paragraph', channel: 12, t_start: 1, clock: '12:12:00' }, ...letters, rev(6.5, 'D', 'C'), rev(1, 'C', 'T')]);
+    window.__cw.transcript.markCalls?.();
+    const spans = [...document.querySelectorAll('#decoded-text .txt .rev')];
+    return spans.map((s) => { const r = s.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, text: s.textContent, tip: s.title }; });
+  });
+  const shownTip = (page) => page.evaluate(() => { const e = document.querySelector('.touch-tip'); const r = e?.getBoundingClientRect(); return e && { text: e.textContent, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight }; });
+  const phone = await t.open({ width: 390, height: 844, lang: 'en', touch: true, storage: { ws: 'ragchew' } });
+  const at = await text(phone);
+  check('two underlined letters with tips', at.length === 2 && at.every((a) => a.tip.startsWith('second opinion')), JSON.stringify(at));
+  await phone.touchscreen.tap(at[0].x, at[0].y);
+  let tip = await shownTip(phone);
+  check('a tap on an underlined letter shows its tip, inside the window', tip && tip.text === at[0].tip && tip.inside, JSON.stringify(tip));
+  await phone.touchscreen.tap(at[1].x + 14, at[1].y);
+  tip = await shownTip(phone);
+  check('... and one beside it; the line about the mouse is left out', tip && at[1].tip.startsWith(tip.text) && !tip.text.includes('click') && tip.inside, JSON.stringify([tip, at[1]]));
+  await phone.touchscreen.tap(at[0].x, at[0].y + 200);
+  check('a touch elsewhere takes it away', (await shownTip(phone)) === null);
+  check('no page errors (phone)', phone.errors.length === 0, phone.errors.join(' | '));
+  await phone.context().close();
+  const [m1] = await text(mouse);
+  await mouse.mouse.click(m1.x, m1.y);
+  check('a click of a mouse shows none', (await shownTip(mouse)) === null);
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }

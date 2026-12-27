@@ -23,7 +23,8 @@ const TYPES = {
 
 /**
  * Starts a server on 127.0.0.1; `port` 0 picks a free one. Resolves to {server, port, url, close}.
- * `extra(path)`: the bytes of a path that is not a file under `root` (the clips of the browser tests, harness.mjs), or null.
+ * `extra(path)`: the bytes of a path that is not a file under `root` (the clips of the browser tests, harness.mjs), or null;
+ * false = there is no such file.
  */
 export function startServer({ root, port = 0, rig = null, extra = null }) {
   const base = path.resolve(root);
@@ -44,8 +45,12 @@ export function startServer({ root, port = 0, rig = null, extra = null }) {
     }
     if (rel.endsWith('/')) rel += 'index.html';
     const bytes = extra?.(rel);
+    if (bytes === false) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+      return;
+    }
     if (bytes) {
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(rel)] ?? 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
       res.end(req.method === 'HEAD' ? undefined : bytes);
       return;
     }

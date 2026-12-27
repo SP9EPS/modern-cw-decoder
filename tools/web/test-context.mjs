@@ -30,6 +30,7 @@ await page.route('**/clip48k.f32', (route) => route.fulfill({ body: Buffer.from(
 await page.addInitScript(() => {
   try {
     localStorage.setItem('cw.setup', '1'); // no first-run tutorial in front of the page
+    if (localStorage.getItem('cw.second_opinion') === null) localStorage.setItem('cw.second_opinion', '0'); // the context alone is tested here (tools/web/test-second.mjs: with the second opinion)
   } catch {}
 });
 await page.goto(`${server.url}?nosw=1`);

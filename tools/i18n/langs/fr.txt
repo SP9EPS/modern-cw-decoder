@@ -5,7 +5,7 @@ stop | Arrêt
 record | Enreg.
 recording | Enreg.
 context | Contexte
-context_tip | corrige les émissions terminées avec un modèle de langue ; les caractères corrigés sont soulignés et la version brute s'affiche sous la souris
+context_tip | corrige le texte avec un modèle de langue, avec « Corriger au fil de l'eau » ou le deuxième avis déjà pendant l'émission ; les caractères corrigés sont soulignés et la version brute s'affiche sous la souris
 context_needs_neural | le contexte ne fonctionne qu'avec le décodeur neuronal
 context_rolling | Corriger au fil de l'eau
 context_rolling_tip | Le contexte corrige le texte pendant l'émission, jusqu'à 12 s en arrière, au lieu d'attendre sa fin. Zone Ragchew uniquement. Le texte qui peut encore changer est atténué.
@@ -19,9 +19,10 @@ context_rolling_fixed | fixes tant que Corriger au fil de l’eau est activé
 context_rolling_no_lm | {} introuvable : correction au fil de l’eau avec le modèle de langue habituel et sans bonus de mots.
 context_rolling_no_words | {} introuvable : correction au fil de l’eau sans bonus de mots.
 second_opinion | Deuxième avis
-second_opinion_tip | Un second décodeur relit le texte à partir du son quand le premier n'en était pas sûr, et met sa propre lecture à la place. Il le fait après la fin de l'émission ou, avec « Corriger au fil de l'eau », à quelques secondes d'intervalle ; il relit alors aussi tous les textes émis à la pioche ou au bug, car les espacements y sont souvent erronés. Les lettres et les chiffres modifiés sont soulignés ; un espacement déplacé n'est pas marqué. Là où personne n'émettait, il reste un petit « bruit ». Attention : un indicatif peut changer aussi, surtout s'il est absent de la base. CW seulement. Demande plus de temps processeur.
+second_opinion_tip | Un second décodeur relit le texte à partir du son quand le premier n'en était pas sûr, et met sa propre lecture à la place ; avec « Corriger au fil de l'eau », il relit aussi tous les textes émis à la pioche ou au bug. Les lettres et les chiffres modifiés sont soulignés ; un espacement déplacé n'est pas marqué. Là où personne n'émettait, il reste un petit « bruit ». Derrière un filtre CW du récepteur plus étroit qu'environ 150 Hz, la première lecture reste. CW seulement. Demande plus de temps processeur.
 second_opinion_cw | CW seulement, avec le décodeur neuronal (onglet Décodeur)
-second_opinion_hint | La liste des indicatifs, les notes et les spots attendent le deuxième avis : quelques secondes après la fin d'une émission, jusqu'à une minute sans pause. Les cartes et l'alarme commencent par la première lecture. N1MM ne reçoit que la première lecture.
+app:second_opinion_hint | Un second décodeur relit le texte incertain à partir du son et le corrige quelques secondes plus tard ; en mode « Tous », après la fin de l'émission. Un indicatif absent de la base peut devenir un indicatif semblable qui s'y trouve : passez la souris dessus pour voir la première lecture. La liste des indicatifs, les notes et les spots attendent cette correction ; les cartes et l'alarme, non. N1MM ne reçoit que la première lecture. Sur un ordinateur lent, désactivez-le.
+web:second_opinion_hint | Un second décodeur relit le texte incertain à partir du son et le corrige quelques secondes plus tard ; en mode « Tous », après la fin de l'émission. Un indicatif absent de la base peut devenir un indicatif semblable qui s'y trouve : passez la souris dessus ou touchez-le pour voir la première lecture. La liste des indicatifs, les notes et les spots attendent cette correction ; les cartes et l'alarme, non. N1MM ne reçoit que la première lecture. Sur un ordinateur lent, désactivez-le.
 second_opinion_no_lm | {} introuvable : pas de deuxième avis.
 second_opinion_band | La bande est décodée avec le réglage de son démarrage. Un changement prend effet quand la bande est relancée.
 context_missing_file | {} est introuvable à côté du programme et dans le dossier de travail
@@ -49,7 +50,8 @@ tut_marks_text | Le décodeur indique son degré de certitude pour chaque caract
 tut_marks_example | Exemple, inventé pour montrer chaque marque : dans CQ DE SP9ABC?, le 9 a été lu avec 45 % de confiance (gris) ; le A est la correction du contexte pour un H (soulignement orange ; la première lecture est dans l’info-bulle) ; le B a été lu avec 58 % et son second choix, le 8, avec 37 % (soulignement violet, 8 en exposant) ; le ? n’a pas pu être lu (confiance inférieure à 30 %).
 tut_marks_grey | Gris (9) : le décodeur n’est pas sûr du caractère ; sa confiance est sous le seuil de grisé (60 % par défaut).
 tut_marks_q | ? : la confiance est sous le seuil du point d’interrogation (30 % par défaut) ; le caractère est illisible et le programme ne devine pas.
-tut_marks_orange | Soulignement orange (A) : le contexte ou le deuxième avis a modifié ce caractère après la fin de l’émission. Passez la souris dessus pour voir la première lecture.
+app:tut_marks_orange | Soulignement orange (A) : ce caractère a changé un instant plus tard. Il a été corrigé par le contexte ou par le deuxième avis, un second décodeur qui relit le texte incertain à partir du son. Passez la souris dessus pour voir la première lecture.
+web:tut_marks_orange | Soulignement orange (A) : ce caractère a changé un instant plus tard. Il a été corrigé par le contexte ou par le deuxième avis, un second décodeur qui relit le texte incertain à partir du son. Passez la souris dessus ou touchez-le pour voir la première lecture.
 tut_marks_noise | … dans une ligne, ou un petit « bruit » à la place de tout un texte : selon le deuxième avis, personne n'émettait là. Passez la souris dessus pour voir la première lecture.
 tut_marks_purple | Soulignement violet avec un petit caractère en exposant (B et 8) : le second choix du décodeur. Avec « dans le texte », le caractère en exposant est affiché ; avec « au survol », seulement dans l’info-bulle (« B 58 % · 8 37 % ») ; avec « désactivé », il n’est pas affiché.
 tut_next | Suivant
@@ -79,6 +81,7 @@ settings_backup_note | \s(ancien fichier : settings.json.bak)
 settings_save_error | enregistrement des réglages : {}
 time | Temps : {} s
 overruns | son perdu : {} s
+overruns_tip | L'ordinateur ne suit pas. Désactivez le deuxième avis : Réglages, onglet Contexte.
 clear | Effacer
 uncertain_lt | douteux <
 unreadable_for | « ? » pour

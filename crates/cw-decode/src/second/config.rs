@@ -112,8 +112,11 @@ pub struct SecondConfig {
     pub fit_cost: f64,
     /// A class gets a final pass, too, when it is this close (nats) to the best one,
     pub close: f64,
-    /// but at most this many besides the best one.
+    /// but at most this many besides the best one,
     pub others: usize,
+    /// and at most this many behind the CW filter of a receiver, where a weak transmission has many more possible marks: a machine is read
+    /// as well without them.
+    pub others_behind: usize,
     /// Letter gaps of an unusual length: their share over that of the operator class.
     pub gap_tail: f64,
     /// Relative deviation of those letter gaps.
@@ -217,6 +220,7 @@ impl Default for SecondConfig {
             fit_cost: 4.0,
             close: 5.0,
             others: 3,
+            others_behind: 0,
             gap_tail: 0.07,
             gap_rel: 0.5,
             p_list: 0.3,
@@ -265,6 +269,7 @@ impl SecondConfig {
             hist: 8,
             by_hand: true,
             restart_loss: 8.0,
+            others_behind: 3,
             ..SecondConfig::default()
         }
     }
@@ -322,6 +327,7 @@ impl SecondConfig {
             ("fit_cost", self.fit_cost, nats),
             ("close", self.close, nats),
             ("others", self.others as f64, (0.0, 3.0)),
+            ("others_behind", self.others_behind as f64, (0.0, 3.0)),
             ("gap_tail", self.gap_tail, (0.0, 0.8)),
             ("gap_rel", self.gap_rel, (0.05, 2.0)),
             ("p_list", self.p_list, (0.0, 0.9)),

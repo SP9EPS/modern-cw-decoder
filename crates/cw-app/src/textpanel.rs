@@ -658,6 +658,24 @@ pub fn gap_has_no_room(ui: &egui::Ui, seg: &Segment, size: f32, theme: &Theme) -
     ui.available_size_before_wrap().x + 0.5 < w
 }
 
+/// True when the first word of `seg` has no room in the row that is being filled and goes to the next one: the label begins in the full row all the same.
+pub fn goes_below(ui: &egui::Ui, seg: &Segment, size: f32, theme: &Theme) -> bool {
+    let spans = match seg {
+        Segment::Job(v) | Segment::Call(_, v) => v.as_slice(),
+        Segment::Hovered(s) => std::slice::from_ref(s),
+    };
+    let mut job = layout_job(spans, size, theme);
+    let width = ui.available_width();
+    let room = ui.available_size_before_wrap().x;
+    // as the label lays it out (`egui::Label::layout_in_ui`)
+    job.wrap.max_width = width;
+    if let Some(first) = job.sections.first_mut() {
+        first.leading_space = width - room;
+    }
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    galley.rows.len() > 1 && galley.rows[0].glyphs.is_empty()
+}
+
 /// The segments for drawing: a space that starts a segment (after a callsign, a marked word) is put into a segment
 /// of its own before it, so that a line that wraps there does not begin with it. The text is the same.
 pub fn without_row_start_spaces(segs: Vec<Segment>) -> Vec<Segment> {

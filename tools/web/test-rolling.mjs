@@ -175,8 +175,9 @@ try {
   const saved = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '0') });
   check('a saved off stays off', (await saved.isChecked('#rolling-check')) === false);
   await saved.context().close();
+  // (the sessions below are without the second opinion, which is on by default: what they check is the work of this switch alone)
   // the "revise as it goes" configuration (T48.10, T48.13): the ragchew model and the word lists are read, the library is asked for the preset
-  const live = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
+  const live = await t.open({ width: 1200, height: 700, lang: 'en', storage: { context_rolling: '1', second_opinion: '0' } });
   await live.evaluate(() => {
     const tr = window.__cw.transcript;
     window.__calls = [];
@@ -205,7 +206,7 @@ try {
   check('no page errors in the session', live.errors.length === 0, live.errors.join(' | '));
   await live.context().close();
   // without the ragchew model: the segments with the standard model, no preset, and the screen says which file is missing
-  const nomodel = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
+  const nomodel = await t.open({ width: 1200, height: 700, lang: 'en', storage: { context_rolling: '1', second_opinion: '0' } });
   await nomodel.route('**/models/lm-ragchew-open-v2.json', (route) => route.fulfill({ status: 404, body: 'no' }));
   await nomodel.evaluate(() => { window.__settles = 0; const tr = window.__cw.transcript; const settle = tr.settle.bind(tr); tr.settle = (c, at) => { settle(c, at); window.__settles++; }; });
   const fedNo = await nomodel.feed('ragchew', { context: true, config: { mode: 'fixed', freq_hz: 600 } });
@@ -214,7 +215,7 @@ try {
   check('... the segments still run (settled events)', no.settles > 0 && fedNo.audioS > 0, JSON.stringify(no));
   check('no page errors without the ragchew model', nomodel.errors.length === 0, nomodel.errors.join(' | '));
   await nomodel.context().close();
-  const noWords = await t.open({ width: 1200, height: 700, lang: 'en', init: () => localStorage.setItem('cw.context_rolling', '1') });
+  const noWords = await t.open({ width: 1200, height: 700, lang: 'en', storage: { context_rolling: '1', second_opinion: '0' } });
   await noWords.route('**/data/scowl-60.txt', (route) => route.fulfill({ status: 404, body: 'no' }));
   await noWords.feed('ragchew', { context: true, config: { mode: 'fixed', freq_hz: 600 } });
   const nw = await noWords.evaluate(() => ({ files: window.__cw.rollingFiles, key: window.__cw.sessionContext, note: document.getElementById('rolling-note').textContent }));

@@ -308,7 +308,7 @@ fn timeline_out_works_without_context_and_only_for_profile_suites() {
     ]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("--timeline-out applies to the profile suites"),
+        stderr(&o).contains("--timeline-out applies to the suites oov-v1, contest-zone-v1"),
         "{}",
         stderr(&o)
     );

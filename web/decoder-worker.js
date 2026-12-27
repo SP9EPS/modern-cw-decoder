@@ -1,9 +1,11 @@
 // Decoder worker: owns the wasm decoder; receives audio blocks over a MessagePort and sends back
 // events, text for the serial port, levels and statistics. Messages from the page:
-//   {type:'init', base, simd?}               load the wasm (SIMD variant when supported and not refused) and the model
+//   {type:'init', base, simd?, place?}       load the wasm (SIMD variant when supported and not refused) and the model; `place` false: the readings of the second
+//                                            opinion are never made by a worker of their own (second-worker.js, T67.27)
 //   {type:'context', scp?}                   load the language model (and a callsign book, text) for decoding with context
 //   {type:'book', scp?}                      load the callsign book alone (RTTY: the marks √ ≈ of the callsign chips, T52.4); answered by `bookLoaded`
-//   {type:'start', config, port}             create a session; `port` carries the audio blocks
+//   {type:'start', config, port, place?, answerMs?}   create a session; `port` carries the audio blocks; `place` false: as for `init`, for this session;
+//                                            `answerMs`: how long the worker of the second opinion may take for a reading (the tests shorten it)
 //   {type:'mode', config}                    change mode or frequency while running
 //   {type:'setcontext', config}              change the decoding context (the profile) of the running session; the session, its text and its cards go on
 //   {type:'stop', keepRecording?}            finish the session (a recording goes on when `keepRecording`: the receiver is being replaced; the commands for a running
@@ -27,7 +29,8 @@
 //   {type:'journal', id}                     the session journal (event log) so far or of the last session, answered by `journal`
 //   {type:'contrast', db}                    dynamic range of the waterfall colours
 //   {type:'tune', id, kind, ...}             tuning arithmetic of the waterfall (click, wheel), answered by `tuned`
-// Messages to the page: journal, journalfull, loaded, contextLoaded, bookLoaded, started, events, spectrum, letters, cards, catalogue, tnc, level, channels, tuned, stopped, error.
+// Messages to the page: journal, journalfull, loaded, contextLoaded, bookLoaded, started, events, spectrum, letters, cards, catalogue, tnc, level, channels, tuned, stopped, error,
+// second ({on, why}: whether a worker of its own makes the readings of the second opinion, and why not any more).
 
 // a module with one v128 instruction: valid only where WebAssembly SIMD is supported
 const SIMD_PROBE = new Uint8Array([
@@ -116,12 +119,15 @@ function onStretchPort(port) {
 }
 
 let assetBase = './dist/';
+let wasmDir = '';
 
-async function init({ base, simd: allowSimd }) {
+async function init({ base, simd: allowSimd, place }) {
+  placeAllowed = place !== false;
   const t0 = performance.now();
   assetBase = base;
   simd = allowSimd !== false && WebAssembly.validate(SIMD_PROBE);
   const dir = `${base}${simd ? 'pkg-simd' : 'pkg'}/`;
+  wasmDir = dir;
   glue = await import(`${dir}cw_web.js`);
   await glue.default({ module_or_path: new URL(`${dir}cw_web_bg.wasm`, self.location.href) });
   // the default model is named once, in tools/web/build.sh, which writes it into build-id.js
@@ -160,6 +166,90 @@ async function fetchModel() {
     }),
   ]);
   assets.set_model(meta, new Uint8Array(onnx));
+}
+
+// The second opinion in a worker of its own (T67.27; docs/SPEC.md §35, "Osobny wątek roboczy strony"). A reading takes up to 0.6 s; made here it holds up the text and
+// the waterfall. The sessions leave the orders of the readings at the desk of `assets` while that is open, second-worker.js makes them, one after another, and the
+// answers go back to the desk. The desk is open while that worker has a reader and answers; without it every reading is made here, also one that was ordered.
+const ANSWER_MS = 20000;
+let placeAllowed = true; // false: the page does not want it (the URL parameter `noplace`)
+let place = null; // {worker, key, ready, timer}: `key` = what its reader was made of, `timer` = runs while an order is out
+let answerMs = ANSWER_MS;
+const readerFiles = {}; // what the reader is made of, as it is in the assets
+let readerFilesVersion = 0;
+let sessionPlace = true; // what the start of the session said
+
+function giveFile(name, value) {
+  assets[`set_${name}`](value);
+  readerFiles[name] = value;
+  readerFilesVersion += 1;
+}
+
+/** The session has this configuration now (`on` false: its readings are made here): the other worker gets the same reader, or ends. */
+function placeFor(config, on = true) {
+  if (!placeAllowed || !on || config.decoder !== 'neural' || !(config.context && config.context.second === true)) {
+    placeEnd('');
+    return;
+  }
+  const key = `${readerFilesVersion} ${JSON.stringify(config.context)}`;
+  if (place && place.key === key) {
+    if (place.ready) post({ type: 'second', on: true, why: '' });
+    return;
+  }
+  try {
+    if (!place) placeStart();
+    place.key = key;
+    // (an order of the new session comes after this message, so it finds the new reader)
+    place.worker.postMessage({ type: 'reader', config: JSON.stringify(config), files: readerFiles });
+  } catch (err) {
+    placeEnd(String(err && err.message ? err.message : err)); // a browser without workers in a worker
+  }
+}
+
+function placeStart() {
+  const worker = new Worker(new URL('./second-worker.js', import.meta.url), { type: 'module' });
+  const mine = { worker, key: '', ready: false, timer: null };
+  place = mine;
+  worker.onmessage = ({ data: m }) => {
+    if (place !== mine) return;
+    if (m.type === 'error') {
+      placeEnd(m.message);
+    } else if (m.type === 'ready') {
+      mine.ready = true;
+      assets.read_elsewhere(true);
+      post({ type: 'second', on: true, why: '' });
+    } else if (m.type === 'answer') {
+      clearTimeout(mine.timer);
+      mine.timer = null;
+      if (assets.answer_order(new Uint8Array(m.answer)) && stats) stats.elsewhere++;
+      placeSend();
+    }
+  };
+  worker.onerror = (e) => {
+    e.preventDefault(); // the page would take it for an error of this worker
+    if (place === mine) placeEnd(e.message || 'second-worker.js');
+  };
+  worker.postMessage({ type: 'load', dir: wasmDir });
+}
+
+/** Sends the next order when none is out: one that is given up meanwhile is never sent. */
+function placeSend() {
+  if (!place || !place.ready || place.timer !== null) return;
+  const order = assets.take_order();
+  if (!order) return;
+  place.timer = setTimeout(() => placeEnd('no answer'), answerMs);
+  place.worker.postMessage({ type: 'order', order: order.buffer }, [order.buffer]);
+}
+
+/** The readings are made here from now on, until a session starts or its context changes. */
+function placeEnd(why) {
+  if (assets) assets.read_elsewhere(false);
+  if (place) {
+    clearTimeout(place.timer);
+    place.worker.terminate();
+    place = null;
+  }
+  post({ type: 'second', on: false, why });
 }
 
 let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean, second: boolean}
@@ -204,8 +294,8 @@ async function loadContext({ scp, rolling, second }) {
       const words = await fetchOptional(`${assetBase}data/scowl-60.txt`, 'text');
       if (words) {
         const abbrev = await fetchOptional(`${assetBase}data/cw-abbrev.txt`, 'text');
-        assets.set_words(words);
-        if (abbrev) assets.set_abbrev(abbrev);
+        giveFile('words', words);
+        if (abbrev) giveFile('abbrev', abbrev);
         wordsSet = true;
       }
     }
@@ -219,25 +309,25 @@ async function loadContext({ scp, rolling, second }) {
     }
   }
   const lm = files && files.lm ? lmTexts.ragchew : lmTexts.standard;
-  assets.set_lm(lm);
+  giveFile('lm', lm);
   const tSecond = performance.now();
   if (wantSecond && !secondSet) {
     if (lmTexts.standard === null) lmTexts.standard = await fetchOptional(`${assetBase}models/lm-v1.json`, 'text');
     if (lmTexts.standard !== null) {
-      assets.set_second_lm(lmTexts.standard);
+      giveFile('second_lm', lmTexts.standard);
       secondSet = true;
     }
   }
   const secondMs = Math.round(performance.now() - tSecond); // the fetch of its character model and `set_second_lm` (0 when it was there already)
   let book = 'none';
   if (userScp) {
-    assets.set_scp(new TextEncoder().encode(scp));
+    giveFile('scp', new TextEncoder().encode(scp));
     bundledScp = false;
     book = 'file';
   } else {
     const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
     if (bundled) {
-      assets.set_scp(new Uint8Array(bundled));
+      giveFile('scp', new Uint8Array(bundled));
       bundledScp = true;
       book = 'bundled';
     }
@@ -256,7 +346,7 @@ async function loadBook({ scp }) {
   const userScp = typeof scp === 'string' && scp.length > 0;
   let book = 'none';
   if (userScp) {
-    assets.set_scp(new TextEncoder().encode(scp));
+    giveFile('scp', new TextEncoder().encode(scp));
     bundledScp = false;
     contextLoaded = null; // the book of a later `loadContext` may not be the one that is cached
     book = 'file';
@@ -265,7 +355,7 @@ async function loadBook({ scp }) {
   } else {
     const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
     if (bundled) {
-      assets.set_scp(new Uint8Array(bundled));
+      giveFile('scp', new Uint8Array(bundled));
       bundledScp = true;
       book = 'bundled';
     }
@@ -388,12 +478,15 @@ function emit(json, bytes, rows, times) {
   if (bytes && bytes.length > 0) post({ type: 'tnc', bytes }, [bytes.buffer]);
 }
 
-async function start({ config, port: p }) {
+async function start({ config, port: p, place: elsewhere, answerMs: ms }) {
   if (!glue || !assets) throw new Error('the decoder is not loaded');
   if (session) throw new Error('a session is already running');
   try {
     if (!config.decoder || config.decoder === 'neural') await loadModel();
     session = new glue.WebSession(JSON.stringify(config), assets);
+    answerMs = ms > 0 ? ms : ANSWER_MS;
+    sessionPlace = elsewhere !== false;
+    placeFor(config, sessionPlace);
     stoppedReveal = null;
     if (learnJson) session.set_learn(learnJson);
     if (sapJson) session.set_sap(sapJson);
@@ -416,7 +509,7 @@ async function start({ config, port: p }) {
     post({ type: 'error', where: 'spots', message: String(err && err.message ? err.message : err) });
   }
   session.set_contrast_db(contrastDb);
-  stats = { fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  stats = { elsewhere: 0, fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
   port = p;
   port.onmessage = onAudio;
   post({ type: 'started' });
@@ -449,6 +542,7 @@ function onAudio(e) {
   stats.audioS += (block.length - HEADER) / stats.rate;
   stats.dropped = block[0];
   stats.level = Math.max(stats.level, session.level_dbfs());
+  placeSend();
   emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
   postLevels(block[0]);
   // the buffer goes back to the pool of the worklet
@@ -469,6 +563,7 @@ function postLevels(dropped) {
       audioS: stats.audioS,
       calls: stats.calls,
       maxCallMs: stats.maxCallMs,
+      elsewhere: stats.elsewhere,
     });
     stats.level = -120;
     if (!stats.fullSent && session.journal_full()) {
@@ -506,7 +601,9 @@ function mode({ config }) {
 
 function contextSettings({ config }) {
   if (!session) throw new Error('no session');
-  emit(session.set_context(JSON.stringify(config), assets), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+  const json = session.set_context(JSON.stringify(config), assets);
+  placeFor(config, sessionPlace);
+  emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
 }
 
 function viewSettings({ view }) {
@@ -757,6 +854,7 @@ function stop(keepRecording = false) {
     audioS: stats.audioS,
     calls: stats.calls,
     maxCallMs: stats.maxCallMs,
+    elsewhere: stats.elsewhere,
   });
   lastJournal = { bytes: s.journal_bytes(), full: s.journal_full() };
   const lastCards = s.take_cards();
@@ -1083,7 +1181,7 @@ async function magnifyJob(m) {
 function iqRunSession(config) {
   session = new glue.WebSession(JSON.stringify(config), assets);
   session.set_contrast_db(contrastDb);
-  stats = { fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  stats = { elsewhere: 0, fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
   lastTracks = '';
 }
 

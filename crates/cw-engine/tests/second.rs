@@ -108,6 +108,7 @@ fn opinion(at_once: usize) -> Option<SecondOpinion> {
         lm_path: root().join("models").join(cw_engine::SECOND_LM_FILE),
         at_once,
         talk: false,
+        in_parts: false,
     })
 }
 
@@ -361,7 +362,74 @@ fn a_slow_station_sends_whole_words() {
             let split = run(config(v7, opinion(at_once)), &blocks(&audio));
             assert_eq!(final_text(&split), (last.clone(), calls.clone()), "{text}");
         }
+        // and when it is read in parts
+        let (last, calls) = final_text(&run(config(v7, in_parts()), &[&audio]));
+        assert_eq!(cw_core::decoder::chars_to_string(&last).trim(), text);
+        assert_eq!(calls, twice, "{text} in parts");
     }
+}
+
+/// The second opinion of a program that listens to one station.
+fn in_parts() -> Option<SecondOpinion> {
+    opinion(0).map(|s| SecondOpinion {
+        in_parts: true,
+        ..s
+    })
+}
+
+/// How long a callsign waits for its final text (s, from the time of its last character), pushed in as on the air; and the events.
+fn waits(cfg: EngineConfig, audio: &[f32]) -> (Vec<f64>, Vec<EngineEvent>) {
+    let mut e = Engine::new(cfg).unwrap();
+    let (mut ev, mut waits) = (Vec::new(), Vec::new());
+    for (i, b) in audio.chunks(800).enumerate() {
+        let from = ev.len();
+        e.push_audio(b, &mut ev);
+        e.settle_context(&mut ev);
+        for x in &ev[from..] {
+            if let EngineEvent::FinalText { chars, .. } = x {
+                let now_s = (i + 1) as f64 * 0.1;
+                waits.extend(chars.iter().map(|c| now_s - c.time_s));
+            }
+        }
+    }
+    e.finish(&mut ev);
+    (waits, ev)
+}
+
+#[test]
+fn a_transmission_in_parts_is_corrected_while_it_goes_on() {
+    let v7 = "models/cw-v1-s-v7";
+    let reference = [TEXT; 3].join(" = ");
+    let audio = sound(&reference, 22.0, -9.0, 7);
+    let longest = |w: &[f64]| w.iter().copied().fold(0.0, f64::max);
+    let (whole, ev) = waits(config(v7, opinion(0)), &audio);
+    assert!(longest(&whole) > 20.0);
+    let raw = chars(&ev);
+    let (parts, ev) = waits(config(v7, in_parts()), &audio);
+    assert!(longest(&parts) < 7.0, "{}", longest(&parts));
+    assert_eq!(chars(&ev), raw);
+    // the text is whole, on the screen and in the final text
+    assert_eq!(shown(&ev), reference);
+    let (text, calls) = final_text(&ev);
+    let text = cw_core::decoder::chars_to_string(&text);
+    assert_eq!(text.trim(), reference);
+    assert_eq!(calls.last(), Some(&("SP9ABC".to_string(), 6)));
+    // outside of a conversation nothing is settled and nothing comes too late
+    let settled = |e: &EngineEvent| matches!(e, EngineEvent::Settled { .. });
+    assert!(!ev.iter().any(settled));
+}
+
+#[test]
+fn several_channels_read_whole_transmissions() {
+    let audio = sound(TEXT, 22.0, -9.0, 7);
+    let run = |second| {
+        let mut cfg = config("models/cw-v1-s-v7", second);
+        cfg.mode = Mode::Multi { max_channels: 2 };
+        waits(cfg, &audio).1
+    };
+    let (whole, parts) = (run(opinion(0)), run(in_parts()));
+    assert!(!revisions(&whole).is_empty());
+    assert_eq!(format!("{parts:?}"), format!("{whole:?}"));
 }
 
 #[test]
@@ -594,6 +662,7 @@ fn a_missing_character_model_is_named_and_the_classic_decoder_needs_none() {
         lm_path: "no/such/lm.json".into(),
         at_once: 0,
         talk: false,
+        in_parts: false,
     });
     match Engine::new(config("testdata/model-tiny", missing.clone())).err() {
         Some(EngineError::Context(m)) => assert!(m.contains("no/such/lm.json"), "{m}"),

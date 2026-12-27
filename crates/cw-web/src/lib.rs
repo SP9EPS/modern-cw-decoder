@@ -33,4 +33,4 @@ pub use assets::Assets;
 pub use config::{check_my_call, parse_config, WebConfig, WebContext, WebDecoder, WebMode};
 pub use error::WebError;
 pub use json::{channels_to_json, events_to_json};
-pub use session::{peak_dbfs, Session};
+pub use session::{peak_dbfs, Second, Session};

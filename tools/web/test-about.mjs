@@ -41,8 +41,12 @@ try {
   fs.writeFileSync(withRelease, '!!Order,1,1\r\n#\r\n# Super Check Partial\r\n# Release 2026.12.04\r\nSP9ABC\r\n');
   fs.writeFileSync(withoutRelease, '# fixture\nSP1QXA\n');
   const waitLine = (want) => page.waitForFunction((w) => document.querySelector('#about-scp')?.textContent === w, want, { timeout: 15000 }).then(() => true, () => false);
+  // the answer of the worker about the book comes while somebody stands on the link of that line: only the text around it changes
+  const isOnLink = () => page.evaluate(() => document.activeElement === document.querySelector('#about-scp a'));
+  await page.focus('#about-scp a');
   await page.setInputFiles('#scp-file', withRelease);
   check('a chosen book: its release is shown', await waitLine('Super Check Partial (supercheckpartial.com), wydanie 2026.12.04'), await page.textContent('#about-scp'));
+  check('the link keeps the focus when its line gets a new text', await isOnLink());
   await page.setInputFiles('#scp-file', withoutRelease);
   check('a chosen book without a release line: the domain only', await waitLine('Super Check Partial (supercheckpartial.com)'), await page.textContent('#about-scp'));
   fs.rmSync(dir, { recursive: true, force: true });

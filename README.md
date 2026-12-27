@@ -47,16 +47,17 @@ Added in December 2026. Most titles lead to the description in the manual.
 
 **It reads more and invents less**
 
-- **[Second opinion](guide/features.md#second-opinion).** When the program is not sure of a
-  transmission, a second decoder, built in quite a different way, reads it once more from the
-  sound, from the first dot to the last. On real contest recordings the callsign of the calling
+- **[Second opinion](guide/features.md#second-opinion).** When the program is not sure of the
+  text, a second decoder, built in quite a different way, reads it once more from the sound and
+  corrects it a few seconds later, while the station is still sending. On real contest recordings the callsign of the calling
   station then stood in the text in **64.9%** of the logged contacts instead of 58.7%. In the
   transmissions that it read again there were a third fewer callsigns that no known station has.
-  Corrected letters and digits are underlined, and the first reading is one hover away. It is off
-  at the start: switch it on in Settings, **Context**, **Second opinion**.
+  Corrected letters and digits are underlined, and the first reading is one hover away. It also
+  reads behind the CW filter of your receiver, down to about 150 Hz. It is on by default; the
+  switch is in Settings, tab **Context**.
 - **[Conversations, straight keys and bugs](guide/how-it-reads.md#conversations-corrected-as-they-go).**
-  A ragchew is corrected while the station is still sending. The second opinion, when you
-  switch it on, helps there, too: it knows how radio amateurs talk, and it also reads what was sent by hand, where the letters
+  A ragchew is corrected while the station is still sending. The second opinion now helps there,
+  too: it knows how radio amateurs talk, and it also reads what was sent by hand, where the letters
   are often right and the spaces wrong. In simulated conversations wrong characters fell from 8.44%
   to **2.43%** in hand keying, and from 2.24% to **0.29%** with a keyer.
 - **[RTTY in fading](guide/features.md#rtty-contests).** The reading follows the level of each
@@ -178,12 +179,11 @@ name belongs to the idea above it. **Do not add the lines together.** They come 
 ideas are part of others. *Calling stations read* counts the logged contacts in which the callsign of the calling
 station stood in the program's text, in most cases because the run station repeated it. In the column *Change*,
 "points" are the difference between two percentages (58.7% → 64.9% is +6.2 points), and "%" is counted from the
-value before. For mistakes and for time a minus is the gain. The second opinion is off at the start: the lines
-that name it show what you get when you switch it on.
+value before. For mistakes and for time a minus is the gain.
 
 | Idea, and what it does | Before → after | Change | Measured on |
 |---|---|---|---|
-| **Second opinion.** A second decoder reads an uncertain transmission once more, from the sound. | calling stations read: 58.7%&nbsp;→&nbsp;**64.9%** | +6.2&nbsp;points | real recordings |
+| **Second opinion.** A second decoder reads uncertain text once more, from the sound. | calling stations read: 58.7%&nbsp;→&nbsp;**64.9%** | +6.2&nbsp;points | real recordings |
 | | callsigns in the text that no known station has (per hour of one signal, in the transmissions that were read again): 72.75&nbsp;→&nbsp;**49.00** | −33% | real recordings |
 | **Lost first letter.** `L1ABC` becomes `DL1ABC` again when the list of callsigns, the language and a trace in the sound all agree. | calling stations read, of 2902: 2062&nbsp;→&nbsp;**2070** | +0.4% | real recordings |
 | **Callsigns heard lately.** A station that was there a minute ago is more likely than a similar one that was not. | calling stations read, of 2902: 2070&nbsp;→&nbsp;**2091** | +1.0% | real recordings |
@@ -236,13 +236,13 @@ operating you are doing** (Ragchew / Contest / DX / Learn).
   stations.
 - **Own-call alarm.** A banner (and an optional sound) when your callsign, something one character away from it,
   or a fragment like `SP9?` is heard. You can watch other callsigns, too, for example a DXpedition.
-- **Context that marks what it corrects.** After each transmission a language model and the Super Check Partial
+- **Context that marks what it corrects.** A few seconds after the first reading a language model and the Super Check Partial
   callsign database can correct the text. Corrected letters and digits are underlined, and the original reading of such
   a word is one hover away.
 - **It shows how sure it is.** Uncertain characters are grey, unreadable ones become `?`, and the decoder's second
   choice can be shown next to a character.
 - **Light on your PC.** No graphics card needed: the first reading takes under 1% of one processor core per
-  signal. The second opinion, if you switch it on, works only when the program is not sure.
+  signal. The second opinion works only when the program is not sure.
 - **Private by design.** Your audio and text never leave your computer. The desktop app talks only to the programs
   you connect yourself: the logger, the radio, the SDR.
 - **Always know what it is doing.** The first item in the status bar says it in one word and one symbol.
@@ -552,9 +552,9 @@ Hamlib (`rigctld`), flrig or N1MM Logger+.
 <details>
 <summary><b>Why did a word change after a few seconds?</b></summary>
 
-After a transmission, and in a conversation every few seconds, the context corrects what does not fit. If you switched on
-the **Second opinion**, a second decoder also reads an uncertain transmission once more from the sound. Changed letters and
-digits are underlined; hover over them to see the first reading. The switches are in Settings, **Context**. More:
+Every few seconds, while the station is still sending, the context corrects what does not fit, and a second decoder
+reads uncertain text once more from the sound (**Second opinion**). Changed letters and digits are underlined;
+hover over them to see the first reading. The switches are in Settings, **Context**. More:
 [How it reads CW](guide/how-it-reads.md).
 </details>
 

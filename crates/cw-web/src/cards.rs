@@ -15,9 +15,10 @@ use cw_lang::exchtracker::{display_field, ExchangeView};
 use cw_lang::firstwords::{AreaFirst, First, FirstWords};
 use cw_lang::qso::QsoBank;
 use cw_lang::qsonotes::{NoteField, NotesView, QsoNotes};
-use cw_lang::reread::{Cleared as ClearedText, Judged};
+use cw_lang::reread::{Cleared as ClearedText, Judged, KEEP_S};
 use cw_lang::ExchangeFormat;
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Callsign candidates the session keeps (newest first). The page shows the newest N of them
@@ -251,6 +252,9 @@ struct DxCard {
     /// The report of the DX station (`5NN`), `None` when it was not heard (T39.54: the card's caption row).
     rst: Option<String>,
     worked: Vec<Worked>,
+    /// The card shows something that the second opinion has not judged yet (T67.30).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unjudged: bool,
     /// Where the station really listens (FUNC3); `None` while the callers are not read.
     #[serde(skip_serializing_if = "Option::is_none")]
     listens_at: Option<ListensAt>,
@@ -292,6 +296,15 @@ struct Body {
 struct ChannelCallJson {
     channel: u32,
     call: String,
+}
+
+/// Whether the DX card shows something that only the first reading has (T67.30; `dx_unjudged` of the program is the twin): a station it answered, where it listens or
+/// "free now" was read from one of the characters `heard`, which the second opinion has not judged yet.
+fn dx_unjudged(v: &DxView, now_s: f64, heard: &VecDeque<(u32, f64)>) -> bool {
+    let cq = v.last_cq_or_qrz_t.filter(|t| now_s - t < FREE_SHOWN_S);
+    let shown = (v.worked.iter().map(|w| w.t)).chain(v.listening.iter().map(|l| l.t));
+    let waits = |t: f64| heard.iter().any(|(_, h)| (h - t).abs() < 1e-3);
+    shown.chain(cq).any(waits)
 }
 
 /// The report of the DX station (T39.54): the newest exchange of the area that shows its callsign (the run station first),
@@ -389,6 +402,9 @@ pub struct Cards {
     first_words: FirstWords,
     /// See [`Cards::set_calls_wait`].
     calls_wait: bool,
+    /// The channel and the time of the characters that wait for the second opinion, and whether the DX card shows one of them.
+    heard: VecDeque<(u32, f64)>,
+    dx_unjudged: bool,
     /// The zone warnings of the engine (as the page's JSON events) that wait for the evidence of the card (RU5-3).
     zone_hold: cw_lang::qso::ZoneSignHold<String>,
 }
@@ -439,6 +455,8 @@ impl Cards {
             cleared_text: ClearedText::default(),
             first_words: FirstWords::default(),
             calls_wait: false,
+            heard: VecDeque::new(),
+            dx_unjudged: false,
             zone_hold: cw_lang::qso::ZoneSignHold::new(),
         }
     }
@@ -614,6 +632,7 @@ impl Cards {
         self.dx.hear(channel, ch, waits);
         if waits {
             self.first_words.push(channel, ch);
+            self.heard.push_back((channel, ch.time_s));
         } else {
             self.notes.push(channel, ch);
         }
@@ -643,9 +662,14 @@ impl Cards {
     }
 
     /// Whether the list of callsigns waits for the second opinion, as [`Cards::json`] says next: `judged` knows what the first reading has that is not
-    /// judged yet at the stream time `now_s`. A callsign from before the "clear" does not count.
+    /// judged yet at the stream time `now_s`. A callsign from before the "clear" does not count. The mark of the DX card comes from it too.
     pub fn set_calls_wait(&mut self, judged: &Judged, now_s: f64) {
         self.calls_wait = judged.calls_wait(&self.cleared_text, now_s);
+        let waits =
+            |c: u32, t: f64| t >= now_s - KEEP_S && judged.awaits(c) && !judged.covers(c, t);
+        self.heard.retain(|(c, t)| waits(*c, *t));
+        self.dx_unjudged =
+            !self.heard.is_empty() && dx_unjudged(&self.dx.view(now_s), now_s, &self.heard);
     }
 
     /// A channel was closed.
@@ -979,6 +1003,7 @@ impl Cards {
             rate_per_min: round(v.rate_per_min, 10.0),
             rate_per_hour: per_hour,
             suggest: v.suggest,
+            unjudged: self.dx_unjudged,
             worked: v
                 .worked
                 .iter()
@@ -1360,6 +1385,42 @@ mod tests {
                 c.on_char(channel, &DecodedChar::new(tok, t0 + 0.1 * i as f64, 0.9));
             }
         }
+    }
+
+    /// T67.30: the DX card says that it shows the first reading, until the second opinion has judged what it shows. Without one nothing is said.
+    #[test]
+    fn the_dx_card_tells_that_it_shows_the_first_reading() {
+        let format = ExchangeFormat::RstZone;
+        let dx = Some("ZL7DX".to_string());
+        let mut c = Cards::new(Workspace::Dx, format, dx, "SP9XYZ", None, None);
+        let mut judged = Judged::default();
+        let text = "DL1ABC 5NN TU ZL7DX UP ";
+        let read = |c: &mut Cards, judged: &mut Judged, waits: bool, t0: f64| {
+            for (i, x) in text.chars().enumerate() {
+                let token = match x {
+                    ' ' => SPACE,
+                    x => cw_core::token::encode(&x.to_string()).unwrap()[0],
+                };
+                let ch = DecodedChar::new(token, t0 + 0.1 * i as f64, 0.9);
+                judged.hear(0, ch.time_s);
+                c.hear(0, &ch, waits);
+            }
+        };
+        let mark = |c: &mut Cards, judged: &Judged, now_s: f64| {
+            c.on_tick(now_s);
+            c.set_calls_wait(judged, now_s);
+            c.json(now_s).contains("\"unjudged\":true")
+        };
+        read(&mut c, &mut judged, false, 1.0);
+        assert!(!mark(&mut c, &judged, 4.0), "no second opinion");
+        judged.final_text(0, 4.0, &mut Vec::new(), &mut Vec::new());
+        read(&mut c, &mut judged, true, 10.0);
+        assert!(mark(&mut c, &judged, 13.0));
+        judged.final_text(0, 13.0, &mut Vec::new(), &mut Vec::new());
+        assert!(!mark(&mut c, &judged, 13.5), "judged");
+        read(&mut c, &mut judged, true, 20.0);
+        assert!(mark(&mut c, &judged, 23.0));
+        assert!(!mark(&mut c, &judged, 120.0), "it is never judged");
     }
 
     #[test]

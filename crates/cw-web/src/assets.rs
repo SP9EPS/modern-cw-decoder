@@ -2,9 +2,11 @@
 
 use crate::error::WebError;
 use cw_core::limits::MAX_PAGE_TEXT_BYTES;
+use cw_decode::second::Desk;
 use cw_decode::Model;
 use cw_lang::cty::CtyTable;
 use cw_lang::{CallBook, NgramModel};
+use std::sync::Arc;
 
 /// Bytes and text of the downloaded files. Nothing here touches a file system or a network.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +27,8 @@ pub struct Assets {
     pub words: Option<String>,
     /// Text of the list of CW abbreviations (`cw-abbrev.txt`) of that configuration; optional, used only with `words`.
     pub abbrev: Option<String>,
+    /// Where the sessions leave the orders of the second opinion while another worker of the page makes its readings (T67.27); closed at first.
+    pub desk: Arc<Desk>,
 }
 
 impl Assets {

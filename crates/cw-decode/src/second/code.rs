@@ -80,7 +80,7 @@ pub(super) fn marks(t: u8) -> usize {
 }
 
 /// Length of a token in dots.
-pub(super) fn dots(t: u8) -> f64 {
+pub(crate) fn dots(t: u8) -> f64 {
     let code = morse::pattern(t).unwrap_or("");
     let marks = code.chars().map(|c| if c == '-' { 4.0 } else { 2.0 });
     (marks.sum::<f64>() - 1.0).max(0.0)

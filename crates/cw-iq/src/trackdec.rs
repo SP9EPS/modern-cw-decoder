@@ -91,7 +91,10 @@ impl TrackContext {
         let book = book.map(Arc::new);
         let wrong = |e: cw_engine::EngineError| IqError::Decoder(format!("context: {e}"));
         let second = match &config.second {
-            Some(s) => Some(second_reader(&lm, book.as_deref(), None, s).map_err(wrong)?),
+            Some(s) => {
+                let reader = second_reader(&lm, book.as_deref(), None, s).map_err(wrong)?;
+                Some(Arc::new(reader))
+            }
             None => None,
         };
         let scorer = scorer_from_parts(&config, lm, book.as_deref()).map_err(wrong)?;
@@ -574,6 +577,7 @@ pub(crate) mod second_tests {
                 lm_path,
                 at_once: 0,
                 talk: false,
+                in_parts: false,
             }),
         };
         let book = CallBook::from_bytes(b"SP9ABC\nDL1XYZ\n");

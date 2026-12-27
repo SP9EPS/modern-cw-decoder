@@ -30,8 +30,8 @@ transmission once more in your head before you answer. The program works in the 
 | Step | When | What it does |
 |---|---|---|
 | **1. First reading** | while the station is sending, about 0.6 s behind the key | A neural network (Machine Learning), trained on millions of simulated transmissions, writes down letter by letter what it hears. |
-| **2. Context** | after the transmission; in a conversation every few seconds | The program knows what usually stands in an exchange or in a conversation and has a list of known callsigns (Super Check Partial). It corrects what does not fit. |
-| **3. Second opinion**, when you switch it on | after the transmission, when the network was not sure | A second decoder, built in quite a different way, reads the whole transmission again from the sound. |
+| **2. Context** | every few seconds, while the station is still sending | The program knows what usually stands in an exchange or in a conversation and has a list of known callsigns (Super Check Partial). It corrects what does not fit. |
+| **3. Second opinion** | every few seconds, when the network was not sure | A second decoder, built in quite a different way, reads the text again from the sound. |
 
 You never wait for the text: the first reading is on the screen at once, and the other two correct
 it in place. Changed letters and digits are underlined, and what stood there first is one hover away.
@@ -39,10 +39,8 @@ Only a space that was moved has no mark.
 
 ## The second opinion
 
-It is off at the start. You switch it on in Settings, **Context**, **Second opinion**.
-
 The neural network hears the signal go by once, like an operator who copies live. The second
-decoder has more to go on: the transmission from its first dot to its last. It finds the speed, the
+decoder has more to go on: a whole piece of the transmission and the sound before it. It finds the speed, the
 rhythm of the hand or of the keyer and the way the signal rises and fades. Then it looks for the text
 that explains the sound best: which letters, sent at this speed and in this rhythm, would sound like
 that? The list of known callsigns, the callsigns heard lately and the first reading help it to choose
@@ -50,34 +48,38 @@ between texts that sound almost the same.
 
 That takes more work than the first reading, so it is done only where it pays:
 
-- **After the end of a transmission** (1.5 seconds without a letter), when the network was less than
-  97% sure of its letters on average. A station that sends without a pause is read about once a minute.
-- **In a conversation**, with **Revise as it goes** on, every few seconds while the station is still
-  sending. There it also reads again everything that was sent with a straight key or a bug, because
-  the spaces in it are often wrong.
+- **Piece by piece, while the station is still sending**, where the network was less than 97% sure of
+  its letters on average. A piece is a few seconds long and usually ends between two words. The rest
+  is read when the station stops (1.5 seconds without a letter).
+- **Many stations at once** (**All**, the **Band** mode of the SDR, an IQ file) are read after the end of each
+  transmission. A station that sends without a pause is read about once a minute there.
+- **In a conversation**, with **Revise as it goes** on, the pieces are longer, 8 to 10 seconds, because it reads a longer
+  piece better. Only where the network was clearly unsure (below 80%) does it read sooner. It also reads again
+  everything that was sent with a straight key or a bug, because the spaces in it are often wrong.
 - **CW only**, with the neural decoder and the context switched on. RTTY has no second opinion.
-- It does not read a transmission in the middle of which you turned the dial or sound was lost: its
+- It does not read a piece in the middle of which you turned the dial or sound was lost: its
   sound does not fit together.
+- **Behind the CW filter of your receiver** it reads down to about 150 Hz: it knows what the filter took
+  away. Behind a narrower one the first reading stays. To tell a weak dot from noise, it listens to the
+  noise beside the station, and such a filter leaves none.
 
 <p align="center"><img src="../assets/screenshots/app-second-opinion-light.png" alt="The second opinion at work in the Contest area: changed letters underlined in the text, and on the exchange card the new serial number underlined with the first reading small and struck through beside it" width="860"></p>
 
-What you see on the screen, which parts of the program wait for it, and how to switch it on:
+What you see on the screen, which parts of the program wait for it, and how to switch it off:
 [Second opinion](features.md#second-opinion) in the manual.
 
 ### What it costs
 
-- A transmission of 10 seconds takes about **0.11 s** of one processor core. The first reading, for
-  comparison, takes under 1% of a core per signal.
-- In the desktop app it takes at most half of the processor, and a transmission whose turn does not
+- A transmission of 10 seconds takes about **0.12 s** of one processor core in a conversation and about
+  0.03 s in a contest. The first reading, for comparison, takes under 1% of a core per signal.
+- In the desktop app it takes at most half of the processor, and a piece whose turn does not
   come within half a second keeps its first reading. The live text does not wait.
 - **Noise at night is the expensive case**, because it reads that, too. In one recording, half an hour of
   40 m at night with the whole band decoded at once, the decoding took about ten times as much processor
   time with the second opinion as without it (measured on a busy computer). If the fan gets loud on an
   empty band, switch it off there.
-- **In a conversation** it reads often, but only short pieces: that takes about 0.7% of one core.
-- The web version decodes everything in one place, so after a long transmission the text can stand
-  still for up to about two seconds, on a slow computer longer. In a conversation sent by hand the
-  stops are short: five or six a minute, usually no longer than 0.2 s. No sound is lost.
+- **In a conversation** it reads often, but only short pieces: that takes about 1% of one core.
+- In the web version it reads in the background, too: the text and the waterfall go on meanwhile.
 
 ## Conversations: corrected as they go
 
@@ -110,7 +112,7 @@ sent by hand 28 to 48% of the mistakes went away, in English 71%.
 
 Each line is one idea: what was measured, before and after it. **Do not add the lines together.**
 They come from different tests, and some ideas are part of others: the lost first letter, the
-callsigns heard lately and the glued words belong to the second opinion, which is off at the start.
+callsigns heard lately and the glued words belong to the second opinion.
 
 ### On real contest recordings
 
@@ -192,7 +194,7 @@ public contest logs. An *uncertain entry* is one that the list shows and nothing
 a `?` in it. For the alarm, the stations from the logs took turns in the part of the operator: does the program ring when
 somebody works *you*?
 
-The card was counted after the second opinion had read the transmission. Until then it shows the first reading, marked
+The card was counted after the second opinion had read the text. Until then it shows the first reading, marked
 *1st reading*. Together with everything that stood on it even for a moment, there were more unconfirmed callsigns than
 before: 1522 instead of 1248.
 
@@ -251,9 +253,11 @@ wrong. The second opinion moves it down by about 2 to 3 dB (signal to noise in 2
 - **For contest exchanges the knowledge of conversations is no help.** With **Revise as it goes** on, one simulated
   test with serial numbers had a few more wrong characters than before (131 instead of 122, of 8529) and one five
   times larger a few fewer (589 instead of 603, of 41,705). That switch is meant for conversations.
-- **It comes later.** The list, the notes and the spots stand a few seconds behind the first reading,
-  and in fast work without pauses up to a minute. In the count above half of the confirmed callsigns came on the
-  list at most 3.5 s later than before, nine out of ten at most 14.7 s later.
+- **It comes later.** The list, the notes and the spots stand a few seconds behind the first reading.
+  In **All**, and with the whole band decoded at once, it can be up to a minute when a station works fast and without
+  pauses. In the count above,
+  which was made that way, half of the confirmed callsigns came on the list at most 3.5 s later than before, nine
+  out of ten at most 14.7 s later.
 - **It costs processor time**, most of all on noise at night.
 - **RTTY without fading** loses a little with the new weighing of the tones: on very weak signals (−10 to
   −4 dB) 68.0% of the callsigns before, 67.3% after (simulated).

@@ -2,7 +2,7 @@
 //! wasm targets; everything it calls is tested natively.
 
 use crate::assets::Assets;
-use crate::session::Session;
+use crate::session::{Second, Session};
 use wasm_bindgen::prelude::*;
 
 /// The files a session needs, handed over one by one by the page.
@@ -61,6 +61,50 @@ impl WebAssets {
     /// The release of the callsign book given with `set_scp` (`# Release …` in its header), if it has one.
     pub fn scp_release(&self) -> Option<String> {
         self.inner.book_release()
+    }
+
+    /// Whether another worker makes the readings of the second opinion from now on ([`WebSecond`]). When it is switched off, the sessions make
+    /// them, also those that were ordered.
+    pub fn read_elsewhere(&self, on: bool) {
+        self.inner.desk.set_open(on);
+    }
+
+    /// The next order of a reading, for [`WebSecond::read`].
+    pub fn take_order(&self) -> Option<Vec<u8>> {
+        self.inner.desk.take()
+    }
+
+    /// The answer to an order: whether a session waits for it and it is not a refusal.
+    pub fn answer_order(&self, answer: Vec<u8>) -> bool {
+        self.inner.desk.answer(answer)
+    }
+
+    /// How many orders have no answer yet.
+    pub fn orders_waiting(&self) -> usize {
+        self.inner.desk.waiting()
+    }
+}
+
+/// The second opinion in a worker of its own (see [`crate::session::Second`]).
+#[wasm_bindgen]
+pub struct WebSecond {
+    inner: Second,
+}
+
+#[wasm_bindgen]
+impl WebSecond {
+    /// The reader of a session with this configuration and the same assets (the model is not needed).
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, assets: &WebAssets) -> Result<WebSecond, JsError> {
+        let config = crate::config::parse_config(config_json)?;
+        Ok(WebSecond {
+            inner: Second::new(&config, &assets.inner)?,
+        })
+    }
+
+    /// Makes the reading of an order.
+    pub fn read(&self, order: &[u8]) -> Vec<u8> {
+        self.inner.read(order)
     }
 }
 

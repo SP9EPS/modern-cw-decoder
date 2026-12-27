@@ -153,6 +153,9 @@ pub struct TxContext {
     /// Written only when it is on, so that results without it are the same bytes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_lm: Option<String>,
+    /// It read the transmissions in parts (T67.29; `cw_engine::SecondOpinion::in_parts`). Written only when it is on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub second_parts: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -203,6 +206,7 @@ impl TxContext {
             lm_mode: c.lm_mode,
             memory: c.memory,
             second_lm: c.second.as_ref().map(|s| s.lm_path.display().to_string()),
+            second_parts: c.second.as_ref().is_some_and(|s| s.in_parts),
         }
     }
 }
@@ -2539,12 +2543,17 @@ mod memory_chain_tests {
         let with = TxContext::from_config(&c);
         let lm = with.second_lm.as_deref().unwrap();
         assert!(lm.ends_with(cw_engine::SECOND_LM_FILE), "{lm}");
+        let mut parts = c.clone();
+        parts.second.as_mut().unwrap().in_parts = true;
+        let parts = TxContext::from_config(&parts);
         let without = TxContext::from_config(&ContextConfig { second: None, ..c });
+        assert!(parts.second_parts && !parts.same_setup(&with));
         assert!(with.same_setup(&with) && !with.same_setup(&without));
         let json = |c: &TxContext| serde_json::to_string(c).unwrap();
         // nothing is written without one: the results stay the same bytes
         assert!(!json(&without).contains("second"));
-        for c in [&with, &without] {
+        assert!(!json(&with).contains("second_parts"));
+        for c in [&with, &without, &parts] {
             assert_eq!(&serde_json::from_str::<TxContext>(&json(c)).unwrap(), c);
         }
     }

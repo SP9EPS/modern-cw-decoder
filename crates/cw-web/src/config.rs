@@ -75,7 +75,8 @@ pub struct WebContext {
     /// The second opinion (T67.7, SPEC §35): a transmission of which the network is not sure is read once more from its sound by
     /// another decoder, with the callsigns of the book in the assets, and its text is the one of the revision (`"second":true`); with
     /// `rolling_preset` hand keying is read again also when the network is sure. It needs its character model in the assets
-    /// (`set_second_lm`). Default `false`; the page has it on.
+    /// (`set_second_lm`). The session makes the readings itself, or another worker of the page does while the desk of the assets is open
+    /// (T67.27, [`crate::session::Second`]); the text is the same. Default `false`; the page has a switch for it.
     #[serde(default)]
     pub second: bool,
     /// General, contest or DX (serde form of `cw_lang::ContextProfile`).

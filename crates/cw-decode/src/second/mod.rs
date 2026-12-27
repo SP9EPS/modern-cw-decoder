@@ -24,6 +24,7 @@ mod calls;
 mod code;
 mod coherent;
 mod config;
+mod desk;
 mod evidence;
 mod fist;
 mod glued;
@@ -33,6 +34,7 @@ mod language;
 mod level;
 mod live;
 mod net;
+mod receiver;
 mod signal;
 mod spectra;
 mod starts;
@@ -41,9 +43,11 @@ mod tracks;
 mod words;
 
 pub use calls::{CallTree, Chances};
+pub(crate) use code::dots;
 pub use config::{Channel, SecondConfig};
+pub use desk::Desk;
 pub use heard::HeardCalls;
-pub(crate) use live::{End, Job, Sound};
+pub(crate) use live::{End, Job, Sound, Trust};
 pub use words::WordTree;
 
 use crate::error::DecodeError;
@@ -61,13 +65,15 @@ use keying::Keying;
 use language::{Language, Talk};
 use level::{signal_floor, LevelTrack, Mark};
 use net::NetVoice;
+use receiver::{is_cut, noise_behind};
 use signal::{
     baseband, low_pass, noise_level, noise_track, rotate, tone_offset, Bank, Banks, Cx, FB,
 };
 use spectra::{tones, without_carriers, Tones};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The mean confidence of the raw characters from which on the text of the network stays.
@@ -97,12 +103,29 @@ pub fn is_sure(mean: f64) -> bool {
 pub struct Prepared {
     b: Vec<Cx>,
     tones: Tones,
-    noise: f64,
+    noise: Noise,
     tone_hz: f64,
     offset_hz: f64,
 }
 
+/// The noise of a clip.
+#[derive(Clone, Debug)]
+enum Noise {
+    /// Its usual level; it is the same beside the channel ([`noise_track`]).
+    Flat(f64),
+    /// Behind the CW filter of a receiver: its variance at every sample ([`noise_behind`]).
+    Behind(Vec<f64>),
+    /// Behind a filter so narrow that nothing tells it.
+    Unknown,
+}
+
 impl Prepared {
+    /// Whether the clip can be read. Behind a very narrow filter (about 100 Hz) there is no noise beside the station by which a dot could be told from
+    /// noise: the text of the network stays.
+    pub fn is_readable(&self) -> bool {
+        !matches!(self.noise, Noise::Unknown)
+    }
+
     /// How far the tone of the station lies above the given one (Hz): the network has to listen there.
     pub fn offset_hz(&self) -> f64 {
         self.offset_hz
@@ -162,15 +185,31 @@ struct Coarse {
     score: f64,
 }
 
+/// What an earlier part of the same transmission has told about its station ([`crate::context::ContextBuf::in_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Station {
+    /// Its speed (WPM).
+    wpm: f64,
+    /// The class of its operator.
+    class: usize,
+}
+
+/// A part whose station is at least this fast, compared with the part before, is not looked at from a higher speed on.
+const AS_FAST: f64 = 0.8;
+
 /// A clip as the passes need it: the samples of the channel, their noise variance and the level over time, what the network says
-/// about it and what is known about texts; the marks that the searches have weighed so far.
+/// about it and what is known about texts; how many operators besides the likeliest one get a final pass; the marks that the searches have
+/// weighed so far.
 struct Work<'a> {
     b: &'a [Cx],
     v: &'a [f64],
     level: LevelTrack<'a>,
     net: NetVoice,
     language: Language<'a>,
+    others: usize,
     weighed: Cell<usize>,
+    /// The station, when a part before the clip has told it.
+    station: Option<Station>,
 }
 
 impl Work<'_> {
@@ -192,6 +231,13 @@ impl Work<'_> {
     }
 }
 
+/// The speed of a text (WPM): the median of its characters; `None` without one.
+fn speed(chars: &[SecondChar]) -> Option<f64> {
+    let mut all: Vec<f64> = chars.iter().map(|c| c.wpm).collect();
+    all.sort_by(f64::total_cmp);
+    all.get(all.len() / 2).copied()
+}
+
 /// Reads transmissions a second time.
 pub struct SecondReader {
     cfg: SecondConfig,
@@ -203,6 +249,9 @@ pub struct SecondReader {
     banks: Banks,
     tones: Bank,
     turns: Option<live::Turns>,
+    desk: Option<Arc<Desk>>,
+    /// What tells it from another reader ([`Desk`]); made when it is first asked for.
+    mark: OnceLock<u64>,
 }
 
 impl SecondReader {
@@ -222,6 +271,8 @@ impl SecondReader {
             banks: Banks::new(cfg.tone_search_hz),
             tones: tones(),
             turns: None,
+            desk: None,
+            mark: OnceLock::new(),
             cfg,
         })
     }
@@ -230,6 +281,7 @@ impl SecondReader {
     /// the character model of conversations, `words` = their ordinary words ([`WordTree::default`] = no list).
     pub fn with_talk(mut self, table: Arc<CharTable>, words: Arc<WordTree>) -> SecondReader {
         self.talk = Some(Talk { table, words });
+        self.mark = OnceLock::new();
         self
     }
 
@@ -284,7 +336,7 @@ impl SecondReader {
             return Ok(Prepared {
                 b: Vec::new(),
                 tones: Tones::new(&[], &self.tones),
-                noise: 0.0,
+                noise: Noise::Flat(0.0),
                 tone_hz,
                 offset_hz: 0.0,
             });
@@ -297,6 +349,12 @@ impl SecondReader {
             noise = noise_level(&b, &self.banks);
         }
         let offset_hz = tone_offset(&b, &self.banks);
+        let noise = if !is_cut(audio, tone_hz) {
+            Noise::Flat(noise)
+        } else {
+            let still = rotate(&b, |_| offset_hz);
+            noise_behind(&still, &self.banks).map_or(Noise::Unknown, Noise::Behind)
+        };
         Ok(Prepared {
             b,
             tones,
@@ -308,7 +366,7 @@ impl SecondReader {
 
     /// Reads a clip. `net` = log-probabilities of the network for the sound of the clip at its tone, rows of [`VOCAB`] values
     /// for every 16 ms (none = without a network); `first` = the text that the program has for the transmission: that of the
-    /// context, or the raw one; `chances` = those of the callsigns ([`SecondReader::expect`]).
+    /// context, or the raw one; `chances` = those of the callsigns ([`SecondReader::expect`]). Without [`Prepared::is_readable`] there is no text.
     pub fn read(
         &self,
         clip: &Prepared,
@@ -316,11 +374,12 @@ impl SecondReader {
         first: &str,
         chances: Option<&Chances>,
     ) -> Result<Reading, DecodeError> {
-        self.read_part(clip, net, first, chances, [true, false])
+        self.read_part(clip, net, first, chances, [true, false], None)
     }
 
     /// [`SecondReader::read`] for a clip that may end inside a transmission: `ends` = whether its last word is over. `by_hand` = only a
-    /// text keyed by hand is asked for: when it is clear that a machine sent it, the final pass is saved and there is no text.
+    /// text keyed by hand is asked for: when it is clear that a machine sent it, the final pass is saved and there is no text. `station` = what
+    /// the part before it has told, which saves work.
     fn read_part(
         &self,
         clip: &Prepared,
@@ -328,6 +387,7 @@ impl SecondReader {
         first: &str,
         chances: Option<&Chances>,
         [ends, by_hand]: [bool; 2],
+        station: Option<Station>,
     ) -> Result<Reading, DecodeError> {
         if !net.len().is_multiple_of(VOCAB) {
             return Err(DecodeError::BadLength {
@@ -341,7 +401,11 @@ impl SecondReader {
         }
         let cfg = &self.cfg;
         let b = rotate(&clip.b, |_| clip.offset_hz);
-        let v = noise_track(&b, clip.noise, &self.banks);
+        let v = match &clip.noise {
+            Noise::Flat(level) => Cow::Owned(noise_track(&b, *level, &self.banks)),
+            Noise::Behind(v) => Cow::Borrowed(v),
+            Noise::Unknown => return Ok(Reading::default()),
+        };
         // the tone may change inside the clip (another station, a transmitter that jumps), and other tones are no noise
         let spectra = clip.tones.around(clip.offset_hz);
         let mut drift = spectra.path(&v, cfg);
@@ -360,13 +424,21 @@ impl SecondReader {
             level: LevelTrack::new(&b, &v, cfg.p_off, cfg.qsb_db),
             net: NetVoice::new(net, cfg),
             language: self.language(chances),
+            others: match clip.noise {
+                Noise::Behind(_) => cfg.others_behind,
+                _ => cfg.others,
+            },
             weighed: Cell::new(0),
+            station,
         };
         let (mut found, mut coarse) = self.passes(&work, cfg.wpm_lo, by_hand, f64::MIN);
         let least = coarse.score - cfg.restart_loss * b.len() as f64 / FB;
+        // the station is as fast as before: nobody took a fast one for a slow one
+        let is_known =
+            station.is_some_and(|s| speed(&found.chars).is_some_and(|w| w >= AS_FAST * s.wpm));
         for &from in &cfg.restarts_wpm {
             // a slow text may be made of the letters of a fast one
-            if coarse.fastest == 0.0 || coarse.fastest >= from || work.is_enough(cfg) {
+            if is_known || coarse.fastest == 0.0 || coarse.fastest >= from || work.is_enough(cfg) {
                 break;
             }
             let faster;
@@ -386,13 +458,19 @@ impl SecondReader {
         tidy::drop_unkeyed(&b, &v, cfg.evm, &mut chars);
         tidy::drop_unheard(&work.net, cfg, &mut chars);
         tidy::drop_ghosts(&mut chars, cfg.ghost);
+        if let Noise::Behind(noise) = &clip.noise {
+            tidy::drop_pauses(&mut chars, noise);
+        }
         tidy::mend_errors(&work.net, &mut chars);
         tidy::join_errors(&mut chars);
         tidy::keep_known(&self.calls, first, &mut chars);
         if let (Some(talk), true) = (&self.talk, cfg.by_hand && found.class != MACHINE) {
             tidy::keep_whole(&self.calls, &talk.words, first, &mut chars);
         }
-        let odds = |token, t| work.net.odds_before(token, t);
+        let odds = |token, t| match clip.noise {
+            Noise::Behind(_) => starts::odds_behind(|s| work.net.odds_before(s, t), token),
+            _ => work.net.odds_before(token, t),
+        };
         let whole = [true, ends];
         starts::mend(
             &work.language,
@@ -419,16 +497,22 @@ impl SecondReader {
     /// sign lost its start (SPEC §35, "Znak bez początku pierwszej litery"), and with a space between words that were written without one
     /// (SPEC §35, "Słowa sklejone"); `None` = it stays as it is. `net` = the rows of the
     /// network as for [`SecondReader::read`], those before the transmission among them; it begins with the row `from`.
-    /// `chances` = those of the callsigns.
+    /// `chances` = those of the callsigns; `behind` = the sound comes through the CW filter of a receiver ([`SecondReader::is_behind_filter`]).
     pub fn put_right(
         &self,
         net: &[f32],
         from: usize,
         text: &[u8],
         chances: Option<&Chances>,
+        behind: bool,
     ) -> Option<Vec<u8>> {
         let whole = [!starts::is_joined(net, from), true];
-        self.put_right_part(net, from, text, chances, whole)
+        self.put_right_part(net, from, text, chances, whole, behind)
+    }
+
+    /// Whether the CW filter of a receiver ends near a station at `tone_hz` in this sound (8 kHz): SPEC §35, "Za filtrem odbiornika".
+    pub fn is_behind_filter(audio: &[f32], tone_hz: f64) -> bool {
+        is_cut(audio, tone_hz)
     }
 
     /// [`SecondReader::put_right`] for a part of a transmission. `whole` = whether its first word begins in it, and whether its last
@@ -440,8 +524,9 @@ impl SecondReader {
         text: &[u8],
         chances: Option<&Chances>,
         whole: [bool; 2],
+        behind: bool,
     ) -> Option<Vec<u8>> {
-        let mended = self.mend_starts(net, from, text, chances, whole);
+        let mended = self.mend_starts(net, from, text, chances, whole, behind);
         let text = mended.as_deref().unwrap_or(text);
         self.divided(text, whole).or(mended)
     }
@@ -468,10 +553,14 @@ impl SecondReader {
         text: &[u8],
         chances: Option<&Chances>,
         whole: [bool; 2],
+        behind: bool,
     ) -> Option<Vec<u8>> {
         let mut chars = starts::timed(net, from, text)?;
         let language = self.language(chances);
-        let odds = |token, t| net::odds_before(net, token, t);
+        let odds = |token, t| match behind {
+            true => starts::odds_behind(|s| net::odds_before(net, s, t), token),
+            false => net::odds_before(net, token, t),
+        };
         let calls = &self.calls;
         if !starts::mend(&language, calls, odds, "", &self.cfg, whole, &mut chars) {
             return None;
@@ -600,9 +689,15 @@ impl SecondReader {
         }
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         let least = all.first().map_or(0.0, |x| x.0) - cfg.close;
+        // it is the operator of the part before: nobody else gets a pass
+        let first = all.first().map(|x| x.1);
+        let others = match clip.station.is_some_and(|s| Some(s.class) == first) {
+            true => 0,
+            false => clip.others,
+        };
         all.into_iter()
             .enumerate()
-            .take_while(|(i, x)| *i == 0 || *i <= cfg.others && x.0 > least)
+            .take_while(|(i, x)| *i == 0 || *i <= others && x.0 > least)
             .map(|(_, (_, k, e))| (k, e))
             .collect()
     }
@@ -920,7 +1015,8 @@ pub(crate) mod tests {
         let r = reader(SecondConfig::default(), &["K1ABC"]);
         let read = |audio: &[f32], by_hand: bool| {
             let clip = r.prepare(audio, 600.0).unwrap();
-            r.read_part(&clip, &[], "", None, [true, by_hand]).unwrap()
+            r.read_part(&clip, &[], "", None, [true, by_hand], None)
+                .unwrap()
         };
         let text = "CQ TEST K1ABC";
         let (machine, hand) = (audio(text, 0.02), audio_by_hand(text, 0.02));
@@ -940,6 +1036,29 @@ pub(crate) mod tests {
             ..SecondConfig::default()
         };
         assert_eq!(read(&reader(cfg, &[]), &a).text, "CQ TEST K1ABC");
+    }
+
+    #[test]
+    fn behind_a_filter_only_the_likeliest_operator_gets_a_final_pass() {
+        use super::receiver::tests::filtered;
+        let flat = audio_by_hand("CQ TEST K1ABC", 0.05);
+        let weighed = |audio: &[f32], others_behind: usize| {
+            let cfg = SecondConfig {
+                others_behind,
+                // every operator is close enough
+                close: 1e30,
+                ..SecondConfig::default()
+            };
+            let x = read(&reader(cfg, &[]), audio);
+            assert!(x.text.contains("K1ABC"), "{}", x.text);
+            x.weighed
+        };
+        let behind = filtered(&flat, 475.0, 725.0);
+        assert!(2 * weighed(&behind, 0) < weighed(&behind, 3));
+        assert_eq!(weighed(&flat, 0), weighed(&flat, 3));
+        // whose hand it is matters more in a conversation
+        assert_eq!(SecondConfig::default().others_behind, 0);
+        assert_eq!(SecondConfig::talk().others_behind, 3);
     }
 
     #[test]
@@ -979,6 +1098,47 @@ pub(crate) mod tests {
         assert_eq!(once.text, "CQ TEST K1ABC");
         assert_eq!((once.text, once.chars), (again.text, again.chars));
         assert!(once.weighed < again.weighed);
+    }
+
+    #[test]
+    fn a_part_of_a_station_that_is_known_is_read_with_less_work() {
+        let r = reader(SecondConfig::default(), &["K1ABC"]);
+        let read = |audio: &[f32], station: Option<Station>| {
+            let clip = r.prepare(audio, 600.0).unwrap();
+            r.read_part(&clip, &[], "", None, [true, false], station)
+                .unwrap()
+        };
+        // 13 WPM: it is not looked at from 18 WPM on when the part before was as slow
+        let slow = sound(&keyed("CQ TEST K1ABC", 46).0, 0.02, 21);
+        let once = read(&slow, None);
+        let (wpm, class) = (speed(&once.chars).unwrap(), once.class);
+        let again = read(&slow, Some(Station { wpm, class }));
+        assert_eq!((&again.text, &again.chars), (&once.text, &once.chars));
+        assert!(again.weighed < once.weighed);
+        // a fast station that is read as a slow one is still found
+        let fast = sound(&keyed("CQ TEST K1ABC", 12).0, 0.27, 3);
+        for wpm in [48.0, 60.0] {
+            let x = read(
+                &fast,
+                Some(Station {
+                    wpm,
+                    class: MACHINE,
+                }),
+            );
+            assert!(x.text.ends_with("K1ABC"), "{}", x.text);
+        }
+    }
+
+    #[test]
+    fn the_speed_of_a_text_is_the_one_in_the_middle() {
+        let r = reader(SecondConfig::default(), &[]);
+        let mut chars = read(&r, &audio("TEST", 0.02)).chars;
+        for (c, wpm) in chars.iter_mut().zip([20.0, 60.0, 22.0, 21.0]) {
+            c.wpm = wpm;
+        }
+        assert_eq!(speed(&chars[..3]), Some(22.0));
+        assert_eq!(speed(&chars), Some(22.0));
+        assert_eq!(speed(&[]), None);
     }
 
     #[test]

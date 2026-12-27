@@ -357,6 +357,8 @@ pub struct Strings {
     pub time: &'static str,
     /// Template, status bar: sound lost at the input (`{}` = seconds).
     pub overruns: &'static str,
+    /// Its tooltip while the second opinion is in force: what the operator can switch off.
+    pub overruns_tip: &'static str,
     /// Button: clear the text.
     pub clear: &'static str,
     /// Label of the uncertain threshold.
@@ -2524,6 +2526,7 @@ impl Strings {
             ("settings_save_error".to_string(), self.settings_save_error),
             ("time".to_string(), self.time),
             ("overruns".to_string(), self.overruns),
+            ("overruns_tip".to_string(), self.overruns_tip),
             ("clear".to_string(), self.clear),
             ("uncertain_lt".to_string(), self.uncertain_lt),
             ("uncertain_tip".to_string(), self.uncertain_tip),
@@ -4149,7 +4152,7 @@ mod parity_tests {
     }
 
     /// Keys shared by the program and the page whose texts differ on purpose, with the reason (T23.16, T39.56). Each one is a
-    /// difference of the window and the page (the platform), not wording that is simply older in one of them. Seven at most.
+    /// difference of the window and the page (the platform), not wording that is simply older in one of them. Nine at most.
     const EXCEPTIONS: &[(&str, &str)] = &[
         ("tut_where", "the tutorial's map names the parts of each edition: the program's window and the page's"),
         ("drop_hint", "the program takes a WAV file dropped on the window, the page one dropped on the page"),
@@ -4157,6 +4160,8 @@ mod parity_tests {
         ("tnc_help", "the page only writes to the port and reads nothing from it; the program's hint names N1MM's CW Reader"),
         ("ws_tip", "the browser keeps Ctrl+1/2/3/4 for its own tabs, so the page takes Alt+1/2/3/4 only"),
         ("cq_here_sdr", "only the program can listen to a whole band: the page names the program"),
+        ("second_opinion_hint", "on a phone the page shows the first reading of a letter on a tap; the program has only the mouse"),
+        ("tut_marks_orange", "the same: a tap on the page"),
         ("tnc_connect", "the page's button asks the browser for a port (its picker); the program connects to the port in its field"),
     ];
 

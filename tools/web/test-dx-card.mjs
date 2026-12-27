@@ -67,6 +67,26 @@ try {
   s = await seen();
   check('... and it goes', s.block && !s.off, JSON.stringify(s));
   await cards(at);
+  // T67.30: the card says beside its title that it shows the first reading, in every language whole and clear of the button at the right end
+  const first = (on) => page.evaluate((x) => {
+    const c = structuredClone(window.__cw.lastCards);
+    c.dx.unjudged = x || undefined;
+    window.__cwTest.cardsJson(JSON.stringify(c));
+    const [mark, title, btn] = ['#dx-first', '#card-dx h2', '#dx-replay-btn'].map((q) => document.querySelector(q));
+    btn.hidden = false;
+    const [m, h, b] = [mark.firstElementChild, title, btn].map((e) => e.getBoundingClientRect());
+    return { shown: mark.getClientRects().length > 0, text: mark.textContent, beside: m.left >= h.right && m.left - h.right < 20 && m.right <= b.left && Math.abs((m.top + m.bottom - h.top - h.bottom) / 2) < 6 };
+  }, on);
+  check('no mark without a second opinion, or when it has judged the card', !(await first(false)).shown);
+  let mark = await first(true);
+  check('the card shows the first reading: the mark of the exchange card beside the title', mark.shown && mark.text === '1st reading' && mark.beside, JSON.stringify(mark));
+  for (const lang of await page.evaluate(() => [...document.getElementById('lang-select').options].map((o) => o.value))) {
+    await page.setLang(lang);
+    mark = await first(true);
+    check(`${lang}: the mark is whole beside the title`, mark.shown && mark.beside, JSON.stringify(mark));
+  }
+  await page.setLang('en');
+  await first(false);
   await page.click('button[data-ws="contest"]');
   check('another area has no triangles', (await seen()).places.length === 0);
   check('no errors of the page', page.errors.length === 0, page.errors.join('; '));

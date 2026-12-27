@@ -30,6 +30,8 @@ pub struct CallTree {
 pub struct Chances {
     /// The chance of a node after the one before it, and that the word ends there.
     node: Vec<(f32, f32)>,
+    /// What they were made of ([`CallTree::chances`]).
+    more: Vec<(u32, f64)>,
 }
 
 impl Chances {
@@ -43,6 +45,11 @@ impl Chances {
     #[inline]
     pub(super) fn ends(&self, k: u32) -> f32 {
         self.node[k as usize].1
+    }
+
+    /// The callsigns that count as more than one, as [`CallTree::chances`] got them.
+    pub(super) fn more(&self) -> &[(u32, f64)] {
+        &self.more
     }
 }
 
@@ -91,6 +98,11 @@ impl CallTree {
         self.up.push(up);
     }
 
+    /// The tokens of all nodes: they tell one list from another.
+    pub(super) fn tokens(&self) -> &[u8] {
+        &self.token
+    }
+
     /// The chances when every callsign is equally likely.
     pub(super) fn equal(&self) -> &Chances {
         &self.equal
@@ -99,12 +111,16 @@ impl CallTree {
     /// The chances when some callsigns count as more than one: the node of a callsign and how many more.
     pub(super) fn chances(&self, more: impl IntoIterator<Item = (u32, f64)>) -> Chances {
         let mut ends: Vec<f64> = self.node.iter().map(|n| f64::from(u8::from(n.2))).collect();
-        for (k, x) in more {
-            if let Some(e) = ends.get_mut(k as usize) {
+        let more: Vec<(u32, f64)> = more.into_iter().collect();
+        for (k, x) in &more {
+            if let Some(e) = ends.get_mut(*k as usize) {
                 *e += x;
             }
         }
-        self.weighted(&ends)
+        Chances {
+            more,
+            ..self.weighted(&ends)
+        }
     }
 
     /// The chances when a word is as likely as the power `power` of the probability that the character model gives it at the start of a text.
@@ -144,6 +160,7 @@ impl CallTree {
                     ((all[k] / before) as f32, (ends[k] / all[k]) as f32)
                 })
                 .collect(),
+            more: Vec::new(),
         }
     }
 

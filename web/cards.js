@@ -1000,6 +1000,7 @@ export class SideCards {
   renderDxListen(x) {
     const root = this.dx.root;
     const now = this.h.now();
+    root.querySelector('#dx-first').hidden = !x.unjudged;
     const l = x.listening;
     const qrx = !!l && l.text.startsWith('QRX');
     const cap = root.querySelector('#dx-listen-cap');

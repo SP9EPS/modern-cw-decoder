@@ -2699,9 +2699,9 @@ mod tests {
         assert!(!has(&texts, txt().second_opinion_band), "{texts:?}");
         // the switch of the person is a setting of its own
         let mut s = Settings::default();
-        assert!(apply_setting(&mut s, Setting::SecondOpinion(true)));
-        assert!(s.second_opinion);
-        assert!(!apply_setting(&mut s, Setting::SecondOpinion(true)));
+        assert!(apply_setting(&mut s, Setting::SecondOpinion(false)));
+        assert!(!s.second_opinion);
+        assert!(!apply_setting(&mut s, Setting::SecondOpinion(false)));
         std::fs::remove_dir_all(&d).ok();
     }
 

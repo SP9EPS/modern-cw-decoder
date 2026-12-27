@@ -981,7 +981,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cw-app"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-audio",
  "cw-core",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "cw-audio"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cpal",
  "rtrb",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "cw-classic"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-dsp",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "cw-cli"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1050,14 +1050,14 @@ dependencies = [
 
 [[package]]
 name = "cw-core"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "cw-decode"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-lang",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "cw-dsp"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-testkit",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "cw-engine"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-classic",
  "cw-core",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "cw-iq"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-decode",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "cw-lang"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-testkit",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "cw-rig"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-testkit",
  "thiserror 2.0.21",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "cw-rtty"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-dsp",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "cw-sdr"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-decode",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "cw-sdr-soapy"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "cw-sdr",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "cw-sim"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-dsp",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "cw-skim"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-decode",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "cw-spots"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-engine",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "cw-stretch"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-engine",
@@ -1225,14 +1225,14 @@ dependencies = [
 
 [[package]]
 name = "cw-testkit"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
 ]
 
 [[package]]
 name = "cw-web"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "cw-core",
  "cw-decode",

@@ -336,9 +336,11 @@ fn a_badly_heard_transmission_gets_a_second_opinion() {
     };
     assert!(revisions(false).iter().all(|o| o.get("second").is_none()));
     let with = revisions(true);
+    // it is read in parts, and a cut may lie in a callsign
     let last = with.last().unwrap();
     assert_eq!(last["second"], true, "{last}");
-    assert!(last["ctx"].as_str().unwrap().contains("SP9ABC"), "{last}");
+    let text: String = with.iter().map(|o| o["ctx"].as_str().unwrap()).collect();
+    assert!(text.contains("SP9ABC"), "{with:?}");
 }
 
 /// T48.10, T48.13: the configuration of `rolling_context` on the page: the ragchew model, the word lists in the assets and

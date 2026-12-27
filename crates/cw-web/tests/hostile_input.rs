@@ -106,6 +106,7 @@ fn assets_hostile() {
             cty: Some(t.clone()),
             words: Some(t.clone()),
             abbrev: Some(t),
+            ..Default::default()
         };
         let _ = a.word_list();
         let _ = a.model();
