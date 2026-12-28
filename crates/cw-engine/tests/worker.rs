@@ -495,7 +495,7 @@ fn worker_reports_when_it_has_finished() {
 }
 
 fn tmp_wav(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("cw-worker-rec-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-worker-rec-{}-{name}", std::process::id()))
 }
 
 #[test]
@@ -643,7 +643,7 @@ fn recording_start_failure_is_reported() {
 #[test]
 fn a_segmented_recording_writes_dated_files_and_ends_with_the_source() {
     let ((w, rx, release), audio) = gated_at(0);
-    let dir = std::env::temp_dir().join(format!("cw-worker-seg-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-worker-seg-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     w.send(Command::StartSegmentedRecording {
         dir: dir.clone(),
@@ -670,7 +670,7 @@ fn a_segmented_recording_that_cannot_start_reports_an_error_and_decoding_goes_on
     // a folder below a regular file cannot be created on any system (on Windows a made-up
     // absolute path such as "/proc/..." is a creatable folder on the current drive)
     let blocker =
-        std::env::temp_dir().join(format!("cw-worker-{}-no-such-dir", std::process::id()));
+        cw_testkit::temp_dir().join(format!("cw-worker-{}-no-such-dir", std::process::id()));
     std::fs::write(&blocker, b"").unwrap();
     w.send(Command::StartSegmentedRecording {
         dir: blocker.join("x"),

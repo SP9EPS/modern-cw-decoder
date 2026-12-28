@@ -331,7 +331,7 @@ mod tests {
     use crate::settings::Settings;
 
     fn app() -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-error-ui-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-error-ui-{}", std::process::id()));
         let mut a = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         // the classic decoder: the errors of these tests are the ones they set, not a model file that may be missing
         a.decoder_by_mode = [crate::models::DecoderChoice::Classic; 2];
@@ -604,7 +604,7 @@ mod tests {
     fn a_new_start_with_the_same_error_shows_the_banner_again() {
         // T39.57: the banner closed for an error comes back when the same error happens on the next start
         let mut a = app();
-        let missing = std::env::temp_dir().join(format!(
+        let missing = cw_testkit::temp_dir().join(format!(
             "cw-app-error-ui-missing-{}.wav",
             std::process::id()
         ));

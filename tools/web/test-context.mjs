@@ -93,21 +93,27 @@ try {
   await feed();
   check('DX with a callsign: runs and decodes', (await text()).includes('SP9ABC') && (await page.isHidden('#error-banner')), await text());
 
-  // a callsign that is not one: the session is refused with a readable error
+  // a callsign that is not one: the decoder refuses the session with a readable error
   await page.click('#clear-btn');
-  await page.fill('#dx-call-input', 'x');
-  await page.dispatchEvent('#dx-call-input', 'change');
-  const bad = await page.evaluate(async () => {
+  const startWith = (dx) => page.evaluate(async (call) => {
     const samples = new Float32Array(await (await fetch('/clip48k.f32')).arrayBuffer());
+    const config = { mode: 'fixed', freq_hz: 600 };
+    if (call !== null) config.context = { ...window.__cwTest.config().context, profile: { Dx: { dx_call: call } } };
     try {
-      await window.__cwTest.feedPcm(samples.subarray(0, 48000), 48000, { config: { mode: 'fixed', freq_hz: 600 } });
+      await window.__cwTest.feedPcm(samples.subarray(0, 48000), 48000, { config });
       return 'started';
     } catch (e) {
       return String(e.message);
     }
-  });
+  }, dx);
+  const bad = await startWith('X');
   check('a bad DX callsign is refused', bad !== 'started' && bad.includes('profile'), bad);
   check('the page is idle again after the refused start', (await page.evaluate(() => window.__cw.state)) === 'idle');
+  // the page never sends one: a text in the field that is no callsign is not used, and the card says so, as in the program (T67.51)
+  await page.fill('#dx-call-input', 'x');
+  await page.dispatchEvent('#dx-call-input', 'change');
+  const typed = await startWith(null);
+  check('such a text in the field does not refuse the session, and the card says that it is not used', typed === 'started' && (await page.isVisible('#dx-call-error')) && (await page.textContent('#dx-call-error')).includes('X'), typed);
   await page.fill('#dx-call-input', '');
 
   // an own MASTER.SCP file
@@ -154,11 +160,14 @@ try {
       contest: shown('contest-select') && !$('contest-select').disabled,
       listed: [...$('contest-select').options].filter((o) => o.value).map((o) => window.__cw.catalogue.find((c) => c.id === o.value)?.mode ?? 'cw'),
       rule: shown('contest-rule') ? $('rule-text').textContent : '',
-      off: ['context-check', 'rolling-check', 'second-check'].map((id) => $(id).disabled),
+      off: ['context-check', 'rolling-check', 'second-check', 'later-check'].map((id) => $(id).disabled),
       title: $('context-check').title,
       label: $('context-label').classList.contains('off') ? $('context-label').title : '',
       ready: $('context-note').textContent,
-      notes: ['rolling-note', 'second-note'].map((id) => (shown(id) ? $(id).textContent : '')),
+      notes: ['rolling-note', 'second-note', 'later-note'].map((id) => (shown(id) ? $(id).textContent : '')),
+      tips: ['context-label', 'rolling-label', 'second-label', 'later-label'].map((id) => $(id).title),
+      area: shown('area-field') ? $('area-field').textContent : '',
+      areaLeft: shown('area-field') ? Math.round($('area-field').firstElementChild.getBoundingClientRect().left - $('area-field').getBoundingClientRect().left) : 0,
       file: $('scp-file').disabled || !shown('adv-context'),
       none: shown('tab-rtty-note'),
     };
@@ -173,7 +182,8 @@ try {
   await openSettings(page, 'context');
   const rtty = await tab();
   check('RTTY: the contest can be chosen in the Context tab, from the contests of RTTY', rtty.contest && rtty.listed.length > 0 && rtty.listed.every((m) => m === 'rtty') && !rtty.file && !rtty.none, JSON.stringify(rtty));
-  check('RTTY: the three switches of CW are greyed out and say that they are for CW', rtty.off.every(Boolean) && [rtty.title, rtty.label, ...rtty.notes].every((s) => s === STRINGS.en.second_opinion_cw), JSON.stringify(rtty));
+  check('RTTY: the switches of CW are greyed out and say that they are for CW', rtty.off.every(Boolean) && [rtty.title, rtty.label, ...rtty.tips].every((s) => s === STRINGS.en.context_rtty), JSON.stringify(rtty));
+  check('RTTY: one line under the switches says it, not one under each (T67.33a)', rtty.notes.filter(Boolean).join() === STRINGS.en.context_rtty, JSON.stringify(rtty.notes));
   check('RTTY: nothing says that the context of CW is ready', !rtty.ready.includes('language model loaded'), rtty.ready);
   const first = await page.evaluate(() => [...document.getElementById('contest-select').options].find((o) => o.value).value);
   await page.selectOption('#contest-select', first);
@@ -188,14 +198,16 @@ try {
   await page.click('#ws-ragchew-btn');
   await openSettings(page, 'context');
   const ragchew = await tab();
-  check('RTTY in the Ragchew area: the same reason, not the one of the area', ragchew.off.every(Boolean) && ragchew.notes.every((s) => s === STRINGS.en.second_opinion_cw) && !ragchew.contest, JSON.stringify(ragchew));
+  check('RTTY in the Ragchew area: the same reason, not the one of the area', ragchew.off.every(Boolean) && ragchew.notes.filter(Boolean).join() === STRINGS.en.context_rtty && !ragchew.contest, JSON.stringify(ragchew));
+  check('the Ragchew area says that the contest is set after switching the area, the Contest area does not (T67.33a)', ragchew.area === STRINGS.en.ctx_area_general && rtty.area === '' && cw.area === '', JSON.stringify([ragchew.area, rtty.area, cw.area]));
+  check('the sentence of the area starts at the left edge, not in the column of the controls (T67.33a)', ragchew.areaLeft === 0, String(ragchew.areaLeft));
   await page.click('#tab-btn-n1mm');
   check('RTTY: the N1MM tab still says that it has no settings', await page.isVisible('#tab-rtty-note'));
   await closeSettings(page);
   await page.click('#mode-one-btn');
   await openSettings(page, 'context');
   const back = await tab();
-  check('back in CW the switches are open again, as they were left', back.off.every((x) => !x) && back.title === '' && back.label === '' && (await page.isChecked('#context-check')), JSON.stringify(back));
+  check('back in CW the switches are open again, as they were left', back.off.slice(0, 3).every((x) => !x) && back.off[3] && back.notes[2] === STRINGS.en.later_sound_needs && back.title === '' && back.label === '' && (await page.isChecked('#context-check')), JSON.stringify(back));
   await closeSettings(page);
   await page.screenshot({ path: '/tmp/cw-context.png' });
   check('no page errors', errors.length === 0, errors.join(' | '));

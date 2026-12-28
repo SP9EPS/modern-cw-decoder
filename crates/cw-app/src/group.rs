@@ -146,6 +146,8 @@ impl Group {
                 let v = ui.visuals_mut();
                 v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 v.widgets.inactive.bg_stroke = Stroke::NONE;
+                // the ring of the focus stands outside, with a gap (below): on the edge it looked like the frame of the choice (B13)
+                v.widgets.active.bg_stroke = Stroke::NONE;
                 v.selection.bg_fill = panel;
                 ui.add_enabled(enabled, Button::selectable(selected, label).sense(sense))
             })
@@ -158,6 +160,7 @@ impl Group {
                 egui::StrokeKind::Inside,
             );
         }
+        crate::theme::focus_ring(ui, &r);
         let g = self.ground.get_or_insert_with(|| Ground {
             painter: ui.painter().clone(),
             fill: ground,
@@ -347,6 +350,45 @@ mod tests {
             got = pick(ui, &items, Some(1))
         });
         assert_eq!(got, Some(2));
+    }
+
+    /// T67.46c, B13: the ring of the focus round the chosen button stands outside its edge with a gap, as the page's outline does, so the
+    /// button with the focus differs from one that is only chosen.
+    #[test]
+    fn the_focus_ring_of_the_chosen_button_stands_apart_from_its_edge() {
+        let ctx = Context::default();
+        let theme = crate::theme::Theme::dark();
+        ctx.set_visuals(theme.visuals());
+        let (ids, _, _) = draw(&ctx, vec![], 1);
+        let rings = |ctx: &Context| -> Vec<(Rect, Rect)> {
+            let mut button = Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut g = Group::new(Some(1));
+                for (i, name) in ["A", "B", "C"].into_iter().enumerate() {
+                    let r = g.button(ui, true, name);
+                    if i == 1 {
+                        button = r.rect;
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    Shape::Rect(r) if r.stroke.color == theme.focus && r.stroke.width >= 2.0 => {
+                        Some((r.rect, button))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(rings(&ctx).is_empty(), "no ring without the focus");
+        ctx.memory_mut(|m| m.request_focus(ids[1]));
+        let _ = rings(&ctx);
+        let got = rings(&ctx);
+        assert_eq!(got.len(), 1, "one ring, none on the edge: {got:?}");
+        let (ring, button) = got[0];
+        assert!(button.left() - ring.left() >= 1.0 && ring.right() - button.right() >= 1.0);
     }
 
     #[test]

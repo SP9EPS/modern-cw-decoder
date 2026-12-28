@@ -12,6 +12,7 @@
     {"name": "a word joined and a letter changed", "raw": "HA NT", "ctx": "HANS", "marks": [null, null, null, "HA NT"]},
     {"name": "a word only joined has no mark", "raw": "HA NS", "ctx": "HANS", "marks": [null, null, null, null]},
     {"name": "a word only divided has no mark", "raw": "OMTKS", "ctx": "OM TKS", "marks": [null, null, null, null, null, null]},
+    {"name": "a break divided from the words beside it has no mark", "raw": "FUN=TNX", "ctx": "FUN = TNX", "marks": [null, null, null, null, null, null, null, null, null]},
     {"name": "a letter gone where a word is divided", "raw": "HANSEQTH", "ctx": "HANS QTH", "marks": [null, null, null, "HANSEQTH", null, "HANSEQTH", null, null]},
     {"name": "a prosign is one sign", "raw": "TU <KN>", "ctx": "TU <SK>", "marks": [null, null, null, "<KN>"]},
     {"name": "a callsign with a wrong letter", "raw": "DE SP9ABC K", "ctx": "DE SP9A8C K", "marks": [null, null, null, null, null, null, null, "SP9ABC", null, null, null]},

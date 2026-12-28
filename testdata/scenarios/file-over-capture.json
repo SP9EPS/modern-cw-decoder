@@ -1,7 +1,7 @@
 [
  {
   "id": "file-over-capture-cards-start-fresh",
-  "source": "owner decision 2026-11-30 (b): a file opened over a capture keeps the text and starts fresh cards; QsoModel::fresh is the one implementation (program: AppState::begin_session, page: SideCards.reset)",
+  "source": "decision 2026-11-30 (b): a file opened over a capture keeps the text and starts fresh cards; QsoModel::fresh is the one implementation (program: AppState::begin_session, page: SideCards.reset)",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [

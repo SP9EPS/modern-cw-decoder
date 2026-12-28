@@ -12,12 +12,22 @@ pub fn rec_file_name(unix_s: u64) -> String {
 
 /// `<home>/Documents/ModernCwDecoder`, with `<home>` from `USERPROFILE` (Windows) or `HOME`.
 pub fn recordings_dir() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE")
+    home().join("Documents").join("ModernCwDecoder")
+}
+
+#[cfg(not(test))]
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join("Documents").join("ModernCwDecoder")
+        .unwrap_or_default()
+}
+
+/// The tests have a home of their own: a session log starts with every reception, and it must not go to the user's folder.
+#[cfg(test)]
+fn home() -> PathBuf {
+    cw_testkit::temp_dir().join("home")
 }
 
 /// Transcript for labelling: one line `channel<TAB>time_s<TAB>character`, times relative
@@ -58,6 +68,10 @@ mod tests {
     #[test]
     fn dir_ends_with_app_folder() {
         assert!(recordings_dir().ends_with("Documents/ModernCwDecoder"));
+        assert!(
+            recordings_dir().starts_with(cw_testkit::temp_dir()),
+            "a test writes nothing into the home of the user"
+        );
     }
 
     #[test]

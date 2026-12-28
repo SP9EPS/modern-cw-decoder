@@ -180,7 +180,12 @@ try {
   await page.keyboard.press('Alt+2');
   await page.keyboard.press('Alt+3');
   await page.keyboard.press('Alt+1');
+  // what an error or a new session would need to show itself; the cards of before are gone by then
   await page.waitForTimeout(1500);
+  // then the notes of the running session: a busy machine needs longer, and the checks below say what is wrong when they do not come
+  await page
+    .waitForFunction(() => (window.__cw.sideCards.data?.notes?.fields || []).some((f) => f.id === 'name' && f.value === 'TOM'), null, { timeout: 30000 })
+    .catch(() => {});
   let sent = await page.evaluate(() => window.__sent);
   check('R1: the context, the work area and the DX callsign change without a new session (no start, no stop)', !sent.includes('start') && !sent.includes('stop') && sent.filter((x) => x === 'setcontext').length >= 1, JSON.stringify(sent));
   check('R1: the running session has the profile of the area', await page.evaluate(() => window.__cw.sessionContext) !== '' && (await state()).state === 'running');

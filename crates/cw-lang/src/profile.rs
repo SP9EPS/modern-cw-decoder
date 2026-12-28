@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_list_file_is_read_and_an_empty_one_is_refused() {
-        let d = std::env::temp_dir().join(format!("cw-profile-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-profile-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("pl.txt");
         std::fs::write(&f, "# provinces\nMAZ\nSLK\n").unwrap();

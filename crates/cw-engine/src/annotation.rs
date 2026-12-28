@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_file_name_outside_the_directory_is_refused_on_load() {
-        let d = std::env::temp_dir().join(format!("cw-ann-file-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-ann-file-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("x.ann.json");
         for bad in [
@@ -613,7 +613,7 @@ mod tests {
             file: "x.wav".into(),
             segments: vec![seg(1.0, 2.0, "SP9ABC", "rejected")],
         };
-        let p = std::env::temp_dir().join(format!("cw-ann-{}.ann.json", std::process::id()));
+        let p = cw_testkit::temp_dir().join(format!("cw-ann-{}.ann.json", std::process::id()));
         a.save(&p).unwrap();
         assert_eq!(Annotation::load(&p).unwrap(), a);
         std::fs::write(&p, "{").unwrap();

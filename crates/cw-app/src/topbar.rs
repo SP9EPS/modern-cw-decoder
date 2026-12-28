@@ -22,6 +22,33 @@ const SEPARATOR_WIDTH: f32 = 2.0;
 pub(crate) fn bar_gap(ui: &mut egui::Ui) {
     ui.add_space(SEPARATOR_WIDTH);
 }
+
+/// The width of `text` in the font of the body, points: what [`strip_line`] needs to know of the next part of a strip.
+pub(crate) fn body_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let ink = ui.visuals().text_color();
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, ink)
+        .size()
+        .x
+}
+
+/// The line between two parts of a strip that wraps, when the next part (`next_w` points wide) stands in the same row; otherwise the next
+/// row begins, without a line left at the end of this one.
+pub(crate) fn strip_line(ui: &mut egui::Ui, next_w: f32) {
+    let line_w = 6.0 + 2.0 * ui.spacing().item_spacing.x;
+    if ui.available_size_before_wrap().x >= line_w + next_w {
+        ui.separator();
+    } else {
+        strip_row(ui);
+    }
+}
+
+/// The next row of a strip that wraps, as high as the first one, so that a label stands level with the button or the slider after it.
+pub(crate) fn strip_row(ui: &mut egui::Ui) {
+    ui.end_row();
+    ui.set_row_height(ui.spacing().interact_size.y);
+}
 /// Slack kept when the widths of the parts are added up (points): the layout of the parts is measured, not exact.
 const FIT_SLACK: f32 = 2.0;
 
@@ -378,9 +405,36 @@ pub(crate) fn report(ui: &egui::Ui, name: &'static str, rect: egui::Rect) {
     let _ = (ui, name, rect);
 }
 
+/// The name of the band mode without what stands in brackets behind it: `Band` of `Band (all signals)`.
+fn band_word() -> &'static str {
+    let name = txt().sdr_mode_band;
+    name.split(['(', '\u{ff08}']).next().unwrap_or(name).trim()
+}
+
+/// The word of the band mode in the place, and of the size, of the field of the tone, so the bar keeps its plan.
+fn band_word_box(ui: &mut egui::Ui, ink: egui::Color32) -> egui::Response {
+    // a long word (Cyrillic) gets the size at which it fits
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let wide = ui
+        .painter()
+        .layout_no_wrap(band_word().into(), font.clone(), ink)
+        .size()
+        .x;
+    let pt = font.size * (FREQ_FIELD_WIDTH / wide.max(1.0)).min(1.0);
+    let word = egui::RichText::new(band_word()).size(pt).color(ink);
+    let size = egui::vec2(FREQ_FIELD_WIDTH, ui.spacing().interact_size.y);
+    let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+    let label = egui::Label::new(word).wrap_mode(egui::TextWrapMode::Extend);
+    ui.allocate_ui_with_layout(size, layout, |ui| ui.add(label))
+        .inner
+}
+
 impl CwApp {
-    /// The speed of the current channel for the big readout (`--` without a signal).
+    /// The speed of the current channel for the big readout (`--` without a signal, and when no sound comes at all, T67.38a).
     pub(crate) fn current_wpm_text(&self) -> String {
+        if self.level_word_now() == Some(crate::statusbar::LevelWord::Silent) {
+            return txt().no_wpm.to_string();
+        }
         match self
             .state
             .channels
@@ -595,7 +649,9 @@ impl CwApp {
             // inactive, with the reason
             let band = self.band.is_some();
             let fixed = self.mode_is_fixed();
-            let mode_now = if fixed {
+            // (the last table of the stopped band mode is one of every signal; a choice here takes it away)
+            let table = self.band_shown();
+            let mode_now = if fixed || table {
                 1
             } else if self.extra.rtty_enabled {
                 2
@@ -655,7 +711,7 @@ impl CwApp {
             report(ui, "mode_rtty", r.rect);
             // the tutorial's step 7 marks this button (S-8)
             self.rtty_button_rect = r.rect;
-            let mut go_rtty = r.clicked() && !self.extra.rtty_enabled;
+            let mut go_rtty = r.clicked() && (!self.extra.rtty_enabled || table);
             // an arrow key on the chosen button moves the choice along One, All, RTTY
             let allowed = if fixed {
                 [false, true, false]
@@ -665,21 +721,29 @@ impl CwApp {
             match modes.arrow_choice(ui, &allowed) {
                 Some(0) => chosen_mode = Some(ModeChoice::Single),
                 Some(1) => chosen_mode = Some(ModeChoice::Multi),
-                Some(_) => go_rtty = !self.extra.rtty_enabled,
+                Some(_) => go_rtty = !self.extra.rtty_enabled || table,
                 None => {}
             }
             if go_rtty {
+                self.leave_stopped_band();
                 self.set_rtty(true);
             }
             // (a click on the lit button of a fixed mode changes nothing of what comes back after it)
-            if let Some(m) = chosen_mode.filter(|_| !fixed) {
+            // (nor does one on the lit button over the last table of the band mode: the table stays)
+            let lit = table && chosen_mode == Some(ModeChoice::Multi);
+            if let Some(m) = chosen_mode.filter(|_| !fixed && !lit) {
                 self.set_mode(m);
             }
             bar_gap(ui);
             // the band mode hears the whole stream: the tone, the speed and the level of one signal say nothing there
-            let single = self.mode == ModeChoice::Single && !band;
-            let rtty = self.rtty_receives();
-            if rtty {
+            // (its last table after Stop too): the place of the tone says "Band", as the status bar does (T67.50c)
+            let band = table;
+            let single = self.mode == ModeChoice::Single;
+            let rtty = self.rtty_receives() && !band;
+            if band {
+                let r = band_word_box(ui, self.theme.text);
+                report(ui, "freq", r.on_hover_text(txt().sdr_mode_band).rect);
+            } else if rtty {
                 // the field is the mark tone, as in MMTTY; a value that puts a tone outside 100-3900 Hz is rejected. The word
                 // "Mark" stands before the box (not in it), which has the width of the frequency field drawn and typed (L8-b7)
                 let mut mark = self.extra.rtty.mark_hz();
@@ -1248,7 +1312,7 @@ mod tests {
     }
 
     fn app(name: &str, settings: Settings) -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-topbar-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-topbar-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         CwApp::with_settings(settings, d.join("settings.json"))
     }
@@ -1755,6 +1819,70 @@ mod tests {
                 laid.rects.iter().any(|(n, _)| *n == "mode_rtty"),
                 "@{w}: the RTTY button is missing"
             );
+        }
+    }
+
+    /// T67.50c, c2: over the last table of the stopped band mode the lit button "All" keeps the table, "One" and "RTTY" are chosen whatever was
+    /// chosen for one signal before, and their keys do the same.
+    #[test]
+    fn the_modes_are_chosen_over_the_last_table_of_the_band() {
+        for (mode, rtty) in [
+            (ModeChoice::Single, false),
+            (ModeChoice::Multi, false),
+            (ModeChoice::Single, true),
+        ] {
+            let mut a = app(&format!("stopped-{mode:?}-{rtty}"), Settings::default());
+            let ctx = fresh_ctx();
+            let stopped = |a: &mut CwApp| {
+                a.mode = mode;
+                a.extra.rtty_enabled = rtty;
+                a.band_ui.stopped = true;
+            };
+            let now = |a: &CwApp| (a.band_shown(), a.mode, a.extra.rtty_enabled);
+            stopped(&mut a);
+            let laid = lay_out(&mut a, &ctx, 1400.0);
+            let buttons = laid.rects.iter().filter(|(n, _)| n.starts_with("mode"));
+            let places: Vec<egui::Pos2> = buttons.map(|(_, r)| r.center()).collect();
+            click(&mut a, &ctx, 1400.0, places[1]);
+            assert_eq!(now(&a), (true, mode, rtty), "the lit button");
+            click(&mut a, &ctx, 1400.0, places[0]);
+            assert_eq!(now(&a), (false, ModeChoice::Single, false));
+            stopped(&mut a);
+            click(&mut a, &ctx, 1400.0, places[2]);
+            assert_eq!(now(&a), (false, ModeChoice::Single, true));
+            stopped(&mut a);
+            a.toggle_one_many();
+            assert_eq!(now(&a), (false, ModeChoice::Single, false));
+            stopped(&mut a);
+            a.toggle_rtty();
+            assert_eq!(now(&a), (false, ModeChoice::Single, true));
+        }
+    }
+
+    /// T67.50c, c2: the word of the band mode stands whole in the place of the tone, in every language.
+    #[test]
+    fn the_word_of_the_band_mode_fits_the_place_of_the_tone() {
+        use crate::strings::{with_lang, Lang};
+        for lang in Lang::ALL {
+            with_lang(lang, || {
+                let word = band_word();
+                assert!(
+                    !word.is_empty() && !word.contains(['(', '\u{ff08}']),
+                    "{word}"
+                );
+                let ctx = fresh_ctx();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    band_word_box(ui, egui::Color32::WHITE);
+                });
+                out.textures_delta.clear();
+                let drawn = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.size().x)),
+                    _ => None,
+                });
+                let (text, width) = drawn.expect("the word");
+                assert_eq!(text, word);
+                assert!(width <= FREQ_FIELD_WIDTH + 1.0, "{word}: {width}");
+            });
         }
     }
 

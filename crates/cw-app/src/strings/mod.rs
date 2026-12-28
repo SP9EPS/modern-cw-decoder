@@ -42,9 +42,9 @@ pub struct Strings {
     pub cq_crowd_why: &'static str,
     /// "A place for CQ" (FUNC4.3): The SDR hears {}–{} kHz, where there is no CW segment. Tune the SDR elsewhere.
     pub cq_no_segment: &'static str,
-    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: quiet for {}
+    /// "A place for CQ" (FUNC4.3): On the radio's frequency{}: quiet for {}
     pub cq_here: &'static str,
-    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: a signal is heard
+    /// "A place for CQ" (FUNC4.3): On the radio's frequency{}: a signal is heard
     pub cq_here_busy: &'static str,
     /// "A place for CQ" (FUNC4.3): An SDR shows the quiet places of the whole band: Settings, SDR.
     pub cq_here_sdr: &'static str,
@@ -62,9 +62,9 @@ pub struct Strings {
     pub cq_unsure: &'static str,
     /// "A place for CQ" (FUNC4.3): The place has just changed: press again
     pub cq_changed: &'static str,
-    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: listening…
+    /// "A place for CQ" (FUNC4.3): On the radio's frequency{}: listening…
     pub cq_here_none: &'static str,
-    /// "A place for CQ" (FUNC4.3): Where the radio stands{}: quiet so far, for {}
+    /// "A place for CQ" (FUNC4.3): On the radio's frequency{}: quiet so far, for {}
     pub cq_here_early: &'static str,
     /// "A place for CQ" (FUNC4.3): The radio transmits: not listening
     pub cq_here_tx: &'static str,
@@ -144,6 +144,12 @@ pub struct Strings {
     pub card_first: &'static str,
     /// Tooltip of that mark.
     pub card_first_tip: &'static str,
+    /// Tooltip of the caller's number that was read in one transmission only (T67.45).
+    pub card_by_ear: &'static str,
+    /// What the tooltip of a callsign on the exchange card says first when it is one of the list: what the card has read itself.
+    pub card_from_list: &'static str,
+    /// The same in the message of the status bar that such a callsign was copied (`{}` is what the card has read).
+    pub copied_from_list: &'static str,
     /// Heading of the previous exchanges.
     pub card_previous: &'static str,
     /// Tooltip of a card field (click copies).
@@ -164,6 +170,8 @@ pub struct Strings {
     pub card_dx_worked: &'static str,
     /// Dot text: the DX station has just called or ended a QSO.
     pub card_dx_free: &'static str,
+    /// In the place of "call now" while several signals are read and no DX callsign is typed: without it nobody knows which of them it is.
+    pub card_dx_enter: &'static str,
     /// Template of the suggestion (`{}` = callsign).
     pub card_dx_suggest: &'static str,
     /// Button of the suggestion.
@@ -276,12 +284,28 @@ pub struct Strings {
     /// Under the greyed out switches of what is for CW with the neural decoder only: the second opinion (RTTY, or the classic decoder) and
     /// "revise as it goes" (RTTY).
     pub second_opinion_cw: &'static str,
+    /// The one line under the switches of the Context tab while the receiver is RTTY (T67.33a).
+    pub context_rtty: &'static str,
     /// Under the switch while the option is in force: what waits for the second opinion, what starts with the first reading and what keeps it.
     pub second_opinion_hint: &'static str,
     /// Template under the switch: the character model of the second opinion is missing (`{}` = folder and file name).
     pub second_opinion_no_lm: &'static str,
+    /// Label of the switch "Wait longer, correct better" (T74.1b).
+    pub later_sound: &'static str,
+    /// Tooltip of that switch, and the line under it while it is on and in force.
+    pub later_sound_tip: &'static str,
+    /// Under that switch, greyed out: the window decodes every signal.
+    pub later_sound_single: &'static str,
+    /// Under that switch, greyed out: "Revise as it goes" or the second opinion is off.
+    pub later_sound_needs: &'static str,
     /// Under the switch of the second opinion while the band mode runs with the setting of its start.
     pub second_opinion_band: &'static str,
+    /// Under the list of contests and in the strip of the band mode: the band runs with the area and the contest of its start.
+    pub band_profile_old: &'static str,
+    /// In the same places: an RTTY contest is chosen and the band mode reads CW only (the switch "Also decode RTTY" is off).
+    pub band_rtty_contest: &'static str,
+    /// Under the switch of the second opinion (and in its tooltip) in the band mode, which has no callsign list, no notes and no N1MM.
+    pub second_opinion_band_hint: &'static str,
     /// Template: the language model file is missing (`{}` = path).
     pub context_missing_file: &'static str,
     /// Label of the TNC port field.
@@ -333,6 +357,8 @@ pub struct Strings {
     pub model_missing: &'static str,
     /// Name of the hand-made contest entry.
     pub custom: &'static str,
+    /// Label of the list of contests in the Context tab.
+    pub contest_label: &'static str,
     /// Suffix of an unverified contest (after the name).
     pub unverified: &'static str,
     /// Template: contest missing from the catalogue (`{}` = id).
@@ -613,10 +639,14 @@ pub struct Strings {
     pub spots_busy: &'static str,
     /// Spots for the logger (T41.7e): spots_wait_live.
     pub spots_wait_live: &'static str,
+    /// Spots for the logger: the Demo of the SDR is received, whose stations give no spots (T67.33b).
+    pub spots_demo: &'static str,
     /// Spots for the logger (T41.7e): spots_bar_short.
     pub spots_bar_short: &'static str,
     /// Spots for the logger (T41.7e): spots_bar_wait.
     pub spots_bar_wait: &'static str,
+    /// The short state of the spots in the status bar while the Demo of the SDR is received (T67.33b).
+    pub spots_bar_demo: &'static str,
     /// Spots for the logger (T41.4d): spots_busy_help.
     pub spots_busy_help: &'static str,
     /// Spots for the logger (T41.4d): spots_failed.
@@ -1019,8 +1049,12 @@ pub struct Strings {
     pub next_title: &'static str,
     /// The card while there is no proposal.
     pub next_none: &'static str,
+    /// Beside the title of the card of the next stations while it is one line: no station has stood in it yet (T67.33a).
+    pub next_empty: &'static str,
     /// The level of a station.
     pub next_heard: &'static str,
+    /// In the place of the level: the callsign of the list that the exchange card shows for the station (T67.20).
+    pub next_card: &'static str,
     /// A text of the card of the next stations or of the compact bar (FUNC2.9).
     pub next_free_waiting: &'static str,
     /// A text of the card of the next stations or of the compact bar (FUNC2.9).
@@ -1159,6 +1193,8 @@ pub struct Strings {
     pub learn_monitor_tip: &'static str,
     /// The Learn area while a WAV file plays: the file has no monitor sound, so the mask hides text that cannot be heard (T56.5).
     pub learn_file_nosound: &'static str,
+    /// After it while the aid "Repeats" (`{}`) is on: that one hides text without the mask too (T67.50a).
+    pub learn_file_nosound_repeats: &'static str,
     /// The Learn area: a replay with the monitor off moves the text back but plays nothing (T56.6).
     pub learn_replay_quiet: &'static str,
     /// Learn on Air: the volume of the monitor.
@@ -1313,6 +1349,8 @@ pub struct Strings {
     pub call_place: &'static str,
     /// Template: status bar after a click on a callsign (`{}` = call).
     pub copied_call: &'static str,
+    /// Ctrl+Shift+C with no callsign to copy.
+    pub copied_none: &'static str,
     /// A copied value that only the first reading has.
     pub first_reading: &'static str,
     /// Tooltip of a callsign: what a click does.
@@ -1361,7 +1399,7 @@ pub struct Strings {
     pub advanced: &'static str,
     /// Label of the decoder choice.
     pub decoder_label: &'static str,
-    /// Explains the Many mode in the decoder tab.
+    /// Explains the "All" mode in the decoder tab.
     pub mode_multi_help: &'static str,
     /// Label of the choice that marks doubtful characters.
     pub marking_label: &'static str,
@@ -1474,6 +1512,8 @@ pub struct Strings {
     pub tut_learn_head: &'static str,
     /// Tutorial step 8 text: the Learn area.
     pub tut_learn_text: &'static str,
+    /// The last step: what to do first (T67.38a).
+    pub tut_begin_text: &'static str,
     /// Waterfall panel text (T39.23).
     pub wf_panel_button: &'static str,
     /// Waterfall panel text (T39.23).
@@ -1896,6 +1936,8 @@ pub struct Strings {
     pub level_status: &'static str,
     /// The level word: too quiet for five seconds (T39.46).
     pub level_quiet: &'static str,
+    /// The place of the level: no sound at all for five seconds (T67.38a).
+    pub level_silent: &'static str,
     /// The level word: a good level (T39.46).
     pub level_good: &'static str,
     /// The level word: peaks above -6 dBFS or the overload (T39.46).
@@ -1914,6 +1956,8 @@ pub struct Strings {
     pub rx_file_tip: &'static str,
     pub rx_overload_tip: &'static str,
     pub rx_waiting_tip: &'static str,
+    /// The empty text area: a clear signal at another tone than the one the decoder listens at (T67.38a).
+    pub tone_elsewhere: &'static str,
     pub rx_receiving_tip: &'static str,
     /// The TNC port is closed while the decoder runs: `✕ COM16: closed` (T39.46).
     pub tnc_closed_word: &'static str,
@@ -2020,6 +2064,7 @@ pub struct Strings {
     pub band_click_tip: &'static str,
     pub band_volume: &'static str,
     pub band_empty: &'static str,
+    pub band_stopped: &'static str,
     pub band_col_freq: &'static str,
     pub band_col_snr: &'static str,
     pub band_col_state: &'static str,
@@ -2366,6 +2411,9 @@ impl Strings {
             ("card_swapped".to_string(), self.card_swapped),
             ("card_first".to_string(), self.card_first),
             ("card_first_tip".to_string(), self.card_first_tip),
+            ("card_by_ear".to_string(), self.card_by_ear),
+            ("card_from_list".to_string(), self.card_from_list),
+            ("copied_from_list".to_string(), self.copied_from_list),
             ("card_previous".to_string(), self.card_previous),
             ("card_copy_tip".to_string(), self.card_copy_tip),
             ("card_zone_warn".to_string(), self.card_zone_warn),
@@ -2379,6 +2427,7 @@ impl Strings {
             ("card_dx_rate".to_string(), self.card_dx_rate),
             ("card_dx_worked".to_string(), self.card_dx_worked),
             ("card_dx_free".to_string(), self.card_dx_free),
+            ("card_dx_enter".to_string(), self.card_dx_enter),
             ("card_dx_suggest".to_string(), self.card_dx_suggest),
             ("card_dx_suggest_btn".to_string(), self.card_dx_suggest_btn),
             ("card_dx_tip".to_string(), self.card_dx_tip),
@@ -2460,12 +2509,23 @@ impl Strings {
             ("second_opinion".to_string(), self.second_opinion),
             ("second_opinion_tip".to_string(), self.second_opinion_tip),
             ("second_opinion_cw".to_string(), self.second_opinion_cw),
+            ("context_rtty".to_string(), self.context_rtty),
             ("second_opinion_hint".to_string(), self.second_opinion_hint),
             (
                 "second_opinion_no_lm".to_string(),
                 self.second_opinion_no_lm,
             ),
+            ("later_sound".to_string(), self.later_sound),
+            ("later_sound_tip".to_string(), self.later_sound_tip),
+            ("later_sound_single".to_string(), self.later_sound_single),
+            ("later_sound_needs".to_string(), self.later_sound_needs),
             ("second_opinion_band".to_string(), self.second_opinion_band),
+            ("band_profile_old".to_string(), self.band_profile_old),
+            ("band_rtty_contest".to_string(), self.band_rtty_contest),
+            (
+                "second_opinion_band_hint".to_string(),
+                self.second_opinion_band_hint,
+            ),
             (
                 "context_missing_file".to_string(),
                 self.context_missing_file,
@@ -2511,6 +2571,7 @@ impl Strings {
             ("model_dir_missing".to_string(), self.model_dir_missing),
             ("model_missing".to_string(), self.model_missing),
             ("custom".to_string(), self.custom),
+            ("contest_label".to_string(), self.contest_label),
             ("unverified".to_string(), self.unverified),
             ("not_in_catalogue".to_string(), self.not_in_catalogue),
             ("catalogue_error".to_string(), self.catalogue_error),
@@ -2688,8 +2749,10 @@ impl Strings {
             ("spots_bar".to_string(), self.spots_bar),
             ("spots_busy".to_string(), self.spots_busy),
             ("spots_wait_live".to_string(), self.spots_wait_live),
+            ("spots_demo".to_string(), self.spots_demo),
             ("spots_bar_short".to_string(), self.spots_bar_short),
             ("spots_bar_wait".to_string(), self.spots_bar_wait),
+            ("spots_bar_demo".to_string(), self.spots_bar_demo),
             ("spots_busy_help".to_string(), self.spots_busy_help),
             ("spots_failed".to_string(), self.spots_failed),
             ("spots_howto".to_string(), self.spots_howto),
@@ -3018,7 +3081,9 @@ impl Strings {
             ("sap_q_back".to_string(), self.sap_q_back),
             ("next_title".to_string(), self.next_title),
             ("next_none".to_string(), self.next_none),
+            ("next_empty".to_string(), self.next_empty),
             ("next_heard".to_string(), self.next_heard),
+            ("next_card".to_string(), self.next_card),
             ("next_free_waiting".to_string(), self.next_free_waiting),
             ("next_free_cq".to_string(), self.next_free_cq),
             ("next_free_repeats".to_string(), self.next_free_repeats),
@@ -3106,6 +3171,10 @@ impl Strings {
             ("learn_monitor".to_string(), self.learn_monitor),
             ("learn_monitor_tip".to_string(), self.learn_monitor_tip),
             ("learn_file_nosound".to_string(), self.learn_file_nosound),
+            (
+                "learn_file_nosound_repeats".to_string(),
+                self.learn_file_nosound_repeats,
+            ),
             ("learn_replay_quiet".to_string(), self.learn_replay_quiet),
             ("learn_volume".to_string(), self.learn_volume),
             ("learn_tone".to_string(), self.learn_tone),
@@ -3198,6 +3267,7 @@ impl Strings {
             ("new_paragraphs".to_string(), self.new_paragraphs),
             ("call_place".to_string(), self.call_place),
             ("copied_call".to_string(), self.copied_call),
+            ("copied_none".to_string(), self.copied_none),
             ("first_reading".to_string(), self.first_reading),
             ("call_click_tip".to_string(), self.call_click_tip),
             ("new_paragraphs_tip".to_string(), self.new_paragraphs_tip),
@@ -3279,6 +3349,7 @@ impl Strings {
             ("band_click_tip".to_string(), self.band_click_tip),
             ("band_volume".to_string(), self.band_volume),
             ("band_empty".to_string(), self.band_empty),
+            ("band_stopped".to_string(), self.band_stopped),
             ("band_col_freq".to_string(), self.band_col_freq),
             ("band_col_snr".to_string(), self.band_col_snr),
             ("band_col_state".to_string(), self.band_col_state),
@@ -3294,6 +3365,7 @@ impl Strings {
             ("bar_keyboard".to_string(), self.bar_keyboard),
             ("level_status".to_string(), self.level_status),
             ("level_quiet".to_string(), self.level_quiet),
+            ("level_silent".to_string(), self.level_silent),
             ("level_good".to_string(), self.level_good),
             ("level_loud".to_string(), self.level_loud),
             ("level_quiet_tip".to_string(), self.level_quiet_tip),
@@ -3307,6 +3379,7 @@ impl Strings {
             ("rx_file_tip".to_string(), self.rx_file_tip),
             ("rx_overload_tip".to_string(), self.rx_overload_tip),
             ("rx_waiting_tip".to_string(), self.rx_waiting_tip),
+            ("tone_elsewhere".to_string(), self.tone_elsewhere),
             ("rx_receiving_tip".to_string(), self.rx_receiving_tip),
             ("tnc_closed_word".to_string(), self.tnc_closed_word),
             ("tnc_waiting_word".to_string(), self.tnc_waiting_word),
@@ -3559,6 +3632,7 @@ impl Strings {
             ("tut_rtty_text".to_string(), self.tut_rtty_text),
             ("tut_learn_head".to_string(), self.tut_learn_head),
             ("tut_learn_text".to_string(), self.tut_learn_text),
+            ("tut_begin_text".to_string(), self.tut_begin_text),
             ("wf_panel_button".to_string(), self.wf_panel_button),
             ("wf_panel_tip".to_string(), self.wf_panel_tip),
             ("wf_panel_title".to_string(), self.wf_panel_title),
@@ -4162,6 +4236,7 @@ mod parity_tests {
         ("cq_here_sdr", "only the program can listen to a whole band: the page names the program"),
         ("second_opinion_hint", "on a phone the page shows the first reading of a letter on a tap; the program has only the mouse"),
         ("tut_marks_orange", "the same: a tap on the page"),
+        ("tut_marks_noise", "the same: a tap on the page"),
         ("tnc_connect", "the page's button asks the browser for a port (its picker); the program connects to the port in its field"),
     ];
 

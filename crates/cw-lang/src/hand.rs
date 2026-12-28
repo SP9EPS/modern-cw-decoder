@@ -2,8 +2,8 @@
 //! a straight key), from how much the length of the dots of the key mask varies (`EngineEvent::KeyRun`, the same stretches as the bar of
 //! dots and dashes). The text is not touched: the class tells how the station is keyed, never what it sends.
 //!
-//! The rule and the thresholds were written before the code (`docs/QUESTIONS.md`, entry "T49.17 Ręka operatora: decyzja właściciela
-//! (propozycja a) i progi przed kodem"); the baseline is `docs/results/m49-e5-pomiary-bazowe.md` (the highest value of an even key 0,052,
+//! The rule and the thresholds were written before the code (`docs/QUESTIONS.md`, entry "T49.17 Ręka operatora",
+//! thresholds before the code); the baseline is `docs/results/m49-e5-pomiary-bazowe.md` (the highest value of an even key 0,052,
 //! the lowest of a manual one 0,098) and the measurement `docs/results/m49-e5-wyniki.md`. Both editions use this code: the program
 //! directly, the page through the session.
 

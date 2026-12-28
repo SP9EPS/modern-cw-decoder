@@ -156,7 +156,8 @@ impl CwApp {
                                 ui.label(
                                     egui::RichText::new(alert_title(&alert)).strong().color(fg),
                                 );
-                                let clock = self.alert_clock(alert.utc_para_unix_s, alert.t_para);
+                                let clock =
+                                    self.alert_clock(alert.utc_word_unix_s(), alert.t_start);
                                 let line = alert_line_text(
                                     &alert.heard,
                                     &self.alert_when(&alert, clock),
@@ -230,10 +231,10 @@ pub fn alert_history(
                 return;
             }
             for a in rows {
-                // the time the text shows for the transmission the match is in (L7-B4)
-                let clock = match a.utc_para_unix_s {
+                // the time of the callsign itself: a paragraph can be minutes long (T67.46a)
+                let clock = match a.utc_word_unix_s() {
                     Some(u) => utc_hms(u),
-                    None => crate::recording::mmss(a.t_para),
+                    None => crate::recording::mmss(a.t_start),
                 };
                 // one line, as the page's list: the kind as a sign, then the sentence of the banner in the language of the window
                 // (its quotation marks too), the kind in words in the tooltip (L8-d5, L8-b21); at the end whose reading it is (T67.16)
@@ -282,7 +283,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn app(factory: crate::alert::SounderFactory) -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-alert-ui-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-alert-ui-{}", std::process::id()));
         let mut a = CwApp::with_settings(
             Settings {
                 my_call: "SP9XYZ".into(),
@@ -401,11 +402,13 @@ mod tests {
             let line = |when: &str| alert_line_text("SP9XYZ", when, 600.0);
             let has = |t: &str| texts.iter().any(|x| x.0 == t);
             assert_eq!(has(&line("15 s temu")), second, "{texts:?}");
-            assert_eq!(has(&line("00:00")), !second, "{texts:?}");
+            assert_eq!(has(&line("00:01")), !second, "{texts:?}");
             let shown = a.state.alert.history().next().unwrap().clone();
             let bar = a.alert_when(&shown, "00:02".into());
             assert_eq!(bar, if second { "15 s temu" } else { "00:02" });
             let row = drawn_text(&mut a, |a, ui| a.side_panel(ui));
+            // the time of the callsign, not of the paragraph it is in, which began at 0.5 s (T67.46a)
+            assert!(row.contains(&line("00:01")), "{row}");
             let end = format!("600 Hz · {}", txt().rev_second);
             assert_eq!(row.contains(&end), second, "{row}");
             let button = texts.iter().find(|t| t.0 == txt().alert_show);

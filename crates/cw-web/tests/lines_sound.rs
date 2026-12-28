@@ -248,6 +248,17 @@ impl Word {
     }
 }
 
+/// The time that this thread has worked. The threshold of a layout is about the work in it, and on a busy computer the clock of the wall also counts the
+/// time in which other programs had the processor. Linux counts it in steps of its timer (a few ms), so only a mean over many calls means something;
+/// where there is no such count, it is the clock of the wall.
+fn time_of_this_thread() -> Duration {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    let on_the_processor = std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok());
+    on_the_processor.map_or_else(|| START.elapsed(), Duration::from_nanos)
+}
+
 /// The lines of the list as the painter of the program takes them.
 fn picture_lines(list: &[Line]) -> Vec<PictureLine> {
     let word = |w: &Word| LineWord {
@@ -478,10 +489,10 @@ fn listen(scene: &Scene, overs: &[Over], audio: &[f32]) -> Run {
                     .unwrap();
             }
             feed(&mut p.letters, &heard);
-            let from = Instant::now();
+            let from = time_of_this_thread();
             let json = p.letters.take();
             if let Some(json) = json {
-                p.shown.layout += from.elapsed();
+                p.shown.layout += time_of_this_thread().saturating_sub(from);
                 p.shown.layouts += 1;
                 p.list = serde_json::from_str(&json).unwrap();
             }

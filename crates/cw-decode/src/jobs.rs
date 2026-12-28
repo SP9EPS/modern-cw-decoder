@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
 
-/// Jobs running at once; one more and [`AfterJobs::submit`] waits for the oldest.
+/// Jobs running at once, unless [`AfterJobs::set_most_threads`] says otherwise; one more and [`AfterJobs::submit`] waits for the oldest.
 pub const MAX_PENDING: usize = 4;
 
 /// How a job that waits is asked for its result.
@@ -74,6 +74,8 @@ pub struct AfterJobs<G, T> {
     queue: VecDeque<(G, Inline<T>)>,
     /// The most jobs in `queue`.
     most_here: usize,
+    /// The most jobs in `pending`.
+    most_threads: usize,
 }
 
 impl<G, T: Send + 'static> Default for AfterJobs<G, T> {
@@ -90,6 +92,7 @@ impl<G, T: Send + 'static> AfterJobs<G, T> {
             pending: Vec::new(),
             queue: VecDeque::new(),
             most_here: MAX_PENDING,
+            most_threads: MAX_PENDING,
         }
     }
 
@@ -101,6 +104,11 @@ impl<G, T: Send + 'static> AfterJobs<G, T> {
     /// Lets so many jobs of the calling thread wait, in place of [`MAX_PENDING`].
     pub fn set_most_here(&mut self, most: usize) {
         self.most_here = most.max(1);
+    }
+
+    /// Lets so many jobs run on threads at once, in place of [`MAX_PENDING`].
+    pub fn set_most_threads(&mut self, most: usize) {
+        self.most_threads = most.max(1);
     }
 
     /// Whether the jobs run on the calling thread.
@@ -144,7 +152,7 @@ impl<G, T: Send + 'static> AfterJobs<G, T> {
             out.extend(self.take_finished());
             return out;
         }
-        while self.pending.len() >= MAX_PENDING {
+        while self.pending.len() >= self.most_threads {
             out.extend(self.join_oldest());
         }
         let job = || job().ask(Call::Now).ok();
@@ -172,6 +180,11 @@ impl<G, T: Send + 'static> AfterJobs<G, T> {
     /// The tag of the job of the calling thread that comes to its end next, if one waits there.
     pub fn next_here(&self) -> Option<&G> {
         self.queue.front().map(|x| &x.0)
+    }
+
+    /// Ends the first job of the calling thread now, without what it waits for ([`Call::Without`]); `None` when there is none.
+    pub fn give_up_first(&mut self) -> Option<(G, Option<T>)> {
+        self.first(Call::Without)
     }
 
     /// Waits for the oldest job; `None` when there is none.
@@ -289,6 +302,37 @@ mod tests {
     }
 
     #[test]
+    fn a_job_on_a_thread_holds_nobody_up_below_the_limit() {
+        for (most, want) in [(MAX_PENDING, 1), (16, 0)] {
+            let mut jobs: AfterJobs<usize, usize> = AfterJobs::new();
+            jobs.set_inline(false);
+            jobs.set_most_threads(most);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let wait = Arc::new(Mutex::new(wait));
+            if want == 1 {
+                // the oldest is waited for, so it has to end
+                go.send(()).unwrap();
+            }
+            let mut done = Vec::new();
+            for i in 0..=MAX_PENDING {
+                let wait = Arc::clone(&wait);
+                done.extend(jobs.submit(i, move || {
+                    if i == 0 || want == 0 {
+                        wait.lock().unwrap().recv().ok();
+                    }
+                    i
+                }));
+            }
+            assert!(done.len() >= want && (want > 0 || done.is_empty()));
+            drop(go);
+            while let Some(x) = jobs.join_oldest() {
+                done.push(x);
+            }
+            assert_eq!(done.len(), MAX_PENDING + 1);
+        }
+    }
+
+    #[test]
     fn a_job_that_waits_ends_when_it_is_needed_and_when_there_are_too_many() {
         let there = Arc::new(Mutex::new(Vec::new()));
         let mut jobs: AfterJobs<u32, (u32, Call)> = AfterJobs::new();
@@ -299,7 +343,8 @@ mod tests {
         let done = jobs.submit_steps(9, waiting(9, &there));
         assert_eq!(done, [(0, Some((0, Call::Without)))]);
         assert_eq!(jobs.join_oldest(), Some((1, Some((1, Call::Now)))));
-        assert_eq!(jobs.len(), MAX_PENDING - 1);
+        assert_eq!(jobs.give_up_first(), Some((2, Some((2, Call::Without)))));
+        assert_eq!(jobs.len(), MAX_PENDING - 2);
         // more of them may wait when it is said so
         let mut jobs: AfterJobs<u32, (u32, Call)> = AfterJobs::new();
         jobs.set_inline(true);

@@ -2,11 +2,11 @@
 // stand-in radio on the bridge. usage: node tools/web/test-cqplace.mjs   (WEB_SHOTS_DIR=dir keeps the screenshots)
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { start } from './harness.mjs';
 import { openSettings, closeSettings, choose, setMode } from './ui.mjs';
 import { spanText, distanceText, nearText } from '../../web/cqplace.js';
+import { tempDir } from './tmp.mjs';
 
 // a slow keying of 1300 Hz over noise, 12 s, 16 bit, 48 kHz
 const rate = 48000;
@@ -21,7 +21,7 @@ for (let i = 0; i < rate * 12; i++) {
   const on = s % 0.24 < 0.18;
   wav.writeInt16LE(Math.round(noise() + (on ? 6000 * Math.sin(2 * Math.PI * 1300 * s) : 0)), 44 + 2 * i);
 }
-const audioFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cqplace-')), 'band.wav');
+const audioFile = path.join(tempDir('cqplace-'), 'band.wav');
 fs.writeFileSync(audioFile, wav);
 
 const radio = { freq: 7030000, mode: 'CW', ptt: '0', sets: [] };
@@ -47,7 +47,7 @@ await new Promise((r) => rigctld.listen(0, '127.0.0.1', r));
 
 const t = await start('cqplace', { fakeAudio: true, audioFile, rig: `rigctld://127.0.0.1:${rigctld.address().port}` });
 const { check } = t;
-const until = (page, fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false);
+const until = (page, fn, arg, timeout = 60000) => page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false);
 const tr = (key, ...a) => [key, ...a].join(' ');
 const dec = (n, k) => n.toFixed(k);
 check('the time is whole seconds, then whole minutes', spanText(59.9) === '59 s' && spanText(60) === '1 min' && spanText(400) === '6 min');
@@ -66,10 +66,10 @@ try {
   await page.click('#run-btn');
   await until(page, () => window.__cw.state === 'running');
   await page.click('#cq-btn');
-  check('quiet at 600 Hz, a signal 700 Hz beside, no direction without a radio', await until(page, () => /^Where the radio stands: quiet so far, for \d+ s$/.test(document.getElementById('cq-here').textContent) && document.getElementById('cq-near').textContent === 'Nearest signal: 700 Hz away, strong'), `${await text('cq-here')} | ${await text('cq-near')}`);
+  check('quiet at 600 Hz, a signal 700 Hz beside, no direction without a radio', await until(page, () => /^On the radio's frequency: quiet so far, for \d+ s$/.test(document.getElementById('cq-here').textContent) && document.getElementById('cq-near').textContent === 'Nearest signal: 700 Hz away, strong'), `${await text('cq-here')} | ${await text('cq-near')}`);
   await page.fill('#freq-input', '1300');
   await page.press('#freq-input', 'Enter');
-  check('at the tone of the station a signal is heard', await until(page, () => document.getElementById('cq-here').textContent === 'Where the radio stands: a signal is heard'), await text('cq-here'));
+  check('at the tone of the station a signal is heard', await until(page, () => document.getElementById('cq-here').textContent === "On the radio's frequency: a signal is heard"), await text('cq-here'));
   await page.fill('#freq-input', '600');
   await page.press('#freq-input', 'Enter');
 
@@ -79,7 +79,6 @@ try {
   check('with the radio its frequency and the direction', await until(page, () => document.getElementById('cq-here').textContent.includes('(7030.0 kHz)') && document.getElementById('cq-near').textContent === 'Nearest signal: 700 Hz up, strong'), `${await text('cq-here')} | ${await text('cq-near')}`);
   radio.mode = 'CW-R';
   check('on the other sideband it is lower', await until(page, () => document.getElementById('cq-near').textContent === 'Nearest signal: 700 Hz down, strong'), await text('cq-near'));
-  const secs = async () => Number(/quiet so far, for (\d+) s/.exec(await text('cq-here'))?.[1] ?? 99);
   await until(page, () => /quiet so far, for ([5-9]|\d\d) s/.test(document.getElementById('cq-here').textContent));
   radio.freq = 7031000;
   check('the time starts again when the radio moves', await until(page, () => /\(7031\.0 kHz\): quiet so far, for [0-3] s/.test(document.getElementById('cq-here').textContent)), await text('cq-here'));
@@ -87,8 +86,9 @@ try {
   check('while the radio transmits the panel says that it does not listen', await until(page, () => document.getElementById('cq-here').textContent === 'The radio transmits: not listening' && document.getElementById('cq-near').hidden), await text('cq-here'));
   await page.waitForTimeout(4000);
   radio.ptt = '0';
-  await until(page, () => /quiet so far/.test(document.getElementById('cq-here').textContent));
-  check('the own transmission is no listening', (await secs()) <= 6, String(await secs()));
+  // (the seconds are those of the moment in which the panel listens again, not of a later question from here)
+  const secs = await page.waitForFunction(() => /quiet so far, for (\d+) s/.exec(document.getElementById('cq-here').textContent)?.[1], null, { timeout: 60000 }).then((h) => h.jsonValue(), () => 99);
+  check('the own transmission is no listening', Number(secs) <= 6, String(secs));
   check('the filter of the radio is named', (await text('cq-filter')).startsWith('A narrow filter'));
   radio.mode = 'PKTUSB';
   check('a mode without a known sideband has no direction', await until(page, () => document.getElementById('cq-near').textContent === 'Nearest signal: 700 Hz away, strong'), await text('cq-near'));
@@ -141,5 +141,4 @@ try {
 }
 rigctld.close();
 for (const c of sockets) c.destroy();
-fs.rmSync(path.dirname(audioFile), { recursive: true, force: true });
 await t.finish();

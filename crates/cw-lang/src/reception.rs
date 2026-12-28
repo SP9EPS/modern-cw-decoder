@@ -424,6 +424,7 @@ mod tests {
                 freshness: Freshness::Live,
                 closed_for_s: None,
                 wpm: None,
+                last_wpm: None,
                 baud: None,
                 shift_hz: None,
                 snr_db: Some(15.0),

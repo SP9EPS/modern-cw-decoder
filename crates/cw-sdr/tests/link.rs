@@ -87,14 +87,16 @@ fn helper(faults: SimFaults) -> Remote {
 
 type Marks = Vec<(u64, MarkKind)>;
 
+/// How long a test waits for something that comes in a moment: only a hang reaches it, a busy computer does not.
+const HANG: Duration = Duration::from_secs(120);
+
 fn drain_until(
     rx: &mut Receiver,
-    secs: u64,
     mut f: impl FnMut(&mut Receiver, &[(f32, f32)], &[(u64, MarkKind)]) -> bool,
 ) -> (Vec<(f32, f32)>, Marks) {
     let (mut frames, mut marks) = (Vec::new(), Vec::new());
     let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(secs) {
+    while t0.elapsed() < HANG {
         rx.drain(4096, |p| match p {
             Piece::Frames(x) => frames.extend_from_slice(x),
             Piece::Mark(m) => marks.push((m.at_frame, m.kind)),
@@ -127,7 +129,7 @@ fn the_client_lists_devices_and_streams_the_same_frames_as_the_device() {
             .ok_or(DeviceError::Disconnected)
     });
     let mut rx = Receiver::spawn(factory, settings(), cfg()).unwrap();
-    let (frames, marks) = drain_until(&mut rx, 10, |_, f, _| f.len() >= 30_000);
+    let (frames, marks) = drain_until(&mut rx, |_, f, _| f.len() >= 30_000);
     let mut direct = SimDevice::new(scene(), SimFaults::default());
     direct.start(&settings()).unwrap();
     let mut want = vec![(0.0, 0.0); 30_000];
@@ -201,7 +203,7 @@ fn a_backlog_that_wraps_the_ring_of_the_helper_loses_nothing() {
     let mut rx = Receiver::spawn(factory, settings(), cfg()).unwrap();
     // long enough for every buffer on the way to fill up
     std::thread::sleep(Duration::from_millis(300));
-    let (frames, marks) = drain_until(&mut rx, 20, |_, f, _| f.len() >= 1_000_000);
+    let (frames, marks) = drain_until(&mut rx, |_, f, _| f.len() >= 1_000_000);
     assert!(
         frames.len() >= 1_000_000,
         "{} {} {marks:?}",
@@ -225,7 +227,7 @@ fn a_gap_and_a_retune_of_the_helper_reach_the_client_at_the_same_frame() {
             .ok_or(DeviceError::Disconnected)
     });
     let mut rx = Receiver::spawn(factory, settings(), cfg()).unwrap();
-    let (_, marks) = drain_until(&mut rx, 10, |_, f, _| f.len() >= 16_000);
+    let (_, marks) = drain_until(&mut rx, |_, f, _| f.len() >= 16_000);
     let gaps: Vec<(u64, Option<u64>)> = marks
         .iter()
         .filter_map(|(at, k)| {
@@ -241,7 +243,7 @@ fn a_gap_and_a_retune_of_the_helper_reach_the_client_at_the_same_frame() {
         assert_eq!((*at, *lost), (5000 * (k as u64 + 1), Some(100)));
     }
     rx.command(Command::Retune(7_020_000.0)).unwrap();
-    let (_, marks) = drain_until(&mut rx, 10, |r, _, _| r.settings().center_hz == 7_020_000.0);
+    let (_, marks) = drain_until(&mut rx, |r, _, _| r.settings().center_hz == 7_020_000.0);
     assert_eq!(rx.settings().center_hz, 7_020_000.0);
     let _ = marks;
 }
@@ -286,7 +288,7 @@ fn a_helper_that_goes_away_is_a_disconnect() {
     let t0 = Instant::now();
     loop {
         match dev.read(&mut buf) {
-            Ok(_) | Err(DeviceError::Timeout) => assert!(t0.elapsed() < Duration::from_secs(5)),
+            Ok(_) | Err(DeviceError::Timeout) => assert!(t0.elapsed() < HANG),
             Err(e) => {
                 assert_eq!(e, DeviceError::Disconnected);
                 break;
@@ -357,7 +359,9 @@ fn helper_output_of_hostile_bytes_ends_the_connection_without_a_panic() {
     }
 }
 
-/// K1b: 8 s of a 2.4 MS/s `cs16` stream from a helper process through real pipes: no loss.
+/// K1b: 8 s of a 2.4 MS/s `cs16` stream from a helper process through real pipes: no loss. The seconds are those of the stream: the device
+/// makes its frames no faster than that, and later on a busy computer. What is slower than the device on the way fills a ring and loses
+/// frames, so the frames tell that the way keeps up, and the clock would tell only how much of the computer the test got.
 #[test]
 fn a_helper_process_streams_2_4_msps_without_loss() {
     let exe = env!("CARGO_BIN_EXE_cw-sdr-sim");
@@ -389,10 +393,10 @@ fn a_helper_process_streams_2_4_msps_without_loss() {
         agc: false,
         antenna: None,
     };
-    let mut rx = Receiver::spawn(factory, s.clone(), config).unwrap();
     let t0 = Instant::now();
+    let mut rx = Receiver::spawn(factory, s.clone(), config).unwrap();
     let (mut total, mut gaps, mut first) = (0u64, 0usize, Vec::new());
-    while t0.elapsed() < Duration::from_secs(8) {
+    while total < 8 * 2_400_000 && t0.elapsed() < HANG {
         rx.drain(1 << 16, |p| match p {
             Piece::Frames(f) => {
                 if first.len() < 50_000 {
@@ -420,7 +424,8 @@ fn a_helper_process_streams_2_4_msps_without_loss() {
         (gaps, c.lost_frames, c.ring_drops, c.overflows),
         (0, 0, 0, 0)
     );
-    assert!(total >= 7 * 2_400_000, "{total}");
+    assert!(total >= 8 * 2_400_000, "{total}: the stream stopped");
+    assert!(t0.elapsed() > Duration::from_millis(7500), "not paced");
     // the beginning equals the simulated stream through the 16-bit quantisation
     let mut direct = SimDevice::new(scene(), SimFaults::default());
     direct.start(&s).unwrap();

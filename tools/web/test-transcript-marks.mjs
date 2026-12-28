@@ -1,7 +1,9 @@
 // T59.1, T59.3, T59.4, T59.5: the order of marks over sessions, the rest of a transmission cut by Clear, the repeated marks, the buttons without
 // text, the mark button of the touch screen, the leaving guard, the UTC name of the .txt, the mark in the rows of the Learn area.
 // usage: node tools/web/test-transcript-marks.mjs (after tools/web/build.sh)
-import { start } from './harness.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { root, start } from './harness.mjs';
 
 const t = await start('transcript-marks', { fakeAudio: true });
 const { check } = t;
@@ -46,7 +48,7 @@ try {
   await say(page, 4, 100.05, 'G3X', '12:00:01');
   await page.evaluate(() => {
     window.__cw.transcript.setSender({ channel: 3, t_start: 100, label: 'DL1ABC', mine: false });
-    window.__cw.transcript.setSender({ channel: 4, t_start: 100.05, label: 'G3XYZ', mine: true }, 'JA');
+    window.__cw.transcript.setSender({ channel: 4, t_start: 100.05, label: 'G3XYZ', mine: true }, 'moje');
   });
   await page.click('#clear-btn'); // the undo of the first Clear is replaced by this one (the text is not empty)
   await say(page, 3, 100.5, 'ABC');
@@ -55,7 +57,7 @@ try {
   check('T59.3: the rest of a cut transmission is a row with the time of the cut one (two channels)', got.length === 2 && got.some((l) => l.startsWith('12:00:00') && l.includes('ABC')) && got.some((l) => l.startsWith('12:00:01') && l.includes('YZ')), JSON.stringify(got));
   check('T59.3: no line of the copy starts with a space', got.every((l) => l === l.trimStart()), JSON.stringify(got));
   const senders = await page.$$eval('#decoded-text .row .sender', (els) => els.map((e) => e.textContent));
-  check('T59.3: the continuation has the sender of the cut row', senders.join('|') === 'DL1ABC|JA', senders.join('|'));
+  check('T59.3: the continuation has the sender of the cut row', senders.join('|') === 'DL1ABC|moje', senders.join('|'));
   await page.evaluate(() => window.__cw.transcript.beginSession());
   await say(page, 9, 1, 'XY'); // no paragraph, no cut row: a row without a time, and still no leading space
   got = await lines(page);
@@ -98,6 +100,43 @@ try {
   check('FUNC6.3: a space inside the text stays', c.ok && c.text === 'K DL1ABC', JSON.stringify(c));
   c = await correct(late, ' DL1XYZ', ' DL1ABC');
   check('FUNC6.3: a correction of another text is not applied', !c.ok && c.text === 'DL1AB8', JSON.stringify(c));
+
+  // T67.33e: the corrections of parts that begin inside of a run of T, as the engine reports them (the program has the same cases)
+  const runs = JSON.parse(fs.readFileSync(path.join(root, 'testdata/ui/run-of-t.json'), 'utf8')).cases;
+  for (const late of [false, true]) {
+    for (const one of runs) {
+      const got = await page.evaluate(({ one, late }) => {
+        const tr = window.__cw.transcript;
+        tr.beginSession();
+        const s = (ms) => 20 + ms / 1000;
+        const chars = one.chars.map(([text, ms]) => ({ type: 'char', channel: 5, time_s: s(ms), text, conf: 0.9, alt: null, alt_prob: 0 }));
+        window.__cwTest.inject([{ type: 'paragraph', channel: 5, t_start: 20, clock: '12:00:00' }, ...(late ? chars : [])]);
+        const applied = one.revisions.map((r) => {
+          // the characters of the part, unless all are there
+          if (!late) window.__cwTest.inject(chars.filter((c) => c.time_s >= s(r.t_start) - 1e-6 && c.time_s <= s(r.t_end) + 1e-6));
+          return tr.applyRevision({ channel: 5, t_start: s(r.t_start), t_end: s(r.t_end), raw: r.raw, ctx: r.ctx, second: true, alternatives: [] });
+        });
+        return { applied, text: tr.rows.at(-1).text };
+      }, { one, late });
+      // (no row begins with a space)
+      const all = got.applied.every((ok) => ok);
+      check(`T67.33e: ${JSON.stringify(one.raw)} becomes ${JSON.stringify(one.ctx)}${late ? ' (all is there)' : ''}`, all && got.text.trimStart() === one.last.trimStart(), JSON.stringify(got));
+    }
+  }
+
+  // a correction of a part whose characters were all dropped comes after "Clear": the text before it is gone, and it does not come back
+  const gone = await page.evaluate(() => {
+    const tr = window.__cw.transcript;
+    tr.beginSession();
+    const say = (text, t0) => window.__cwTest.inject([...text].map((c, i) => ({ type: 'char', channel: 5, time_s: t0 + i * 0.2, text: c, conf: 0.9, alt: null, alt_prob: 0 })));
+    say('TTTTT', 20);
+    document.getElementById('clear-btn').click();
+    const rev = { channel: 5, t_start: 21.2, t_end: 21.8, raw: '', ctx: 'K1ABC', second: true, alternatives: [] };
+    const empty = tr.applyRevision(rev);
+    say('CQ', 23);
+    return { empty, later: tr.applyRevision(rev), text: tr.rows.at(-1).text };
+  });
+  check('T67.33e: a cleared text does not come back with a correction that has no raw text', !gone.empty && !gone.later && gone.text === 'CQ', JSON.stringify(gone));
 
   // T59.5: twelve marks within a second are one line with a count; a mark later is a new line
   await page.click('#clear-btn');

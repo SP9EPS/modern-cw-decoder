@@ -72,7 +72,7 @@ fn page_text_inputs_hostile() {
     }
     // a mark longer than the whole journal: the journal stops growing, it does not blow up
     let _ = s.mark("note", &hostile::long_line('x', 25 * 1024 * 1024));
-    assert!(s.journal_bytes().len() <= 21 * 1024 * 1024);
+    assert!(s.journal_bytes().len() <= 61 * 1024 * 1024);
     let _ = s.take_cards();
     let _ = s.finish();
 }

@@ -71,7 +71,9 @@ fn recover_after(disturb: impl FnOnce(&mut Engine, &mut Vec<EngineEvent>)) -> En
             } => {
                 assert!(freq_hz.is_finite() && time_s.is_finite());
             }
-            EngineEvent::ChannelClosed { time_s, .. } => assert!(time_s.is_finite()),
+            EngineEvent::WordCut { time_s, .. } | EngineEvent::ChannelClosed { time_s, .. } => {
+                assert!(time_s.is_finite());
+            }
             EngineEvent::CallCandidate(c) => {
                 assert!(c.t_first.is_finite() && c.t_last.is_finite() && c.mean_conf.is_finite());
             }
@@ -87,6 +89,7 @@ fn recover_after(disturb: impl FnOnce(&mut Engine, &mut Vec<EngineEvent>)) -> En
             | EngineEvent::Revision { .. }
             | EngineEvent::Settled { .. }
             | EngineEvent::KeyRun { .. }
+            | EngineEvent::KeyDown { .. }
             | EngineEvent::ZoneWarnings { .. }
             | EngineEvent::DecoderStopped(_)
             | EngineEvent::Error(_) => {}

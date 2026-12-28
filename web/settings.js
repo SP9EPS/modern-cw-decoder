@@ -69,3 +69,8 @@ export function storageWorks(storage) {
     return false;
   }
 }
+
+/** Whether a typed DX callsign can be one, the rule of the profile (`cw_lang::profile::valid_call`): 3 to 14 letters, digits and `/`, with a letter and a digit, no `/` at an end. */
+export function validDxCall(call) {
+  return /^[A-Z0-9][A-Z0-9/]{1,12}[A-Z0-9]$/.test(call) && /[A-Z]/.test(call) && /[0-9]/.test(call);
+}

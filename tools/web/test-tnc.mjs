@@ -280,7 +280,9 @@ await test('the level is said in words only while a signal runs (T39.46)', async
   const clock = new LevelClock();
   clock.tick(0, true, -50);
   assert.equal(levelWord(false, -20, false, clock, 9), null, 'nothing runs');
-  assert.equal(levelWord(true, -100, false, clock, 9), null, 'silence');
+  assert.equal(levelWord(false, -100, false, clock, 9), null, 'nothing runs, silence');
+  assert.equal(levelWord(true, -100, false, clock, 4.9), null, 'silence for a moment');
+  assert.equal(levelWord(true, -100, false, clock, 5), 'silent', 'no sound at all for five seconds (T67.38a)');
   assert.equal(levelWord(true, -3, false, clock, 0.1), 'loud', 'above -6 dBFS');
   assert.equal(levelWord(true, -50, true, clock, 0.1), 'loud', 'the overload light');
   assert.equal(levelWord(true, -20, false, clock, 0.1), 'good');

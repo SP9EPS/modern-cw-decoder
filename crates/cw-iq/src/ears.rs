@@ -142,6 +142,11 @@ impl BandEars {
                         let waits = self.judged.hear(t.track, ch.time_s);
                         self.board(t.track).hear(t.track, ch, waits);
                     }
+                    EngineEvent::WordCut { time_s, .. } => {
+                        let waits = self.judged.awaits(t.track);
+                        let cut = cw_core::decoder::DecodedChar::word_cut(*time_s);
+                        self.board(t.track).hear(t.track, &cut, waits);
+                    }
                     EngineEvent::CallCandidate(c) if self.judged.covers(t.track, c.t_last) => {}
                     EngineEvent::CallCandidate(c) => {
                         let waits = self.judged.awaits(t.track);

@@ -480,15 +480,11 @@ mod tests {
     }
 
     fn dir() -> std::path::PathBuf {
-        // written once: the tests run in parallel and must not truncate the file under each other
-        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-        DIR.get_or_init(|| {
-            let d = std::env::temp_dir().join(format!("cw-contest-{}", std::process::id()));
-            std::fs::create_dir_all(d.join("lists")).unwrap();
-            std::fs::write(d.join("lists/test.txt"), "# test\nAA\nBB\n").unwrap();
-            d
-        })
-        .clone()
+        // every test has its own: the tests run in parallel and must not truncate the file under each other
+        let d = cw_testkit::temp_dir().join("cw-contest");
+        std::fs::create_dir_all(d.join("lists")).unwrap();
+        std::fs::write(d.join("lists/test.txt"), "# test\nAA\nBB\n").unwrap();
+        d
     }
 
     const GOOD: &str = r#"{"version":1,"contests":[

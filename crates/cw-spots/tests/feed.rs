@@ -259,3 +259,38 @@ fn the_spots_wait_for_the_second_opinion() {
         assert!(out.iter().all(|f| (f.line.rf_hz - 7_010_100.0).abs() < 1.0));
     }
 }
+
+/// T67.50 nr 3: a callsign that the program cut in the middle is no spot; the words before it are.
+#[test]
+fn a_word_that_the_program_cut_is_no_spot() {
+    let st = state(7_010_000.0);
+    let map = RfMap {
+        state: &st,
+        conv: &CONV,
+    };
+    for cut in [false, true] {
+        let mut feed = SpotsFeed::new("SP0XXX", 0.0);
+        let mut events = vec![status(5.0)];
+        for (channel, t0) in [(1, 10.0), (2, 30.0)] {
+            events.extend(chars(
+                channel,
+                "CQ TEST SP9ABC SP9ABC CQ TEST DL1ABC DL1A",
+                t0,
+            ));
+            let time_s = t0 + 13.0;
+            if cut {
+                events.push(EngineEvent::WordCut { channel, time_s });
+            }
+            events.push(EngineEvent::ChannelClosed { channel, time_s });
+            events.push(status(t0 + 15.0));
+        }
+        events.push(status(60.0));
+        let mut out = Vec::new();
+        for e in &events {
+            out.extend(feed.event(e, Some(&map), |_| false));
+        }
+        let calls: Vec<&str> = out.iter().map(|f| f.line.call.as_str()).collect();
+        assert!(!calls.is_empty());
+        assert_eq!(calls.contains(&"DL1A"), !cut, "{calls:?}");
+    }
+}

@@ -10,7 +10,7 @@ use cw_testkit::hostile;
 use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-lang-hostile-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-lang-hostile-{}-{name}", std::process::id()))
 }
 
 const CTY: &str = "Poland:                   15:  28:  EU:   52.28:   -18.67:    -1.0:  SP:\r\n    3Z,HF,SN,SO,SP,SQ,SR;\r\nUnited States:            05:  08:  NA:   37.60:    91.87:     5.0:  K:\r\n    AA,K,N,W,=AA0BY(3)[6],\r\n    =W6XX(3),W6Q(4);\r\n";

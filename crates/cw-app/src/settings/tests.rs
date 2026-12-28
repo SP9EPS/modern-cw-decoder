@@ -8,7 +8,7 @@ fn stored(s: &Settings) -> Settings {
 }
 
 fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cw-settings-{}-{name}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-settings-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -183,7 +183,7 @@ fn the_country_file_is_found_in_the_package_or_the_repository() {
     let c = s.context_config(None, &root).unwrap();
     assert!(c.cty_path.unwrap().ends_with("databases/cty.dat"));
     // the operator's own file wins
-    let own = std::env::temp_dir().join(format!("cw-own-cty-{}.dat", std::process::id()));
+    let own = cw_testkit::temp_dir().join(format!("cw-own-cty-{}.dat", std::process::id()));
     std::fs::write(&own, "x").unwrap();
     let s = Settings {
         cty_path: own.to_str().unwrap().into(),
@@ -260,7 +260,7 @@ fn a_catalogue_contest_sets_the_exchange_and_an_unknown_one_falls_back() {
 #[test]
 fn the_language_defaults_to_polish_round_trips_and_bad_values_become_polish() {
     assert_eq!(Settings::default().language, "pl");
-    let dir = std::env::temp_dir().join(format!("cw-app-lang-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-app-lang-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let s = Settings {
         language: "en".into(),
@@ -286,7 +286,7 @@ fn session_settings_default_round_trip_and_are_limited() {
     let d = Settings::default();
     assert!(d.session_log && !d.session_audio && d.session_dir.is_empty());
     assert_eq!(d.session_keep_days, 0);
-    let dir = std::env::temp_dir().join(format!("cw-app-sess-set-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-app-sess-set-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let s = Settings {
         session_log: false,
@@ -761,7 +761,7 @@ fn choice_strings_round_trip() {
 }
 
 fn profile_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cw-app-profile-{}-{name}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-profile-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -1367,7 +1367,7 @@ fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() 
     assert!(plain(&off.context_config(None, &d).unwrap()));
     assert!(plain(&s.context_config_plain(None, &d).unwrap()));
     // an empty tree: no ragchew model, so segments with today's model; no word list: the values without the bonus
-    let e = std::env::temp_dir().join(format!("cw-app-t4810-{}", std::process::id()));
+    let e = cw_testkit::temp_dir().join(format!("cw-app-t4810-{}", std::process::id()));
     std::fs::create_dir_all(e.join("models")).unwrap();
     std::fs::copy(d.join("models/lm-v1.json"), e.join("models/lm-v1.json")).unwrap();
     assert_eq!(s.rolling_setup(None, &e), RollingSetup::NoModel);
@@ -1387,6 +1387,8 @@ fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() 
     assert!(c.rolling && c.lm_path.ends_with("lm-ragchew-open-v2.json") && !c.words_wanted());
     assert_eq!((c.lm_weight, c.beam, c.word_bonus), (0.2, 32, 0.0));
     c.validate().unwrap();
+    // nor the model of the foreign conversations: nobody says a word about it
+    assert!(c.second.unwrap().foreign.is_none());
     // the package layout: the lists in `data/`
     std::fs::create_dir_all(e.join("data")).unwrap();
     for f in ["scowl-60.txt", "cw-abbrev.txt"] {
@@ -1400,6 +1402,35 @@ fn the_default_settings_give_the_rolling_configuration_in_the_general_profile() 
         .unwrap()
         .ends_with("data/scowl-60.txt"));
     std::fs::remove_dir_all(&e).ok();
+}
+
+/// T74.1b: "wait longer, correct better" is off until it is switched on, also for a file without the field; it is saved, and the live engine of a
+/// conversation gets it, a file and the band never do.
+#[test]
+fn waiting_for_later_sound_is_off_by_default_saved_and_given_to_the_live_engine() {
+    let old: Settings = serde_json::from_str(r#"{"second_opinion": true}"#).unwrap();
+    assert!(!old.later_sound && !Settings::default().later_sound);
+    let on = Settings {
+        later_sound: true,
+        ..Settings::default()
+    };
+    let text = serde_json::to_string(&on).unwrap();
+    let back: Settings = serde_json::from_str(&text).unwrap();
+    assert!(back.later_sound && back.sanitized().later_sound);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let live = |s: &Settings| s.context_config(None, &root).unwrap().second.unwrap();
+    assert!(live(&on).later_sound && live(&on).talk);
+    assert!(!live(&Settings::default()).later_sound);
+    let learn = Settings {
+        workspace: "learn".into(),
+        ..on.clone()
+    };
+    assert!(on.waits_for_later_sound() && !learn.waits_for_later_sound());
+    assert!(!live(&learn).later_sound, "the Ragchew area only");
+    let plain = on.context_config_plain(None, &root).unwrap();
+    assert!(!plain.second.unwrap().later_sound);
+    let band = on.context_config_band(None, &root).unwrap();
+    assert!(!band.second.unwrap().later_sound);
 }
 
 /// T67.7, T67.30: the second opinion is on by default (a missing value; a saved one stays), the old settings file reads without error, and the
@@ -1429,16 +1460,17 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     let plain = s.context_config_plain(None, &d).unwrap().second.unwrap();
     assert_eq!(plain.at_once, 0);
     assert!(plain.lm_path.ends_with("models/lm-v1.json") && !plain.talk);
-    // parts are for one station: not for the tracks of an IQ file or of a band
-    assert!(!plain.in_parts);
+    // parts, and the first reading where another station is close, are for the live engine: not for the tracks of an IQ file or of a band
+    assert!(!plain.in_parts && !plain.one_station);
     let band = s.context_config_band(None, &d).unwrap().second.unwrap();
-    assert!(!band.in_parts);
+    assert!(!band.in_parts && !band.one_station);
     let live = s.context_config(None, &d).unwrap().second.unwrap();
     assert_eq!(live.at_once, live_second_readings());
     assert!(live.at_once >= 1);
     // with "revise as it goes" the second opinion knows conversations (`rolling_context` turns that on by itself); without it it is the
     // plain one
-    assert!(live.talk && live.in_parts && live.lm_path == plain.lm_path);
+    assert!(live.talk && live.in_parts && live.one_station && live.lm_path == plain.lm_path);
+    assert!(!live.later_sound, "T74.1b: off by default");
     let plain_live = Settings {
         context_rolling: false,
         ..on.clone()
@@ -1472,7 +1504,22 @@ fn the_second_opinion_is_on_by_default_and_every_configuration_carries_its_model
     // the one of "revise as it goes" keeps it (its own language model is another one: the second opinion has its own file)
     let rolling = s.context_config(None, &d).unwrap();
     assert!(rolling.rolling && rolling.lm_path.ends_with("lm-ragchew-open-v2.json"));
-    assert!(rolling.second.unwrap().lm_path.ends_with("lm-v1.json"));
+    let second = rolling.second.unwrap();
+    assert!(second.lm_path.ends_with("lm-v1.json"));
+    // the model of the foreign conversations lies beside that of the English ones; only a live conversation has it
+    let foreign = second.foreign.unwrap();
+    assert_eq!(
+        foreign,
+        rolling.lm_path.with_file_name(cw_engine::FOREIGN_LM_FILE)
+    );
+    assert!(plain.foreign.is_none() && band.foreign.is_none());
+    assert!(no_rolling
+        .context_config(None, &d)
+        .unwrap()
+        .second
+        .unwrap()
+        .foreign
+        .is_none());
     // off: none, and the rest is what it was
     let off = Settings {
         second_opinion: false,
@@ -1605,4 +1652,52 @@ fn a_file_that_cannot_be_read_is_told_and_set_aside() {
     std::fs::create_dir(&p).unwrap();
     assert!(Settings::load_checked(&p).1.is_some());
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.33b: a field the area does not use makes no other context.
+#[test]
+fn the_profile_key_in_force_has_only_the_fields_of_its_area() {
+    let key = |f: &dyn Fn(&mut Settings)| {
+        let mut s = Settings {
+            profile: ProfileChoice::Contest,
+            ..Settings::default()
+        };
+        f(&mut s);
+        ProfileKey::of(&s).in_force()
+    };
+    let same = |a: &dyn Fn(&mut Settings), b: &dyn Fn(&mut Settings)| key(a) == key(b);
+    let catalogue = |s: &mut Settings| s.contest_id = "a".into();
+    assert!(!same(&catalogue, &|s| s.contest_id = "b".into()));
+    assert!(same(&catalogue, &|s| {
+        s.contest_id = "a".into();
+        s.exchange = ExchangeChoice::List;
+        s.exchange_list_path = "x.txt".into();
+        s.dx_call = "SP9ABC".into();
+    }));
+    // a contest of one's own: its exchange, and the file only when the exchange is a list
+    assert!(!same(&|s| s.exchange = ExchangeChoice::Zone, &|s| {
+        s.exchange = ExchangeChoice::Serial
+    }));
+    let list = |path: &'static str, exchange| {
+        move |s: &mut Settings| {
+            s.exchange = exchange;
+            s.exchange_list_path = path.into();
+        }
+    };
+    let (zone, own) = (ExchangeChoice::Zone, ExchangeChoice::List);
+    assert!(same(&list("x", zone), &list("y", zone)));
+    assert!(!same(&list("x", own), &list("y", own)));
+    // the general area uses nothing of them, the DX area its callsign
+    assert!(same(&|s| s.profile = ProfileChoice::General, &|s| {
+        s.profile = ProfileChoice::General;
+        s.contest_id = "a".into();
+        s.dx_call = "SP9ABC".into();
+    }));
+    let dx = |call: &'static str| {
+        move |s: &mut Settings| {
+            s.profile = ProfileChoice::Dx;
+            s.dx_call = call.into();
+        }
+    };
+    assert!(!same(&dx("SP9ABC"), &dx("DL1ABC")));
 }

@@ -1,13 +1,13 @@
 // T13.9: Web Serial in the page, with a stand-in for navigator.serial (headless Chromium has no
 // serial port chooser). Real decoding of the fake audio device; the bytes are read from the stand-in.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startServer } from './serve.mjs';
 import { keyedTone, wavBuffer } from './lib.mjs';
 import { setMode, openSettings, closeSettings, choose } from './ui.mjs';
+import { tempDir } from './tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -19,7 +19,7 @@ const check = (name, ok, detail = '') => {
   if (!ok) failures++;
 };
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-serial-'));
+const tmp = tempDir('cw-serial-');
 const wav = path.join(tmp, 'cq-test.wav');
 fs.writeFileSync(wav, wavBuffer(keyedTone(['CQ', 'TEST'], { leadS: 3, tailS: 4 }), 48000));
 const server = await startServer({ root: path.join(root, 'web') });

@@ -154,6 +154,17 @@ try {
   check('on 1024x600 the panel is inside the window', sb.x >= 0 && sb.y >= 0 && sb.x + sb.width <= 1024 && sb.y + sb.height <= 600, JSON.stringify(sb));
   await small.click('#wf-settings-close');
   check('on 1024x600 the cross closes it', (await small.evaluate(() => document.getElementById('wf-settings').hidden)) === true);
+  // T67.51: a panel left open shows the stored values at once after a reload (the brightness said 100 until the first click)
+  const again = await t.open({ storage: { wfpanel: '1', wfdim: '40', contrast: '60' } });
+  check('a panel that opens with the page shows the stored brightness and contrast', (await again.inputValue('#wfp-wf-brightness')) === '40' && (await again.inputValue('#wfp-contrast-range')) === '60', await again.inputValue('#wfp-wf-brightness'));
+  // T67.51: the keys + and - change the speed: the open panel says the new one at once, not at the next click
+  await again.focus('#decoded-text');
+  const speeds = () => again.evaluate(() => [document.getElementById('wf-speed').value, document.getElementById('wfp-wf-speed').value, document.getElementById('speed-out').textContent === document.getElementById('wfp-speed-out').textContent]);
+  const [was] = await speeds();
+  await again.keyboard.press('+');
+  await again.waitForTimeout(50);
+  const is = await speeds();
+  check('the open panel follows the keys that change the speed', is[0] === String(Number(was) + 1) && is[1] === is[0] && is[2], JSON.stringify([was, is]));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }

@@ -79,6 +79,11 @@ pub struct WebContext {
     /// (T67.27, [`crate::session::Second`]); the text is the same. Default `false`; the page has a switch for it.
     #[serde(default)]
     pub second: bool,
+    /// "Wait longer, correct better" (T74.1b, SPEC §35 "Dźwięk za granicą"): with `second` and `rolling_preset` a piece of a conversation with one station is read
+    /// again when two seconds of the sound after it have come; without them, or in the mode `multi`, it changes nothing. Default `false`; the page has a
+    /// switch for it.
+    #[serde(default)]
+    pub later_sound: bool,
     /// General, contest or DX (serde form of `cw_lang::ContextProfile`).
     #[serde(default)]
     pub profile: ContextProfile,
@@ -663,6 +668,15 @@ mod tests {
             assert!(parse_config(json).unwrap().context.unwrap().second);
         }
         assert!(parse_config(r#"{"context":{"second":1}}"#).is_err());
+    }
+
+    #[test]
+    fn waiting_for_later_sound_is_off_by_default_and_a_boolean() {
+        let d = parse_config(r#"{"context":{"second":true}}"#).unwrap();
+        assert!(!d.context.unwrap().later_sound);
+        let on = parse_config(r#"{"context":{"second":true,"later_sound":true}}"#).unwrap();
+        assert!(on.context.unwrap().later_sound);
+        assert!(parse_config(r#"{"context":{"later_sound":1}}"#).is_err());
     }
 
     #[test]

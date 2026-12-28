@@ -5,13 +5,16 @@
 //! reading of its radio, the frequency, mode and display convention. Without a radio frequency characters give no spot.
 
 use crate::error::WebError;
-use cw_engine::engine::EngineEvent;
+use cw_engine::engine::{ChannelInfo, EngineEvent};
 use cw_rig::{Convention, DisplayKind, RigMode, RigState};
 use cw_spots::feed::{Fed, RfMap, SpotsFeed};
 use serde::Deserialize;
 
 /// Most spots kept for the page between two `take_spots` calls (the oldest are dropped).
 const MAX_PENDING: usize = 256;
+
+/// The input level of a status made here (silence, as the engine writes it): the feed does not read it.
+const NO_PEAK_DBFS: f32 = -120.0;
 
 /// What `set_spots` takes: `{"node":"SP0XXX","start_unix":1795867200}`.
 #[derive(Deserialize)]
@@ -115,6 +118,19 @@ impl WebSpots {
         self.bound();
     }
 
+    /// The open channels at stream time `now_s` as the screen shows them (`Engine::channels_shown`): the feed takes the speed, the
+    /// strength and the frequency of the characters that follow from it, and its clock. The program's worker sends the same as
+    /// [`EngineEvent::Status`]; a value that is not known stays not known.
+    pub fn status(&mut self, now_s: f64, channels: Vec<ChannelInfo>, own_tx: impl Fn(f64) -> bool) {
+        let status = EngineEvent::Status {
+            stream_time_s: now_s,
+            channels,
+            recording_s: None,
+            input_peak_dbfs: NO_PEAK_DBFS,
+        };
+        self.event(&status, own_tx);
+    }
+
     /// Keeps the newest [`MAX_PENDING`] spots.
     fn bound(&mut self) {
         if self.pending.len() > MAX_PENDING {
@@ -167,6 +183,46 @@ mod tests {
             },
             unix_s: n as f64,
         }
+    }
+
+    /// What a spot says of the speed and the strength when two channels sent the same callsign after a status with `values` for each.
+    fn said(values: [(Option<f32>, Option<f32>); 2]) -> serde_json::Value {
+        let mut s = WebSpots::from_json(r#"{"node":"SP0XXX","start_unix":0}"#).unwrap();
+        s.set_radio(r#"{"freq_hz":7010000,"mode":"cw","display":"signal","pitch_hz":600}"#)
+            .unwrap();
+        let open = (1..)
+            .zip(values)
+            .map(|(channel, (wpm, snr_db))| ChannelInfo {
+                channel,
+                freq_hz: 700.0,
+                wpm,
+                key_silence_s: None,
+                snr_db,
+            });
+        s.status(9.0, open.collect(), |_| false);
+        for (channel, t0) in [(1, 10.0), (2, 30.0)] {
+            for (i, c) in "CQ SP9ABC SP9ABC".chars().enumerate() {
+                let token = match c {
+                    ' ' => cw_core::token::SPACE,
+                    c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+                };
+                let ch = cw_core::decoder::DecodedChar::new(token, t0 + 0.3 * i as f64, 0.95);
+                s.event(&EngineEvent::Char { channel, ch }, |_| false);
+            }
+        }
+        s.status(60.0, Vec::new(), |_| false);
+        let v: serde_json::Value = serde_json::from_str(&s.take_json().unwrap()).unwrap();
+        v[0].clone()
+    }
+
+    #[test]
+    fn a_status_gives_the_spot_its_speed_and_strength_and_an_unknown_value_has_no_key() {
+        let v = said([(Some(25.0), Some(15.0)), (Some(25.0), Some(15.0))]);
+        assert_eq!(v["wpm"].as_f64(), Some(25.0), "{v}");
+        assert_eq!(v["snr_db"].as_f64(), Some(15.0), "{v}");
+        let v = said([(None, None), (None, None)]);
+        assert_eq!(v["call"], "SP9ABC");
+        assert!(v.get("wpm").is_none() && v.get("snr_db").is_none(), "{v}");
     }
 
     #[test]

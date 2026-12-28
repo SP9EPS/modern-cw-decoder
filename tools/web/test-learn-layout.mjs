@@ -117,4 +117,14 @@ try {
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }
+// T67.51: the open row of the sound (the speeds and the automatic one) was up to 59 px wider than a narrow phone, most in Russian and Ukrainian
+const phone = await t.open({ width: 360, height: 640, storage: { ws: 'learn' } });
+for (const lang of ['uk', 'ru', 'pt', 'pl']) {
+  await phone.setLang(lang);
+  for (const width of [320, 360]) {
+    await phone.setViewportSize({ width, height: 640 });
+    const over = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(`${lang}: the Learn area with its sound open fits in ${width} px`, over <= 0, `${over} px too wide`);
+  }
+}
 await t.finish();

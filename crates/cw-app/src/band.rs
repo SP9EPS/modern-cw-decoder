@@ -5,6 +5,7 @@
 //! The decoding is that of `cw_iq::live` (the same code `cw-cli sdr decode` runs). Nothing here starts a thread until the person
 //! starts the band mode (threshold U1c as for the receiver mode).
 
+use crate::iqlisten::ListenError;
 use cw_audio::Playback;
 use cw_core::decoder::chars_to_string;
 use cw_core::token::SPACE;
@@ -29,8 +30,8 @@ pub const KEEP_ROWS: usize = 600;
 const PENDING_ROWS: usize = 1200;
 /// Tracks the table keeps: the ended ones go first when there are more.
 pub const KEEP_TRACKS: usize = 64;
-/// The longest text kept of a track, characters.
-const KEEP_TEXT: usize = 240;
+/// The longest text kept of a track, characters: all its overs together, the oldest characters go first (SPEC, the table of signals).
+pub(crate) const KEEP_TEXT: usize = 240;
 /// Frames the thread takes from the receiver at a time.
 const PUMP_FRAMES: usize = 32_768;
 /// Seconds of audio the thread keeps queued on the output device.
@@ -70,15 +71,21 @@ pub struct TrackEntry {
     pub state: TrackState,
     /// The end of its text.
     pub text: String,
+    /// The time of its newest character, seconds of the stream (0 without any).
+    pub t_text: f64,
+    /// Its last word is still being sent ([`cw_lang::wordfeed::WordEnds`], the rule of the transcript: a space or a silence ends it).
+    pub word_open: bool,
 }
 
 /// The table of signals, built from the events of the decoder.
 #[derive(Default)]
 pub struct TrackTable {
     entries: BTreeMap<u32, TrackEntry>,
-    /// The end of the text of each track, character by character with its time: what a revision replaces. The text of the entry ends
-    /// with it (it is empty after the finished text took the place of the live one).
+    /// The end of the text of each track, character by character with its time: what a revision or the finished text of a transmission
+    /// replaces. The text of the entry ends with it.
     tails: BTreeMap<u32, Vec<(f64, String)>>,
+    /// Whether the last word of each track is still being sent.
+    ends: cw_lang::wordfeed::WordEnds,
     /// The first error of a decoder that stopped (FUNC7.8): every track has its own engine, one message is enough for all of them.
     failed: Option<String>,
 }
@@ -107,19 +114,34 @@ impl TrackTable {
                     t_first: *t_first,
                     state: TrackState::Decoding,
                     text: String::new(),
+                    t_text: 0.0,
+                    word_open: false,
                 });
                 // a track that went on after a segment (or was skipped before) is decoded now
                 e.state = TrackState::Decoding;
+                self.ends.end_word(*track);
                 e.bb_hz = *bb_hz;
                 e.rf_hz = *rf_hz;
                 e.snr_db = *snr_db;
+                // a new decoder knows nothing of the text before it: a space keeps its first word off the last one
+                if !e.text.is_empty() && !e.text.ends_with(' ') {
+                    let tail = self.tails.entry(*track).or_default();
+                    let at = tail.last().map_or(*t_first, |(t, _)| *t);
+                    tail.push((at, " ".to_string()));
+                    e.text.push(' ');
+                    cut_front(&mut e.text, KEEP_TEXT);
+                }
             }
             LiveEvent::Engine(t) => {
                 match &t.event {
                     EngineEvent::Char { ch, .. } => {
                         if let Some(e) = self.entries.get_mut(&t.track) {
                             let text = chars_to_string(std::slice::from_ref(ch));
+                            self.ends.push(t.track, ch);
                             e.text.push_str(&text);
+                            if !text.trim().is_empty() {
+                                e.t_text = t.time_s;
+                            }
                             cut_front(&mut e.text, KEEP_TEXT);
                             let tail = self.tails.entry(t.track).or_default();
                             tail.push((ch.time_s, text));
@@ -139,7 +161,10 @@ impl TrackTable {
                         if let Some(e) = self.entries.get_mut(&t.track) {
                             let tail = self.tails.entry(t.track).or_default();
                             let spaced = raw_tokens.first() == Some(&SPACE);
-                            revise_tail(e, tail, (*t_start, *t_end), spaced, ctx_tokens);
+                            let new = ctx_tokens
+                                .iter()
+                                .map(|&k| cw_core::token::token_str(k).unwrap_or("?").to_string());
+                            revise_tail(e, tail, (*t_start, *t_end), spaced, new);
                         }
                     }
                     EngineEvent::DecoderStopped(e) => {
@@ -157,12 +182,14 @@ impl TrackTable {
                         // the same track goes on in a new decoder
                         CloseReason::Segment => TrackState::Decoding,
                     };
-                    // the finished text has the revision and the context; the live text was only the characters as they came
+                    // the finished text has the revision and the context; it takes the place of the characters of the last transmission
+                    // alone, the overs before it stay
                     if let Some(last) = tx.last() {
-                        if !last.text.trim().is_empty() {
-                            e.text = last.text.trim().to_string();
-                            cut_front(&mut e.text, KEEP_TEXT);
-                            self.tails.remove(track);
+                        let text = last.text.trim();
+                        if !text.is_empty() {
+                            let tail = self.tails.entry(*track).or_default();
+                            let new = text.chars().map(String::from);
+                            revise_tail(e, tail, (last.t_start, last.t_end), false, new);
                         }
                     }
                 }
@@ -180,6 +207,8 @@ impl TrackTable {
                     t_first: 0.0,
                     state: TrackState::Skipped,
                     text: String::new(),
+                    t_text: 0.0,
+                    word_open: false,
                 });
                 if e.state != TrackState::Decoding {
                     e.state = TrackState::Skipped;
@@ -203,15 +232,24 @@ impl TrackTable {
                 Some(id) => {
                     self.entries.remove(&id);
                     self.tails.remove(&id);
+                    self.ends.forget(id);
                 }
                 None => break,
             }
         }
     }
 
+    /// Stream time advanced to `now_s`: a word that no character followed for long enough is over, also without a space.
+    pub fn tick(&mut self, now_s: f64) {
+        self.ends.tick(now_s);
+    }
+
     /// The entries, the running ones first, then by frequency.
     pub fn list(&self) -> Vec<TrackEntry> {
         let mut v: Vec<TrackEntry> = self.entries.values().cloned().collect();
+        for e in &mut v {
+            e.word_open = e.state == TrackState::Decoding && self.ends.is_open(e.id);
+        }
         v.sort_by(|a, b| {
             (a.state != TrackState::Decoding)
                 .cmp(&(b.state != TrackState::Decoding))
@@ -243,16 +281,16 @@ impl TrackTable {
 }
 
 /// The text of a revision in the end of the text of a track: the characters of `tail` from `t_start` to `t_end` are replaced by
-/// `tokens`, each with the time of the character it replaces (the last one's when the text got longer, `t_start` when nothing stood
+/// `new`, each with the time of the character it replaces (the last one's when the text got longer, `t_start` when nothing stood
 /// there); the characters before and after keep theirs. A space in front that is no part of the revised text (`spaced` is false) stays: it is the
 /// one of the long pause before, with the time of the first letter. An empty text takes the characters away. The text of `e` is what stood before
-/// the tail and the new tail. Nothing happens when the text of `e` and the tail do not end the same (a finished text took the place of the live one).
+/// the tail and the new tail. Nothing happens when the text of `e` and the tail do not end the same.
 fn revise_tail(
     e: &mut TrackEntry,
     tail: &mut Vec<(f64, String)>,
     (t_start, t_end): (f64, f64),
     spaced: bool,
-    tokens: &[u8],
+    new: impl Iterator<Item = String>,
 ) {
     const EPS: f64 = 1e-6;
     let old: String = tail.iter().map(|(_, c)| c.as_str()).collect();
@@ -269,13 +307,9 @@ fn revise_tail(
     }
     let times: Vec<f64> = tail[first..last].iter().map(|(t, _)| *t).collect();
     let fallback = times.last().copied().unwrap_or(t_start);
-    let new: Vec<(f64, String)> = tokens
-        .iter()
+    let new: Vec<(f64, String)> = new
         .enumerate()
-        .map(|(i, &k)| {
-            let text = cw_core::token::token_str(k).unwrap_or("?").to_string();
-            (times.get(i).copied().unwrap_or(fallback), text)
-        })
+        .map(|(i, text)| (times.get(i).copied().unwrap_or(fallback), text))
         .collect();
     tail.splice(first..last, new);
     let mut text = head.to_string();
@@ -321,7 +355,7 @@ pub struct BandView {
     /// The baseband frequency listened to, if any.
     pub listening: Option<f64>,
     /// Why there is no sound (the system's text).
-    pub sound_error: Option<String>,
+    pub sound_error: Option<ListenError>,
     /// The sample rate of the stream, frames per second.
     pub rate: u32,
     /// Callsign readings of the finished transmissions (each with the exact radio frequency of its track, T44.13) that the window has not
@@ -518,7 +552,7 @@ fn run(
     let mut carry: Vec<f32> = Vec::new();
     let mut playback: Option<Playback> = None;
     let mut volume = 0.5f32;
-    let mut sound_error: Option<String> = None;
+    let mut sound_error: Option<ListenError> = None;
     let mut listening: Option<f64> = None;
     let mut last_status = Instant::now() - STATUS_EVERY;
     let mut overload_until: Option<Instant> = None;
@@ -612,6 +646,7 @@ fn run(
         }
         events.clear();
         pending.extend(tap.tick(runner.band().time_s()));
+        table.tick(runner.band().time_s());
         if pending.len() > PENDING_READINGS {
             let cut = pending.len() - PENDING_READINGS;
             pending.drain(..cut);
@@ -641,8 +676,9 @@ fn run(
                 carry.drain(..cut);
             }
             pb.arm(listening.is_some());
-            if let Some(e) = pb.error() {
-                sound_error = Some(format!("{e:?}"));
+            if pb.error().is_some() {
+                // a playback that dies has lost its device; said in the language of the window, as in the view of an IQ file (B12)
+                sound_error = Some(ListenError::DeviceMissing(pb.device_name().to_string()));
             }
         }
         let peak = runner.receiver().counters().take_peak();
@@ -719,6 +755,7 @@ fn feed_readings(
                     out.extend(tap.push_char(t.track, ch, rf, Some(snr as f32), None));
                 }
             }
+            EngineEvent::WordCut { .. } => tap.cut_word(t.track),
             // the spots wait for the second opinion (T67.16)
             EngineEvent::FinalText { t: upto, chars, .. } => {
                 out.extend(tap.final_text(t.track, *upto, chars));
@@ -742,7 +779,7 @@ fn start_listening(
     playback: &mut Option<Playback>,
     device: &Option<String>,
     volume: f32,
-    sound_error: &mut Option<String>,
+    sound_error: &mut Option<ListenError>,
     listening: &mut Option<f64>,
     carry: &mut Vec<f32>,
 ) {
@@ -756,7 +793,7 @@ fn start_listening(
                 *sound_error = None;
                 *playback = Some(pb);
             }
-            Err(e) => *sound_error = Some(e.to_string()),
+            Err(e) => *sound_error = Some(crate::iqlisten::output_error(&e)),
         }
     }
     carry.clear();
@@ -765,7 +802,7 @@ fn start_listening(
     }
     match runner.band_mut().listen_start(bb, None, None) {
         Ok(()) => *listening = Some(bb),
-        Err(e) => *sound_error = Some(e.to_string()),
+        Err(e) => *sound_error = Some(ListenError::Other(e.to_string())),
     }
 }
 
@@ -795,6 +832,24 @@ mod tests {
                 ch: DecodedChar::new(token, 2.0, 0.9),
             },
         })
+    }
+
+    /// T67.46c, B4: the last word of a track is open while it is being sent and over after a silence, although no space came.
+    #[test]
+    fn a_word_of_the_table_is_over_after_a_silence_without_a_space() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 100.0, 10.0));
+        t.apply(&ch(1, 2));
+        t.tick(2.1);
+        assert!(t.list()[0].word_open);
+        t.tick(2.4);
+        assert!(t.list()[0].word_open, "a gap between letters");
+        t.tick(30.0);
+        assert!(!t.list()[0].word_open);
+        assert!(!t.list()[0].text.ends_with(' '), "the text stays as it is");
+        t.apply(&ch(1, 2));
+        t.tick(30.1);
+        assert!(t.list()[0].word_open);
     }
 
     /// FUNC7.8: a track whose model failed stays in the table and writes nothing; the window is told why, with the first error.
@@ -1031,6 +1086,7 @@ mod tests {
                 ctx_tokens: encode(ctx).unwrap(),
                 ctx_times: Vec::new(),
                 second,
+                apart: false,
             },
         })
     }
@@ -1134,5 +1190,165 @@ mod tests {
         });
         t.apply(&revision(2, 10.0, 10.3, "TU", true));
         assert_eq!(t.list()[0].text, "TU DE");
+    }
+
+    /// A finished transmission as the decoder writes it at the end of a track.
+    fn finished(track: u32, t_start: f64, t_end: f64, text: &str) -> cw_iq::decode::TxLine {
+        serde_json::from_value(serde_json::json!({
+            "ev": "tx", "track": track, "seq": 0, "t_start": t_start, "t_end": t_end, "unix_start": null, "bb_hz": 0.0, "rf_hz": null,
+            "wpm": null, "level": null, "snr_db": 20.0, "text": text, "calls": [], "conf_min": 0.9, "conf_mean": 0.9,
+            "cut_start": false, "cut_end": false, "dup_of": null, "gaps": 0, "gap_s": 0.0, "chars": []
+        }))
+        .unwrap()
+    }
+
+    fn closed(track: u32, reason: CloseReason, tx: Vec<cw_iq::decode::TxLine>) -> LiveEvent {
+        LiveEvent::Closed { track, reason, tx }
+    }
+
+    /// T67.33b: the end of a track puts the finished text in the place of its last transmission only; the overs before it stay. A new
+    /// decoder of the same track goes on after them, and its end leaves them too.
+    #[test]
+    fn the_end_of_a_track_keeps_the_overs_before_the_last_one() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        let mut events = typed(1, "CQ DE SP9ABC K", 10.0);
+        events.extend(typed(1, " ", 20.0));
+        events.extend(typed(1, "UR 5NM", 20.0));
+        events.iter().for_each(|e| t.apply(e));
+        t.apply(&closed(
+            1,
+            CloseReason::Segment,
+            vec![
+                finished(1, 9.8, 13.9, "CQ DE SP9ABC K"),
+                finished(1, 19.8, 21.5, "UR 5NN"),
+            ],
+        ));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K UR 5NN");
+        // the correction of the last over may still come
+        t.apply(&revision(1, 20.0, 21.5, "UR 599", true));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K UR 599");
+        t.apply(&opened(1, 1_000.0, 20.0));
+        for e in typed(1, "TV", 30.0) {
+            t.apply(&e);
+        }
+        t.apply(&closed(
+            1,
+            CloseReason::Ended,
+            vec![finished(1, 29.8, 30.3, "TU")],
+        ));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K UR 599 TU");
+    }
+
+    /// T67.33b: the second opinion of an over that comes when the next one has begun changes its own over, and the end of the track the
+    /// last one.
+    #[test]
+    fn a_second_opinion_that_comes_after_the_next_over_began_changes_its_own_over() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        let mut events = typed(1, "CQ DE SP9ABL K", 10.0);
+        events.extend(typed(1, " ", 20.0));
+        events.extend(typed(1, "UR", 20.0));
+        events.push(revision(1, 10.0, 13.9, "CQ DE SP9ABC K", true));
+        events.extend(typed(1, " 5NM", 20.6));
+        events.iter().for_each(|e| t.apply(e));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K UR 5NM");
+        let last = finished(1, 19.8, 21.5, "UR 5NN");
+        t.apply(&closed(1, CloseReason::Ended, vec![last]));
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC K UR 5NN");
+    }
+
+    /// T67.33b: the limit of the text of a row holds for all its overs together, and the end of a track finds its over behind the cut.
+    #[test]
+    fn many_overs_keep_the_newest_characters_of_the_row() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        for i in 0..30 {
+            for e in typed(1, "CQ DE SP9ABL ", 10.0 + 10.0 * f64::from(i)) {
+                t.apply(&e);
+            }
+        }
+        t.apply(&closed(
+            1,
+            CloseReason::Ended,
+            vec![finished(1, 299.8, 303.4, "CQ DE SP9ABC")],
+        ));
+        let text = t.list()[0].text.clone();
+        assert!(
+            text.trim_end().ends_with("CQ DE SP9ABL CQ DE SP9ABC"),
+            "{text}"
+        );
+        assert!(text.chars().count() <= KEEP_TEXT, "{text}");
+        // an over longer than the limit keeps its end
+        let long = format!("{}SP9ABC", "TEST ".repeat(60));
+        t.apply(&opened(2, 2_000.0, 20.0));
+        for e in typed(2, &long, 10.0) {
+            t.apply(&e);
+        }
+        let last = finished(2, 9.8, 10.0 + 0.3 * long.len() as f64, &long);
+        t.apply(&closed(2, CloseReason::Ended, vec![last]));
+        let l = t.list();
+        let row = l.iter().find(|e| e.id == 2).unwrap();
+        assert_eq!(row.text.chars().count(), KEEP_TEXT);
+        assert!(row.text.ends_with("TEST SP9ABC"), "{}", row.text);
+    }
+
+    /// The rows a station of three overs gets from the real decoder, the second over `d` Hz higher and the third `2 d`.
+    fn rows_of_three_overs(d: f64) -> Vec<TrackEntry> {
+        use cw_sim::iq::{render_iq, IqScene, IqStation};
+        let model = cw_iq::trackdec::load_model(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cw-v1-s-v7"),
+        )
+        .unwrap();
+        let rate = 48_000u32;
+        let over = |text: &str, start_s: f64, shift: f64| IqStation {
+            text: text.into(),
+            wpm: 28.0,
+            offset_hz: 3_000.0 + shift,
+            snr_db: 20.0,
+            start_s,
+            repeat_gap_s: None,
+            carrier: false,
+        };
+        let x = render_iq(&IqScene {
+            seed: 1,
+            sample_rate: rate,
+            duration_s: 58.0,
+            noise_dbfs: -45.0,
+            stations: vec![
+                over("CQ CQ DE SP9ABC K", 2.0, 0.0),
+                over("DL1ABC DE SP9ABC UR 599", 14.0, d),
+                over("NAME IS ADAM QTH KRAKOW", 28.0, 2.0 * d),
+            ],
+        });
+        let cfg = LiveConfig::new(rate, Some(7_000_000.0));
+        let mut b = cw_iq::live::LiveBand::new(cfg, model).unwrap();
+        let (mut table, mut out) = (TrackTable::default(), Vec::new());
+        for x in x.chunks(rate as usize / 10) {
+            b.push(x, &mut out).unwrap();
+            out.drain(..).for_each(|e| table.apply(&e));
+        }
+        b.finish(&mut out).unwrap();
+        out.drain(..).for_each(|e| table.apply(&e));
+        table.list()
+    }
+
+    fn all_three_overs_are_in_one_row(rows: &[TrackEntry]) {
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        for over in ["DE SP9ABC K", "DL1ABC DE SP9ABC UR 599", "ADAM QTH KRAKOW"] {
+            assert!(rows[0].text.contains(over), "{over}: {rows:?}");
+        }
+    }
+
+    /// T67.33b: a station with short pauses on one frequency keeps one row with all its overs.
+    #[test]
+    fn a_station_with_short_pauses_keeps_its_overs_in_its_row() {
+        all_three_overs_are_in_one_row(&rows_of_three_overs(0.0));
+    }
+
+    /// T67.33b: the same when each over is 10 Hz higher than the one before.
+    #[test]
+    fn a_station_that_drifts_a_little_keeps_its_overs_in_its_row() {
+        all_three_overs_are_in_one_row(&rows_of_three_overs(10.0));
     }
 }

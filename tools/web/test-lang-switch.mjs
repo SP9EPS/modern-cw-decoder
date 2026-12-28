@@ -38,6 +38,8 @@ async function ready({ area, storage }, lang) {
     let banner = window.__cw.banner;
     Object.defineProperty(window.__cw, 'banner', { get: () => banner, set: (b) => { banner = b && { ...b, shownAt: Infinity }; } });
   });
+  // the hidden region of the screen reader has decoded text alone, put together by the clock (at most every 5 s): it is not a text of the page
+  await page.evaluate(() => { window.__cw.transcript.onRowDone = null; });
   await page.feed(area === 'learn' ? 'contest' : area, { config: { mode: 'fixed', freq_hz: 600 } });
   await page.evaluate(moreRows, 600);
   await page.evaluate(() => {
@@ -160,7 +162,7 @@ try {
     const area = (call) => ({ call, to: null, report: '5NN', field: '15', field_display: '15', times: 1, alts: [], zone_ok: null, zone_note: null });
     window.__cw.sideCards.update({ workspace: 'contest', calls: [], dx: null, notes: null, exchange: { caption: 'zone', ...area('S52AB'), sender: true, run: area('DL1ABC'), caller: area('S52AB'), previous: [] } });
     document.getElementById('ws-dx-btn').click();
-    window.__cwTest.workerMessage({ type: 'journalfull' });
+    window.__cwTest.workerMessage({ type: 'journalfull', size: 60 * 1048576 });
     window.__cwTest.inject([{ type: 'error', message: 'X1' }]);
     window.__cwTest.magnify().toggle();
     document.getElementById('sdr-dial').value = '7028,350';
@@ -201,8 +203,8 @@ try {
   });
   const wanted = (lang) => ({
     frequency: lang === 'pl' ? '7028,350 kHz' : '7028.350 kHz', me: say(lang, 'sender_me'), call: say(lang, 'call_tip'), zone: say(lang, 'zone_mismatch', 15, 'DL1ABC', 14),
-    revised: `${say(lang, 'revised_fragment')}: Z`, mark: say(lang, 'mark_line', '12:00:30'), card: say(lang, 'area_run'), warning: say(lang, 'journal_full'), close: say(lang, 'close_error_btn'),
-    field: say(lang, 'field_note', 5, 60, 60), watch: say(lang, 'watch_invalid', '12'), ports: say(lang, 'tnc_forget_none'), selection: say(lang, 'mg_no_monitor'), dial: lang === 'pl' ? '7028,350' : '7028.350',
+    revised: `${say(lang, 'revised_fragment')}: Z`, mark: say(lang, 'mark_line', '12:00:30'), card: say(lang, 'area_run'), warning: say(lang, 'journal_full', '60'), close: say(lang, 'close_error_btn'),
+    field: say(lang, 'field_note', 5, 60, 60), watch: say(lang, 'watch_invalid', '12'), ports: say(lang, 'tnc_forget_none'), selection: say(lang, 'mg_no_monitor_page'), dial: lang === 'pl' ? '7028,350' : '7028.350',
     keyboard: say(lang, 'bar_keyboard'), back: say(lang, 'compact_back_tip'), lang,
   });
   const wrong = (got, lang) => Object.entries(wanted(lang)).filter(([k, v]) => got[k] !== v).map(([k, v]) => `${k}: "${got[k]}", not "${v}"`);

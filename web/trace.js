@@ -2,6 +2,9 @@
 // session (`WebSession.take_trace`, `cw_lang::trace`): `{channel, t0, t1, points: [[t, wpm, snr_db], ...]}` in stream time, each point the median
 // of three readings. A click gives the stream time of the point; the page then plays from exactly there (`seek` of the monitor).
 
+/** The height of the legend over the plot, CSS px: the lines stay under it (T67.38p). */
+export const LEGEND_H = 14;
+
 /** The stream time of a click at `x` (0 = the left edge, 1 = the right edge; values outside are clamped). */
 export function timeAt(trace, x) {
   const f = Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 1;
@@ -113,7 +116,7 @@ export class TraceView {
           continue;
         }
         const x = ((p[0] - d.t0) / span) * w;
-        const y = h - 4 - ((p[k] - rg[0]) / (rg[1] - rg[0])) * (h - 8);
+        const y = h - 4 - ((p[k] - rg[0]) / (rg[1] - rg[0])) * (h - 4 - LEGEND_H - width / 2);
         if (pen) ctx.lineTo(x, y);
         else ctx.moveTo(x, y);
         pen = true;

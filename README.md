@@ -43,7 +43,36 @@ See [Learn](#learn-practise-reading-cw-on-the-live-band).
 
 ## What is new
 
-Added in December 2026. Most titles lead to the description in the manual.
+Most titles lead to the description in the manual.
+
+**New in version 0.0.6**
+
+- **[Cleaner cards and notes](guide/features.md#work-areas-ragchew-contest-and-dx).** The exchange card shows a callsign that does
+  not exist about half as often: on recordings of a CW contest 620 unknown names of the called station became **297**.
+  One wrong reading no longer replaces the callsign of the station that calls CQ, and the QSO notes no longer mix
+  the two sides of a contact.
+- **[Sooner corrections in All](guide/features.md#second-opinion).** The second opinion now reads while the stations are still
+  sending. In simulated bands a callsign is corrected after about **3 seconds** instead of 5.5 to 5.8.
+- **[Conversations in seven more languages](guide/how-it-reads.md#conversations-in-seven-more-languages).** When the station
+  sends Polish, German, Czech, Finnish, Spanish, Italian or French, the second opinion notices it and reads with a language
+  model of these languages. In simulated conversations 27 to 52% of the wrong characters went away. Names, towns and callsigns do not
+  gain from it.
+- **[A station close beside yours](guide/how-it-reads.md#on-simulated-signals).** When a second station sends within 50 Hz of yours,
+  the second opinion no longer makes the text worse: 38.7 wrong characters in 100 instead of 43.9 (simulated).
+- **[Contest text line by line](guide/features.md#transcript).** In the text of one frequency every CQ, every TU and every change of the
+  station starts a line of its own, and routine words such as `CQ` and `TU` have a colour of their own. A caller's number that was read only once
+  is orange: check it by ear.
+- **[Wait longer, correct better](guide/features.md#second-opinion).** A new switch, off by default, for conversations with one
+  station: a few errors fewer, and each correction about a second later.
+- **[The web version works whole without the internet](#try-it-in-your-browser)** after the first visit, with the context
+  and the second opinion. On a slow computer it leaves out some corrections, and no sound is lost.
+- **[A Windows package with the SDR libraries inside](#desktop-app-for-windows)**, and a small one with only the bridge that
+  brings an SDR to the web page.
+
+A script also clicked, typed and opened files at random in both versions for hours. Nothing crashed, but 28 faults came out, and
+all of them are repaired.
+
+Added earlier in December 2026:
 
 **It reads more and invents less**
 
@@ -209,7 +238,7 @@ value before. For mistakes and for time a minus is the gain.
 | **Alarm for your callsign** rings once more when only the second opinion has it. | contacts in which it rang for exactly this callsign, of 3779: 2194&nbsp;→&nbsp;**2560** | +17% | real recordings |
 
 The lines about the list, the card, the spots and the alarm were counted on a quarter of the signals in two half-hour
-recordings of a contest (28 November 2026): 100 kHz of 40 m and 100 kHz of 20 m. *Confirmed* means there that the
+recordings of a CW contest: 100 kHz of 40 m and 100 kHz of 20 m. *Confirmed* means there that the
 callsign is in the list of known callsigns or was on the air that day, according to the public contest logs. An
 *uncertain entry* is one that the list shows and nothing confirms: a whole callsign, or one with a `?` in it. For the
 alarm, the stations from the logs took turns in the part of the operator.
@@ -257,7 +286,7 @@ More about the modes and what each option is for: [Modes and work areas](guide/m
 
 The web version is the same decoder (Rust compiled to WebAssembly) with the same
 interface as the desktop app. Nothing is installed and nothing is uploaded: the audio
-stays in your browser. After the first visit it also works offline.
+stays in your browser. After the first visit it works without the internet, too, with the context and the second opinion.
 
 <p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="The web version in the Ragchew area, light theme" width="760"></p>
 
@@ -285,12 +314,22 @@ cable) and can also decode WAV files: drag one onto the window.
 archive contains the app, the command-line tool `cw-cli.exe`, the model and the data
 files. You can also [build it yourself](guide/building.md).
 
+**No SDR? Take `ModernCwDecoder-windows-x64.zip`** and skip the table.
+
+| You have an SDR and want | File |
+|---|---|
+| the program, with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `ModernCwDecoder-With-SDR-Support-windows-x64.zip`: the same program with the SDR libraries inside (for an SDRplay you also install the API of its manufacturer) |
+| the program, with another receiver (a HackRF, for example) | `ModernCwDecoder-windows-x64.zip`; you install SoapySDR and the driver yourself |
+| the web version, with one of the receivers of the first line | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: only the bridge between the SDR and the page |
+
+The two SDR packages are new and have not been tried with a real receiver yet. The steps: [Receiving from an SDR](guide/sdr.md).
+
 To update, unzip the new archive and use the whole new folder, not only `cw-app.exe`: a new version may
 come with new model and data files. Your settings are kept separately, in `%APPDATA%\ModernCwDecoder`.
 
 ### Quick start
 
-1. [Download](https://github.com/SP9EPS/modern-cw-decoder/releases/latest), unzip and start `cw-app.exe`.
+1. [Download](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `ModernCwDecoder-windows-x64.zip`, unzip it and start `cw-app.exe`.
    Windows may warn that it does not know the publisher, because the program is not code-signed:
    [why, and how to check the file](guide/faq.md#why-does-windows-warn-me-when-i-start-it).
 2. The first-start tutorial asks for your callsign (for the alarm; you can skip it) and
@@ -534,6 +573,16 @@ matter to you.
 ## FAQ
 
 <details>
+<summary><b>Nothing is decoded. What should I check?</b></summary>
+
+1. **Is there any sound?** When the bottom of the window says "no sound, check the input", choose another input: Settings, **Audio**.
+   At "level: too quiet" raise the radio's output level or the sound card's input level.
+2. **Does the decoder listen where the signal is?** In **One** it reads one signal, the one under the line on the waterfall.
+   Click the bright trace on the waterfall. **All** reads every signal at once.
+3. **Is it CW?** RTTY has a mode of its own (Ctrl+Y). The program does not read FT8 or speech.
+</details>
+
+<details>
 <summary><b>Does it transmit or key my radio?</b></summary>
 
 No. It only receives and never keys your radio. It can tune it, only if you allow that in the settings and only when you
@@ -544,8 +593,8 @@ press the key or choose it from a menu.
 <summary><b>Which radios work?</b></summary>
 
 Any radio whose audio reaches your computer: a sound card input, a built-in USB audio
-codec, or a virtual audio cable. An SDR can also be received directly (via SoapySDR),
-in a Receiver mode and a Band mode; see [SDR](guide/sdr.md). For the frequency and for tuning the program talks to
+codec, or a virtual audio cable. An SDR can also be received directly,
+in a Receiver mode and a Band mode; which file to download for it: [SDR](guide/sdr.md). For the frequency and for tuning the program talks to
 Hamlib (`rigctld`), flrig or N1MM Logger+.
 </details>
 

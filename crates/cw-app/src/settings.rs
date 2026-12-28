@@ -133,6 +133,25 @@ impl ProfileKey {
             contest_id: s.contest_id.trim().to_string(),
         }
     }
+
+    /// The key without the fields its area does not use: two that are equal give the decoder the same context.
+    pub fn in_force(mut self) -> Self {
+        let contest = self.profile == ProfileChoice::Contest;
+        let own = contest && self.contest_id.is_empty();
+        if !contest {
+            self.contest_id.clear();
+        }
+        if !own {
+            self.exchange = ExchangeChoice::default();
+        }
+        if !own || self.exchange != ExchangeChoice::List {
+            self.list_path.clear();
+        }
+        if self.profile != ProfileChoice::Dx {
+            self.dx_call.clear();
+        }
+        self
+    }
 }
 
 pub use crate::models::{
@@ -214,6 +233,10 @@ pub struct Settings {
     /// in force with the context on (and the neural decoder), in every area, with and without `context_rolling`; with it, hand keying is read
     /// again also when the network is sure.
     pub second_opinion: bool,
+    /// "Wait longer, correct better" (T74.1b, SPEC §35 "Dźwięk za granicą"): a piece of a conversation is corrected when two seconds of the sound after it
+    /// have come. Off by default, also for a settings file without the field; in force with `context_rolling` and
+    /// `second_opinion` in force and one station.
+    pub later_sound: bool,
     /// n-gram language model (the data command `lm-train`), searched like the models directory.
     pub lm_path: String,
     /// Callsign book (`MASTER.SCP`); optional, searched the same way.
@@ -610,6 +633,7 @@ impl Default for Settings {
             context_rolling: true,
             rtty_context: false,
             second_opinion: true,
+            later_sound: false,
             lm_path: "models/lm-v1.json".into(),
             scp_path: "data/MASTER.SCP".into(),
             cty_path: "data/cty.dat".into(),
@@ -1272,6 +1296,9 @@ impl Settings {
             at_once,
             talk: false,
             in_parts: false,
+            later_sound: false,
+            one_station: false,
+            foreign: None,
         })
     }
 
@@ -1332,6 +1359,11 @@ impl Settings {
         })
     }
 
+    /// Whether "wait longer, correct better" is on in this work area: the Ragchew area only (the Learn area has the same profile).
+    pub fn waits_for_later_sound(&self) -> bool {
+        self.later_sound && self.workspace_kind() == crate::workspace::Workspace::Ragchew
+    }
+
     /// The context configuration of the live engine when it is switched on and the language model file exists. With "revise as it
     /// goes" (on, general profile only) it is the configuration of `cw_engine::rolling_context` (T48.13): the model
     /// `lm-ragchew-open-v2`, the word lists, the fixed weights. A missing ragchew model leaves the segments and today's model,
@@ -1340,9 +1372,12 @@ impl Settings {
     pub fn context_config(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
         let second = self.second_opinion_for(live_second_readings(), exe_dir, cwd);
         let base = ContextConfig {
-            // one station: its text is read in parts, so that the corrections come soon
+            // the live engine, one station or many: the text is read in parts, so that the corrections come soon; not where another station
+            // spoils it, which an engine for many ignores
             second: second.map(|s| cw_engine::SecondOpinion {
                 in_parts: true,
+                later_sound: self.waits_for_later_sound(),
+                one_station: true,
                 ..s
             }),
             ..self.context_config_plain(exe_dir, cwd)?
@@ -1355,6 +1390,14 @@ impl Settings {
                 rolling: true,
                 ..base
             });
+        };
+        // beside the model of the English conversations; without it every conversation is read as an English one
+        let foreign = Some(lm.with_file_name(cw_engine::FOREIGN_LM_FILE)).filter(|p| p.is_file());
+        let base = ContextConfig {
+            second: base
+                .second
+                .map(|s| cw_engine::SecondOpinion { foreign, ..s }),
+            ..base
         };
         let words = self.rolling_words_file(exe_dir, cwd);
         let abbrev = Self::rolling_data_file(cw_engine::ROLLING_ABBREV_FILE, exe_dir, cwd);

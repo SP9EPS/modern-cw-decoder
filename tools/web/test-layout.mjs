@@ -26,6 +26,17 @@ try {
   const night = await t.open({ width: 1000, height: 700, theme: 'contrast' });
   check('M6: the status bar does not wrap in the contrast theme at 1000 px', (await night.evaluate(() => document.getElementById('status').offsetHeight)) < 40);
   await night.context().close();
+  // B15 (T67.46c): from the width where the sentence about privacy is shown it is whole in every language; the full one is its tooltip
+  const foot = await t.open({ width: 1100, height: 700 });
+  const cut = [];
+  for (const code of await foot.$$eval('#lang-select option', (os) => os.map((o) => o.value))) {
+    await foot.evaluate((c) => { const l = document.getElementById('lang-select'); l.value = c; l.dispatchEvent(new Event('change', { bubbles: true })); }, code);
+    await foot.waitForFunction((c) => window.__cw.lang === c && document.fonts.status !== 'loading', code, { timeout: 15000 });
+    const f = await foot.evaluate(() => { const e = document.getElementById('status-privacy'); return { text: e.textContent, title: e.title, whole: e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth }; });
+    if (!f.whole || f.title.length <= f.text.length) cut.push([code, f]);
+  }
+  check('B15: the sentence about privacy in the footer is whole at 1100 px in every language', cut.length === 0, JSON.stringify(cut));
+  await foot.context().close();
   // O1: the bar is one row from 1000 px up, with a long callsign, in each work area and in both languages
   for (const lang of ['pl', 'en']) {
     const narrow = await t.open({ width: 1280, height: 700, lang, init: () => { try { localStorage.setItem('cw.mycall', 'SP9XYZ/QRP'); } catch {} } });

@@ -632,7 +632,7 @@ fn the_plain_text_of_train_v5_uses_its_own_words() {
 }
 
 fn index_file(name: &str, segs: &[(f64, f64, f64, f64)]) -> String {
-    let path = std::env::temp_dir().join(format!("cw-dist-{}-{name}", std::process::id()));
+    let path = cw_testkit::temp_dir().join(format!("cw-dist-{}-{name}", std::process::id()));
     let idx = NoiseIndex {
         segments: segs
             .iter()

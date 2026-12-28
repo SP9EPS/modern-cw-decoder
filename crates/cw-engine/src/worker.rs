@@ -126,6 +126,7 @@ impl StreamOffsets {
                 EngineEvent::ChannelOpened {
                     channel, time_s, ..
                 }
+                | EngineEvent::WordCut { channel, time_s }
                 | EngineEvent::ChannelClosed { channel, time_s } => {
                     *time_s += self.time_offset_s;
                     *channel = channel.saturating_add(self.id_offset);
@@ -167,7 +168,7 @@ impl StreamOffsets {
                     *channel = channel.saturating_add(self.id_offset);
                     self.max_id = self.max_id.max(*channel);
                 }
-                EngineEvent::Settled { channel, t, .. } => {
+                EngineEvent::Settled { channel, t, .. } | EngineEvent::KeyDown { channel, t } => {
                     *t += self.time_offset_s;
                     *channel = channel.saturating_add(self.id_offset);
                     self.max_id = self.max_id.max(*channel);
@@ -364,6 +365,7 @@ impl State {
         match Engine::new(cfg.clone()) {
             Ok(new) => {
                 let from = events.len();
+                self.engine.end_here();
                 self.engine.finish(events);
                 self.shift(events, from);
                 self.offsets.advance(self.engine.stream_time_s());
@@ -426,6 +428,7 @@ impl State {
             Command::SetMode(mode) => {
                 self.cfg.mode = mode.clone();
                 let from = events.len();
+                self.engine.end_here();
                 self.engine.set_mode(mode, events);
                 self.shift(events, from);
                 self.retuned(events);
@@ -434,6 +437,7 @@ impl State {
             Command::LeaveBand(mode) => {
                 self.cfg.mode = mode.clone();
                 let from = events.len();
+                self.engine.end_here();
                 self.engine.leave_band(mode, events);
                 self.shift(events, from);
                 self.retuned(events);
@@ -497,6 +501,7 @@ impl State {
                 if self.cfg.rtty.is_some() && context == self.cfg.context =>
             {
                 let from = events.len();
+                self.engine.end_here();
                 match self.engine.tune_rtty(rtty.clone(), events) {
                     Ok(()) => self.cfg.rtty = Some(rtty),
                     Err(e) => events.push(EngineEvent::Error(e.to_string())),
@@ -547,6 +552,7 @@ fn run(
                 Ok(cmd) => {
                     let go = state.command(cmd, &mut events);
                     if !go {
+                        state.engine.end_here();
                         state.finish_all(&mut events);
                         send_all(&tx, &mut events);
                         return;
@@ -778,6 +784,7 @@ mod tests {
             ctx_tokens: vec![21, 6, 20, 21],
             ctx_times: vec![1.9, 2.1, 2.3, 2.6],
             second: true,
+            apart: false,
         }];
         o.shift(&mut ev);
         let [EngineEvent::Revision {

@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn load_reads_the_files_and_a_missing_file_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("cw-words-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-words-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (w, a) = (dir.join("w.txt"), dir.join("a.txt"));
         std::fs::write(&w, "navy\nship\n").unwrap();

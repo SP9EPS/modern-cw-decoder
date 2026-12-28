@@ -52,7 +52,7 @@
   <header class="topbar" id="topbar">
     <div class="bar-group" id="bar-main">
       <button id="run-btn" type="button" class="bar-btn" data-running="false" data-i18n="start">Start</button>
-      <button id="record-btn" type="button" class="bar-btn" disabled data-i18n-title="record_tip" title=""><span aria-hidden="true">●</span> <span id="record-label" data-i18n="record_audio">Nagrywaj</span><span id="record-time" aria-hidden="true"></span></button>
+      <button id="record-btn" type="button" class="bar-btn" disabled data-i18n-title="record_page_tip" title=""><span aria-hidden="true">●</span> <span id="record-label" data-i18n="record_audio">Nagrywaj</span><span id="record-time" aria-hidden="true"></span></button>
       <span class="sep" aria-hidden="true"></span>
       <span class="segmented" id="ws-group" role="group" aria-labelledby="ws-label" data-i18n-title="ws_tip" title="">
         <span class="visually-hidden" id="ws-label" data-i18n="ws_label">Obszar roboczy</span>
@@ -292,7 +292,7 @@
       <label id="per-channel-field" class="channel-field" hidden data-i18n-title="per_channel_cards_tip" title=""><input id="per-channel-quick" type="checkbox"> <span data-i18n="per_channel_cards">Karta na każdy kanał</span></label>
     </div>
     <div id="exchange-line-row" class="exchange-line-row"><div id="exchange-line" class="exchange-line mono" hidden></div><button id="exchange-line-swap" class="exchange-line-swap" type="button" data-i18n-title="card_swap_tip" aria-pressed="false" hidden disabled>⇄</button></div>
-    <div id="dx-line" class="exchange-line mono" hidden><span id="dx-line-text"></span> <span id="dx-line-suggest" hidden><span></span> <button id="dx-line-btn" type="button"></button></span></div>
+    <div id="dx-line" class="exchange-line mono" hidden><span id="dx-line-text"></span> <span id="dx-line-free" class="dx-line-free" data-i18n="card_dx_free">wołaj teraz</span> <span id="dx-line-enter" class="dx-line-enter" data-i18n="card_dx_enter" hidden>Wpisz znak DX</span> <button id="dx-line-btn" class="dx-suggest" type="button" hidden></button></div>
     <details id="calls-card" class="calls-card" open>
       <summary><span id="calls-title" data-i18n="calls_header">Znaki wywoławcze</span><span id="calls-wait" class="calls-wait" role="img" hidden>…</span></summary>
       <div class="calls-body">
@@ -301,6 +301,7 @@
       </div>
     </details>
     <div class="transcript-wrap">
+      <p id="tone-elsewhere" class="tone-elsewhere" role="status" hidden></p>
       <div id="decoded-text" class="transcript" role="log" aria-live="off" aria-label="Transkrypt" data-i18n-aria="transcript_label" tabindex="0" data-placeholder=""></div>
       <!-- T61.4: the screen reader is told the rows that are finished, not the text that is redrawn at every correction of the decoder -->
       <div id="transcript-announce" class="visually-hidden" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions"></div>
@@ -366,10 +367,10 @@
         </div>
         </div>
         <div class="learn-monitor" id="learn-monitor" role="group" aria-labelledby="learn-title">
-          <p id="learn-monitor-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_monitor_tip"></span></p>
-          <p id="learn-nosound-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_file_nosound"></span></p>
+          <p id="learn-monitor-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_monitor_page_tip"></span></p>
+          <p id="learn-nosound-note" class="learn-monitor-note" role="note" hidden><span aria-hidden="true">⚠ </span><span data-i18n="learn_file_nosound"></span><span id="learn-nosound-more"></span></p>
           <div class="learn-bar">
-            <label data-i18n-title="learn_monitor_tip" title=""><input id="learn-monitor-on" type="checkbox"> <span data-i18n="learn_monitor">Odsłuch</span></label>
+            <label data-i18n-title="learn_monitor_page_tip" title=""><input id="learn-monitor-on" type="checkbox"> <span data-i18n="learn_monitor">Odsłuch</span></label>
             <button type="button" class="learn-replay" data-secs="5">« 5 s</button>
             <button type="button" class="learn-replay" data-secs="10">« 10 s</button>
             <button type="button" class="learn-replay" data-secs="20">« 20 s</button>
@@ -433,11 +434,15 @@
       <div class="field" id="dxcall-field">
         <label for="dx-call-input" data-i18n="dx_call_label">Znak DX</label>
         <input id="dx-call-input" type="text" maxlength="14" size="10" autocapitalize="characters" spellcheck="false" placeholder="znak DX" data-i18n-placeholder="dx_call_hint">
+        <small id="dx-call-error" class="error-text" role="alert" hidden></small>
       </div>
-      <!-- the hint that fills the field stands right under it (UX review of M66, 2026-12-21) -->
-      <div id="dx-suggest" hidden><span></span> <button id="dx-suggest-btn" type="button"></button></div>
       <div id="dx-now" class="dx-now">
-        <div id="dx-free" class="dx-free" hidden><span></span></div>
+        <!-- one row that is always there: "call now" or the request for the callsign, and beside it the hint that fills the field (T67.45) -->
+        <div class="dx-sign">
+          <div id="dx-free" class="dx-free"><span data-i18n="card_dx_free">wołaj teraz</span></div>
+          <div id="dx-enter" class="dx-free dx-enter" hidden><span data-i18n="card_dx_enter">Wpisz znak DX</span></div>
+          <button id="dx-suggest-btn" class="dx-suggest" type="button" hidden></button>
+        </div>
         <div id="dx-listen-cap" class="dx-cap"></div>
         <div id="dx-listens" class="mono"></div>
         <div id="dx-measured" hidden>
@@ -503,7 +508,7 @@
     <span id="status-overruns" class="warn-text"></span>
     <span id="status-offline"></span>
     <span class="spacer"></span>
-    <span id="status-privacy" data-i18n="privacy"></span>
+    <span id="status-privacy" data-i18n="privacy_short" data-i18n-title="privacy"></span>
   </footer>
 
   <div id="settings-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
@@ -611,11 +616,11 @@
           <details class="adv" id="adv-decoder">
             <summary data-i18n="advanced">Zaawansowane</summary>
             <div class="field check" id="mode-field">
-              <label data-i18n-title="mode_select_help" title=""><input id="track-check" type="checkbox"> <span data-i18n="mode_single">Śledź sygnał</span></label>
+              <label data-i18n-title="mode_select_help" title=""><input id="track-check" type="checkbox"> <span data-i18n="mode_follow">Śledź sygnał</span></label>
               <small data-i18n="track_help"></small>
             </div>
             <div class="field" id="capture-field" hidden>
-              <label for="capture-input"><span data-i18n="capture_range">Zakres przechwytu</span> (Hz)</label>
+              <label for="capture-input"><span data-i18n="capture_range">Zakres przechwytu</span> (± Hz)</label>
               <input id="capture-input" type="number" min="10" max="500" step="10" value="100" inputmode="numeric">
             </div>
             <!-- the state of the mode (fixed, single, multi): the bar and the switch above change it -->
@@ -694,6 +699,11 @@
             <label id="second-label" data-i18n-title="second_opinion_tip" title=""><input id="second-check" type="checkbox"> <span data-i18n="second_opinion">Druga opinia</span></label>
             <small id="second-note" hidden></small>
           </div>
+          <div class="field check" id="later-field">
+            <label id="later-label" data-i18n-title="later_sound_tip" title=""><input id="later-check" type="checkbox"> <span data-i18n="later_sound">Czekaj dłużej, popraw dokładniej</span></label>
+            <small id="later-note" hidden></small>
+          </div>
+          <div class="field" id="area-field"><small data-i18n="ctx_area_general">Obszar Ragchew używa modelu językowego i bazy znaków. Zawody (Contest) i znak DX ustawia się po przełączeniu obszaru na pasku.</small></div>
           <div class="field" id="contest-field" hidden>
             <label for="contest-select" data-i18n="contest_label">Zawody</label>
             <select id="contest-select"><option value="" data-i18n="contest_none">Wymiana ręczna</option></select>
@@ -847,7 +857,7 @@
             <input id="fade-input" type="number" min="90" max="1800" step="30" value="300" inputmode="numeric"></div>
           <div class="field"><label for="unc-input" data-i18n="uncertain_lt" data-i18n-title="uncertain_tip" title="">niepewne &lt;</label>
             <input id="unc-input" type="text" value="0.60" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
-          <div class="field"><label for="unr-input" data-i18n="unreadable_lt" data-i18n-title="unreadable_tip" title="">„?” dla</label>
+          <div class="field"><label for="unr-input" data-i18n="unreadable_lt" data-i18n-title="unreadable_tip" title="">„?” poniżej</label>
             <input id="unr-input" type="text" value="0.30" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
           <div class="field"><label for="altmin-input" data-i18n="alt_min_label">pokaż od prawdopodobieństwa</label>
             <input id="altmin-input" type="text" value="0.25" inputmode="decimal" autocomplete="off" aria-describedby="marking-hint"></div>
@@ -1068,7 +1078,8 @@
       </section>
       <section id="tut-step-8" hidden>
         <h3 data-i18n="tut_learn_head">Nauka na żywo</h3>
-        <p data-i18n="tut_learn_text"></p>
+        <p data-i18n="tut_learn_page_text"></p>
+        <p id="tut-begin"><strong data-i18n="tut_begin_text"></strong></p>
       </section>
       </div>
       <div class="dialog-foot tut-foot">

@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn files_and_missing_files() {
-        let p = std::env::temp_dir().join(format!("cw-core-limits-{}", std::process::id()));
+        let p = cw_testkit::temp_dir().join(format!("cw-core-limits-{}", std::process::id()));
         std::fs::write(&p, b"hello").unwrap();
         assert_eq!(read_text_capped(&p, 10).unwrap(), "hello");
         assert!(read_text_capped(&p, 4).is_err());

@@ -33,7 +33,7 @@ pub struct RowTexts {
     pub phase: Option<PhaseTexts>,
     /// The end of the text, shown when no phase is sure.
     pub tail: String,
-    /// `3 of 40 signs unsure`, `None` when nothing is doubtful.
+    /// `3 of 40 characters unsure`, `None` when nothing is doubtful.
     pub doubt: Option<String>,
 }
 
@@ -394,10 +394,15 @@ pub fn show_radar(
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
                     crate::theme::focus_ring(ui, &b);
                     clicked = b.on_hover_text(what).clicked();
-                    ui.label(
-                        egui::RichText::new(summary_text(rows.len(), listening))
-                            .size(f32::from(theme.caption_pt))
-                            .color(theme.text_dim),
+                    // cut where the title leaves no room (the pointer shows it whole, and an open card says it below): a longer
+                    // line made the whole side panel wider than its setting
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(summary_text(rows.len(), listening))
+                                .size(f32::from(theme.caption_pt))
+                                .color(theme.text_dim),
+                        )
+                        .truncate(),
                     );
                 });
             },
@@ -754,6 +759,7 @@ mod tests {
             freshness: Freshness::Recent,
             closed_for_s: None,
             wpm: Some(24.4),
+            last_wpm: None,
             baud: None,
             shift_hz: None,
             snr_db: Some(15.55),

@@ -20,8 +20,10 @@ check('the fold button says where a click goes (T49.22)', foldMark(false)[0] ===
 const tt = (key, ...a) => `${key}:${a.join('/')}`;
 const data = { max_wpm: 18, min_snr_db: 11.7, border_snr_db: 10.8 };
 check('the reason names the speed and the limit', reasonText({ grade: 'hard', tempo: 'bad', strength: 'ok', wpm: 42, snr_db: 30 }, data, tt) === 'stations_why_tempo:42/18');
+check('the reason has the number of the reading the light stands for, not the newest one of the row (T67.33a)', reasonText({ grade: 'hard', tempo: 'ok', strength: 'bad', wpm: 12, snr_db: 25, read_wpm: 12, read_snr_db: 9.5 }, data, tt) === 'stations_why_strength:9.5/10.8' && reasonText({ grade: 'hard', tempo: 'bad', strength: 'ok', wpm: 12, snr_db: 30, read_wpm: 42, read_snr_db: 30 }, data, tt) === 'stations_why_tempo:42/18');
 check('the reason of a weak signal names the lower limit of yellow', reasonText({ grade: 'hard', tempo: 'ok', strength: 'bad', wpm: 12, snr_db: 9.5 }, data, tt) === 'stations_why_strength:9.5/10.8');
 check('a green light says it fits and a grey one that there is no reading', reasonText({ grade: 'ok', tempo: 'ok', strength: 'ok' }, data, tt).startsWith('stations_why_ok') && reasonText({ grade: 'unknown' }, data, tt).startsWith('stations_why_unknown'));
+check('a reading that was just lost is the reason, not "0 WPM", while the light is still green (T67.33f)', ['ok', 'hard'].every((grade) => reasonText({ grade, tempo: 'unknown', strength: 'ok', wpm: null, snr_db: 25 }, data, tt).startsWith('stations_why_unknown') && reasonText({ grade, tempo: 'ok', strength: 'unknown', wpm: 15, snr_db: null }, data, tt).startsWith('stations_why_unknown')));
 
 try {
   const page = await t.open({ width: 1200, height: 800, lang: 'en' });
@@ -104,6 +106,37 @@ try {
   check('the card shows no word of the decoded text', words.length > 0 && !words.some((w) => real.join(' ').includes(w)), JSON.stringify(real.slice(-3)));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
   await page.context().close();
+  // B10 (T67.46c): in the side column a row is two even lines and no word breaks, on the open card and on the folded one
+  const side = await t.open({ width: 1366, height: 768, lang: 'pl' });
+  await side.click('#ws-learn-btn');
+  const near = [{ channel: 1, freq_hz: 600, wpm: 20, snr_db: 32, grade: 'borderline', tempo: 'borderline', strength: 'ok' }, { channel: 2, freq_hz: 700, wpm: 15, snr_db: 25, grade: 'ok', tempo: 'ok', strength: 'ok' }];
+  await side.evaluate((r) => window.__cwTest.workerMessage({ type: 'stations', json: JSON.stringify({ max_wpm: 18, min_snr_db: 11.7, border_snr_db: 10.8, rows: r }) }), near);
+  const linesOf = (sel) => side.$$eval(sel, (els) => els.map((e) => {
+    const lines = new Map();
+    for (const s of e.children) { const b = s.getBoundingClientRect(); const y = Math.round(b.top); lines.set(y, [...(lines.get(y) || []), `${s.className}:${Math.round(b.height)}`]); }
+    return [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  }));
+  const even = (l) => l.length === 2 && l[0].length === 2 && l[1].length === 3 && new Set(l.flat().map((x) => x.split(':')[1])).size === 1;
+  if (!(await side.isVisible('#stations-list'))) await side.click('#stations-fold');
+  const open2 = await linesOf('#stations-list .st-row');
+  check('1366 px: a row is two even lines, what the station is and its numbers', open2.length === 2 && open2.every(even), JSON.stringify(open2));
+  await side.click('#stations-list button[data-ch="2"]');
+  await side.click('#stations-fold');
+  const shut2 = await linesOf('#stations-summary');
+  check('1366 px: the folded card too', shut2.length === 1 && even(shut2[0]), JSON.stringify(shut2));
+  // every language: the longest words of a light and of a class still leave a row of two lines
+  await side.click('#stations-fold');
+  const worst = [{ ...near[0], channel: 1, grade: 'hard', tempo: 'bad' }, { ...near[0], channel: 2, grade: 'hard', tempo: 'ok', strength: 'bad' }];
+  const uneven = [];
+  for (const code of await side.$$eval('#lang-select option', (os) => os.map((o) => o.value))) {
+    await side.evaluate((c) => { const l = document.getElementById('lang-select'); l.value = c; l.dispatchEvent(new Event('change', { bubbles: true })); }, code);
+    await side.waitForFunction((c) => window.__cw.lang === c && document.fonts.status !== 'loading', code, { timeout: 15000 });
+    await side.evaluate((r) => window.__cwTest.workerMessage({ type: 'stations', json: JSON.stringify({ max_wpm: 18, min_snr_db: 11.7, border_snr_db: 10.8, rows: r }) }), worst);
+    const got = await linesOf('#stations-list .st-row');
+    if (got.length !== 2 || !got.every((l) => l.length === 2)) uneven.push([code, got]);
+  }
+  check('1366 px: two lines in every language', uneven.length === 0, JSON.stringify(uneven));
+  await side.context().close();
   // a window narrower than the side column (1200 px, M66): the card is above the rows, and folding it gives them the room (T66.15: it was the old
   // look at 1200 px; the look is one, the layout without the side column is the narrow window's)
   const oldp = await t.open({ width: 1100, height: 800, lang: 'en' });

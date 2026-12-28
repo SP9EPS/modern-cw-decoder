@@ -1715,7 +1715,7 @@ mod tests {
     /// (An extensible chunk of more than 40 bytes is refused here though `hound` reads it when the rest looks like an empty chunk.)
     #[test]
     fn the_audio_layout_check_is_what_the_program_reader_takes() {
-        let dir = std::env::temp_dir().join(format!("cw-iq-layout-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-iq-layout-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fact = (b"fact", 4u32.to_le_bytes().to_vec());
         let even = (b"LIST", vec![1u8; 34]);
@@ -2133,7 +2133,7 @@ mod tests {
 
     #[test]
     fn a_dump_on_disk_is_read_with_the_same_rules() {
-        let d = std::env::temp_dir().join(format!("cw-iq-probe-path-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-iq-probe-path-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let wav = d.join("band.wav");
         std::fs::write(&wav, file(96_000, SampleFormat::F32, 1000, None, None)).unwrap();

@@ -435,7 +435,7 @@ mod tests {
     fn file(frames: usize) -> Vec<u8> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("cw-web-wide-{}-{n}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-web-wide-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("20261128T120000Z_14025000_linear.wav");
         let head = IqHeader {

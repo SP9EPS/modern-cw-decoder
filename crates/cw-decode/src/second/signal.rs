@@ -156,24 +156,23 @@ impl Bank {
         // samples at the same distance from the middle have the same cosine and opposite sines
         let mut z = [[0f32; 4]; 128];
         let z = &mut z[..self.half];
-        for (m, z) in z.iter_mut().enumerate() {
-            let y = b.get(c + m).copied().unwrap_or_default();
-            let x = (c.checked_sub(m + 1))
-                .and_then(|i| b.get(i))
-                .copied()
-                .unwrap_or_default();
-            *z = [y.re + x.re, y.im + x.im, y.re - x.re, y.im - x.im].map(|v| v as f32);
+        let both =
+            |y: Cx, x: Cx| [y.re + x.re, y.im + x.im, y.re - x.re, y.im - x.im].map(|v| v as f32);
+        let after = b.get(c..c + self.half);
+        let before = c.checked_sub(self.half).and_then(|from| b.get(from..c));
+        if let (Some(after), Some(before)) = (after, before) {
+            for ((z, y), x) in z.iter_mut().zip(after).zip(before.iter().rev()) {
+                *z = both(*y, *x);
+            }
+        } else {
+            for (m, z) in z.iter_mut().enumerate() {
+                let y = b.get(c + m).copied().unwrap_or_default();
+                let x = (c.checked_sub(m + 1)).and_then(|i| b.get(i)).copied();
+                *z = both(y, x.unwrap_or_default());
+            }
         }
         for (group, table) in self.table.chunks_exact(self.half).enumerate() {
-            let mut sum = [[0f32; LANES]; 4];
-            for ([re, im, d_re, d_im], [cos, sin]) in z.iter().zip(table) {
-                for j in 0..LANES {
-                    sum[0][j] += cos[j] * re;
-                    sum[1][j] += cos[j] * im;
-                    sum[2][j] += sin[j] * d_re;
-                    sum[3][j] += sin[j] * d_im;
-                }
-            }
+            let sum = sums(z, table);
             for j in 0..LANES {
                 let [a, b, c, d] = [sum[0][j], sum[1][j], sum[2][j], sum[3][j]];
                 let plus = (a + d) * (a + d) + (b - c) * (b - c);
@@ -182,6 +181,21 @@ impl Bank {
             }
         }
     }
+}
+
+/// The sums of [`Bank::power`] for one group of tones; a function of its own, because the compiler then takes the tones together.
+#[inline(never)]
+fn sums(z: &[[f32; 4]], table: &[[[f32; LANES]; 2]]) -> [[f32; LANES]; 4] {
+    let mut sum = [[0f32; LANES]; 4];
+    for ([re, im, d_re, d_im], [cos, sin]) in z.iter().zip(table) {
+        for j in 0..LANES {
+            sum[0][j] += cos[j] * re;
+            sum[1][j] += cos[j] * im;
+            sum[2][j] += sin[j] * d_re;
+            sum[3][j] += sin[j] * d_im;
+        }
+    }
+    sum
 }
 
 /// The tables for all windows of the channel.
@@ -436,6 +450,40 @@ pub(super) mod tests {
                 im: f64::from(*im),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_powers_are_the_plain_sums_to_the_last_bit() {
+        let b = noise(0.3, 700, 11);
+        let tones: Vec<f64> = (0..13).map(|k| 2.5 * k as f64).collect();
+        for n in [64, 256] {
+            let (bank, half) = (Bank::new(n, &tones), n / 2);
+            // windows that begin before the clip, lie in it, and end after it
+            for c in [0, 1, half - 1, half, 300, 700 - half, 701 - half, 699, 900] {
+                let at = |i: Option<usize>| i.and_then(|i| b.get(i)).copied().unwrap_or_default();
+                let mut got = Vec::new();
+                bank.power(&b, c, |k, plus, minus| got.push((k, plus, minus)));
+                assert_eq!(got.len(), 16);
+                for (k, plus, minus) in got {
+                    let mut sum = [0f32; 4];
+                    for m in 0..half {
+                        let (y, x) = (at(Some(c + m)), at(c.checked_sub(m + 1)));
+                        let [cos, sin] = bank.table[k / LANES * half + m].map(|t| t[k % LANES]);
+                        sum[0] += cos * (y.re + x.re) as f32;
+                        sum[1] += cos * (y.im + x.im) as f32;
+                        sum[2] += sin * (y.re - x.re) as f32;
+                        sum[3] += sin * (y.im - x.im) as f32;
+                    }
+                    let [p, q, r, s] = sum;
+                    let want = [
+                        (p + s) * (p + s) + (q - r) * (q - r),
+                        (p - s) * (p - s) + (q + r) * (q + r),
+                    ];
+                    let want = want.map(|x| (x / bank.squares).to_bits());
+                    assert_eq!([plus, minus].map(f32::to_bits), want, "{n}, {c}, {k}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -186,7 +186,7 @@ fn reset_state_keeps_both_forms_equal() {
 
 #[test]
 fn a_directory_without_the_streaming_file_works_as_before() {
-    let dir = std::env::temp_dir().join(format!("cw-stream-none-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-stream-none-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["model.json", "model.onnx"] {
         std::fs::copy(tiny().join(f), dir.join(f)).unwrap();
@@ -264,7 +264,7 @@ fn a_streaming_file_of_another_model_is_refused() {
     assert!(Model::from_bytes_with_stream(&meta, &onnx, b"not onnx").is_err());
     assert!(Model::from_bytes_with_stream(&meta, &onnx, &v6[..v6.len() / 2]).is_err());
     // same sizes, other weights: refused by the comparison at load
-    let dir = std::env::temp_dir().join(format!("cw-stream-mix-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-stream-mix-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(
         repo("models/cw-v1-s-v6").join("model.json"),

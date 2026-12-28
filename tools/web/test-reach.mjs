@@ -13,6 +13,7 @@ check('a speed beyond the limit, even slightly: too fast', reachKey({ grade: 'bo
 check('a weak strength: too weak', reachKey({ grade: 'hard', tempo: 'ok', strength: 'bad' }) === 'stations_reach_weak');
 check('both: too fast and weak', reachKey({ grade: 'hard', tempo: 'bad', strength: 'borderline' }) === 'stations_reach_both');
 check('a grey light and no row have no word', reachKey({ grade: 'unknown', tempo: 'unknown', strength: 'ok' }) === null && reachKey(null) === null);
+check('a light that is still green or red beside a reading that was just lost: no word, not "too fast" (T67.33f)', ['ok', 'borderline', 'hard'].every((grade) => reachKey({ grade, tempo: 'unknown', strength: 'ok', wpm: null }) === null && reachKey({ grade, tempo: 'ok', strength: 'unknown', snr_db: null }) === null));
 // M66 (T66.8b): the ticks of the time axis of the trace, the same vectors as `cw_lang::trace::axis_ticks`
 check('axis: no ticks for a span under 5 s or a bad one', axisTicks(2).length === 0 && axisTicks(NaN).length === 0);
 check('axis: round steps, the same as the program', JSON.stringify(axisTicks(30)) === '[5,10,15,20,25]' && JSON.stringify(axisTicks(120)) === '[20,40,60,80,100]');

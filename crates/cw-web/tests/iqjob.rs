@@ -48,7 +48,7 @@ fn scene_file(name: &str) -> PathBuf {
         noise_dbfs: -50.0,
         stations,
     };
-    let d = std::env::temp_dir().join(format!("cw-web-iqjob-{}-{name}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-web-iqjob-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = d.join("s.wav");
@@ -139,6 +139,46 @@ fn the_web_job_gives_the_tracks_and_events_of_the_native_job_and_plays_text() {
         .collect();
     assert!(!text.is_empty(), "{json:.600}");
     assert!(session.stream_time_s() > 1.0);
+    std::fs::remove_dir_all(p.parent().unwrap()).ok();
+}
+
+/// T67.50a: the centre frequency typed for a file reaches the tracks at once and the plan with the next replan, and what was played is stale.
+#[test]
+fn a_typed_centre_frequency_is_in_the_tracks_and_in_the_plan() {
+    let p = scene_file("centre");
+    let idx = index_of(std::fs::read(&p).unwrap());
+    let config = parse_config(CONFIG).unwrap();
+    let mut job = IqJobRun::new(&idx, &assets(), &config, f64::NAN, f64::NAN, None).unwrap();
+    job.set_center(None);
+    run_to_end(&mut job, 1 << 18);
+    let first = |job: &IqJobRun| -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(&job.tracks_json()).unwrap();
+        v[0].clone()
+    };
+    assert!(first(&job)["rf_hz"].is_null());
+    assert!(job.replan(8) && !job.take_stale());
+    let mut session = Session::new(&config, &assets()).unwrap();
+    job.play_into(&mut session, 100.0);
+    assert!(!job.replan(8), "nothing new");
+    job.set_center(Some(7_030_000.0));
+    let t = first(&job);
+    let rf = t["rf_hz"].as_f64().unwrap();
+    assert!((rf - 7_030_000.0 - t["bb_hz"].as_f64().unwrap()).abs() < 1e-6);
+    assert!(job.replan(8) && job.take_stale());
+    let mut session = Session::new(&config, &assets()).unwrap();
+    // as the page does with a stale plan (`iqRunResetSession`): a new session hears it from the beginning
+    job.rewind();
+    let json = job.play_into(&mut session, 100.0);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let hz: Vec<f64> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["freq_hz"].as_f64())
+        .collect();
+    assert!(hz.iter().any(|f| (f - rf).abs() < 1.0), "{hz:?} {rf}");
+    job.set_center(Some(7_030_000.0));
+    assert!(!job.replan(8), "the same centre is no change");
     std::fs::remove_dir_all(p.parent().unwrap()).ok();
 }
 

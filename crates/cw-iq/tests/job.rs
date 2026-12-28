@@ -111,7 +111,7 @@ fn run_job(p: &Path, opts: JobOptions, step: u64) -> (IqJob<std::fs::File>, usiz
 
 #[test]
 fn the_job_gives_the_tracks_and_the_transmissions_of_scan_and_decode() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -135,7 +135,7 @@ fn the_job_gives_the_tracks_and_the_transmissions_of_scan_and_decode() {
 
 #[test]
 fn the_events_of_the_tracks_say_what_the_transmissions_say() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-ev-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-ev-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -207,7 +207,7 @@ fn the_events_of_the_tracks_say_what_the_transmissions_say() {
 
 #[test]
 fn a_band_and_a_stretch_select_the_tracks_that_are_decoded() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-sel-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-sel-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -233,7 +233,7 @@ fn a_band_and_a_stretch_select_the_tracks_that_are_decoded() {
 /// tracks are decoded one by one, so the others do not change them): the same text, times and levels.
 #[test]
 fn a_band_gives_the_transmissions_of_the_whole_decoding_that_lie_in_it() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-band-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-band-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -260,7 +260,7 @@ fn a_band_gives_the_transmissions_of_the_whole_decoding_that_lie_in_it() {
 
 #[test]
 fn a_job_that_is_stopped_early_still_finishes() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-stop-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-stop-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -306,7 +306,7 @@ fn context_config(memory: bool) -> ContextConfig {
 
 #[test]
 fn the_job_with_the_context_and_with_the_memory_gives_what_decode_gives() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-ctx-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-ctx-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -331,7 +331,7 @@ fn the_job_with_the_context_and_with_the_memory_gives_what_decode_gives() {
 /// The tracks of a file know what the others have heard, and still the number of threads does not matter.
 #[test]
 fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-second-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-second-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut stations = vec![station(-20_000.0, "TEST SP5XYZ SP5XYZ", 1.0)];
@@ -350,6 +350,9 @@ fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads(
         at_once: 0,
         talk: false,
         in_parts: false,
+        later_sound: false,
+        one_station: false,
+        foreign: None,
     });
     let ctx = ContextConfig {
         second,
@@ -376,7 +379,7 @@ fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads(
 /// What a stopped run says it decoded: the tracks that end at or before the time the events were final.
 #[test]
 fn the_tracks_a_stopped_run_has_been_through_are_those_that_end_before_the_frontier() {
-    let d = std::env::temp_dir().join(format!("cw-iq-job-done-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-job-done-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);

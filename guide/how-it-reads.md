@@ -13,7 +13,8 @@ on **simulated signals** made by our own CW simulator. The two are never mixed.
 
 - [Three readings of one transmission](#three-readings-of-one-transmission)
 - [The second opinion](#the-second-opinion), and [what it costs](#what-it-costs)
-- [Conversations: corrected as they go](#conversations-corrected-as-they-go)
+- [Conversations: corrected as they go](#conversations-corrected-as-they-go), and
+  [in seven more languages](#conversations-in-seven-more-languages)
 - [What each idea gave](#what-each-idea-gave): [on real recordings](#on-real-contest-recordings) ·
   [on simulated signals](#on-simulated-signals) · [one hard test, step by step](#one-hard-test-step-by-step) ·
   [in the rest of the program](#in-the-rest-of-the-program)
@@ -51,7 +52,7 @@ That takes more work than the first reading, so it is done only where it pays:
 - **Piece by piece, while the station is still sending**, where the network was less than 97% sure of
   its letters on average. A piece is a few seconds long and usually ends between two words. The rest
   is read when the station stops (1.5 seconds without a letter).
-- **Many stations at once** (**All**, the **Band** mode of the SDR, an IQ file) are read after the end of each
+- **A whole band at once** (the **Band** mode of the SDR, an IQ file) is read after the end of each
   transmission. A station that sends without a pause is read about once a minute there.
 - **In a conversation**, with **Revise as it goes** on, the pieces are longer, 8 to 10 seconds, because it reads a longer
   piece better. Only where the network was clearly unsure (below 80%) does it read sooner. It also reads again
@@ -73,13 +74,14 @@ What you see on the screen, which parts of the program wait for it, and how to s
 - A transmission of 10 seconds takes about **0.12 s** of one processor core in a conversation and about
   0.03 s in a contest. The first reading, for comparison, takes under 1% of a core per signal.
 - In the desktop app it takes at most half of the processor, and a piece whose turn does not
-  come within half a second keeps its first reading. The live text does not wait.
+  come within half a second (3 seconds in **All**) keeps its first reading. The live text does not wait.
 - **Noise at night is the expensive case**, because it reads that, too. In one recording, half an hour of
   40 m at night with the whole band decoded at once, the decoding took about ten times as much processor
   time with the second opinion as without it (measured on a busy computer). If the fan gets loud on an
   empty band, switch it off there.
 - **In a conversation** it reads often, but only short pieces: that takes about 1% of one core.
-- In the web version it reads in the background, too: the text and the waterfall go on meanwhile.
+- In the web version it reads in the background, too: the text and the waterfall go on meanwhile. When the computer is too slow,
+  the page leaves some corrections out and says so. The sound comes first: none of it is lost.
 
 ## Conversations: corrected as they go
 
@@ -105,8 +107,27 @@ An example from the simulator, a straight key at 22 WPM:
 Callsigns gain, too: of 433 sent by hand in such conversations 330 were read right instead of 309, and the wrong
 ones fell from 108 to 80 (texts from the band, keyed by the simulator).
 
-The program knows English best. Conversations in Polish, German, Czech and Finnish gain less: in simulated ones
-sent by hand 28 to 48% of the mistakes went away, in English 71%.
+### Conversations in seven more languages
+
+The program knows English best. Since version 0.0.6 it has a second language model, for Polish, German, Czech, Finnish, Spanish, Italian
+and French. You choose nothing: the second opinion notices the language from the words and reads with that model until the station
+goes back to English. It works in the Ragchew area, with **One** and **Revise as it goes**. The web version loads the model (1.9 MB) when it
+hears such a conversation for the first time.
+
+Wrong characters per 100 in simulated conversations, about 27,000 characters in each cell:
+
+| Language | By hand, before → after | Keyer, before → after |
+|---|---|---|
+| Polish | 6.52 → **4.10** | 1.62 → **0.89** |
+| German | 5.87 → **4.11** | 1.12 → **0.66** |
+| Czech | 7.95 → **4.86** | 1.90 → **0.92** |
+| Finnish | 8.46 → **4.43** | 2.13 → **1.04** |
+| Spanish | 6.75 → **4.40** | 1.53 → **0.86** |
+| Italian | 6.61 → **4.31** | 1.52 → **0.76** |
+| French | 6.86 → **4.97** | 1.59 → **1.06** |
+
+The ordinary words gain. Names, towns and callsigns do not: of 2851 such words 358 were wrong before and 372 after. English conversations
+read as before: the text of all 1440 simulated ones was the same, letter for letter.
 
 ## What each idea gave
 
@@ -130,6 +151,8 @@ previous network).
 | **Callsigns heard lately.** A station that is on the air now was often heard a minute ago. That makes it more likely than a similar one that was not. | calling stations read, of 2902 | 2070 → **2091** |
 | | callsigns from the list that neither the logs nor the Reverse Beacon Network confirm | 330 → **196** |
 | **Glued words.** `OK1XYZ5NN14`, sent without a pause, becomes `OK1XYZ 5NN14`. | calling stations read, of 2890 | 2094 → **2100** |
+| **A callsign of the list on the card.** When the card has read a callsign that nobody knows, and a known one differs by a letter or two, it takes the known one. | unknown names of the called station on the card | 620 → **297** |
+| | contacts with the right caller on the card, of 3779 | 2216 → **2245** |
 | **Newer neural network** (model v7 instead of v6) | callsigns read of stations that the Reverse Beacon Network spotted at the same time, 40,430 cases | **+0.18 points** |
 
 ### On simulated signals
@@ -151,6 +174,12 @@ previous network).
 | **A better model of conversation** (since 22 December 2026) | words exactly right, keyer | 90.23% → **90.93%** |
 | | words exactly right, sent by hand | 74.85% → **76.01%** |
 | **Faster second opinion** | one processor core for a transmission of 10 s | 1.81 s → **0.11 s** |
+| **Second opinion in pieces, in All** | time until a callsign is corrected (middle value) | 5.5 to 5.8 s → **about 3 s** |
+| **A second station within 50 Hz.** The second opinion takes less from the wrong station. | wrong characters where two stations send at once | 43.9% → **38.7%** |
+| **QSO notes of one station** | values of the other station on the card | 1699 → **68** |
+| | right values on the card | 3549 → **5599** |
+| **Wait longer, correct better** (off by default) | wrong characters, conversations with one station | 1.61% → **1.53%** |
+| | time until a correction (middle value) | 3.56 s → 4.44 s |
 | **RTTY follows the level of each tone** | callsigns read, slow selective fading | 44.6% → **55.3%** |
 | **RTTY correction after a transmission** (a trial, off by default) | contest exchanges read | 38.91% → **53.97%** |
 | **RTTY in the Band mode of an SDR** | stations read at least once, of 94 | 0 → **41** |
@@ -176,8 +205,8 @@ In a separate test the callsigns are not in the list. There the second opinion l
 ### In the rest of the program
 
 The list of callsigns, the cards, the spots and the alarm use the second opinion, too. Before, they had only the
-first reading. Both ways were counted on the same signals: a quarter of those in two half-hour recordings of a contest
-(28 November 2026, 100 kHz of 40 m and 100 kHz of 20 m), with 3780 contacts from the public logs:
+first reading. Both ways were counted on the same signals: a quarter of those in two half-hour recordings of a CW
+contest (100 kHz of 40 m and 100 kHz of 20 m), with 3780 contacts from the public logs:
 
 | Part of the program | What was counted | First reading → with the second opinion |
 |---|---|---|
@@ -254,8 +283,7 @@ wrong. The second opinion moves it down by about 2 to 3 dB (signal to noise in 2
   test with serial numbers had a few more wrong characters than before (131 instead of 122, of 8529) and one five
   times larger a few fewer (589 instead of 603, of 41,705). That switch is meant for conversations.
 - **It comes later.** The list, the notes and the spots stand a few seconds behind the first reading.
-  In **All**, and with the whole band decoded at once, it can be up to a minute when a station works fast and without
-  pauses. In the count above,
+  With the whole band decoded at once it can be up to a minute when a station works fast and without pauses. In the count above,
   which was made that way, half of the confirmed callsigns came on the list at most 3.5 s later than before, nine
   out of ten at most 14.7 s later.
 - **It costs processor time**, most of all on noise at night.
@@ -275,7 +303,7 @@ taken away: 6.13 points of the 6.20 remain. Earlier versions of the README gave 
 run stations. Those numbers came from four other recordings and from the previous network (v6), so they cannot be
 compared with these.
 
-The lines about the first letter, the callsigns heard lately, the glued words and the rest of the program each
+The lines about the first letter, the callsigns heard lately, the glued words, the callsign of the list and the rest of the program each
 come from a quarter of the signals of two other half-hours of the same Saturday. The line about the newer network
 comes from the Sunday, compared with spots of the Reverse Beacon Network.
 

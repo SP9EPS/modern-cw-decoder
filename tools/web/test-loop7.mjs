@@ -129,6 +129,16 @@ try {
   await fi.keyboard.press('Tab');
   const tip = await fi.evaluate(() => ({ focused: document.activeElement.id, content: getComputedStyle(document.getElementById('open-wav-btn'), '::after').content, title: document.getElementById('open-wav-btn').title }));
   check('L7-U3: the name of the icon is shown when the keyboard focuses it', tip.focused === 'open-wav-btn' && tip.content.includes(tip.title) && tip.title.length > 3, JSON.stringify(tip));
+  // T67.51: with the button of words the hint is a long sentence, once one line wider than the window: it wraps and lies inside the page
+  for (const width of [900, 1100, 1366, 1920]) {
+    await fi.setViewportSize({ width, height: 700 });
+    await fi.waitForTimeout(100);
+    const wide = await fi.evaluate(() => {
+      const [d, b] = [document.documentElement, document.getElementById('open-wav-btn')];
+      return { over: d.scrollWidth - d.clientWidth, shown: b.matches(':focus-visible') && getComputedStyle(b, '::after').content !== 'none', left: b.getBoundingClientRect().right - parseFloat(getComputedStyle(b, '::after').width) };
+    });
+    check(`T67.51: the hint of the focused file button fits in a window of ${width} px`, wide.shown && wide.over <= 0 && wide.left > 0, JSON.stringify(wide));
+  }
   await fi.context().close();
 
   // decision 2: the hint beside the card is dimmed and opens the field of the callsign; Enter does the same
@@ -200,14 +210,14 @@ try {
   check('L7-P3: at night the wrong value is underlined and the sign is large', big.underline === 'underline' && parseFloat(big.mark) >= 20 && big.color === 'rgb(255, 107, 74)', JSON.stringify(big));
   await zw.context().close();
 
-  // L7-B4: the time of an alarm is the time the text shows for its transmission (the start), not the end of the match
+  // T67.46a: the time of an alarm is that of the callsign, not of the start of its paragraph (L7-B4 before) nor of the end of the match
   const al = await t.open({ width: 1200, height: 700, lang: 'en' });
   const alarm = await al.evaluate(() => {
     window.__cwTest.inject([{ type: 'opened', channel: 0, freq_hz: 600, time_s: 0 }, { type: 'mycall', kind: 'exact', channel: 0, t_start: 14, t_end: 15, t_para: 10, heard: 'SP9XYZ', freq_hz: 600 }]);
     const a = window.__cwTest.alerts()[0];
-    return { clock: a.clock, expect: new Date(window.__cw.anchorMs + 10 * 1000).toISOString().slice(11, 19), endClock: new Date(window.__cw.anchorMs + 15 * 1000).toISOString().slice(11, 19) };
+    return { clock: a.clock, expect: new Date(window.__cw.anchorMs + 14 * 1000).toISOString().slice(11, 19), paraClock: new Date(window.__cw.anchorMs + 10 * 1000).toISOString().slice(11, 19), endClock: new Date(window.__cw.anchorMs + 15 * 1000).toISOString().slice(11, 19) };
   });
-  check('L7-B4: the clock of an alarm is that of the start of its transmission', alarm.clock === alarm.expect && alarm.clock !== alarm.endClock, JSON.stringify(alarm));
+  check('T67.46a: the clock of an alarm is that of its callsign', alarm.clock === alarm.expect && alarm.clock !== alarm.endClock && alarm.clock !== alarm.paraClock, JSON.stringify(alarm));
   await al.context().close();
 
   // L7-U6: the rule of the contest is about CW decoders: with RTTY it says so and warns of nothing

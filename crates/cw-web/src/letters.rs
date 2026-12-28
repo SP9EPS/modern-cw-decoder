@@ -192,6 +192,9 @@ impl Letters {
         if view != self.view {
             self.view = view;
             self.made_of = None;
+            if self.view.is_some() {
+                self.json.clear(); // the page has dropped the words of the old picture: it gets them also when they are the same (T67.46b)
+            }
         }
         Ok(())
     }

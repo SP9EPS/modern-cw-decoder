@@ -116,7 +116,49 @@ fn key_runs_are_off_by_default_and_change_no_other_event() {
     assert!(!runs(&on).is_empty());
     // the text, its times and confidences: identical to the last bit
     assert_eq!(chars(&off), chars(&on));
-    assert_eq!(off.len() + runs(&on).len(), on.len());
+    let downs = |ev: &[EngineEvent]| {
+        let is_down = |e: &&EngineEvent| matches!(e, EngineEvent::KeyDown { .. });
+        ev.iter().filter(is_down).count()
+    };
+    assert_eq!(downs(&off), 0);
+    assert_eq!(off.len() + runs(&on).len() + downs(&on), on.len());
+}
+
+/// T67.46d: that the station begins again after a rest is told while the first dot or dash still sounds, and only then.
+#[test]
+fn a_key_down_after_a_rest_is_told_at_once() {
+    let (audio, labels) = clip(20.0, 12.0, 11);
+    let mut e = Engine::new(EngineConfig {
+        rtty: None,
+        sample_rate: 8000,
+        mode: Mode::Fixed { freq_hz: 600.0 },
+        decoder: DecoderKind::Neural { model_dir: model() },
+        afc: true,
+        emit_spectrum: false,
+        capture_features: false,
+        context: None,
+    })
+    .unwrap();
+    e.set_key_runs(true);
+    let mut told = Vec::new();
+    for b in audio.chunks(80) {
+        let mut ev = Vec::new();
+        e.push_audio(b, &mut ev);
+        let now = e.stream_time_s();
+        told.extend(ev.iter().filter_map(|x| match x {
+            EngineEvent::KeyDown { t, .. } => Some((*t, now)),
+            _ => None,
+        }));
+    }
+    let pairs = labels.marks.windows(2);
+    let after = pairs.filter(|w| w[1].t_on - w[0].t_off > 0.35);
+    let begins: Vec<f64> = after.map(|w| w[1].t_on).collect();
+    // (the first of the channel may be told or not: nothing was at rest before it)
+    told.retain(|(t, _)| *t > labels.marks[0].t_off);
+    assert_eq!(told.len(), begins.len(), "{told:?} {begins:?}");
+    for ((t, now), on) in told.iter().zip(&begins) {
+        assert!((t - on).abs() < 0.05 && now - on < 0.12, "{t} {now} {on}");
+    }
 }
 
 #[test]

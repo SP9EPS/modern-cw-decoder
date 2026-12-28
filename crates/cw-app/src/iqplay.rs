@@ -73,7 +73,7 @@ mod tests {
         };
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!("cw-app-iqplay-{}-{n}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-iqplay-{}-{n}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("s.wav");

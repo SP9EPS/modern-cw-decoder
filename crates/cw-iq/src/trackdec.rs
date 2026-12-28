@@ -92,7 +92,8 @@ impl TrackContext {
         let wrong = |e: cw_engine::EngineError| IqError::Decoder(format!("context: {e}"));
         let second = match &config.second {
             Some(s) => {
-                let reader = second_reader(&lm, book.as_deref(), None, s).map_err(wrong)?;
+                let reader =
+                    second_reader(&lm, book.as_deref(), None, s, &config.profile).map_err(wrong)?;
                 Some(Arc::new(reader))
             }
             None => None,
@@ -451,8 +452,10 @@ impl TrackDecoder {
         self.engine.cut_sound();
     }
 
-    /// Flushes the decoder at the end of the audio.
+    /// Flushes the decoder at the end of the audio: the end of the file, of the selection or of the track. A word that the first two cut is no callsign
+    /// ([`Engine::end_here`]); a track ends in silence.
     pub fn finish(&mut self) {
+        self.engine.end_here();
         self.engine.finish(&mut self.events);
         self.take_events();
     }
@@ -578,6 +581,9 @@ pub(crate) mod second_tests {
                 at_once: 0,
                 talk: false,
                 in_parts: false,
+                later_sound: false,
+                one_station: false,
+                foreign: None,
             }),
         };
         let book = CallBook::from_bytes(b"SP9ABC\nDL1XYZ\n");

@@ -4,7 +4,7 @@ use super::*;
 use cw_testkit::hostile;
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-settings-hostile-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-settings-hostile-{}-{name}", std::process::id()))
 }
 
 #[test]

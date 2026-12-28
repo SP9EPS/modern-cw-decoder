@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn missing_files_and_bad_meta_are_errors() {
-        let dir = std::env::temp_dir().join(format!("cw-decode-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-decode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(matches!(Model::load(&dir), Err(DecodeError::Io { .. })));
         let json = std::fs::read_to_string(tiny().join("model.json")).unwrap();
@@ -760,7 +760,7 @@ mod tests {
     fn a_bad_conf_temperature_is_refused_at_load() {
         let src =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/model-tiny");
-        let dir = std::env::temp_dir().join(format!("cw-conf-t-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-conf-t-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(src.join("model.onnx"), dir.join("model.onnx")).unwrap();
         let meta = std::fs::read_to_string(src.join("model.json")).unwrap();

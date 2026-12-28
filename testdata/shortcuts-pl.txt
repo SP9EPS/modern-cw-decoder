@@ -29,8 +29,8 @@ F przypnij albo odepnij wybraną stację w obszarze Contest
 K pomiń wybraną stację do jej następnego CQ w obszarze Contest
 H słuchaj wybranej stacji (ton programu, bez radia) w obszarze Contest
 B cofnij ostatni wybór na liście (Contest)
-+ / − szybkość wodospadu
-Z magiczne zaznaczenie: zaznacz fragment wodospadu, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki rozmiar, Enter, Spacja, S, Esc)
++ / − szybkość waterfalla
+Z magiczne zaznaczenie: zaznacz fragment waterfalla, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki rozmiar, Enter, Spacja, S, Esc)
 V Powtórka z DX-a: najnowszy film z łączności
 Q Miejsce na CQ: czy jest cicho tam, gdzie chcesz zawołać CQ
 Spacja pauza lub wznowienie odtwarzanego pliku WAV

@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn saving_writes_the_active_areas_current_values() {
-        let d = std::env::temp_dir().join(format!("cw-app-ws-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-ws-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let mut s = Settings::default();
         s.normalize_workspaces();

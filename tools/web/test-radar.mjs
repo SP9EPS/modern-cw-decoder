@@ -155,6 +155,8 @@ try {
     check('T66.9: on a phone the default labels are "call" in Contest', (await phone.$eval('#wf-labels', (e) => e.value)) === 'call', await phone.$eval('#wf-labels', (e) => e.value));
     await phone.close();
   }
+  check('back in Contest the card of the next stations is one line, without its buttons (T67.33a)', (await page.$$('#sap-queue button')).length === 0 && (await page.textContent('#sap-queue .nx-empty')) === 'none yet' && (await page.$eval('#card-queue', (c) => c.getBoundingClientRect().height)) <= 40);
+  await page.evaluate(() => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: [], sap: { version: 'sap-1', profile: { own_wpm: 18, strategy: 'easy' }, scores: [], queue: { epoch: 1, pinned: null, lost: null, slots: [], selected: null, can_back: true } } }) }));
   check('back in Contest the buttons name their keys and the settings line is back', (await page.$$eval('#sap-queue .sq-buttons button', (b) => b.map((x) => x.title[0]))).join('') === 'NFKHB' && (await page.isVisible('#sap-settings')) && (await page.isVisible('#radar-summary')));
   // T50.10 P2: the scoring settings are folded under one line, the state is kept
   check('P2: the settings are folded by default, with the heading visible', !(await page.$eval('#sap-settings', (d) => d.open)) && (await page.isVisible('#sap-settings > summary')) && !(await page.isVisible('#sap-strategy')) && (await page.textContent('#sap-settings > summary')) === 'Scoring settings');
@@ -208,7 +210,7 @@ try {
   check('a row has an accessible name', lis.every((l) => l.label && l.label.length > 10));
   check('the card says nothing about who answered whom', !lis.some((l) => /answer|odpowied|reply/i.test(l.text)));
   // T66.12b: the group word without the points
-  check('Smart S&P: the window row has its group, reasons and note, no points', lis[0].text.includes('window to call') && !lis[0].text.includes('84') && !lis[0].text.includes('pts') && lis[0].text.includes('CQ has just ended') && lis[0].text.includes('strong signal (21.5 dB)') && lis[0].text.includes('3 doubtful signs'), lis[0].text);
+  check('Smart S&P: the window row has its group, reasons and note, no points', lis[0].text.includes('window to call') && !lis[0].text.includes('84') && !lis[0].text.includes('pts') && lis[0].text.includes('CQ has just ended') && lis[0].text.includes('strong signal (21.5 dB)') && lis[0].text.includes('3 doubtful characters'), lis[0].text);
   check('a supposition is in italics and named', lis[2].text.includes('get ready') && !lis[2].text.includes('61 pts') && lis[2].text.includes('probably ends the contact') && lis[2].guesses === 1 && lis[2].text.includes('no callsign yet'), lis[2].text);
   check('rows outside the scoring have no score line', !lis[1].text.includes('pts') && !lis[3].text.includes('pts') && !lis[1].text.includes('window to call'));
   // T66.12b: the tooltip of the components of the points went with the points
@@ -225,9 +227,34 @@ try {
   await page.click('#mode-rtty-btn');
   await page.evaluate(({ r, sap }) => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: r.filter((x) => x.mode === 'rtty'), sap }) }), { r: rows, sap });
   check('P7: RTTY without a chosen contest: the card says where the contest is chosen', (await page.isVisible('#exchange-contest-hint')) && (await page.textContent('#exchange-contest-hint')) === 'Choose a contest in Settings (Context tab)');
+  // T67.38a (finding 18): "Next stations" names an RTTY station by its mark, as the Mark field, in both polarities; the row has the middle of the tones
+  const named = async (reverse) => {
+    await page.evaluate(({ r, sap: s, rev }) => {
+      const box = document.getElementById('rtty-reverse');
+      if (box.checked !== rev) { box.checked = rev; box.dispatchEvent(new Event('change')); }
+      const centre = Number(document.getElementById('rtty-mark').value) + (rev ? -85 : 85);
+      const row = { ...r.find((x) => x.mode === 'rtty'), channel: 3, freq_hz: centre, shift_hz: 170 };
+      const slots = { ...s, scores: [], queue: { epoch: 1, pinned: null, lost: null, slots: [3], selected: 3, can_back: false } };
+      window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: [row], sap: slots }) });
+    }, { r: rows, sap, rev: reverse });
+    return page.evaluate(() => [document.getElementById('radar-list').textContent.replace(/\s/g, ' '), document.querySelector('#sap-queue .nx-freq')?.textContent.replace(/\s/g, ' '), `${document.getElementById('rtty-mark').value} Hz`]);
+  };
+  for (const reverse of [true, false]) {
+    const [radar, card, field] = await named(reverse);
+    check(`T67.38a: an RTTY station has the frequency of the Mark field (${reverse ? 'reversed' : 'normal'})`, card === field && /^\d+ Hz$/.test(card) && radar.includes(field), `${card} and ${radar} vs ${field}`);
+  }
   check('P4: RTTY, no CW row: the speed is not asked for, the strategy still is', !(await page.isVisible('#sap-tempo-group')) && (await page.isVisible('#sap-strategy')));
   await page.evaluate(({ r, sap }) => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: r, sap }) }), { r: rows, sap });
   check('P4: RTTY with a CW row in the list (Band mode): the speed stays', await page.isVisible('#sap-tempo-group'));
+  // the compact bar names it the same way (it is asked with the station of the check above, in RTTY)
+  await page.evaluate(({ r, sap: s }) => {
+    window.__rttyOnly = { epoch: 1, running: true, rows: [{ ...r.find((x) => x.mode === 'rtty'), channel: 3, freq_hz: Number(document.getElementById('rtty-mark').value) + 85, shift_hz: 170 }], sap: { ...s, scores: [], queue: { epoch: 1, pinned: null, lost: null, slots: [3], selected: 3, can_back: false } } };
+  }, { r: rows, sap });
+  await page.click('#compact-btn');
+  await page.evaluate(() => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify(window.__rttyOnly) }));
+  const barNext = await page.evaluate(() => [window.__cwTest.compact().nextText, `${document.getElementById('rtty-mark').value}\u00a0Hz`]);
+  check('T67.38a: the compact bar has the frequency of the Mark field too', barNext[0].includes(barNext[1]), barNext.join(' vs '));
+  await page.evaluate(() => window.__cwTest.exitCompact());
   await page.click('#mode-one-btn');
   check('P7: CW: no hint', await page.isHidden('#exchange-contest-hint'));
   await page.evaluate(({ r, sap }) => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: r, sap }) }), { r: rows, sap });
@@ -695,6 +722,37 @@ try {
     }
     await p.close();
   });
+  // T67.33a: until the first station of a session the card of the next stations is one line; the first one opens it, and it stays open without stations
+  await t.each([[1366, 768], [1000, 700], [390, 844]], async ([w, h], check) => {
+    const p = await t.open({ width: w, height: h, lang: 'en', touch: w < 600 });
+    // on a phone the cards are behind the button of the panel (between 761 and 899 px there is no panel)
+    await p.evaluate(() => { document.getElementById('ws-contest-btn').click(); if (!document.getElementById('card-exchange').getClientRects().length) document.getElementById('side-toggle').click(); });
+    const send = (rows, queue) => p.evaluate(({ rows, sap }) => {
+      window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows, sap }) });
+      const box = (id) => document.getElementById(id).getBoundingClientRect();
+      return { h: box('card-queue').height, under: box('card-exchange').top - box('card-queue').bottom, buttons: document.querySelectorAll('#sap-queue .sq-buttons button').length, tip: document.querySelector('#sap-queue .nx-title')?.title };
+    }, { rows, sap: { ...lowSap, scores: rows.length ? lowScores : [], queue: { ...lowSap.queue, ...queue } } });
+    const none = { slots: [], selected: null };
+    const [before, full, after] = [await send([], none), await send(lowRows, {}), await send([], none)];
+    check(`T67.33a ${w}x${h}: one line before the first station, with the tooltip that says when one comes`, before.h <= 40 && before.buttons === 0 && before.tip === 'No target now. One comes when I read a station.', JSON.stringify(before));
+    check(`T67.33a ${w}x${h}: the first station opens the card and it keeps its height when the stations are gone`, full.buttons === 5 && full.h > 100 && after.h === full.h && after.under === full.under, JSON.stringify([full, after]));
+    // the first station while a button of the exchange card is held down: the card stands still under the pointer until the release
+    await p.evaluate(() => { document.getElementById('ws-dx-btn').click(); document.getElementById('ws-contest-btn').click(); });
+    await p.evaluate(() => document.getElementById('exchange-fold').scrollIntoView({ block: 'center' }));
+    const folded = () => p.evaluate(() => document.getElementById('card-exchange').classList.contains('folded'));
+    const [low, was] = [await send([], none), await folded()];
+    const fold = await p.locator('#exchange-fold').boundingBox();
+    await p.mouse.move(fold.x + fold.width / 2, fold.y + fold.height / 2);
+    await p.mouse.down();
+    const held = await send(lowRows, {});
+    await p.mouse.up();
+    await p.waitForTimeout(150);
+    const open = await p.evaluate(() => document.getElementById('card-queue').getBoundingClientRect().height);
+    check(`T67.33a ${w}x${h}: under a held button of the exchange card nothing moves, and the click counts`, low.h === held.h && open > 100 && (await folded()) === !was, JSON.stringify({ low: low.h, held: held.h, open, was, is: await folded() }));
+    const left = await p.evaluate(() => { document.getElementById('ws-dx-btn').click(); document.getElementById('ws-contest-btn').click(); return document.getElementById('card-queue').getBoundingClientRect().height; });
+    check(`T67.33a ${w}x${h}: one line again after the area was left`, left === before.h, String(left));
+    await p.close();
+  });
   // the pin button is as wide as the wider of its two words: in German a pin moved the last button to the first row and both cards by 48 px
   {
     const p = await t.open({ width: 1366, height: 768, lang: 'de' });
@@ -727,7 +785,8 @@ try {
     await nl.click('#ws-contest-btn');
     await nl.evaluate(({ r, sap }) => window.__cwTest.workerMessage({ type: 'radar', json: JSON.stringify({ epoch: 1, running: true, rows: r, sap }) }), { r: rows9, sap: sap9 });
     const pins = await nl.$$eval('#radar-list .rd-pin', (b) => b.map((x) => ({ ch: x.dataset.ch, text: x.textContent, label: x.getAttribute('aria-label'), pressed: x.getAttribute('aria-pressed'), r: x.getBoundingClientRect().toJSON() })));
-    check('M66: a pin per station, CW and RTTY on equal terms, as buttons with a name of the call and the pitch', pins.length === 9 && pins.every((p) => p.label && /\d+\s?Hz/.test(p.label)) && pins.some((p) => p.ch === '9' && p.label.includes('2210')), JSON.stringify(pins.map((p) => p.label)));
+    // (the RTTY row has its middle at 2210 Hz and is named by its mark, T67.38a)
+    check('M66: a pin per station, CW and RTTY on equal terms, as buttons with a name of the call and the pitch', pins.length === 9 && pins.every((p) => p.label && /\d+\s?Hz/.test(p.label)) && pins.some((p) => p.ch === '9' && p.label.includes('2125')), JSON.stringify(pins.map((p) => p.label)));
     check('M66: a pin of the queue carries its place, another one the shape of its group (the mock-up: the mark alone, the pitch is the name)', pins[0].text === '1' && pins[3].text === '◐' && pins[0].pressed === 'true' && pins[1].pressed === 'false', JSON.stringify(pins.map((p) => p.text)));
     let overlap = false;
     for (let i = 0; i < pins.length; i++) for (let j = i + 1; j < pins.length; j++) {

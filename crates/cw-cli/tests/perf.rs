@@ -72,7 +72,7 @@ fn json_output_feeds_perf_compare() {
     assert_eq!(v["channels"], 2);
     assert!(v["core_percent_per_channel"].as_f64().unwrap() > 0.0);
     assert!(v["realtime_factor"].as_f64().unwrap() > 1.0);
-    let dir = std::env::temp_dir().join(format!("cw-perf-json-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-perf-json-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let cur = dir.join("cur.json");
     std::fs::write(&cur, &o.stdout).unwrap();
@@ -214,7 +214,7 @@ fn context_mode_and_station_flags_work_and_add_their_keys() {
         "10",
         "--json",
     ]);
-    let dir = std::env::temp_dir().join(format!("cw-perf-ctx-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-perf-ctx-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (a, b) = (dir.join("ctx.json"), dir.join("plain.json"));
     std::fs::write(&a, ctx.to_string()).unwrap();
@@ -225,4 +225,24 @@ fn context_mode_and_station_flags_work_and_add_their_keys() {
         .unwrap();
     assert_eq!(o.status.code(), Some(1));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_run_prints_a_row_for_ten_minutes_of_sound() {
+    // T67.35: twelve minutes of noise with the classic decoder: two rows, the second one of two minutes
+    let o = perf(&["--soak-hours", "0.2", "--soak", "noise", "--channels", "4"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8(o.stdout).unwrap();
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{text}");
+    assert_eq!((rows[1][0], rows[2][0]), ("0.17", "0.20"));
+    // the buffers of the engine do not grow with the sound
+    let kib = |r: &[&str]| r[2].parse::<f64>().unwrap();
+    assert!(kib(&rows[2]) <= 1.5 * kib(&rows[1]), "{text}");
+    // a run without an end, or with more stations than one mode has
+    assert!(!perf(&["--soak-hours", "0"]).status.success());
+    assert!(!perf(&["--soak-hours", "0.1", "--channels", "17"])
+        .status
+        .success());
 }

@@ -48,7 +48,7 @@ try {
   check('with no address the page looks on its own server: no SDR there', await until(page, () => document.getElementById('sdr-status').textContent.length > 0), await page.textContent('#sdr-status'));
   await page.fill('#sdr-bridge', sdr.url);
   await page.dispatchEvent('#sdr-bridge', 'change');
-  check('the status names the receiver, the rate and the link', await until(page, () => /^SDR Demo · 96 kS\/s · /.test(document.getElementById('sdr-status').textContent)), await page.textContent('#sdr-status'));
+  check('the status names the receiver, the rate and the link', await until(page, () => /^SDR Pokaz \(symulowany odbiornik\) · 96 kS\/s · /.test(document.getElementById('sdr-status').textContent)), await page.textContent('#sdr-status'));
   check('the dial field shows the receiver\'s dial', await until(page, () => document.getElementById('sdr-dial').value === '7030,000'), await page.inputValue('#sdr-dial'));
   check('the settings give the command with the address of the page', (await page.textContent('#sdr-command')).includes(`--sdr --allow-origin ${origin}`), await page.textContent('#sdr-command'));
   // the gain and the AGC: the controls follow the bridge, a change reaches it (one key per request)
@@ -84,7 +84,7 @@ try {
 
   // the run
   await page.click('#run-btn');
-  check('Start receives the SDR: the bar says so and the audio is 8 kHz', await until(page, () => document.getElementById('status-input').textContent.includes('SDR Demo 7030.000 kHz') && document.getElementById('status-input').textContent.includes('8000')), await page.textContent('#status-input'));
+  check('Start receives the SDR: the bar says so and the audio is 8 kHz', await until(page, () => document.getElementById('status-input').textContent.includes('SDR Pokaz 7030.000 kHz') && document.getElementById('status-input').textContent.includes('8000')), await page.textContent('#status-input'));
   check('the waterfall fills from the receiver', await until(page, () => (window.__cwTest.waterfallInfo()?.rows ?? 0) > 20));
   check('the status time runs (a live capture)', await until(page, () => /[1-9]/.test(document.getElementById('status-time').textContent.replace(/[^0-9]/g, ''))));
   check('the state is "receiving", not a file', !(await page.textContent('#status-state')).toLowerCase().includes('plik'), await page.textContent('#status-state'));
@@ -92,7 +92,7 @@ try {
   check('the axis is in radio kHz around the dial', labels.length > 2 && labels.every((l) => Math.abs(Number(l) - 7030.5) < 4), JSON.stringify(labels));
 
   // the strip under the bar: the dial, steps, bands (a jump to another band: the stream cannot cover both)
-  check('the strip shows the receiver (not in the warning colour while the link runs, as in the program), the dial and the RF of the tone', (await page.isVisible('#sdr-strip')) && (await page.textContent('#sdr-strip-name')) === 'SDR Demo' && !(await page.$eval('#sdr-strip-name', (e) => e.classList.contains('warn-text'))) && (await page.inputValue('#sdr-strip-dial')) === '7030,000' && (await page.textContent('#sdr-strip-rf')).includes('RF'), await page.textContent('#sdr-strip-rf'));
+  check('the strip shows the receiver (not in the warning colour while the link runs, as in the program), the dial and the RF of the tone', (await page.isVisible('#sdr-strip')) && (await page.textContent('#sdr-strip-name')) === 'SDR Pokaz (symulowany odbiornik)' && !(await page.$eval('#sdr-strip-name', (e) => e.classList.contains('warn-text'))) && (await page.inputValue('#sdr-strip-dial')) === '7030,000' && (await page.textContent('#sdr-strip-rf')).includes('RF'), await page.textContent('#sdr-strip-rf'));
   await page.click('#sdr-plus');
   check('+ moves the dial by 1 kHz', await until(page, () => document.getElementById('sdr-strip-dial').value === '7031,000'), await page.inputValue('#sdr-strip-dial'));
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
@@ -215,7 +215,7 @@ try {
   // T58.3: an address without http:// is completed (it was asked of the page's own server and answered with a false "this bridge has no SDR")
   await page.fill('#sdr-bridge', sdr.url.replace('http://', ''));
   await page.dispatchEvent('#sdr-bridge', 'change');
-  check('an address without http:// finds the bridge and is completed in the field', (await until(page, () => /^SDR Demo · /.test(document.getElementById('sdr-status').textContent))) && (await page.inputValue('#sdr-bridge')) === sdr.url, `${await page.textContent('#sdr-status')} | ${await page.inputValue('#sdr-bridge')}`);
+  check('an address without http:// finds the bridge and is completed in the field', (await until(page, () => /^SDR Pokaz \(symulowany odbiornik\) · /.test(document.getElementById('sdr-status').textContent))) && (await page.inputValue('#sdr-bridge')) === sdr.url, `${await page.textContent('#sdr-status')} | ${await page.inputValue('#sdr-bridge')}`);
   await page.uncheck('#sdr-use');
   check('the switch off hides the fields and the status', !(await page.isVisible('#sdr-dial')) && (await page.textContent('#sdr-status')) === '');
   await page.context().close();
@@ -226,7 +226,7 @@ try {
   await demo.check('#sdr-use');
   await demo.fill('#sdr-bridge', both.url);
   await demo.dispatchEvent('#sdr-bridge', 'change');
-  await until(demo, () => /^SDR Demo · /.test(document.getElementById('sdr-status').textContent));
+  await until(demo, () => /^SDR Pokaz \(symulowany odbiornik\) · /.test(document.getElementById('sdr-status').textContent));
   await closeSettings(demo);
   await openSettings(demo, 'rig');
   await demo.check('#spots-enable');
@@ -237,9 +237,33 @@ try {
   await demo.dispatchEvent('#freq-input', 'change');
   await demo.click('#run-btn');
   check('the Demo sends a text: the callsign of its station is read', await until(demo, () => document.getElementById('decoded-text').textContent.includes('DL1ABC'), null, 60000), await demo.textContent('#decoded-text'));
+  // the QRG is the signal that is decoded (the tone of 700 Hz above the dial), as in the strip (T67.33b)
+  const qrg = () => demo.textContent('#rig-status');
+  check('the QRG is the dial and the decoded tone', (await qrg()) === 'QRG 7030.7 kHz SDR' && (await demo.textContent('#sdr-strip-rf')).includes('7030,700'), `${await qrg()} / ${await demo.textContent('#sdr-strip-rf')}`);
+  await demo.fill('#freq-input', '900');
+  await demo.dispatchEvent('#freq-input', 'change');
+  check('and it follows the tone', await until(demo, () => document.getElementById('rig-status').textContent === 'QRG 7030.9 kHz SDR'), await qrg());
+  await demo.fill('#freq-input', '700');
+  await demo.dispatchEvent('#freq-input', 'change');
+  // with several signals the field of the tone is off: its old value (900) is nobody's
+  await demo.fill('#freq-input', '900');
+  await demo.dispatchEvent('#freq-input', 'change');
+  await demo.evaluate(() => document.getElementById('mode-many-btn').click());
+  check('with several signals the QRG is the dial and the listening tone', await until(demo, () => document.getElementById('rig-status').textContent === 'QRG 7030.6 kHz SDR'), await qrg());
+  await demo.evaluate(() => document.getElementById('mode-one-btn').click());
+  await demo.fill('#freq-input', '700');
+  await demo.dispatchEvent('#freq-input', 'change');
+  // the name of the Demo follows the language, in the strip and in the label of the input
+  const names = () => demo.evaluate(() => [document.getElementById('sdr-strip-name').textContent, document.getElementById('status-input').textContent]);
+  const lang = (code) => demo.evaluate((c) => { const s = document.getElementById('lang-select'); s.value = c; s.dispatchEvent(new Event('change', { bubbles: true })); }, code);
+  await lang('es'); // (its texts are loaded first)
+  check('the name of the Demo is in the language of the page', await until(demo, () => document.getElementById('sdr-strip-name').textContent === 'SDR Demostración (receptor simulado)' && document.getElementById('status-input').textContent.includes('SDR Demostración 7030.000 kHz')), JSON.stringify(await names()));
+  await lang('pl');
+  await until(demo, () => document.getElementById('sdr-strip-name').textContent.startsWith('SDR Pokaz'));
   const spots = () => demo.textContent('#spots-status');
-  const waits = 'Spoty czekają na odbiór CW na żywo (Start)';
-  check('while the Demo is received the spots wait for reception on the air', (await spots()) === waits && (await demo.evaluate(() => window.__cwTest.spotsSent())).radio === 'null', `${await spots()} ${JSON.stringify(await demo.evaluate(() => window.__cwTest.spotsSent()))}`);
+  const waits = 'Stacji z „Pokazu” nie ma w eterze, dlatego nie trafiają do spotów.';
+  check('while the Demo is received there are no spots, and the tab says why (T67.33b)', (await spots()) === waits && (await demo.evaluate(() => window.__cwTest.spotsSent())).radio === 'null', `${await spots()} ${JSON.stringify(await demo.evaluate(() => window.__cwTest.spotsSent()))}`);
+  check('and the status bar does not wait for them either', (await demo.textContent('#status-spots')) === 'Spoty: brak (Pokaz)', await demo.textContent('#status-spots'));
   // the same with a receiver of another name: the spots no longer wait for it
   await demo.route('**/api/sdr/state', async (r) => { const a = await r.fetch(); r.fulfill({ response: a, json: { ...(await a.json()), name: 'SDR' } }); });
   check('with a real receiver they do not', await until(demo, (w) => document.getElementById('spots-status').textContent !== w, waits), await spots());

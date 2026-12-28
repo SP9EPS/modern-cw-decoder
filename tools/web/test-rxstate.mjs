@@ -64,6 +64,42 @@ try {
   const calm = await page.evaluate(() => ({ rx: document.getElementById('status-rx').dataset.state, level: document.getElementById('status-level').textContent }));
   check('after the overload the footer has its level word again', calm.rx !== 'overload' && calm.level.length > 0, JSON.stringify(calm));
 
+  // T67.38a (finding 5): no sound at all for five seconds: the place of the level says so, once, and the speed is "--"; the sound comes back and both are as before
+  const places = () => page.evaluate(() => ({ level: document.getElementById('status-level').textContent, cls: document.getElementById('status-level').className, wpm: document.getElementById('wpm-readout').textContent, cb: document.querySelector('.cb-level')?.textContent ?? '' }));
+  const speed = () => page.evaluate(() => { window.__cw.wpm = 24; });
+  // the speed is set here, so the channels of the running decoder (the beeps of the fake input) are kept out for a while
+  const channels = (out) => page.evaluate((o) => { const handle = window.__cwTest.workerMessage; window.__cw.worker.onmessage = (e) => { if (e.data.type !== 'level' && !(o && e.data.type === 'channels')) handle(e.data); }; }, out);
+  await channels(true);
+  for (let i = 0; i < 40; i++) await level(-100, 14); // the meter falls 3 dB a message
+  await speed();
+  // the page times it: a loaded machine is late, never early. The word of the sound before may still stand there: it goes first
+  const before = await page.evaluate(() => new Promise((resolve) => {
+    const from = performance.now();
+    let last = null;
+    let empty = false;
+    const look = () => {
+      const level = document.getElementById('status-level').textContent;
+      empty ||= level === '';
+      if ((level !== '' && empty) || performance.now() - from > 60000) resolve({ ms: performance.now() - from, last });
+      else {
+        if (empty) last = document.getElementById('wpm-readout').textContent;
+        setTimeout(look, 20);
+      }
+    };
+    look();
+  }));
+  check('silence for a moment: no word yet and the speed stays', before.ms > 3500 && before.ms < 60000 && before.last === '24', JSON.stringify(before));
+  const silent = await places();
+  check('no sound for five seconds: "no sound, check the input" as a warning and "--" for the speed', silent.level === 'no sound, check the input' && silent.cls === 'lv-quiet' && silent.wpm === '--', JSON.stringify(silent));
+  check('the compact bar does not say it twice', silent.cb === '', silent.cb);
+  await page.shot('no-sound.png');
+  await level(-30, 20);
+  await speed();
+  await page.waitForTimeout(300);
+  const back = await places();
+  check('the sound is back: the level word and the speed too', back.level === 'level: good' && back.wpm === '24', JSON.stringify(back));
+  await channels(false);
+
   // the recording beside the state, independent of it
   await page.click('#record-btn');
   await wait(() => !document.getElementById('status-rec').hidden);

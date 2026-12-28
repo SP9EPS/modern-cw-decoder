@@ -516,6 +516,12 @@ pub fn freq_after(freq_hz: f64, delta_hz: f64) -> f64 {
     )
 }
 
+/// Takes away the key with which `egui` closes the program at once: Ctrl+Q, with Shift too (T67.51). No list of the shortcuts has it, it does not
+/// ask, and Q alone opens the places to call CQ: a Ctrl held by mistake ended the reception and the program.
+pub fn no_key_quits(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.quit_shortcuts.clear());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

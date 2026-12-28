@@ -283,7 +283,7 @@ impl CwApp {
             self.film_flush();
         }
         let r = &mut self.replay;
-        let book = self.scp_book.as_ref();
+        let book = self.scp_book.as_deref();
         if r.sound.is_some() && r.desk.configure(&self.extra.my_call, stamp, book) {
             if let Some(Ok(mut s)) = r.sound.as_ref().map(|s| s.lock()) {
                 s.restart(r.desk.is_on());
@@ -677,7 +677,7 @@ mod tests {
     }
 
     fn app(name: &str) -> CwApp {
-        let dir = std::env::temp_dir().join(format!("cw-app-film-{name}-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-film-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut a = CwApp::with_settings(
             Settings {

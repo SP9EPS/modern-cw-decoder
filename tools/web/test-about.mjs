@@ -1,9 +1,9 @@
 // The About tab of the Settings: content, links, Ctrl+F1, Esc, the empty Buy Me a Coffee stub. usage: node tools/web/test-about.mjs
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { start } from './harness.mjs';
 import { openSettings, closeSettings } from './ui.mjs';
+import { tempDir } from './tmp.mjs';
 
 const t = await start('about');
 const { check } = t;
@@ -35,7 +35,7 @@ try {
   check('acknowledgements: the Polish sentence with the link', rbnText === 'Przy tworzeniu dekodera użyto danych Reverse Beacon Network (reversebeacon.net).', rbnText);
   check('the labels of the two rows', (await page.textContent('#tab-about dt[data-i18n="about_scp_label"]')) === 'Baza znaków' && (await page.textContent('#tab-about dt[data-i18n="about_data_label"]')) === 'Podziękowania');
   // a book chosen by the user: its release is the one in its header; without the line the domain alone, and no note (the book is loaded)
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-about-'));
+  const dir = tempDir('cw-about-');
   const withRelease = path.join(dir, 'with-release.scp');
   const withoutRelease = path.join(dir, 'without-release.scp');
   fs.writeFileSync(withRelease, '!!Order,1,1\r\n#\r\n# Super Check Partial\r\n# Release 2026.12.04\r\nSP9ABC\r\n');
@@ -49,7 +49,6 @@ try {
   check('the link keeps the focus when its line gets a new text', await isOnLink());
   await page.setInputFiles('#scp-file', withoutRelease);
   check('a chosen book without a release line: the domain only', await waitLine('Super Check Partial (supercheckpartial.com)'), await page.textContent('#about-scp'));
-  fs.rmSync(dir, { recursive: true, force: true });
   check('the button "Pokaż samouczek ponownie" is in the About tab', (await page.isVisible('#tab-about #tutorial-btn')) && (await page.textContent('#tutorial-btn')) === 'Pokaż samouczek ponownie');
   const link = await page.evaluate(() => { const a = document.querySelector('#tab-about a[href]'); return [getComputedStyle(a).color, getComputedStyle(document.documentElement).getPropertyValue('--call').trim()]; });
   check('I8: links are the colour of callsigns, not the browser purple', link[0] === `rgb(${[1, 3, 5].map((i) => parseInt(link[1].slice(i, i + 2), 16)).join(', ')})`, JSON.stringify(link));

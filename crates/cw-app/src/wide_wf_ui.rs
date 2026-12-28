@@ -27,6 +27,8 @@ const MAP_THIN_BELOW_H: f32 = 260.0;
 const BAR_MIN_W: f32 = 200.0;
 /// The height of one line of the row of the listening, points.
 const LISTEN_ROW_H: f32 = 24.0;
+/// The height of the row of the view and of the one of the decoding, points: their fields and buttons stand in it whole, with their frames.
+const CONTROL_ROW_H: f32 = 34.0;
 
 /// How many lines the row of the listening takes in a panel `width` points wide: the controls need about 1400 points in one line (the
 /// longest texts, a note beside them) and wrap in two or three on a narrower window; the message about the sound (`error`) is a
@@ -138,7 +140,7 @@ impl WideUi {
     /// A view whose index is "being built" for ever, for the tests.
     #[cfg(test)]
     pub(crate) fn building_forever(path: std::path::PathBuf) -> Self {
-        let mut ui = WideUi::new(path.clone(), std::env::temp_dir().join("cw-none"), 1);
+        let mut ui = WideUi::new(path.clone(), cw_testkit::temp_dir().join("cw-none"), 1);
         ui.wf = WideWf::building_forever(path);
         ui
     }
@@ -251,13 +253,7 @@ impl WideUi {
 
     /// What is wrong with the sound, in the language of the program (none while it is fine).
     pub(crate) fn listen_error_text(&self) -> Option<String> {
-        use crate::iqlisten::ListenError;
-        Some(match self.listen.as_ref()?.state().error? {
-            ListenError::NoOutput => txt().iq_listen_err_no_output.to_string(),
-            ListenError::DeviceMissing(n) => fill(txt().iq_listen_err_device, &[&n]),
-            ListenError::File(t) => fill(txt().iq_listen_err_file, &[&t]),
-            ListenError::Other(t) => fill(txt().iq_listen_no_device, &[&t]),
-        })
+        Some(self.listen.as_ref()?.state().error?.text())
     }
 
     /// Keeps the thread of the listening in step with the picked track, the playback bar and the settings (once per frame):
@@ -594,7 +590,12 @@ impl CwApp {
 
     fn iq_mode_back(&mut self) {
         if let Some((mode, rtty)) = self.mode_before_iq.take() {
-            if rtty {
+            if self.band_shown() {
+                // the last table of the band mode came back by "Undo": the choice of before the file waits under it, nothing takes it away
+                self.mode = mode;
+                self.extra.rtty_enabled = rtty;
+                self.pending_mode_send = true;
+            } else if rtty {
                 self.set_rtty(true);
             } else {
                 self.set_mode(mode);
@@ -729,7 +730,11 @@ impl CwApp {
             egui::Sense::hover(),
         );
         // the row of the decoding is under the bar of the view (T43.4c); a very short panel has none
-        let run_h = if all.height() >= 160.0 { BAR_H } else { 0.0 };
+        let run_h = if all.height() >= 160.0 {
+            CONTROL_ROW_H
+        } else {
+            0.0
+        };
         // the listening to a track has a row of its own under the row of the decoding, that wraps on a narrow window (the error
         // of the sound goes to a line of its own)
         let listen_h = match self.wide.as_ref() {
@@ -739,7 +744,12 @@ impl CwApp {
             }
             _ => 0.0,
         };
-        let (pic_h, _) = picture_and_bar(all.height() - run_h - listen_h);
+        let rows_h = run_h + listen_h;
+        let pic_h = if run_h > 0.0 {
+            (all.height() - rows_h - CONTROL_ROW_H).max(0.0)
+        } else {
+            picture_and_bar(all.height()).0
+        };
         let whole = egui::Rect::from_min_size(all.min, egui::vec2(all.width(), pic_h));
         let bar = egui::Rect::from_min_size(
             egui::pos2(all.left(), all.top() + pic_h),
@@ -754,12 +764,15 @@ impl CwApp {
             egui::vec2(all.width(), listen_h),
         );
         self.wide_picture(ui, whole);
-        self.wide_bar(ui, bar);
+        // the rows are drawn beside the layout: one that is a little higher than its place must not make the panel higher, which then grew with
+        // every frame until it left no line of text under the picture (B2 of the second UX review)
+        let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(all));
+        self.wide_bar(&mut rows, bar);
         if run_h > 0.0 {
-            self.wide_run_bar(ui, run);
+            self.wide_run_bar(&mut rows, run);
         }
         if listen_h > 0.0 {
-            self.wide_listen_row(ui, listen);
+            self.wide_listen_row(&mut rows, listen);
         }
         self.wf_anchor = all.left_bottom();
     }
@@ -1855,10 +1868,11 @@ impl CwApp {
             return;
         }
         let now = ui.input(|i| i.time);
+        let row_h = bar.height() - 4.0;
         // the right end: the data of the file, then the settings (which has its own place and rectangle)
         let info_rect = egui::Rect::from_min_size(
             egui::pos2(bar.right() - 96.0 - 4.0 - 92.0, bar.top() + 2.0),
-            egui::vec2(92.0, 22.0),
+            egui::vec2(92.0, row_h),
         );
         let wide_enough = bar.width() >= 520.0;
         if wide_enough {
@@ -1884,7 +1898,7 @@ impl CwApp {
             - 8.0;
         let rect = egui::Rect::from_min_size(
             egui::pos2(bar.left() + 4.0, bar.top() + 2.0),
-            egui::vec2(left_room.max(40.0), 22.0),
+            egui::vec2(left_room.max(40.0), row_h),
         );
         let mut act: Option<ViewAct> = None;
         let mut plane: Option<Plane> = None;
@@ -2034,7 +2048,12 @@ impl CwApp {
             return;
         };
         let known = w.bar.known_tracks();
-        if w.tracks.len() != known {
+        let moved = w.bar.follow_center(band_center, dt);
+        if w.bar.center_waits() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if w.tracks.len() != known || moved {
             w.tracks = w.bar.tracks();
         }
         let before = w.bar.t_s;
@@ -2261,6 +2280,7 @@ impl CwApp {
                     let stats = w.wf.snapshot().meta.filter(|m| m.complete).map(|m| m.stats);
                     // a new run has other tracks (the same number can be another station): the listening ends with the old run
                     w.pick_listen(None);
+                    self.multi_selected = None;
                     if let Err(key) = w
                         .bar
                         .start(path, m, context, stats, threads, &mut self.state)

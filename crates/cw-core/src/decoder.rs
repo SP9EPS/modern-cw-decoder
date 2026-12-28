@@ -39,6 +39,17 @@ impl DecodedChar {
         }
     }
 
+    /// Not a character: the word before it was cut in the middle, because the program itself ended the reading there. No decoder gives it and no text has
+    /// it; whoever collects the words of a channel forgets the one that is open.
+    pub fn word_cut(time_s: f64) -> Self {
+        DecodedChar::new(crate::token::BLANK, time_s, 0.0)
+    }
+
+    /// Whether this is [`DecodedChar::word_cut`].
+    pub fn is_word_cut(&self) -> bool {
+        self.token == crate::token::BLANK
+    }
+
     /// A space the RTTY receiver decoded from a carriage return or line feed (`line_break`).
     pub fn line_break(time_s: f64, confidence: f32) -> Self {
         DecodedChar {
@@ -94,6 +105,9 @@ pub struct Revision {
     /// Whether `ctx` is the text of the second opinion, read from the sound (SPEC §35), and not the one of the context. It may be
     /// empty (nobody sent what the network wrote) and the same as `raw` (both decoders read the same).
     pub second: bool,
+    /// Whether `ctx` begins with a space only because of a long silence before the transmission (SPEC §35, T67.23). What reads callsigns
+    /// from the final text does without it.
+    pub apart: bool,
 }
 
 /// A finished transmission of a decoder with context, revised or not (T10.4): its final text
@@ -161,6 +175,11 @@ pub trait ChannelDecoder: Send {
     fn flush(&mut self, out: &mut Vec<DecodedChar>);
     /// Current speed estimate, if the decoder has one.
     fn wpm(&self) -> Option<f32>;
+    /// The speed for the eyes of the operator (T67.33f, SPEC §3.1); no rule of decoding reads it. The same as [`ChannelDecoder::wpm`]
+    /// unless the decoder knows better; `None` rather than a number that what is heard does not bear out.
+    fn shown_wpm(&self) -> Option<f32> {
+        self.wpm()
+    }
     /// Hands out the revisions made since the last call (decoders without context have none).
     fn take_revisions(&mut self, _out: &mut Vec<Revision>) {}
     /// The channel time (seconds, the time base of `Revision` and of the decoded characters) up to
@@ -179,6 +198,9 @@ pub trait ChannelDecoder: Send {
     fn take_judged(&mut self) -> Option<JudgedTo> {
         None
     }
+    /// The channel is about to be closed while others go on: [`ChannelDecoder::flush`] holds them up for nothing that is made elsewhere, and the
+    /// text without it stays (T67.32). The default does nothing.
+    fn hurry(&mut self) {}
     /// Waits for the context searches that have already started, so that their revisions and
     /// transmissions are ready for [`ChannelDecoder::take_revisions`] and
     /// [`ChannelDecoder::take_transmissions`] (T48.1). Makes the moment a revision is handed out
@@ -236,6 +258,11 @@ pub trait ChannelDecoder: Send {
     /// The sound is cut here (the dial of the radio was turned, samples are missing): the sound before and after does not belong
     /// together, so a transmission that is going on is not read a second time.
     fn sound_cut(&mut self) {}
+    /// How many second readings were made with the knowledge of conversations that are not in English (SPEC §35, "Język rozmowy"); only a decoder
+    /// that reads its transmissions a second time makes them.
+    fn foreign_readings(&self) -> u64 {
+        0
+    }
     /// Why the decoder stopped for good (the model failed on a frame), handed out once; `None` while it works.
     fn take_error(&mut self) -> Option<String> {
         None
@@ -286,6 +313,7 @@ mod tests {
         let mut d: Box<dyn ChannelDecoder> = Box::new(Dummy { n: 0 });
         let mut out = Vec::new();
         d.push_frame(0, &[0.0; N_FEAT], &mut out);
+        d.hurry();
         d.flush(&mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(d.wpm(), Some(20.0));

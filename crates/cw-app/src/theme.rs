@@ -176,6 +176,19 @@ impl Theme {
         }
     }
 
+    /// The palette for a text on a stripe of a table (`bg_widget`): the grounds of the callsigns are moved towards their letters, because the usual ones
+    /// cannot be told from the stripe.
+    pub fn on_stripe(&self) -> Theme {
+        /// How far, as a part of the way to the colour of the letters: with it each ground differs from the stripe at least as much as the
+        /// usual one does from a plain row.
+        const TOWARDS_TEXT: f32 = 0.11;
+        Theme {
+            call_bg: self.call_bg.lerp_to_gamma(self.call, TOWARDS_TEXT),
+            mycall_bg: self.mycall_bg.lerp_to_gamma(self.mycall_fg, TOWARDS_TEXT),
+            ..*self
+        }
+    }
+
     /// The dark palette.
     pub const fn dark() -> Theme {
         Theme {
@@ -191,7 +204,7 @@ impl Theme {
             call_bg: hex(0x1B3446),
             mycall_fg: hex(0xFFD479),
             mycall_bg: hex(0x4A3305),
-            proc_word: hex(0x79A8D8),
+            proc_word: hex(0xAB84E4),
             alt: hex(0xD2A8FF),
             ok: hex(0x3FB950),
             warn: hex(0xF0883E),
@@ -225,7 +238,7 @@ impl Theme {
             call_bg: hex(0xE3EEF8),
             mycall_fg: hex(0x794600),
             mycall_bg: hex(0xFFE7A8),
-            proc_word: hex(0x57606A),
+            proc_word: hex(0x7B20DE),
             alt: hex(0x8250DF),
             ok: hex(0x1A7F37),
             warn: hex(0xBC4C00),
@@ -259,7 +272,7 @@ impl Theme {
             call_bg: hex(0x08293A),
             mycall_fg: hex(0xFFFF4D),
             mycall_bg: hex(0x3D3300),
-            proc_word: hex(0xA9D1FF),
+            proc_word: hex(0xC08CFF),
             alt: hex(0xE9B8FF),
             ok: hex(0x5CFF7A),
             warn: hex(0xFFB020),
@@ -295,7 +308,7 @@ impl Theme {
             call_bg: hex(0x241A0C),
             mycall_fg: hex(0xF0C060),
             mycall_bg: hex(0x3A2806),
-            proc_word: hex(0x9C7A55),
+            proc_word: hex(0x9F7B89),
             alt: hex(0xC28FA8),
             ok: hex(0x8DAE5A),
             warn: hex(0xD98A3A),
@@ -312,6 +325,16 @@ impl Theme {
             wf_amber: Some(hex(0xD08C50)),
             wf_label: hex(0xE0A872),
             dark: true,
+        }
+    }
+
+    /// The colour of a number that was read in one transmission only (T67.45). At night the warning colour is as amber as the text, so it is a darker red
+    /// there, which people who do not tell red from green see too (`docs/results/t6745/colours.py`).
+    pub const fn by_ear(&self) -> Color32 {
+        if self.wf_amber.is_some() {
+            hex(0xDA5518)
+        } else {
+            self.warn
         }
     }
 
@@ -955,6 +978,28 @@ mod tests {
         assert!(contrast_ratio(t.text, t.bg_widget) >= 7.0);
     }
 
+    /// T67.50a, a5: on a stripe of a table the ground of a callsign differs from the row at least as much as the usual ground does from a plain row.
+    #[test]
+    fn the_grounds_of_the_callsigns_are_seen_on_a_stripe() {
+        for t in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let on = t.on_stripe();
+            for (ink, usual, ground) in [
+                (t.call, t.call_bg, on.call_bg),
+                (t.mycall_fg, t.mycall_bg, on.mycall_bg),
+            ] {
+                let plain = contrast_ratio(usual, t.bg_panel);
+                let stripe = contrast_ratio(ground, t.bg_widget);
+                assert!(stripe >= plain, "{stripe:.3} < {plain:.3}, {ground:?}");
+                assert!(contrast_ratio(ink, ground) >= 4.5, "{ground:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_safe_colours_keep_good_warning_and_error_apart_and_readable() {
         for base in [Theme::dark(), Theme::light(), Theme::contrast()] {
@@ -1029,16 +1074,37 @@ mod tests {
         assert_eq!(mix(a, b, 1.0), b);
     }
 
+    /// T67.45: the routine words have a hue of their own in every palette, violet, so they are not
+    /// taken for an unsure letter (grey) or a callsign (blue). The distances, also without red or green: `docs/results/t6745/colours.py`.
     #[test]
-    fn the_light_words_of_no_interest_are_grey_not_the_blue_of_a_callsign() {
+    fn t6745_the_routine_words_are_violet_in_every_palette() {
+        for t in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::contrast(),
+            Theme::night(),
+        ] {
+            let c = t.proc_word;
+            assert!(c.r() > c.g() && c.b() > c.g(), "{c:?}");
+            assert!(c != t.text_dim && c != t.call && c != t.text);
+        }
         let l = Theme::light();
-        let (r, g, b) = (
-            i32::from(l.proc_word.r()),
-            i32::from(l.proc_word.g()),
-            i32::from(l.proc_word.b()),
-        );
-        assert!((r - b).abs() <= 24 && (g - b).abs() <= 24, "{r} {g} {b}");
         assert!(contrast_ratio(l.proc_word, l.bg_panel) >= 6.0);
+    }
+
+    #[test]
+    fn t6745_the_number_to_check_by_ear_is_no_colour_of_the_text_at_night() {
+        for t in [Theme::night(), Theme::night().safe()] {
+            let c = t.by_ear();
+            assert!(contrast_ratio(c, t.bg_panel) >= 4.5 && contrast_ratio(c, t.bg_window) >= 4.5);
+            // also without the colours it is darker than a number read twice
+            assert!(
+                contrast_ratio(t.text, c) >= 1.4,
+                "{}",
+                contrast_ratio(t.text, c)
+            );
+        }
+        assert_eq!(Theme::dark().by_ear(), Theme::dark().warn);
     }
 
     #[test]

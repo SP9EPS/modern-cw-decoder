@@ -79,7 +79,7 @@ uciekająca stacja Ci nie zginie.
 2. Dostrój klawiszami **←** i **→** (10 Hz; z Shiftem 50 Hz), kółkiem myszy albo w polu
    **Częstotliwość**. Krok ustawisz w Ustawieniach, karta Dekoder.
 3. **AFC** (automatyczne dostrajanie) włączysz i wyłączysz w Ustawieniach, karta Dźwięk; tam też
-   ustawisz zakres, w którym może podążać.
+   ustawisz zakres, w którym może podążać (w wersji w przeglądarce: karta Dekoder).
 4. Prawy przycisk myszy na waterfallu otwiera menu: słuchaj tutaj, kopiuj częstotliwość,
    Magiczne zaznaczenie.
 
@@ -176,7 +176,9 @@ podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.**
   ostatnich znaków pokazuje kraj i to, ile razy znak usłyszano.
 - **Niepewne litery** są szare, nieczytelne zamieniają się w `?`, a drugi wybór dekodera można
   pokazać jako małą podniesioną literę albo w podpowiedzi.
-- **Strefy zawodów**: w obszarze Contest karta wymiany oznacza strefę, która nie pasuje do kraju znaku.
+- **Strefy zawodów**: w obszarze Contest karta wymiany oznacza strefę, która nie pasuje do kraju znaku. Strefa zgodna nie ma oznaczenia.
+- **Znak słyszany wcześniej**: gdy karta odczytała znak, którego nie ma w bazie, a wcześniej słychać tu było podobny, różny o jedną lub dwie litery,
+  karta pokazuje ten wcześniejszy, z kropkami pod spodem. To, co odczytała tym razem, stoi pod nim małym drukiem.
 
 **Jak użyć**
 
@@ -212,6 +214,7 @@ część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-rea
 | **1. odczyt** obok tytułu karty wymiany albo karty DX | Coś na karcie czeka jeszcze na drugą opinię. |
 | **✓ G4XYA ≠ G4XYZ?** w miejscu tego tytułu, drugi znak na pomarańczowo | Program na komputer z [danymi z N1MM](#dane-z-n1mm-logger): w logu masz G4XYA, a druga opinia czyta G4XYZ. Sprawdź wpis w logu. |
 | Podkreślona wartość na karcie, a obok mała i przekreślona | Zmieniła ją druga opinia. Przekreślone jest to, co karta pokazywała wcześniej. |
+| **Kropki** pod znakiem na karcie, na liście kanałów albo w wierszu zamiast karty | Ten znak słychać tu było wcześniej; tym razem karta odczytała inny, różny o jedną lub dwie litery. Ten odczytany stoi pod spodem małym drukiem, a w wierszu zamiast karty obok; na liście kanałów zobaczysz go po najechaniu myszą. **Następne stacje** zostają przy znaku odczytanym, a pod nim piszą `karta: DL1ABC`. |
 | **czekam na drugą opinię…** na liście znaków albo blady **…** przy jej tytule | Program odczytał znak, którego druga opinia jeszcze nie sprawdziła. |
 | **(druga opinia)** na pasku alarmu | Twój dokładny znak ma dopiero druga opinia (zobacz [Alarmy](#alarm-własnego-znaku-i-obserwowane-znaki)). |
 
@@ -221,7 +224,7 @@ część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-rea
 |---|---|
 | Tekst na ekranie, litery na waterfallu | od razu pierwszy odczyt, potem w jego miejscu poprawki |
 | Karta wymiany, karty kanałów, karta DX, Radar | od razu pierwszy odczyt, potem w jego miejscu tekst końcowy |
-| Lista znaków, Notatnik QSO, spoty dla loggera | tylko tekst końcowy: kilka sekund później, w trybie **Wiele** i przy całym paśmie do minuty |
+| Lista znaków, Notatnik QSO, spoty dla loggera | tylko tekst końcowy: kilka sekund później, przy całym paśmie do minuty |
 | Alarm Twojego znaku i znaków obserwowanych | dzwoni przy pierwszym odczycie i jeszcze raz, gdy dokładny znak ma dopiero druga opinia |
 | Tekst dla N1MM Logger+, ćwiczenie w Nauce (oprócz quizu), film z powtórki | tylko pierwszy odczyt |
 | Dziennik sesji | jedno i drugie: pierwszy odczyt tak, jak przychodził, a po nim każdą poprawkę |
@@ -231,6 +234,7 @@ kawałek uważa to, co ma najwyżej trzy litery i cyfry i czego nie ma w bazie. 
 krótki znak, taki jak `K1A`, jest na liście od razu.
 
 Gdy skopiujesz wartość, której druga opinia jeszcze nie sprawdziła, pasek stanu to dopisze: `skopiowano DL1ABC (pierwszy odczyt)`.
+Tak samo przy znaku z kropkami: `skopiowano DL1ABC (słyszany wcześniej; karta odczytała DL1ABD)`.
 Do schowka trafia sam znak.
 
 **Jak użyć**
@@ -244,16 +248,23 @@ Do schowka trafia sam znak.
 
 - **W rozmowie** wie, jak rozmawiają krótkofalowcy. Przy włączonym **Poprawiaj na bieżąco** drugi dekoder czyta jeszcze raz
   także te teksty z klucza sztorcowego i buga, których pierwszy był pewny, bo odstępy są w nich często błędne.
+- **Czekaj dłużej, popraw dokładniej** (Ustawienia, karta **Kontekst**; domyślnie wyłączone): w rozmowie z jedną stacją
+  program czeka na 2 sekundy dźwięku więcej. W symulatorze jest wtedy mniej błędów (1,53 zamiast 1,61 na 100 znaków), ale
+  każda poprawka przychodzi o ok. 1 sekundę później. Działa w obszarze Ragchew, gdy na pasku wybrano **Jeden** i
+  włączone są **Poprawiaj na bieżąco** i **Druga opinia**.
 - Czyta kawałkami, co kilka sekund, jeszcze w trakcie nadawania; w rozmowie zwykle co 8–10 sekund, a wcześniej tam, gdzie
-  tekst jest bardzo niepewny. W trybie **Wiele** i przy dekodowaniu całego pasma naraz (tryb **Pasmo**, plik IQ) czyta
+  tekst jest bardzo niepewny. Tak samo w trybie **Wiele**: na symulowanym paśmie znak stacji jest tam poprawiony po ok. 3 sekundach. Przy dekodowaniu całego pasma naraz (tryb **Pasmo**, plik IQ) czyta
   po końcu nadania: stację, która nadaje bez przerw, mniej więcej raz na minutę.
 - **Woli znaki, które zna.** Znak spoza bazy może zamienić się w podobny z bazy. Zanim wpiszesz do logu znak, którego się nie
   spodziewasz, zobacz pierwszy odczyt.
-- **Kosztuje czas procesora:** około 0,12 s jednego rdzenia na nadanie długości 10 sekund. Program oddaje jej najwyżej połowę
-  procesora; kawałek, na który w ciągu pół sekundy nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
+- **Kosztuje czas procesora:** około 0,12 s jednego rdzenia na nadanie długości 10 sekund, a w trybie **Wiele** tyle na każdą stację. Program oddaje jej najwyżej połowę
+  procesora; kawałek, na który w ciągu pół sekundy (w trybie **Wiele**: 3 sekund) nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
   na nią nie czeka. Najwięcej kosztuje zaszumione pasmo w nocy, bo szum też jest czytany. Gdy komputer jest wolny albo
   wentylator robi się głośny, wyłącz ją.
-- W wersji w przeglądarce czyta w tle, tak jak w programie: tekst i waterfall w tym czasie idą dalej.
+- W wersji w przeglądarce czyta w tle, tak jak w programie: tekst i waterfall w tym czasie idą dalej. Gdy komputer jest na nią
+  za wolny, strona pomija część poprawek i o tym mówi; dźwięk nie ginie.
+- **Inne języki.** W obszarze Ragchew, przy **Jeden** i **Poprawiaj na bieżąco**, rozpoznaje, że stacja nadaje po polsku, niemiecku, czesku, fińsku,
+  hiszpańsku, włosku albo francusku, i czyta z modelem tych języków ([co to dało](how-it-reads.md#conversations-in-seven-more-languages), po angielsku).
 - **Za filtrem CW odbiornika** czyta do około 150 Hz. Za węższym nie słychać obok stacji szumu, z którym mogłaby ją
   porównać, więc zostaje pierwszy odczyt.
 - W RTTY drugiej opinii nie ma. Plik IQ czyta z nią program, a strona bez niej. Tryb **Pasmo** odbiornika SDR zachowuje
@@ -293,7 +304,10 @@ alarmu nie słychać.
 ## Transkrypt
 
 **Co daje.** Czytelna kopia tego, co odebrano: każde nadanie to osobny akapit z godziną UTC, a
-części mają kolory: znaki wywoławcze, słowa proceduralne (`CQ`, `DE`, `K`), raporty i numery.
+części mają kolory: znaki wywoławcze, słowa rutynowe (`CQ`, `TEST`, `TU`), raporty i numery.
+Na CW w obszarze Contest także każde `CQ`, każde `TU` i każda zmiana stacji zaczyna nową linię: w trybie **Jeden**, a w trybie **Wiele** po wybraniu jednego kanału. (Dwie stacje w odstępie
+krótszym niż ok. 0,6 s mogą zostać w jednej linii.) Dopóki tekst jest pusty, pole mówi, jak zacząć, i ostrzega, gdy nie
+ma dźwięku.
 
 **Jak użyć**
 
@@ -309,7 +323,8 @@ części mają kolory: znaki wywoławcze, słowa proceduralne (`CQ`, `DE`, `K`),
 
 <p align="center"><img src="../assets/screenshots/web-click-copies.png" alt="Kliknięcie znaku DL1ABC na liście Znaki wywoławcze: pasek stanu pokazuje, że skopiowano DL1ABC" width="760"></p>
 
-**Warto wiedzieć.** Przygaszenia i oznaczenia są tylko na ekranie: kopia i plik zawierają zwykły tekst.
+**Warto wiedzieć.** Przygaszenia, oznaczenia i linie zawodów są tylko na ekranie: kopia, plik i N1MM dostają zwykły tekst, jeden
+akapit na nadanie.
 
 ## Obszary pracy: Ragchew, Contest i DX
 
@@ -343,19 +358,23 @@ przeglądarka może zabierać Ctrl+cyfra dla swoich kart).
 **Jak użyć**
 
 - **Ragchew.** Każde pole notatki poprawisz ręcznie, a Twoja poprawka nigdy nie jest
-  nadpisywana. **Kopiuj notatkę** kopiuje kartę, **Nowe QSO** zaczyna kolejne; wcześniejsze QSO
+  nadpisywana. Karta ma dane jednej stacji, a nie obu stron naraz. **Kopiuj notatkę** kopiuje kartę, **Nowe QSO** zaczyna kolejne; wcześniejsze QSO
   zostają na liście.
 - **Contest.** Wybierz zawody w Ustawieniach, karta **Kontekst** (w katalogu są 83: 69 na CW i 14 na
   RTTY) albo format ręczny. Powtórzenia się liczą, więc znak usłyszany kilka razy jest
   bardziej wiarygodny. Kliknij pole, by je skopiować. **Zamień** (klawisz X) zamienia stację
   prowadzącą i wołającego, gdy program pomylił role. W niskim oknie karta ma po jednej linii na stację: znak dłuższy
   niż siedem liter i cyfr kończy się tam wielokropkiem `…`. Cały zobaczysz po najechaniu myszą, a kliknięcie kopiuje go w całości.
+- **Gdy znak się zmienia.** Jeden zły odczyt nie zastępuje znaku stacji, która woła CQ. Podobny nowy znak zajmuje jego miejsce po
+  swoim drugim nadaniu; do tego czasu stoi małym drukiem.
 - **Który numer możesz przepisać.** Ten przy stacji prowadzącej: to jego wpisujesz do logu, gdy ją wołasz. Na prawdziwych
   nagraniach z zawodów był dobry w 87% łączności (z tych, przy których oba znaki na karcie były dobre). **Numeru przy
   wołającym nie przepisuj z karty:** w szybkim ruchu zawodów często stoi tam numer stacji prowadzącej (275 z 359
-  pokazanych).
-- **DX.** Wpisz znak DX (program może go podpowiedzieć). Kontekst faworyzuje wtedy ten znak i
-  typowe zwroty, a znak jest obserwowany jak Twój własny.
+  pokazanych). Numer wołającego odczytany tylko raz jest pomarańczowy, z `1×` pod spodem na dużej karcie i z małym `?` obok w jednej linii: sprawdź go ze słuchu. Oznaczenie znika, gdy
+  ten sam numer przyjdzie w drugim nadaniu.
+- **DX.** Wpisz znak DX. Gdy stacja poda swój znak dwa razy w jednym CQ, podpowiada go przycisk (`ZL7DX: Ustaw`) i wystarczy
+  jedno kliknięcie. Kontekst faworyzuje wtedy ten znak i typowe zwroty, a znak jest obserwowany jak Twój własny.
+  **Wołaj teraz** zapala się, gdy DX skończył nadawać.
 
 **Warto wiedzieć.** Karta DX śledzi własny sygnał stacji DX. Gdzie stacja naprawdę słucha, zobaczysz po włączeniu
 **Czytaj wołających**. Notatki Ragchew to pomoc: sprawdzaj je.
@@ -615,7 +634,7 @@ przefiltrowanego, i niech dekoder odczyta go jeszcze raz.
 3. Enter odczytuje ponownie, Spacja odsłuchuje, `S` zmienia prędkość, Esc zamyka.
 4. Drugi odczyt pojawia się obok oryginału z zaznaczonymi różniącymi się słowami.
 
-**Warto wiedzieć.** Wymaga wejścia na żywo (program trzyma ostatnie 5 minut). Drugi odczyt jest
+**Warto wiedzieć.** Wymaga dźwięku na żywo z karty dźwiękowej, a w programie także z SDR w trybie Odbiornik (program trzyma ostatnie 5 minut). Drugi odczyt jest
 robiony na surowym wycinku, bez filtra, i nigdy nie trafia do głównego tekstu, kart ani Radaru.
 
 ## Zawody RTTY
@@ -664,7 +683,7 @@ nagrasz własny materiał.
    wersja w przeglądarce: plik pobiera się po zatrzymaniu).
 4. W Ustawieniach, karta **Sesja**, jest dziennik sesji (tekst, godziny UTC, oznaczenia, alarmy; program na komputer pisze go
    od początku) i archiwum dźwięku sesji, które włączasz sam. Stare dni mogą być usuwane automatycznie. Strona sama
-   niczego nie zapisuje na dysku: dziennik pobierasz ręcznie.
+   niczego nie zapisuje na dysku: dziennik pobierasz ręcznie. Mieści do 60 MB, według naszych obliczeń ok. sześciu godzin pełnego pasma w zawodach.
 5. Do zgłoszenia problemu: Ctrl+B oznacza ostatnie 15 sekund, **Nagraj** zachowuje dźwięk.
 
 <table>
@@ -790,7 +809,7 @@ Twojemu loggerowi znaki odczytane przez dekoder przez mały lokalny serwer telne
 </table>
 
 **Warto wiedzieć.** Znak trafia do loggera dopiero po dwukrotnym odczytaniu, a przy włączonej
-[drugiej opinii](#druga-opinia) tylko z tekstu końcowego. Strona wysyła spoty na czas także wtedy, gdy jej kartę zasłania inna.
+[drugiej opinii](#druga-opinia) tylko z tekstu końcowego. Spot podaje prędkość i siłę stacji. Strona wysyła spoty na czas także wtedy, gdy jej kartę zasłania inna.
 Spoty z własnego dekodera mogą zmienić Twoją kategorię w zawodach (Assisted). Dekoder nie nadaje i nie wysyła do
 radia niczego poza strojeniem, o które poprosiłeś.
 
@@ -803,11 +822,12 @@ Możesz też nagrywać strumień IQ.
 
 **Jak użyć** (program na komputer)
 
-1. Zainstaluj SoapySDR i sterownik swojego odbiornika; program ich nie dołącza (kroki, po angielsku:
-   [Receiving from an SDR](sdr.md)).
+1. Weź paczkę dla Windows z obsługą SDR: ma w środku biblioteki dla RTL-SDR, Airspy, Airspy HF+, SDRplay i RX888. O innych odbiornikach
+   i o sterowniku USB, którego Windows może potrzebować, pisze (po angielsku) [Receiving from an SDR](sdr.md).
 2. Ustawienia, karta **SDR**: włącz odbiornik SDR, wybierz urządzenie i tryb, ustaw częstotliwość
    w kHz, potem **Start**.
 3. By wypróbować bez sprzętu, wybierz odbiornik **Demo**.
+4. W trybie **Pasmo** kliknięcie w dowolne miejsce wiersza tabeli włącza odsłuch tego sygnału. Po Stop tabela zostaje na ekranie, oznaczona jako zatrzymana.
 
 **Odbiorniki znane pomocnikowi.** Dla **RTL-SDR**, **Airspy R2 / Mini** i **Airspy HF+** (przez ich moduły SoapySDR)
 pomocnik ma profil: uruchamia odbiornik z szybkością, którą ten potrafi (np. 2,4 MS/s dla RTL-SDR), sprowadza strumień do
@@ -860,13 +880,13 @@ poza Twoim filtrem: kogo zawołać, ze znakiem, częstotliwością i stanem ([Na
 
 ## Ustawienia
 
-Otwierasz je Ctrl+, a zamykasz Esc. Każda karta ma zwiniętą sekcję **Zaawansowane**.
+Otwierasz je Ctrl+, a zamykasz Esc. Ustawienia dla zaawansowanych są na karcie w zwiniętej sekcji **Zaawansowane**.
 
 | Karta | Co w niej jest |
 |---|---|
 | **Dźwięk** | Urządzenie wejściowe, kanał lewy, prawy lub suma, **Otwórz WAV…**, AFC, wyjście odsłuchu |
 | **Dekoder** | Neuronowy (zalecany) lub klasyczny, ile kanałów w trybie **Wiele**, krok strojenia, **Czytaj też wołających**, ustawienia RTTY i poprawianie tekstu RTTY (na próbę) |
-| **Kontekst** | **Kontekst**, **Poprawiaj na bieżąco**, **Druga opinia**, zawody i wymiana, baza znaków |
+| **Kontekst** | **Kontekst**, **Poprawiaj na bieżąco**, **Druga opinia**, **Czekaj dłużej, popraw dokładniej**, zawody i wymiana, baza znaków |
 | **Wygląd** | Rozmiar tekstu, motyw, język, waterfall, **Litery na waterfallu**, niepewne litery, Notatnik QSO, lista skrótów |
 | **Mój znak i alarm** | Twój znak, alarmy, dźwięk, **Obserwowane znaki** |
 | **Sesja** | Dziennik sesji, archiwum dźwięku, instalacja aplikacji z przeglądarki |
@@ -975,7 +995,9 @@ Gdy piszesz w loggerze, klawisze nie docierają do dekodera.
 ## Układ na telefon
 
 Wersja w przeglądarce ma układ dla wąskich okien (do 600 px): większe cele dotykowe (co najmniej
-44 na 44 px), ustawienia za przyciskiem z kołem zębatym i pasek stanu zawijany do drugiego rzędu.
+44 na 44 px), ustawienia za przyciskiem z kołem zębatym i pasek stanu zawijany do drugiego rzędu. Najnowszy wiersz tekstu jest
+zawsze na ekranie: znaki stoją w jednym rzędzie, który przesuwasz w bok, karty są zwinięte, a przyciski czyszczenia, kopiowania i pobierania
+są pod tekstem.
 
 <p align="center"><img src="../assets/screenshots/web-phone-light.png" alt="Wersja w przeglądarce na telefonie: duże przyciski, obszary, waterfall i zdekodowany tekst" width="300"></p>
 
@@ -1035,7 +1057,7 @@ Skróty nie działają, gdy piszesz w polu tekstowym. Ta sama lista jest w Ustaw
 - Program na komputer **sam nie łączy się z siecią**. Z innymi programami rozmawia tylko przez to, co
   włączysz, i to na Twoim komputerze: port szeregowy i port danych N1MM, łącze z radiem i serwer telnet dla
   loggera. Na inny komputer sięga tylko łącze z radiem, gdy sam wpiszesz tam jego adres.
-- Wersja w przeglądarce wczytuje pliki raz; potem działa też bez sieci. **Dźwięk i tekst nigdy
+- Wersja w przeglądarce wczytuje pliki raz; potem działa też bez sieci, z kontekstem i drugą opinią. **Dźwięk i tekst nigdy
   nie opuszczają Twojego komputera**: wszystko jest dekodowane w przeglądarce.
 - Nic nie uczy się na Twoich nagraniach. Jeśli chcesz pomóc, wyślij krótkie nagranie ze
   [zgłoszeniem problemu](https://github.com/SP9EPS/modern-cw-decoder/issues).

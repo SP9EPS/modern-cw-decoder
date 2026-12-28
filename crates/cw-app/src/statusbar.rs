@@ -10,6 +10,8 @@ use cw_engine::FileControl;
 
 /// Longest error text drawn in the bar; the tooltip carries all of it.
 pub const ERROR_CHARS: usize = 70;
+/// Longest text the bar repeats of what was copied, characters.
+pub const COPIED_CHARS: usize = 60;
 
 /// The peak (dBFS) above which the level is "too loud": the meter's advice is to keep the peaks below -6 dBFS (T39.46).
 pub const LOUD_DBFS: f32 = -6.0;
@@ -23,6 +25,8 @@ pub const SILENT_DBFS: f32 = -100.0;
 /// The level in words (T39.46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LevelWord {
+    /// No sound at all for [`QUIET_AFTER_S`] seconds.
+    Silent,
     /// Too quiet for [`QUIET_AFTER_S`] seconds.
     Quiet,
     /// Neither too quiet nor too loud.
@@ -52,7 +56,8 @@ impl LevelClock {
     }
 }
 
-/// The level in words for a running input (`None` without a running input or with silence). Overload and peaks above
+/// The level in words for a running input (`None` without a running input or in the first seconds of silence). Silence for [`QUIET_AFTER_S`] is
+/// "no sound" (T67.38a: a cable that is out or the wrong input). Overload and peaks above
 /// [`LOUD_DBFS`] are "too loud"; a peak below [`QUIET_DBFS`] for [`QUIET_AFTER_S`] is "too quiet"; otherwise "good".
 pub fn level_word(
     running: bool,
@@ -61,8 +66,11 @@ pub fn level_word(
     clock: &LevelClock,
     now: f64,
 ) -> Option<LevelWord> {
-    if !running || (peak_dbfs <= SILENT_DBFS && !over) {
+    if !running {
         return None;
+    }
+    if peak_dbfs <= SILENT_DBFS && !over {
+        return (now - clock.above_silent_s >= QUIET_AFTER_S).then_some(LevelWord::Silent);
     }
     if over || peak_dbfs > LOUD_DBFS {
         return Some(LevelWord::Loud);
@@ -114,9 +122,18 @@ pub fn level_word_for_footer(rx: RxState, w: Option<LevelWord>) -> Option<LevelW
 /// The word of a level (`too quiet`, `good`, `too loud`) in the language of the window.
 pub fn level_word_text(w: LevelWord) -> &'static str {
     match w {
+        LevelWord::Silent => txt().level_silent,
         LevelWord::Quiet => txt().level_quiet,
         LevelWord::Good => txt().level_good,
         LevelWord::Loud => txt().level_loud,
+    }
+}
+
+/// The place of the level in the status bar: `level: good`; without any sound the sentence alone says it.
+pub fn level_place_text(w: LevelWord) -> String {
+    match w {
+        LevelWord::Silent => level_word_text(w).to_string(),
+        _ => fill(txt().level_status, &[level_word_text(w)]),
     }
 }
 
@@ -125,7 +142,7 @@ pub fn level_word_tip(w: LevelWord) -> Option<&'static str> {
     match w {
         LevelWord::Quiet => Some(txt().level_quiet_tip),
         LevelWord::Loud => Some(txt().level_loud_tip),
-        LevelWord::Good => None,
+        LevelWord::Silent | LevelWord::Good => None,
     }
 }
 
@@ -155,7 +172,8 @@ impl CwApp {
     /// Name of the current channel mode for the bar and the status bar.
     pub(crate) fn mode_label(&self) -> &'static str {
         // an open IQ file and the band mode of the SDR have the many-signals view only (the single-signal and RTTY modes are inactive there)
-        if self.band.is_some() {
+        // (after Stop too, while its last table is on the screen)
+        if self.band_shown() {
             return txt().sdr_mode_band;
         }
         if self.mode_is_fixed() {
@@ -181,12 +199,12 @@ impl CwApp {
         )
     }
 
-    /// The decoder in the status bar: its model, that of the band mode while the band is received (T67.19).
+    /// The decoder in the status bar: its model, that of the band mode while the band is received (T67.19) and while its last table is shown.
     pub(crate) fn decoder_shown(&self) -> DecoderKind {
         let of_the_band = self
-            .band
-            .as_ref()
-            .and_then(|_| self.model_path(crate::settings::DecoderChoice::NeuralSmall));
+            .band_shown()
+            .then(|| self.model_path(crate::settings::DecoderChoice::NeuralSmall))
+            .flatten();
         match of_the_band {
             Some(model_dir) => DecoderKind::Neural { model_dir },
             None => self.effective_decoder(),
@@ -200,7 +218,7 @@ impl CwApp {
 
     /// "AFC on" or "AFC off" in CW; `None` in RTTY, whose receiver has no AFC, and in the band mode, which follows every signal by itself.
     pub(crate) fn afc_status_text(&self) -> Option<&'static str> {
-        if self.extra.rtty_enabled || self.band.is_some() {
+        if self.extra.rtty_enabled || self.band_shown() {
             None
         } else if self.extra.afc {
             Some(txt().afc_on)
@@ -209,7 +227,7 @@ impl CwApp {
         }
     }
 
-    /// The level in words now (T39.46): `None` without a running input or with silence.
+    /// The level in words now (T39.46): `None` without a running input. A file may be silent for as long as it likes: no input is to blame.
     pub(crate) fn level_word_now(&self) -> Option<LevelWord> {
         let running = self.worker.is_some() && self.state.stream_time_s > 0.0;
         level_word(
@@ -219,12 +237,13 @@ impl CwApp {
             &self.level_clock,
             self.ui_time_s,
         )
+        .filter(|w| *w != LevelWord::Silent || self.live_source())
     }
 
     /// The colour of a level word: too quiet is a warning, too loud the error, good the text colour.
     pub(crate) fn level_word_colour(&self, w: LevelWord) -> egui::Color32 {
         match w {
-            LevelWord::Quiet => self.theme.warn,
+            LevelWord::Silent | LevelWord::Quiet => self.theme.warn,
             LevelWord::Good => self.theme.text,
             LevelWord::Loud => self.theme.error,
         }
@@ -297,7 +316,7 @@ impl CwApp {
         // an open IQ file: the place of its cursor (the file's time), not the time of the window's session
         let t = match self.wide.as_ref().filter(|_| self.wide_view_shown()) {
             // the band mode decodes in a thread of its own: the time of its stream
-            _ if self.band.is_some() => self.band_ui.time_s,
+            _ if self.band_shown() => self.band_ui.time_s,
             Some(w) => w.wf.cursor_s,
             // a file that was jumped in (a seek, or a start past its beginning): the place in the file; else the time of the session
             None if self.file_ctl.as_ref().is_some_and(FileControl::jumped) => {
@@ -323,32 +342,45 @@ impl CwApp {
         )
     }
 
+    /// The level in words, with its gap before it and the advice on hover.
+    fn level_word_ui(&self, ui: &mut egui::Ui, word: LevelWord) {
+        crate::topbar::bar_gap(ui);
+        let r = ui.colored_label(self.level_word_colour(word), level_place_text(word));
+        if let Some(tip) = level_word_tip(word) {
+            r.on_hover_text(tip);
+        }
+    }
+
     /// Draws the status bar. True when "Open as IQ" was clicked (the offer of a two-channel file that plays as audio, T43.2b).
     pub(crate) fn status_bar(&self, ui: &mut egui::Ui) -> bool {
         let mut open_as_iq = false;
-        ui.horizontal(|ui| {
-            // the time stands at the right edge, as the page's (V4); what is left of it is clipped before it, never over it
-            let time = self.time_status_text();
-            let time_ink = ui.visuals().text_color();
-            let time_font = egui::TextStyle::Body.resolve(ui.style());
-            let time_w = ui
-                .painter()
-                .layout_no_wrap(time.clone(), time_font.clone(), time_ink)
-                .size()
-                .x;
-            let full_clip = ui.clip_rect();
-            let bar_right = ui.max_rect().right();
-            let mut left_clip = full_clip;
+        // the time stands at the right edge, as the page's (V4); what is left of it never goes over it: what does not fit in one row goes on
+        // in the next one, whole
+        let time = self.time_status_text();
+        let time_ink = ui.visuals().text_color();
+        let time_font = egui::TextStyle::Body.resolve(ui.style());
+        let time_w = crate::topbar::body_width(ui, &time);
+        let bar = ui.available_rect_before_wrap();
+        let mut time_y = bar.top() + ui.spacing().interact_size.y / 2.0;
+        let left = egui::vec2(
+            (bar.width() - time_w - 16.0).max(0.0),
+            ui.spacing().interact_size.y,
+        );
+        let rows = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+        ui.allocate_ui_with_layout(left, rows, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut left_clip = ui.clip_rect();
             left_clip.max.x = left_clip
                 .max
                 .x
-                .min(bar_right - time_w - 16.0)
+                .min(bar.left() + left.x)
                 .max(left_clip.min.x);
             ui.set_clip_rect(left_clip);
             // the reception state first and always (T51.2), the recording beside it while one runs
             let rx = rx_state(&self.rx_inputs());
             // the symbol is drawn at one size for all five states (T51.9: the half circle is painted)
-            ui.horizontal(|ui| {
+            let state = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let colour = self.rx_colour(rx);
                 crate::rxstate::symbol_ui(ui, rx, colour, 13.0).on_hover_text(rx_tip(rx));
@@ -359,6 +391,12 @@ impl CwApp {
                 )
                 .on_hover_text(rx_tip(rx));
             });
+            time_y = state.response.rect.center().y;
+            let word = level_word_for_footer(rx, self.level_word_now());
+            // without any sound that is the first thing to know, and the end of the row is cut in a narrow window
+            if word == Some(LevelWord::Silent) {
+                self.level_word_ui(ui, LevelWord::Silent);
+            }
             // the error colour, as on the page: the recording colour is a fill (the record button) and reads under 4.5 : 1 as
             // small text on the footer of the dark palette
             if let Some(t) = self.state.recording_s {
@@ -433,7 +471,7 @@ impl CwApp {
                     .on_hover_text(format!("{}\n{e}", txt().decoder_failed_note));
                 crate::topbar::bar_gap(ui);
             }
-            if self.rtty_receives() {
+            if self.rtty_receives() && !self.band_shown() {
                 ui.label(self.rtty_status());
             } else {
                 ui.label(fill(
@@ -477,15 +515,8 @@ impl CwApp {
                 }
             }
             // the level in words beside the meter's state (T39.46), with the advice on hover
-            if let Some(w) = level_word_for_footer(rx, self.level_word_now()) {
-                crate::topbar::bar_gap(ui);
-                let r = ui.colored_label(
-                    self.level_word_colour(w),
-                    fill(txt().level_status, &[level_word_text(w)]),
-                );
-                if let Some(tip) = level_word_tip(w) {
-                    r.on_hover_text(tip);
-                }
+            if let Some(w) = word.filter(|w| *w != LevelWord::Silent) {
+                self.level_word_ui(ui, w);
             }
             // the SDR in the background (FUNC2.12), only where its stations go to the card: the band it hears, or that it does not
             let ears = self.ears_state().filter(|e| e.now && rig_note.is_none());
@@ -532,7 +563,7 @@ impl CwApp {
                 }
             }
             // the marks are those of the text of one session; the table of the band has none
-            if let Some(note) = self.marks_note().filter(|_| self.band.is_none()) {
+            if let Some(note) = self.marks_note().filter(|_| !self.band_shown()) {
                 crate::topbar::bar_gap(ui);
                 ui.colored_label(self.theme.text_dim, self.marks_status_text())
                     .on_hover_text(note);
@@ -547,18 +578,26 @@ impl CwApp {
             }
             if let Some((call, _)) = &self.copied {
                 crate::topbar::bar_gap(ui);
-                ui.colored_label(self.theme.ok, fill(txt().copied_call, &[call]));
+                let (colour, text) = match call.is_empty() {
+                    true => (self.theme.warn, txt().copied_none.to_string()),
+                    // a note may be long and of many lines: its start says which one it was (T67.51)
+                    false => {
+                        let line = call.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let line = crate::settings_ui::truncate_chars(&line, COPIED_CHARS);
+                        (self.theme.ok, fill(txt().copied_call, &[&line]))
+                    }
+                };
+                ui.colored_label(colour, text);
             }
             // the errors of the start are the banner over the picture (T39.44), not text here
-            ui.set_clip_rect(full_clip);
-            ui.painter().text(
-                egui::pos2(bar_right, ui.min_rect().center().y),
-                egui::Align2::RIGHT_CENTER,
-                time,
-                time_font,
-                time_ink,
-            );
         });
+        ui.painter().text(
+            egui::pos2(bar.right(), time_y),
+            egui::Align2::RIGHT_CENTER,
+            time,
+            time_font,
+            time_ink,
+        );
         open_as_iq
     }
 }
@@ -656,7 +695,7 @@ mod tests {
     fn the_status_bar_says_whether_the_afc_is_on_in_cw_and_nothing_in_rtty() {
         let mut app = crate::app::CwApp::with_settings(
             crate::settings::Settings::default(),
-            std::env::temp_dir().join(format!("cw-afc-status-{}.json", std::process::id())),
+            cw_testkit::temp_dir().join(format!("cw-afc-status-{}.json", std::process::id())),
         );
         app.extra.afc = true;
         assert_eq!(app.afc_status_text(), Some(txt().afc_on));
@@ -676,9 +715,14 @@ mod tests {
     fn the_level_is_said_in_words_only_while_an_input_runs() {
         let mut clock = LevelClock::default();
         clock.tick(0.0, true, -50.0);
-        // nothing runs, or the input is silent: no word
+        // nothing runs, or the input is silent for a moment: no word; silent for five seconds (T67.38a): no sound
         assert_eq!(level_word(false, -20.0, false, &clock, 9.0), None);
-        assert_eq!(level_word(true, SILENT_DBFS, false, &clock, 9.0), None);
+        assert_eq!(level_word(false, SILENT_DBFS, false, &clock, 9.0), None);
+        assert_eq!(level_word(true, SILENT_DBFS, false, &clock, 4.9), None);
+        assert_eq!(
+            level_word(true, SILENT_DBFS, false, &clock, 5.0),
+            Some(LevelWord::Silent)
+        );
         // the overload light and peaks above -6 dBFS are too loud, at once
         assert_eq!(
             level_word(true, -3.0, false, &clock, 0.1),

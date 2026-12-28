@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn tmpdir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cw-cli-dec-{}-{name}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-cli-dec-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     d
 }
@@ -17,9 +17,13 @@ fn cli(args: &[&str]) -> Output {
 }
 
 /// Runs `cw-cli` and kills it when it has not ended within `limit` (a hung program must not stay
-/// behind after the test); `None` on a timeout.
+/// behind after the test); `None` on a timeout. `running` is told the number of the process.
 #[cfg(target_os = "linux")]
-fn cli_within(args: &[&str], limit: std::time::Duration) -> Option<Output> {
+fn cli_within(
+    args: &[&str],
+    limit: std::time::Duration,
+    running: impl FnOnce(u32),
+) -> Option<Output> {
     use std::process::Stdio;
     let mut child = Command::new(env!("CARGO_BIN_EXE_cw-cli"))
         .args(args)
@@ -27,6 +31,7 @@ fn cli_within(args: &[&str], limit: std::time::Duration) -> Option<Output> {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    running(child.id());
     let t0 = std::time::Instant::now();
     loop {
         if child.try_wait().unwrap().is_some() {
@@ -338,6 +343,8 @@ fn decode_finishes_when_the_tnc_port_does_not_answer() {
 #[cfg(target_os = "linux")]
 #[test]
 fn decode_finishes_when_the_reader_of_the_tnc_port_is_gone() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     let d = tmpdir("tncgone");
     let wav = gen(&d);
     let fifo = d.join("com15");
@@ -346,15 +353,22 @@ fn decode_finishes_when_the_reader_of_the_tnc_port_is_gone() {
         .status()
         .unwrap()
         .success());
-    // a reader that reads one byte and closes
-    let path = fifo.clone();
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open(&path) {
-            let mut b = [0u8; 1];
-            f.read_exact(&mut b).ok();
-        }
-    });
+    // the reader is there from the start, and the pipe is full: nothing that `decode` writes gets through before the reader closes. (A
+    // reader that closed after the first byte was too late on a busy computer: all of the text was in the pipe by then, and none was lost.)
+    let open = |read: bool| {
+        std::fs::OpenOptions::new()
+            .read(read)
+            .write(!read)
+            .custom_flags(0o4000) // O_NONBLOCK on Linux
+            .open(&fifo)
+            .unwrap()
+    };
+    let mut reader = open(true);
+    let mut filler = open(false);
+    for chunk in [&[b'.'; 4096][..], b"."] {
+        while filler.write(chunk).is_ok() {}
+    }
+    drop(filler);
     let args = [
         "decode",
         &wav,
@@ -366,17 +380,24 @@ fn decode_finishes_when_the_reader_of_the_tnc_port_is_gone() {
         fifo.to_str().unwrap(),
     ];
     // a hang is a failure after 60 s, and the program is killed, not left behind
-    let o = cli_within(&args, std::time::Duration::from_secs(60));
-    // lets a reader that never got a writer go (a write end opened without blocking), then joins it
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(0o4000) // O_NONBLOCK on Linux
-            .open(&fifo)
-            .ok();
-    }
-    reader.join().ok();
+    let limit = std::time::Duration::from_secs(60);
+    let o = cli_within(&args, limit, |pid| {
+        // the reader reads one byte and closes as soon as the program has the port open
+        let real = fifo.canonicalize().unwrap();
+        let has_it_open = || {
+            let fds = std::fs::read_dir(format!("/proc/{pid}/fd"));
+            fds.is_ok_and(|mut l| {
+                l.any(|f| f.is_ok_and(|f| std::fs::read_link(f.path()).is_ok_and(|p| p == real)))
+            })
+        };
+        let t0 = std::time::Instant::now();
+        while !has_it_open() && t0.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(has_it_open(), "decode never opened the TNC port");
+        reader.read_exact(&mut [0u8; 1]).unwrap();
+        drop(reader);
+    });
     let o = o.expect("decode did not finish: it hung on the TNC port");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let err = String::from_utf8_lossy(&o.stderr);
@@ -695,6 +716,28 @@ fn spots_out_writes_the_spot_of_the_scene_and_changes_nothing_else() {
     assert!(s["snr_db"].as_f64().unwrap().is_finite());
     assert!(s["t_first"].as_f64().unwrap() >= 1_795_824_000.0);
     assert!(a.lines().all(|l| l.starts_with(r#"{"call":"#)), "{a}");
+}
+
+/// T67.33f: the spot carries the speed that the screens show, not the one of the classic decoder, which said 50 WPM here.
+#[test]
+fn the_spot_of_a_weak_station_has_its_speed() {
+    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/cw-v1-s-v7");
+    let d = tmpdir("spots-weak");
+    let mut args = vec!["gen", "--out", d.to_str().unwrap()];
+    args.extend(["--text", "CQ TEST SP9ABC SP9ABC TEST", "--freq", "700"]);
+    args.extend(["--wpm", "28", "--snr", "-7"]);
+    assert!(cli(&args).status.success());
+    let (wav, out) = (d.join("clip-000000.wav"), d.join("spots.jsonl"));
+    let mut args = vec!["decode", wav.to_str().unwrap(), "--mode", "multi"];
+    args.extend(["--decoder", "neural", "--model", model]);
+    args.extend(["--qrg", "7010000", "--spots-out", out.to_str().unwrap()]);
+    let o = cli(&args);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let spots = std::fs::read_to_string(&out).unwrap();
+    let s: serde_json::Value = serde_json::from_str(spots.lines().next().unwrap()).unwrap();
+    assert_eq!(s["call"], "SP9ABC");
+    let wpm = s["wpm"].as_f64().unwrap();
+    assert!((wpm / 28.0 - 1.0).abs() < 0.1, "{wpm}");
 }
 
 #[test]

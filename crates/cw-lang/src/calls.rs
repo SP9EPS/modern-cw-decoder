@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn load_ignores_comments_blank_lines_and_white_space() {
-        let dir = std::env::temp_dir().join(format!("cw-scp-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-scp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("MASTER.SCP");
         std::fs::write(
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn from_bytes_equals_load_with_bom_comments_and_latin1() {
-        let dir = std::env::temp_dir().join(format!("cw-scp-bytes-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-scp-bytes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("MASTER.SCP");
         let mut raw = vec![0xEF, 0xBB, 0xBF];
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_bom_and_non_utf8_bytes_do_not_corrupt_the_book() {
-        let dir = std::env::temp_dir().join(format!("cw-scp-bom-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-scp-bom-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("MASTER.SCP");
         std::fs::write(&f, b"\xEF\xBB\xBFSP9ABC\nDL1XYZ\n").unwrap();

@@ -939,7 +939,7 @@ mod tests {
     /// The same with a signal on the tone of a column (7.8125 Hz each): the program knows of a station there.
     fn app_on(name: &str, seconds: f64, column: Option<usize>) -> CwApp {
         let dir =
-            std::env::temp_dir().join(format!("cw-app-letters-{name}-{}", std::process::id()));
+            cw_testkit::temp_dir().join(format!("cw-app-letters-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(Settings::default(), dir.join("settings.json"));
         app.extra.wf_orient = "horizontal".into();

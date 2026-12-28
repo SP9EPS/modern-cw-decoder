@@ -1,6 +1,7 @@
 //! The card of the next stations (FUNC2.9), the first thing of the panel of the Contest area: where the radio is, up to three stations to go to
 //! with what is heard of them and whether they can be called, the button that tunes the radio, the buttons of the queue, and what was left out.
-//! Its height does not change with what it says: no button may move away from under the pointer. The page has the
+//! Its height does not change with what it says: no button may move away from under the pointer. Only until the first station of a session has stood in
+//! it, and while no radio is connected, is it one line ([`has_stations`], T67.33a), so that an empty card does not push the exchange card down. The page has the
 //! same card without the radio (`QueueView` of `web/radar.js`).
 
 use crate::home::{home_text, HOME_KEY};
@@ -9,6 +10,7 @@ use crate::rig::NoteTone;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
 use cw_lang::chase::Free;
+use cw_lang::exch_card::ListedCall;
 use cw_lang::radar::RadarRow;
 use cw_lang::sap::{ActionKind, AwayView, QueueView, SapView, Score};
 use eframe::egui;
@@ -26,6 +28,9 @@ const TUNE_H: [f32; 2] = [32.0, 28.0];
 const AWAY_H: f32 = 20.0;
 /// The key of the button.
 pub const TUNE_KEY: &str = "Ctrl+Enter";
+
+/// The stations for which the exchange card shows a callsign of the list, by their channel (T67.20).
+pub type ListedStations = std::collections::BTreeMap<u32, cw_lang::exch_card::ListedCall>;
 
 /// Where the radio is, in words.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +106,56 @@ pub fn places(q: &QueueView, n: usize) -> Vec<u32> {
         .unwrap_or(0);
     let from = (at + 1).saturating_sub(n);
     all.into_iter().skip(from).take(n).collect()
+}
+
+/// Whether the card has more to show than that there is no station yet: a place, a station that was left out, a lost one, the way back, or stations
+/// that are all worked. Once it has, the card stays open to the end of the session (`CwApp::next_open`), whatever leaves it.
+pub fn has_stations(sap: &SapView) -> bool {
+    let q = &sap.queue;
+    let worked = |s: &Score| s.outside == Some(cw_lang::sap::Outside::Worked);
+    q.pinned.is_some()
+        || !q.slots.is_empty()
+        || !q.away.is_empty()
+        || q.lost.is_some()
+        || q.can_back
+        || sap.scores.iter().any(worked)
+}
+
+/// The card while no station has stood in it: the title with "none yet" at its end, one line; the tooltip says when one comes.
+pub fn show_empty_card(ui: &mut egui::Ui, theme: &Theme) {
+    title_line(ui, None, true, theme);
+}
+
+/// The title of the card; at its right end that the SDR in the background is off, else, in an empty card, that there is no station yet.
+fn title_line(ui: &mut egui::Ui, here: Option<&HereLine>, empty: bool, theme: &Theme) {
+    let size = egui::vec2(ui.available_width(), AWAY_H);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let title = txt().next_title;
+    let sdr_off = here.is_some_and(|h| h.sdr_off);
+    // in the room of the title, so that nothing moves; without it the band would only look empty
+    let end = if sdr_off {
+        Some((txt().ears_card_off, txt().ears_card_off_tip, theme.warn))
+    } else {
+        empty.then(|| (txt().next_empty, txt().next_none, theme.text_dim))
+    };
+    let name = match (empty, end) {
+        (true, Some((text, tip, _))) => format!("{title}: {text}. {tip}"),
+        _ => title.to_string(),
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+    let mut right = rect.right();
+    if let Some((text, tip, ink)) = end {
+        let small = FontId::proportional(f32::from(theme.caption_pt));
+        let at = egui::pos2(rect.right() - 2.0, rect.center().y);
+        let drawn = ui
+            .painter()
+            .text(at, Align2::RIGHT_CENTER, text, small, ink);
+        right = drawn.left() - 6.0;
+        resp.on_hover_text(tip);
+    }
+    let form = egui::TextFormat::simple(FontId::proportional(14.0), theme.text);
+    let at = egui::pos2(rect.left() + 2.0, rect.center().y);
+    cut(ui, at, right - at.x, title, form);
 }
 
 /// What a station is called where its frequency does not stand beside it: the callsign, and the frequency while it has none.
@@ -191,6 +246,12 @@ fn cut(ui: &egui::Ui, at: egui::Pos2, room: f32, text: &str, mut format: egui::T
     size.x
 }
 
+/// What stands at the left of the second line of a station: the callsign that the exchange card shows when it is one of the list, for the queue keeps what
+/// the channel has read and the operator would send and log that (T67.20); else the level, which the tooltip always has.
+pub fn under_call(heard: &str, listed: Option<&ListedCall>) -> String {
+    listed.map_or_else(|| heard.to_string(), |l| fill(txt().next_card, &[&l.shown]))
+}
+
 /// One station of the card, two lines. A click chooses it.
 #[allow(clippy::too_many_arguments)]
 fn station_row(
@@ -200,6 +261,7 @@ fn station_row(
     tag: &str,
     next: bool,
     freq: &str,
+    listed: Option<&ListedCall>,
     high: f32,
     theme: &Theme,
 ) -> bool {
@@ -210,7 +272,11 @@ fn station_row(
     let heard = heard_text(r);
     let free = score.map_or(Free::Unknown, |s| s.free);
     let state = free_text(free);
-    let name = format!("{tag}  {call}  {freq}  {heard}  {state}");
+    let under = under_call(&heard, listed);
+    let name = match listed {
+        Some(_) => format!("{tag}  {call}  {under}  {freq}  {heard}  {state}"),
+        None => format!("{tag}  {call}  {freq}  {heard}  {state}"),
+    };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, next, &name));
     if next {
         ui.painter().rect(
@@ -251,15 +317,15 @@ fn station_row(
         },
     );
     form.italics = free == Free::Ending;
-    let heard_w = text_w(ui, &heard, small.clone());
-    let room = right - left - heard_w - 8.0;
+    let under_w = text_w(ui, &under, small.clone());
+    let room = right - left - under_w - 8.0;
     let w = text_w(ui, state, small.clone()).min(room);
     p.text(
         egui::pos2(left, y2),
         Align2::LEFT_CENTER,
-        &heard,
+        &under,
         small,
-        theme.text_dim,
+        listed.map_or(theme.text_dim, |_| theme.text),
     );
     cut(ui, egui::pos2(right - w - 1.0, y2), w + 1.0, state, form);
     let why = score.and_then(sap_texts).map_or(Vec::new(), |x| {
@@ -269,6 +335,9 @@ fn station_row(
     let resp = resp.on_hover_ui(|ui| {
         ui.label(egui::RichText::new(&call).monospace().strong());
         ui.label(format!("{heard}  {state}").trim());
+        if let Some(l) = listed {
+            ui.label(format!("• {under}: {}", crate::listed::tip(&l.read)));
+        }
         for w in &why {
             ui.label(format!("• {w}"));
         }
@@ -511,12 +580,14 @@ fn away_line(
 
 /// Draws the inside of the card. `here`: where the radio is, `None` without a connected radio (then there is no button that tunes it either).
 /// `freq` words the frequency of a station; `low`: two stations and the buttons in one line.
+#[allow(clippy::too_many_arguments)]
 pub fn show_next_card(
     ui: &mut egui::Ui,
     rows: &[RadarRow],
     sap: &SapView,
     here: Option<&HereLine>,
     freq: &dyn Fn(&RadarRow) -> String,
+    listed: &ListedStations,
     low: bool,
     theme: &Theme,
 ) -> Option<NextOut> {
@@ -529,27 +600,7 @@ pub fn show_next_card(
             out = Some(NextOut::Act(ActionKind::Restore, Some(c)));
         }
     } else {
-        let size = egui::vec2(ui.available_width(), AWAY_H);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-        let title = txt().next_title;
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
-        let form = egui::TextFormat::simple(FontId::proportional(14.0), theme.text);
-        if here.is_some_and(|h| h.sdr_off) {
-            // in the room of the title, so that nothing moves; without it the band would only look empty
-            let small = FontId::proportional(f32::from(theme.caption_pt));
-            let at = egui::pos2(rect.right() - 2.0, rect.center().y);
-            let ink = theme.warn;
-            ui.painter()
-                .text(at, Align2::RIGHT_CENTER, txt().ears_card_off, small, ink);
-            resp.on_hover_text(txt().ears_card_off_tip);
-        }
-        cut(
-            ui,
-            egui::pos2(rect.left() + 2.0, rect.center().y),
-            rect.width() - 2.0,
-            title,
-            form,
-        );
+        title_line(ui, here, false, theme);
     }
     if let Some(h) = here {
         here_lines(ui, h, theme);
@@ -575,7 +626,8 @@ pub fn show_next_card(
         let tag = q.tag(r.channel).unwrap_or_default();
         let score = sap.scores.iter().find(|s| s.channel == r.channel);
         let is_next = next == Some(r.channel);
-        if station_row(ui, r, score, &tag, is_next, &freq(r), row_h, theme) {
+        let card = listed.get(&r.channel);
+        if station_row(ui, r, score, &tag, is_next, &freq(r), card, row_h, theme) {
             out = Some(NextOut::Act(ActionKind::Select, Some(r.channel)));
         }
     }
@@ -634,6 +686,7 @@ mod tests {
             freshness: Freshness::Live,
             closed_for_s: None,
             wpm: Some(28.0),
+            last_wpm: None,
             baud: None,
             shift_hz: None,
             snr_db: Some(18.0),
@@ -669,6 +722,16 @@ mod tests {
             assert!(line.ends_with(&word), "{free:?}: {line}");
             assert_eq!(next_is_free(&sap), green, "{free:?}");
         }
+    }
+
+    #[test]
+    fn a_station_says_which_callsign_the_card_has_for_it() {
+        let l = ListedCall {
+            shown: "DL1ABC".into(),
+            read: "DL1ABD".into(),
+        };
+        assert_eq!(under_call("słyszę 18 dB", Some(&l)), "karta: DL1ABC");
+        assert_eq!(under_call("słyszę 18 dB", None), "słyszę 18 dB");
     }
 
     #[test]
@@ -715,5 +778,34 @@ mod tests {
             left_s: Some(74),
         };
         assert_eq!(away_text(&a, &[row()], &hz), "1450 Hz · 74 s");
+    }
+
+    #[test]
+    fn a_card_with_nothing_but_its_line_has_no_station_and_a_place_or_the_way_back_opens_it() {
+        let with = |queue: QueueView| {
+            has_stations(&SapView {
+                version: "sap-1",
+                profile: Default::default(),
+                scores: Vec::new(),
+                queue,
+            })
+        };
+        assert!(!with(QueueView::default()), "nothing heard yet");
+        assert!(with(QueueView {
+            slots: vec![1],
+            ..Default::default()
+        }));
+        assert!(with(QueueView {
+            pinned: Some(1),
+            ..Default::default()
+        }));
+        assert!(with(QueueView {
+            lost: Some(1),
+            ..Default::default()
+        }));
+        assert!(with(QueueView {
+            can_back: true,
+            ..Default::default()
+        }));
     }
 }

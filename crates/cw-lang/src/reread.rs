@@ -134,7 +134,7 @@ impl Judged {
         // the letters before which nothing is missing in their word; the last text may have ended in the middle of the first one
         let (mut letters, mut whole) = std::mem::take(&mut c.word);
         let mut last_word = 0;
-        for ch in chars.iter() {
+        for ch in chars.iter().filter(|ch| !ch.is_word_cut()) {
             if ch.token == SPACE {
                 (last_word, whole) = (letters.len(), true);
                 continue;
@@ -147,6 +147,9 @@ impl Judged {
         calls.retain(|x| letters.iter().any(|t| (t - x.t_last).abs() < SLACK_S));
         let mut spaced = c.spaced;
         chars.retain(|ch| {
+            if ch.is_word_cut() {
+                return true;
+            }
             let space = ch.token == SPACE;
             let stays = if space { !spaced } else { read(ch.time_s) };
             spaced = if stays { space } else { spaced };

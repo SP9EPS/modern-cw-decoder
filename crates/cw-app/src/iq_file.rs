@@ -352,6 +352,7 @@ impl CwApp {
         }
         open.path = Some(path);
         self.iq_file = Some(open);
+        self.drop_stopped_band();
         self.ui_error = None;
         self.state.last_error = None;
         self.state.decoder_failed = None;
@@ -365,7 +366,9 @@ impl CwApp {
     /// The panel of the IQ file is drawn in the place of the waterfall: a file is open and no source runs (a source that is
     /// started over it takes the place and keeps what was typed; the panel comes back when the source stops).
     pub(crate) fn iq_panel_shown(&self) -> bool {
-        self.iq_file.is_some() && (!self.receiving() || self.iq_over_scene)
+        // (the last table of the stopped band mode is read first; a Clear gives the place back to the file)
+        let table = self.band.is_none() && self.band_shown();
+        self.iq_file.is_some() && !table && (!self.receiving() || self.iq_over_scene)
     }
 
     /// The panel of the open IQ file, in the place of the waterfall.
@@ -550,13 +553,13 @@ fn center_lines_for(info: &IqFileInfo, typed: &str) -> Vec<(String, Level)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use cw_iq::info::{probe_reader, Probe};
     use cw_iq::iqfile::{header_bytes, IqHeader, SampleFormat};
     use std::io::Cursor;
 
-    fn info(center: Option<f64>) -> IqFileInfo {
+    pub(crate) fn info(center: Option<f64>) -> IqFileInfo {
         let bytes = header_bytes(
             &IqHeader {
                 sample_rate: 96_000,

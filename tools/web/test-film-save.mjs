@@ -3,13 +3,13 @@
 // usage: node tools/web/test-film-save.mjs [DIR]   (needs no build of the page; DIR keeps the recordings)
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { checkPage, measure } from './film-check.mjs';
 import { filmFormat } from '../../web/film-save.js';
+import { tempDir } from './tmp.mjs';
 
 let failed = 0;
 const check = (name, ok, more = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ` ${more}`}`); if (!ok) failed++; };
@@ -18,8 +18,43 @@ check('MP4 with H.264 and AAC is wanted most', filmFormat(() => true).type === '
 check('a browser with WebM only gives WebM', filmFormat((t) => t.includes('webm')).type === 'video/webm;codecs=vp9,opus' && filmFormat((t) => t.includes('webm')).ext === 'webm');
 check('a browser that records nothing has no format', filmFormat(() => false) === null);
 
+/** From this share of the processors for other programs on, a recording that lost frames is made again. */
+const BUSY = 0.1;
+/** Starts to count; the function it gives says which share of the processors programs outside this test had since then (0 where there is no /proc). */
+function workOfOthers() {
+  const now = () => {
+    try {
+      const cpu = fs.readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1, 9).map(Number); // user nice system idle iowait irq softirq steal
+      const all = cpu.reduce((a, b) => a + b, 0);
+      const procs = new Map();
+      for (const pid of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+        try {
+          const f = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' '); // from the state on: parent 1, time of its own 11 and 12, of its ended children 13 and 14
+          procs.set(Number(pid), { parent: Number(f[1]), time: [11, 12, 13, 14].reduce((a, i) => a + Number(f[i]), 0) });
+        } catch {} // (it has ended)
+      }
+      const mine = (pid) => pid === process.pid || (procs.has(pid) && mine(procs.get(pid).parent));
+      return { all, work: all - cpu[3] - cpu[4], own: [...procs].filter(([pid]) => mine(pid)).reduce((a, [, p]) => a + p.time, 0) };
+    } catch { return null; }
+  };
+  const from = now();
+  return () => {
+    const to = now();
+    return from && to && to.all > from.all ? Math.max(0, (to.work - from.work - (to.own - from.own)) / (to.all - from.all)) : 0;
+  };
+}
+/** Waits up to `s` seconds until the other programs have left the processors alone for three seconds; false when they did not. */
+async function quiet(s) {
+  for (const end = Date.now() + 1000 * s; Date.now() < end;) {
+    const others = workOfOthers();
+    await new Promise((r) => setTimeout(r, 3000));
+    if (others() < BUSY) return true;
+  }
+  return false;
+}
+
 const keep = process.argv[2];
-const dir = keep ?? fs.mkdtempSync(path.join(os.tmpdir(), 'film-save-'));
+const dir = keep ?? tempDir('film-save-');
 const html = checkPage();
 // the same page in a browser without MP4 (Firefox)
 const htmlWebm = html.replace(/  'video\/mp4[^\n]*\n/g, '');
@@ -43,17 +78,30 @@ try {
     await page.goto(url);
     await page.waitForFunction(() => window.ready);
     check(`${where}: the page tells of WebM before the recording`, await page.isVisible('#webm') === webm);
-    await page.click('#go-pomiar');
-    await page.waitForSelector('#out-pomiar .save', { timeout: 40000 }).catch(() => {});
-    const said = await page.textContent('#out-pomiar');
-    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('#out-pomiar .save')]);
-    const saved = path.join(dir, download.suggestedFilename());
-    await download.saveAs(saved);
+    // a film is recorded while it plays, so other work on the computer costs it frames. A recording beyond a threshold says nothing of the page when
+    // other programs had the processors meanwhile: then it is made again when they have ended. On a quiet computer the first one decides
+    let said = '';
+    let download = null;
+    let saved = '';
+    let m = null;
+    for (let turn = 1; turn <= 4; turn++) {
+      const others = workOfOthers();
+      await page.click('#go-pomiar'); // (it waits until the button works again; the click takes the link of the last film away)
+      await page.waitForSelector('#out-pomiar .save', { timeout: 60000 }).catch(() => {});
+      said = await page.textContent('#out-pomiar');
+      [download] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#out-pomiar .save')]);
+      saved = path.join(dir, download.suggestedFilename());
+      await download.saveAs(saved);
+      const busy = others();
+      if (!ffmpeg) break;
+      m = measure(saved);
+      console.log(`${where}, recording ${turn}, other programs had ${Math.round(100 * busy)} % of the processors:`, JSON.stringify(m), said.slice(0, 120));
+      if ((m.frames >= 285 && m.worst_ms <= 50) || busy < BUSY) break;
+      if (!(await quiet(300))) { console.log('the computer stays busy with other programs: this test needs a quiet one'); break; }
+    }
     check(`${where}: a file is saved under a name of its own`, fs.statSync(saved).size > 1e5 && download.suggestedFilename().endsWith(webm ? '-serwer.webm' : `-${where}.mp4`), said);
     check(`${where}: nothing but the page is asked for`, asked.length === 1 && errors.length === 0, JSON.stringify([asked, errors]));
     if (ffmpeg) {
-      const m = measure(saved);
-      console.log(JSON.stringify(m), said.slice(0, 120));
       check(`${where}: at least 95 % of the frames are in the file`, m.frames >= 285, `${m.frames} of ${m.of}`);
       check(`${where}: sound and picture at most 50 ms apart`, m.worst_ms <= 50, `${m.offsets_ms}`);
     }
@@ -63,7 +111,7 @@ try {
       await page.click('#go-pomiar');
       await page.waitForTimeout(1000);
       await hide(true);
-      await page.waitForFunction(() => !document.getElementById('go-pomiar').disabled, null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.getElementById('go-pomiar').disabled, null, { timeout: 30000 });
       check('a hidden page breaks the recording off and leaves no file', (await page.textContent('#out-pomiar')).startsWith('Przerwane') && (await page.locator('#out-pomiar .save').count()) === 0);
       await hide(false);
       const stopped = await page.evaluate(async () => {
@@ -79,6 +127,5 @@ try {
 } finally {
   await browser.close();
   server.close();
-  if (!keep) fs.rmSync(dir, { recursive: true, force: true });
 }
 if (failed) { console.log('failed'); process.exit(1); }

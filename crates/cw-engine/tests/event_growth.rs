@@ -92,6 +92,7 @@ fn name(e: &EngineEvent) -> &'static str {
     match e {
         EngineEvent::Spectrum { .. } => "Spectrum",
         EngineEvent::ChannelOpened { .. } => "ChannelOpened",
+        EngineEvent::WordCut { .. } => "WordCut",
         EngineEvent::ChannelClosed { .. } => "ChannelClosed",
         EngineEvent::Features { .. } => "Features",
         EngineEvent::Status { .. } => "Status",
@@ -106,6 +107,7 @@ fn name(e: &EngineEvent) -> &'static str {
         EngineEvent::CallCandidate(_) => "CallCandidate",
         EngineEvent::Char { .. } => "Char",
         EngineEvent::KeyRun { .. } => "KeyRun",
+        EngineEvent::KeyDown { .. } => "KeyDown",
         EngineEvent::PileupWord(_) => "PileupWord",
         EngineEvent::PileupReset => "PileupReset",
         EngineEvent::DialTurned { .. } => "DialTurned",

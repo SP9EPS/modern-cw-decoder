@@ -48,13 +48,36 @@ pub(super) struct Word {
     said: f32,
     /// The chance that the text is a conversation, as the words before this one tell it.
     talk: f32,
+    /// How much of a report it is so far; always `Report::No` without [`SecondConfig::number_after_report`].
+    report: Report,
+}
+
+/// How much of a report (`5NN`, `599`, `ENN`) a word is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Report {
+    #[default]
+    No,
+    /// The word begins,
+    Begins,
+    /// has the `5`,
+    Five,
+    /// or the `E` in place of it,
+    Cut,
+    /// lacks an `N`,
+    LacksN,
+    /// or a `9`,
+    LacksNine,
+    /// or is a report.
+    Whole,
+    /// The word begins right after a report.
+    After,
 }
 
 impl Word {
     /// Whether two states have the same places in the lists after the same callsign.
     #[inline]
     pub fn same(&self, x: &Word) -> bool {
-        (self.at, self.last, self.usual_at) == (x.at, x.last, x.usual_at)
+        (self.at, self.last, self.usual_at, self.report) == (x.at, x.last, x.usual_at, x.report)
     }
 }
 
@@ -72,6 +95,8 @@ pub(super) struct Language<'a> {
     p_word: f32,
     p_talk: f32,
     p_turn: f32,
+    /// The tokens `5`, `E`, `N`, `9` when the word after a report is a number.
+    report: Option<[u8; 4]>,
 }
 
 /// The chance of something when a text is a conversation with the chance `talk`: `p` = that in other traffic, and in a conversation.
@@ -104,6 +129,28 @@ impl<'a> Language<'a> {
             },
             p_talk: talk.map_or(0.0, |_| cfg.p_talk as f32),
             p_turn: cfg.p_turn as f32,
+            report: (cfg.number_after_report)
+                .then(|| cw_core::token::encode_lossy("5EN9").try_into().ok())
+                .flatten(),
+        }
+    }
+
+    /// How much of a report a word is that was `x` and goes on with `token`; the next word after a space.
+    #[inline]
+    fn report_after(&self, x: Report, token: u8) -> Report {
+        let Some([five, e, n, nine]) = self.report else {
+            return Report::No;
+        };
+        match x {
+            Report::Whole if token == SPACE => Report::After,
+            _ if token == SPACE => Report::Begins,
+            Report::Begins | Report::After if token == five => Report::Five,
+            Report::Begins | Report::After if token == e => Report::Cut,
+            Report::Five if token == nine => Report::LacksNine,
+            Report::Five | Report::Cut if token == n => Report::LacksN,
+            Report::LacksN if token == n => Report::Whole,
+            Report::LacksNine if token == nine => Report::Whole,
+            _ => Report::No,
         }
     }
 
@@ -183,26 +230,37 @@ impl<'a> Language<'a> {
 
     /// The chance that a word repeats a certain callsign that was sent before it. `x` = the state at its start.
     pub fn again(&self, x: &Word) -> f32 {
+        if x.report == Report::After {
+            return 0.0;
+        }
         both(x.talk, self.p_rep)
     }
 
     /// The start of a word at the start of a transmission.
     #[inline]
     pub fn start(&self) -> Word {
-        self.word_after(0, self.p_talk)
+        let begins = self.report_after(Report::No, SPACE);
+        self.word_after(0, self.p_talk, begins)
     }
 
     /// The start of a word after the callsign `last` (0 = none) in a text that is a conversation with the chance `talk`.
+    /// A number after a `report` is neither that callsign nor one of the list.
     #[inline]
-    fn word_after(&self, last: u32, talk: f32) -> Word {
-        let p_rep = if last == 0 { [0.0; 2] } else { self.p_rep };
+    fn word_after(&self, last: u32, talk: f32, report: Report) -> Word {
+        let is_number = report == Report::After;
+        let p_list = if is_number { [0.0; 2] } else { self.p_list };
+        let p_rep = match last {
+            0 => [0.0; 2],
+            _ if is_number => [0.0; 2],
+            _ => self.p_rep,
+        };
         let rest = [
-            1.0 - self.p_list[0] - p_rep[0],
-            1.0 - self.p_list[1] - p_rep[1] - self.p_word,
+            1.0 - p_list[0] - p_rep[0],
+            1.0 - p_list[1] - p_rep[1] - self.p_word,
         ];
         Word {
             at: 0,
-            listed: both(talk, self.p_list),
+            listed: both(talk, p_list),
             last,
             again: both(talk, p_rep),
             usual_at: if self.p_word > 0.0 { 0 } else { OUT },
@@ -210,6 +268,7 @@ impl<'a> Language<'a> {
             own: (1.0 - talk) * rest[0],
             said: talk * rest[1],
             talk,
+            report,
         }
     }
 
@@ -250,13 +309,14 @@ impl<'a> Language<'a> {
             p += usual + said;
         }
         let p = p.max(f32::MIN_POSITIVE);
+        let report = self.report_after(x.report, token);
         let after = if end {
             let last = if chance > 0.0 { x.at } else { x.last };
             let talk = match self.talk {
                 Some(_) => self.is_talk(&x, [listed, again, usual + said], p),
                 None => 0.0,
             };
-            self.word_after(last, talk)
+            self.word_after(last, talk, report)
         } else {
             Word {
                 at: to,
@@ -268,6 +328,7 @@ impl<'a> Language<'a> {
                 own: own / p,
                 said: said / p,
                 talk: x.talk,
+                report,
             }
         };
         let history = Past {
@@ -323,6 +384,55 @@ mod tests {
         // without the list the letters are those of the character model
         let (p, _, _) = without.next(without.begin(), without.start(), 7);
         assert!((p - table.ln_p(table.start(), 7)).abs() < 1e-6);
+    }
+
+    /// T67.46a: `9TT` right after the report stays a number, also with a callsign in the list that is one letter more (`E9TT`, invented).
+    #[test]
+    fn the_word_after_a_report_is_a_number_and_no_callsign_of_the_list() {
+        let table = CharTable::every_letter();
+        let calls = CallTree::new(["K1ABC", "E9TT"]);
+        let off = SecondConfig::default();
+        let on = SecondConfig {
+            number_after_report: true,
+            ..off.clone()
+        };
+        let [off, on] = [&off, &on].map(|c| Language::new(&table, &calls, None, None, c));
+        // how much more likely the callsign is than its letters alone
+        let none = CallTree::default();
+        let letters = read(
+            &Language::new(&table, &none, None, None, &SecondConfig::default()),
+            "E9TT ",
+        )
+        .0;
+        let gain = |l: &Language, before: &str| {
+            read(l, &format!("{before}E9TT ")).0 - read(l, before).0 - letters
+        };
+        for report in ["5NN ", "K1ABC 599 ", "5NN 9 ENN ", "E9TT 5NN "] {
+            assert!(gain(&off, report) > 5.0, "{report}");
+            assert!(gain(&on, report).abs() < 1e-3, "{report}");
+            // the sum over all tokens stays 1
+            let (_, x) = read(&on, report);
+            let h = on.begin();
+            let sum: f32 = (0..cw_core::consts::VOCAB as u8)
+                .map(|t| on.next(h, x, t).0.exp())
+                .sum();
+            assert!((sum - 1.0).abs() < 1e-3, "{report} {sum}");
+            // a sign that lost its start is not looked for either
+            let word = cw_core::token::encode("E9TT").unwrap();
+            assert_eq!(on.listed(&x, &word), f32::NEG_INFINITY);
+            let y = read(&off, report).1;
+            assert!(on.again(&x) == 0.0 && off.again(&y) > 0.0);
+        }
+        // everywhere else the callsign is as likely as before: only the word right after a whole report is a number
+        for before in ["", "DE ", "5NN 9 ", "5N ", "59 ", "5NNN ", "N5NN ", "5NN5 "] {
+            assert!(
+                (gain(&on, before) - gain(&off, before)).abs() < 1e-3,
+                "{before}"
+            );
+        }
+        // two texts with another past of a report have another future
+        let [a, b] = ["5NN ", "9NN "].map(|t| read(&on, t).1);
+        assert!(!a.same(&b));
     }
 
     #[test]

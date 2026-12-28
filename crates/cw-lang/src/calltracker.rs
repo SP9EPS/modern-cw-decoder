@@ -9,14 +9,17 @@
 //! character can resolve it. Opposing readings are not thrown away (T27.1): per position the
 //! evidence of every letter is summed over all merged readings, the letter with the most
 //! evidence is shown, and the reported confidence of the position is lowered by the evidence
-//! against it. The tracker does not change what the decoder decodes.
+//! against it. Two callsigns of the book that differ in a letter are two stations once one of them
+//! was read twice (T67.46a). The tracker does not change what the decoder decodes.
 
 use crate::calls::CallBook;
+use crate::exchange::{cut_number, is_report};
 use crate::turns::FastTurns;
 use crate::words::{masked_call_ok, CALL_MIN_CONF};
 use cw_core::decoder::DecodedChar;
 use cw_core::score::callsign_shaped;
 use cw_core::token::{token_str, SPACE};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Settings of the tracker.
@@ -28,6 +31,8 @@ pub struct TrackerConfig {
     pub max_freq_diff_hz: f64,
     /// Largest time gap (s) between two words that are merged.
     pub max_gap_s: f64,
+    /// A number right after a report is taken for a callsign when it has the shape of one (`5NN 4T2`), as before T67.46d: only the spots ask for that.
+    pub report_numbers: bool,
 }
 
 impl Default for TrackerConfig {
@@ -36,6 +41,7 @@ impl Default for TrackerConfig {
             min_conf: CALL_MIN_CONF,
             max_freq_diff_hz: 50.0,
             max_gap_s: 60.0,
+            report_numbers: false,
         }
     }
 }
@@ -149,6 +155,12 @@ pub const ALT_MIN_PROB: f32 = 0.25;
 /// one. The cap makes every sure reading worth at most `-ln(1e-3)` (about 6.9).
 const MISS_FLOOR: f32 = 1e-3;
 
+/// So many of the newest words of a candidate are kept with their readings: a station that calls CQ all day adds one every few seconds (T67.46a).
+const WORDS_KEPT: usize = 32;
+
+/// So many spellings of a candidate are counted; the rarest one makes room for a new one.
+const SPELLINGS_KEPT: usize = 64;
+
 /// One reading of a character: the letter, the decoder's confidence and its runner-up.
 #[derive(Clone, Debug)]
 struct Reading {
@@ -252,6 +264,10 @@ impl Slot {
     }
 }
 
+/// The number of an exchange begins at most so long after its report, from letter to letter, seconds [P].
+const NUMBER_WITHIN_S: f64 = 3.0;
+
+#[derive(Clone)]
 struct Pending {
     channel: u32,
     freq_hz: f64,
@@ -261,10 +277,18 @@ struct Pending {
     t_last: f64,
 }
 
+impl Pending {
+    fn letters(&self) -> impl Iterator<Item = char> + '_ {
+        self.slots.iter().map(|r| r.ch)
+    }
+}
+
 struct Cand {
     slots: Vec<Slot>,
-    /// The letters read by every combined word (for `agree`).
-    words: Vec<Vec<char>>,
+    /// The newest combined words, at most [`WORDS_KEPT`]: of them the callsign that leaves the candidate again is made ([`CallTracker::apart`]).
+    words: VecDeque<Pending>,
+    /// How many of all combined words had these letters, in order of first appearance (at most [`SPELLINGS_KEPT`]).
+    spellings: Vec<(String, u32)>,
     seen: u32,
     t_first: f64,
     t_last: f64,
@@ -275,11 +299,100 @@ struct Cand {
     channel: u32,
 }
 
+impl Cand {
+    /// The candidate of one word.
+    fn new(p: Pending) -> Self {
+        Cand {
+            slots: p.slots.iter().map(Slot::new).collect(),
+            seen: 1,
+            t_first: p.t_first,
+            t_last: p.t_last,
+            freq_hz: p.freq_hz,
+            fmin: p.freq_hz,
+            fmax: p.freq_hz,
+            channel: p.channel,
+            spellings: vec![(p.letters().collect(), 1)],
+            words: VecDeque::from([p]),
+        }
+    }
+
+    /// One more word.
+    fn join(&mut self, p: Pending) {
+        for (a, b) in self.slots.iter_mut().zip(&p.slots) {
+            a.add(b);
+        }
+        self.seen += 1;
+        self.t_first = self.t_first.min(p.t_first);
+        self.t_last = self.t_last.max(p.t_last);
+        self.freq_hz = p.freq_hz;
+        self.channel = p.channel;
+        self.fmin = self.fmin.min(p.freq_hz);
+        self.fmax = self.fmax.max(p.freq_hz);
+        self.count(p.letters().collect(), 1);
+        if self.words.len() == WORDS_KEPT {
+            self.words.pop_front();
+        }
+        self.words.push_back(p);
+    }
+
+    /// Counts `n` more words with the letters `call`.
+    fn count(&mut self, call: String, n: u32) {
+        if let Some(s) = self.spellings.iter_mut().find(|s| s.0 == call) {
+            s.1 += n;
+            return;
+        }
+        if self.spellings.len() == SPELLINGS_KEPT {
+            let rarest = (0..SPELLINGS_KEPT).min_by_key(|&i| self.spellings[i].1);
+            rarest.map(|i| self.spellings.remove(i));
+        }
+        self.spellings.push((call, n));
+    }
+
+    /// Takes the words with the letters `call` out: the candidate without them, and the one of them alone (`None`: none of them is kept). The letters are
+    /// voted on anew by the kept words, the counts are those of all words. `None` when no other word is kept.
+    fn without(&self, call: &str) -> Option<(Cand, Option<Cand>)> {
+        let (its, others): (Vec<_>, Vec<_>) = self
+            .words
+            .iter()
+            .cloned()
+            .partition(|w| w.letters().eq(call.chars()));
+        let mut rest = Cand::of(others)?;
+        let n = self.read(call);
+        if self.seen as usize > self.words.len() {
+            rest.seen = self.seen - n;
+            rest.t_first = self.t_first;
+            rest.fmin = self.fmin;
+            rest.fmax = self.fmax;
+            rest.spellings = self.spellings.clone();
+            rest.spellings.retain(|s| s.0 != call);
+        }
+        Some((rest, Cand::of(its)))
+    }
+
+    /// The candidate of `words`, `None` without one.
+    fn of(words: Vec<Pending>) -> Option<Self> {
+        let mut words = words.into_iter();
+        let mut c = Cand::new(words.next()?);
+        words.for_each(|p| c.join(p));
+        Some(c)
+    }
+
+    /// How many of its words read the letters `call`.
+    fn read(&self, call: &str) -> u32 {
+        let its = self.spellings.iter().find(|s| s.0 == call);
+        its.map_or(0, |s| s.1)
+    }
+}
+
 /// Combines the repeats of callsigns. Feed it with [`CallTracker::push`] in stream order.
 pub struct CallTracker {
     cfg: TrackerConfig,
     book: Option<Arc<CallBook>>,
     pending: Vec<Pending>,
+    /// The channels whose last word was `DE`: a callsign follows.
+    after_de: Vec<u32>,
+    /// Channels whose last word was a report, with the number that followed it, empty before it.
+    after_report: Vec<(u32, String, f64)>,
     cands: Vec<Cand>,
     turns: FastTurns,
 }
@@ -291,6 +404,8 @@ impl CallTracker {
             cfg,
             book,
             pending: Vec::new(),
+            after_de: Vec::new(),
+            after_report: Vec::new(),
             cands: Vec::new(),
             turns: FastTurns::default(),
         }
@@ -305,6 +420,10 @@ impl CallTracker {
     /// One decoded character of channel `channel`, tuned to `freq_hz`. A space ends the word of
     /// that channel; if that word was a callsign, the candidate it made or joined is returned.
     pub fn push(&mut self, channel: u32, freq_hz: f64, ch: &DecodedChar) -> Option<CallCandidate> {
+        if ch.is_word_cut() {
+            self.pending.retain(|p| p.channel != channel);
+            return None;
+        }
         if ch.token == SPACE {
             return self.end_word(channel);
         }
@@ -357,7 +476,9 @@ impl CallTracker {
     /// Ends the open word of `channel` (the channel closed); returns the candidate it made or
     /// joined, if it was a callsign.
     pub fn end_channel(&mut self, channel: u32) -> Option<CallCandidate> {
-        self.end_word(channel)
+        let last = self.end_word(channel);
+        self.after_report.retain(|(c, ..)| *c != channel);
+        last
     }
 
     /// Ends all open words (end of the stream); returns the candidates they made or joined.
@@ -373,6 +494,29 @@ impl CallTracker {
         let i = self.pending.iter().position(|p| p.channel == channel)?;
         let p = self.pending.remove(i);
         let raw: String = p.slots.iter().map(|s| s.ch).collect();
+        let after_de = self.after_de.contains(&channel);
+        self.after_de.retain(|c| *c != channel);
+        if raw == "DE" {
+            self.after_de.push(channel);
+        }
+        // in the transmission of the report a word of the list is a number too (`5NN T6A`), later another station may send
+        let at_once = |(c, _, t): &(u32, String, f64)| {
+            *c == channel && p.t_first - t <= crate::over::OVER_GAP_S
+        };
+        let same_over = self.after_report.iter().any(at_once);
+        let number = self.report_number(channel, &raw, (p.t_first, p.t_last));
+        // `RIG K3 ES` without its gap, unless that callsign is on the list, was sent after `DE` or is known already
+        let is_known = || {
+            let listed = self.book.as_ref().is_some_and(|b| b.contains(&raw));
+            let is_it = |c: &Cand| c.read(&raw) > 0;
+            listed && !(number && same_over) || after_de || self.cands.iter().any(is_it)
+        };
+        if crate::words::rig_before_es(&raw).is_some() && !is_known() {
+            return None;
+        }
+        if number && !self.cfg.report_numbers && !is_known() {
+            return None;
+        }
         if p.bad || !callsign_shaped(&raw) || crate::words::is_call_lookalike(&raw) {
             return None;
         }
@@ -386,6 +530,40 @@ impl CallTracker {
         Some(self.view(at)).filter(|c| masked_call_ok(&c.text))
     }
 
+    /// Whether the word `raw` of `channel` is the number of an exchange: digits and cut digits right after a report, or the same once more.
+    /// `first_s` and `last_s`: its first and last letter. After a longer pause somebody else may send, and `9A5N` is a callsign.
+    fn report_number(&mut self, channel: u32, raw: &str, (first_s, last_s): (f64, f64)) -> bool {
+        self.after_report
+            .retain(|(c, _, t)| *c != channel || first_s - t <= NUMBER_WITHIN_S);
+        let i = self.after_report.iter().position(|(c, ..)| *c == channel);
+        if is_report(raw) {
+            match i.and_then(|i| self.after_report.get_mut(i)) {
+                Some((_, number, t)) => (*number, *t) = (String::new(), last_s),
+                None => self.after_report.push((channel, String::new(), last_s)),
+            }
+            return false;
+        }
+        let Some(i) = i else {
+            return false;
+        };
+        let open = self.after_report.get_mut(i).map(|(_, number, t)| {
+            *t = last_s;
+            number
+        });
+        match open {
+            // `5NN NR 4T2`, `5NN 4T2 BK 4T2`
+            Some(_) if matches!(raw, "NR" | "BK") => false,
+            Some(number) if cut_number(raw).is_some() && (number.is_empty() || number == raw) => {
+                *number = raw.to_string();
+                true
+            }
+            _ => {
+                self.after_report.remove(i);
+                false
+            }
+        }
+    }
+
     /// Number of differences between a candidate and a word (`None`: they cannot be merged).
     fn distance(&self, c: &Cand, p: &Pending) -> Option<usize> {
         if c.slots.len() != p.slots.len()
@@ -395,10 +573,7 @@ impl CallTracker {
         }
         // the gap limits only the merging of readings that differ: the same text again joins its chip, however long ago
         // (a ragchew over is longer than the gap, L8-d8)
-        let same_text = c
-            .words
-            .iter()
-            .any(|w| w.iter().copied().eq(p.slots.iter().map(|r| r.ch)));
+        let same_text = c.read(&p.letters().collect::<String>()) > 0;
         if !same_text && (p.t_first - c.t_last).max(c.t_first - p.t_last) > self.cfg.max_gap_s {
             return None;
         }
@@ -409,7 +584,21 @@ impl CallTracker {
             .zip(&p.slots)
             .filter(|(a, b)| a.conf() >= m && b.conf >= m && a.ch() != b.ch)
             .count();
-        (d <= 1).then_some(d)
+        (d == 0 || d == 1 && !self.apart(c, p)).then_some(d)
+    }
+
+    /// Whether the candidate and the word, which differ in a letter, are two stations (T67.46a): both are callsigns of the book, read without doubt, and one
+    /// of them was read so before.
+    fn apart(&self, c: &Cand, p: &Pending) -> bool {
+        let m = self.cfg.min_conf;
+        let sure = c.slots.iter().all(|s| s.conf() >= m) && p.slots.iter().all(|r| r.conf >= m);
+        let shown: String = c.slots.iter().map(Slot::ch).collect();
+        let read: String = p.letters().collect();
+        let known = |call| self.book.as_ref().is_some_and(|b| b.contains(call));
+        sure && shown != read
+            && known(&shown)
+            && known(&read)
+            && (c.read(&shown) > 1 || c.read(&read) > 0)
     }
 
     /// Merges the word into a candidate or makes a new one; returns the candidate's index.
@@ -421,37 +610,34 @@ impl CallTracker {
                 a.1.cmp(&b.1)
                     .then(self.cands[b.0].t_last.total_cmp(&self.cands[a.0].t_last))
             });
-        match best {
-            None => {
-                self.cands.push(Cand {
-                    slots: p.slots.iter().map(Slot::new).collect(),
-                    words: vec![p.slots.iter().map(|r| r.ch).collect()],
-                    seen: 1,
-                    t_first: p.t_first,
-                    t_last: p.t_last,
-                    freq_hz: p.freq_hz,
-                    fmin: p.freq_hz,
-                    fmax: p.freq_hz,
-                    channel: p.channel,
-                });
-                self.cands.len() - 1
-            }
-            Some((i, _)) => {
-                let c = &mut self.cands[i];
-                for (a, b) in c.slots.iter_mut().zip(&p.slots) {
-                    a.add(b);
-                }
-                c.words.push(p.slots.iter().map(|r| r.ch).collect());
-                c.seen += 1;
-                c.t_first = c.t_first.min(p.t_first);
-                c.t_last = c.t_last.max(p.t_last);
-                c.freq_hz = p.freq_hz;
-                c.channel = p.channel;
-                c.fmin = c.fmin.min(p.freq_hz);
-                c.fmax = c.fmax.max(p.freq_hz);
-                i
-            }
+        if let Some((i, _)) = best {
+            self.cands[i].join(p);
+            return i;
         }
+        // read once before, it was taken for a reading of a similar callsign: that hearing is its own one
+        let call: String = p.letters().collect();
+        let from = (0..self.cands.len())
+            .find(|&i| self.cands[i].read(&call) > 0 && self.apart(&self.cands[i], &p));
+        let mut heard = 1;
+        let mut own = None;
+        if let Some((i, (rest, its))) = from.and_then(|i| Some((i, self.cands[i].without(&call)?)))
+        {
+            heard += self.cands[i].read(&call);
+            self.cands[i] = rest;
+            own = its;
+        }
+        let mut c = match own {
+            Some(mut c) => {
+                c.join(p);
+                c
+            }
+            None => Cand::new(p),
+        };
+        // its words that are not kept any more count too
+        c.count(call, heard - c.seen);
+        c.seen = heard;
+        self.cands.push(c);
+        self.cands.len() - 1
     }
 
     /// The candidate with index `i` as it is now.
@@ -470,8 +656,8 @@ impl CallTracker {
             .collect();
         let pos_conf: Vec<f32> = c.slots.iter().map(Slot::honest_conf).collect();
         let n = c.slots.len().max(1) as f32;
-        let best: Vec<char> = c.slots.iter().map(Slot::ch).collect();
-        let agree = c.words.iter().filter(|w| **w == best).count() as u32;
+        let best: String = c.slots.iter().map(Slot::ch).collect();
+        let agree = c.read(&best);
         let (status, matches) = match &self.book {
             Some(b) if text.contains('?') => {
                 let m = b.matches(&text, 5);
@@ -625,6 +811,154 @@ mod tests {
 
     fn book(calls: &[&str]) -> Arc<CallBook> {
         Arc::new(CallBook::from_calls(calls.iter().map(|c| c.to_string())))
+    }
+
+    #[test]
+    fn a_number_after_a_report_is_no_callsign() {
+        let list = |cfg: TrackerConfig, known: Option<Arc<CallBook>>, texts: &[&str]| {
+            let mut t = CallTracker::new(cfg, known);
+            for (i, text) in texts.iter().enumerate() {
+                for (k, w) in text.split(' ').enumerate() {
+                    word(&mut t, 0, 600.0, (20 * i + 2 * k) as f64, w, &[]);
+                }
+            }
+            t.candidates()
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let own = TrackerConfig::default();
+        // the number, a repeat of it, `NR` before it; after that callsigns are callsigns again
+        for text in [
+            "K1ABC 5NN 4T2",
+            "K1ABC 599 1T9 1T9",
+            "K1ABC 5NN 5NN NR 2A4",
+            "5NN 4T2 K1ABC",
+            "K1ABC ENN 4T2 TU",
+        ] {
+            assert_eq!(list(own.clone(), None, &[text]), ["K1ABC"], "{text}");
+        }
+        // not right after the report, on the list already, in the book, with another letter in it, or for the spots
+        assert_eq!(list(own.clone(), None, &["5NN TU 4T2"]), ["4T2"]);
+        assert_eq!(list(own.clone(), None, &["CQ 4T2", "5NN 4T2"]), ["4T2"]);
+        assert_eq!(
+            list(own.clone(), Some(book(&["4T2"])), &["5NN 4T2"]),
+            ["4T2"]
+        );
+        assert_eq!(list(own.clone(), None, &["5NN K1T"]), ["K1T"]);
+        let spots = TrackerConfig {
+            report_numbers: true,
+            ..own.clone()
+        };
+        assert_eq!(list(spots, None, &["5NN 4T2"]), ["4T2"]);
+        // in the transmission of the report a callsign of the list is a number too
+        let mut t = CallTracker::new(TrackerConfig::default(), Some(book(&["T6A"])));
+        word(&mut t, 0, 600.0, 1.0, "5NN", &[]);
+        word(&mut t, 0, 600.0, 1.6, "T6A", &[]);
+        assert!(t.candidates().is_empty());
+        assert!(list(own.clone(), None, &["5NN NR 4T2 NR 4T2 BK 4T2"]).is_empty());
+        // after a longer pause somebody else sends
+        let mut t = tracker();
+        word(&mut t, 0, 600.0, 1.0, "5NN", &[]);
+        word(&mut t, 0, 600.0, 6.0, "9A5N", &[]);
+        word(&mut t, 0, 600.0, 7.0, "9A5N", &[]);
+        assert_eq!(t.candidates().len(), 1);
+        // each channel has its own report
+        let mut t = tracker();
+        word(&mut t, 0, 600.0, 1.0, "5NN", &[]);
+        word(&mut t, 1, 900.0, 1.5, "4T2", &[]);
+        assert_eq!(t.candidates().len(), 1);
+    }
+
+    #[test]
+    fn two_callsigns_of_the_book_a_letter_apart_are_two_stations() {
+        let texts = |calls: &[&str], last: &[f32]| {
+            let mut t = CallTracker::new(TrackerConfig::default(), Some(book(calls)));
+            word(&mut t, 0, 600.0, 1.0, "K1ABC", &[]);
+            word(&mut t, 0, 600.0, 3.0, "K1ABC", &[]);
+            word(&mut t, 0, 600.0, 8.0, "K1ABD", last);
+            word(&mut t, 0, 600.0, 11.0, "K1ABD", last);
+            let list = t.candidates();
+            let all: Vec<(String, u32)> = list.into_iter().map(|c| (c.text, c.seen)).collect();
+            all
+        };
+        let two = [("K1ABC".to_string(), 2), ("K1ABD".to_string(), 2)];
+        assert_eq!(texts(&["K1ABC", "K1ABD"], &[]), two);
+        // one that nobody knows may be a reading of the other, and so may one with a doubtful letter
+        assert_eq!(texts(&["K1ABC"], &[]).len(), 1);
+        assert_eq!(texts(&["K1ABD"], &[]).len(), 1);
+        assert_eq!(texts(&["K1ABC", "K1ABD"], &[1.0, 0.1]).len(), 1);
+        // each heard once can be one station; the second hearing of the other one tells them apart, with the count of each
+        for (order, counts) in [
+            (["K1ABC", "K1ABD", "K1ABD"], [("K1ABC", 1), ("K1ABD", 2)]),
+            (["K1ABC", "K1ABD", "K1ABC"], [("K1ABC", 3), ("", 0)]),
+        ] {
+            let mut t = CallTracker::new(TrackerConfig::default(), Some(book(&["K1ABC", "K1ABD"])));
+            for (i, call) in order.iter().enumerate() {
+                word(&mut t, 0, 600.0, 1.0 + 3.0 * i as f64, call, &[]);
+            }
+            for (i, c) in t.candidates().iter().enumerate() {
+                assert_eq!((c.text.as_str(), c.seen), counts[i], "{order:?}");
+            }
+        }
+    }
+
+    /// A station that calls CQ all day: the memory of its words does not grow, the counts do (T67.46a).
+    #[test]
+    fn the_words_of_a_candidate_have_a_limit_and_its_counts_have_none() {
+        let mut t = CallTracker::new(TrackerConfig::default(), Some(book(&["K1ABC", "K1ABD"])));
+        for i in 0..5000 {
+            word(&mut t, 0, 600.0, 1.0 + 5.0 * f64::from(i), "K1ABC", &[]);
+        }
+        assert_eq!((t.cands.len(), t.cands[0].words.len()), (1, WORDS_KEPT));
+        let c = &t.candidates()[0];
+        assert_eq!((c.seen, c.agree), (5000, 5000));
+
+        // a similar callsign heard once leaves the candidate at its next hearing, with every count, whether its first word is kept or not
+        for between in [10, WORDS_KEPT as u32 + 10] {
+            let mut t = CallTracker::new(TrackerConfig::default(), Some(book(&["K1ABC", "K1ABD"])));
+            word(&mut t, 0, 600.0, 1.0, "K1ABC", &[]);
+            word(&mut t, 0, 600.0, 6.0, "K1ABD", &[]);
+            for i in 0..between {
+                word(&mut t, 0, 600.0, 11.0 + 5.0 * f64::from(i), "K1ABC", &[]);
+            }
+            word(&mut t, 0, 600.0, 500.0, "K1ABD", &[]);
+            let all: Vec<_> = t
+                .candidates()
+                .into_iter()
+                .map(|c| (c.text, c.seen, c.agree))
+                .collect();
+            let first = ("K1ABC".to_string(), between + 1, between + 1);
+            assert_eq!(all, [first, ("K1ABD".to_string(), 2, 2)]);
+        }
+
+        // so many spellings of one callsign are counted
+        let mut c = Cand::new(pending("K1ABC"));
+        for i in 0..1000 {
+            c.join(pending("K1ABC"));
+            c.join(pending(&format!("K{i:04}")));
+        }
+        assert_eq!(
+            (c.spellings.len(), c.read("K1ABC"), c.seen),
+            (SPELLINGS_KEPT, 1001, 2001)
+        );
+    }
+
+    /// A word that is not in the tracker yet.
+    fn pending(text: &str) -> Pending {
+        let slots = text.chars().map(|ch| Reading {
+            ch,
+            conf: 0.9,
+            alt: None,
+        });
+        Pending {
+            channel: 0,
+            freq_hz: 600.0,
+            slots: slots.collect(),
+            bad: false,
+            t_first: 1.0,
+            t_last: 2.0,
+        }
     }
 
     /// Like `word`, one character carries a runner-up reading.
@@ -883,6 +1217,39 @@ mod tests {
         assert!(t.candidates().is_empty());
     }
 
+    /// T67.38c: `RIG K3 ES`, sent with a short gap, put the callsign `K3ES` on the list.
+    #[test]
+    fn a_radio_and_es_without_a_gap_is_no_callsign_unless_the_list_or_de_says_so() {
+        let mut t = tracker();
+        for (i, w) in ["RIG", "K3ES", "ANT", "IC7300ES", "DL3ES"]
+            .into_iter()
+            .enumerate()
+        {
+            word(&mut t, 0, 600.0, 1.0 + 3.0 * i as f64, w, &[]);
+        }
+        let texts = |t: &CallTracker| {
+            t.candidates()
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&t), ["DL3ES"]);
+        // after DE, and once it is known
+        for (i, w) in ["DE", "K3ES", "K3ES"].into_iter().enumerate() {
+            word(&mut t, 0, 600.0, 20.0 + 3.0 * i as f64, w, &[]);
+        }
+        let k3es = t
+            .candidates()
+            .into_iter()
+            .find(|c| c.text == "K3ES")
+            .unwrap();
+        assert_eq!(k3es.seen, 2);
+        let book = Arc::new(CallBook::from_calls(["K3ES".to_string()]));
+        let mut t = CallTracker::new(TrackerConfig::default(), Some(book));
+        word(&mut t, 0, 600.0, 1.0, "K3ES", &[]);
+        assert_eq!(texts(&t), ["K3ES"]);
+    }
+
     #[test]
     fn open_words_count_after_finish_and_channels_are_separate() {
         let mut t = tracker();
@@ -986,11 +1353,10 @@ mod tests {
         assert_eq!(ids, [0, 1, 2]);
     }
 
-    /// The eleven words of one channel of a real recording (KiwiSDR, 18079 kHz, 2026-11-24): the
-    /// first letter reads F seven times with confidence 0.25..0.87, C twice (0.91 and 0.30), N
-    /// and U once. Mechanism test only: the true callsign is probably UR5BV (the
-    /// information, not verified by listening here); what matters is that many weaker agreeing
-    /// readings beat one strong opposing one and that the confidence says so.
+    /// Eleven words of one channel: the first letter reads F seven times with confidence
+    /// 0.25..0.87, C twice (0.91 and 0.30), N and U once. Mechanism test only: what matters is
+    /// that many weaker agreeing readings beat one strong opposing one and that the confidence
+    /// says so.
     #[test]
     fn many_weaker_agreeing_readings_beat_one_strong_opposing_one() {
         // (time, first letter, its confidence, last letters with their confidences)

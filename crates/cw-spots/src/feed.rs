@@ -141,6 +141,7 @@ impl SpotsFeed {
             EngineEvent::FinalText {
                 channel, t, chars, ..
             } => readings.extend(self.live.final_text(*channel, *t, chars)),
+            EngineEvent::WordCut { channel, .. } => self.live.cut_word(*channel),
             EngineEvent::ChannelClosed { channel, .. } => {
                 readings.extend(self.live.close_channel(*channel));
                 self.known.remove(channel);

@@ -38,6 +38,12 @@ impl WebAssets {
         self.inner.second_lm_json = Some(json.to_string());
     }
 
+    /// The language model of the conversations that are not in English (`lm-ragchew-foreign-v2.json`, T74.5), for the sessions and readers that are
+    /// made later.
+    pub fn set_foreign_lm(&mut self, json: &str) {
+        self.inner.foreign_lm_json = Some(json.to_string());
+    }
+
     /// A `MASTER.SCP` callsign book.
     pub fn set_scp(&mut self, bytes: &[u8]) {
         self.inner.scp = Some(bytes.to_vec());
@@ -83,6 +89,11 @@ impl WebAssets {
     pub fn orders_waiting(&self) -> usize {
         self.inner.desk.waiting()
     }
+
+    /// How many orders have got no answer in time, so that the text of the network stayed.
+    pub fn orders_left_out(&self) -> usize {
+        self.inner.desk.left_out()
+    }
 }
 
 /// The second opinion in a worker of its own (see [`crate::session::Second`]).
@@ -105,6 +116,11 @@ impl WebSecond {
     /// Makes the reading of an order.
     pub fn read(&self, order: &[u8]) -> Vec<u8> {
         self.inner.read(order)
+    }
+
+    /// Gives the reader the language model of the conversations that are not in English, before the session gets it.
+    pub fn learn_foreign(&self, json: &str) -> Result<bool, JsError> {
+        Ok(self.inner.learn_foreign(json)?)
     }
 }
 
@@ -180,6 +196,11 @@ impl WebSession {
         self.inner.finish()
     }
 
+    /// Ends the reading in the middle of the sound (see `Session::stop`); returns the remaining events as a JSON array.
+    pub fn stop(&mut self) -> String {
+        self.inner.stop()
+    }
+
     /// Switches mode or frequency while running (see `Session::set_mode`); returns the events.
     pub fn set_mode(&mut self, config_json: &str) -> Result<String, JsError> {
         Ok(self.inner.set_mode(config_json)?)
@@ -193,6 +214,16 @@ impl WebSession {
         assets: &WebAssets,
     ) -> Result<String, JsError> {
         Ok(self.inner.set_context(config_json, &assets.inner)?)
+    }
+
+    /// Whether a station speaks a language that is not English and the second opinion needs its model (T74.5).
+    pub fn wants_foreign(&self) -> bool {
+        self.inner.wants_foreign()
+    }
+
+    /// Gives the second opinion that model (`lm-ragchew-foreign-v2.json`); its worker gets it first ([`WebSecond::learn_foreign`]).
+    pub fn learn_foreign(&self, json: &str) -> Result<bool, JsError> {
+        Ok(self.inner.learn_foreign(json)?)
     }
 
     /// The waterfall rows since the last call, RGBA, `486 * 4` bytes per row, oldest first.
@@ -265,6 +296,17 @@ impl WebSession {
     /// The radio's PTT: `true` while the operator transmits (what is decoded then is the own transmission: no alarm, card or chip).
     pub fn set_transmitting(&mut self, transmitting: bool) {
         self.inner.set_transmitting(transmitting);
+    }
+
+    /// The tone of a clear signal somewhere else than where the decoder listens, between the edges of the picture (`Session::elsewhere`), Hz.
+    pub fn elsewhere(
+        &mut self,
+        tone_hz: f64,
+        reach_hz: f64,
+        from_hz: f64,
+        to_hz: f64,
+    ) -> Option<f64> {
+        self.inner.elsewhere(tone_hz, reach_hz, (from_hz, to_hz))
     }
 
     /// How long nothing has been heard at the tone, JSON (`Session::quiet_here`), or nothing before the first sound.
@@ -432,9 +474,14 @@ impl WebSession {
         Ok(self.inner.mark_at(kind, text, t)?)
     }
 
-    /// The session journal (event log, JSON Lines) so far, as bytes.
-    pub fn journal_bytes(&self) -> Vec<u8> {
-        self.inner.journal_bytes()
+    /// Part `i` of the session journal (event log, JSON Lines) so far, as bytes; `undefined` after the last one.
+    pub fn journal_part(&self, i: usize) -> Option<Vec<u8>> {
+        self.inner.journal_part(i)
+    }
+
+    /// The size of the session journal, in bytes.
+    pub fn journal_size(&self) -> usize {
+        self.inner.journal_size()
     }
 
     /// Whether the journal reached its limit and stopped growing.
@@ -455,6 +502,11 @@ impl WebSession {
     /// Forgets the text-derived data of the cards.
     pub fn clear_cards(&mut self) {
         self.inner.clear_cards();
+    }
+
+    /// The empty cards of every work area, JSON by the name of the area (`Session::emptied_cards`): the last question to a session, it forgets them.
+    pub fn emptied_cards(&mut self) -> String {
+        self.inner.emptied_cards()
     }
 
     /// Takes back the last "clear" of the cards; false when there is nothing to take back.
@@ -759,6 +811,12 @@ impl WebIqJob {
     /// Works on about `max_frames` frames; the state as JSON.
     pub fn step(&mut self, max_frames: f64) -> String {
         self.inner.step(max_frames.max(1.0) as u64)
+    }
+
+    /// The centre frequency typed for a file that has none, Hz (NaN: none): the tracks and the next plan have the radio frequencies of it.
+    pub fn set_center(&mut self, center_hz: f64) {
+        self.inner
+            .set_center(center_hz.is_finite().then_some(center_hz));
     }
 
     /// Stops the job (what was decoded stays).

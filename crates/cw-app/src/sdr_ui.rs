@@ -6,6 +6,7 @@ use crate::app::CwApp;
 use crate::sdr::{self, DeviceLine, DialError, Row, SdrSettings};
 use crate::settings_ui::field_label;
 use crate::strings::{fill, s as txt};
+use crate::topbar::{body_width, strip_line};
 use cw_engine::{EngineEvent, Worker};
 use cw_sdr::LinkState;
 use std::time::Instant;
@@ -40,6 +41,16 @@ pub fn failure_text(key: &str) -> String {
         sdr::HELPER => txt().sdr_no_helper.to_string(),
         "no-device" => txt().sdr_no_device.to_string(),
         other => other.to_string(),
+    }
+}
+
+/// The name of a receiver as the window shows it: that of the device, or the Demo (its name is empty) in the language of now. The reception can
+/// start before the language is set (`--sdr`, `--band`), and the language can change while it runs.
+pub fn shown_name(device: &str) -> &str {
+    if device.is_empty() {
+        txt().sdr_demo
+    } else {
+        device
     }
 }
 
@@ -116,11 +127,7 @@ impl CwApp {
             }
         };
         let rate = cw_sdr::rx::AUDIO_RATE;
-        self.input_name = if run.name.is_empty() {
-            txt().sdr_demo.to_string()
-        } else {
-            run.name.clone()
-        };
+        self.input_name = run.name.clone();
         let mut cfg = self.current_settings().to_engine_config(rate);
         cfg.decoder = self.effective_decoder();
         cfg.rtty = self.effective_rtty();
@@ -133,6 +140,7 @@ impl CwApp {
             Ok((worker, events)) => {
                 self.wide_detach();
                 self.state = self.fresh_state();
+                self.forget_session_before();
                 self.replay.new_times();
                 self.configure_alerts();
                 self.utc_anchor = crate::app::system_unix_s();
@@ -395,29 +403,22 @@ impl CwApp {
             if let Some(n) = &self.sdr_ui.dial_note {
                 ui.colored_label(self.theme.warn, n);
             }
-            ui.separator();
-            let tone_rf = sdr::rf_of_tone(self.extra.sdr.dial_hz, self.freq_hz);
-            ui.label(fill(
+            let tone = self.decoded_tone_hz();
+            let tone_rf = sdr::rf_of_tone(self.extra.sdr.dial_hz, tone);
+            let text = fill(
                 txt().sdr_rf,
-                &[
-                    &format!("{:.0}", self.freq_hz),
-                    &sdr::dial_text(tone_rf, comma),
-                ],
-            ));
-            ui.separator();
-            let who = if name.is_empty() {
-                "Demo".to_string()
-            } else {
-                name
-            };
-            let colour = status_colour(&self.theme, status.link);
-            ui.colored_label(
-                colour,
-                fill(
-                    txt().sdr_status,
-                    &[&who, &format!("{}", rate / 1000), link_text(status.link)],
-                ),
+                &[&format!("{tone:.0}"), &sdr::dial_text(tone_rf, comma)],
             );
+            strip_line(ui, body_width(ui, &text));
+            ui.label(text);
+            let who = shown_name(&name);
+            let colour = status_colour(&self.theme, status.link);
+            let text = fill(
+                txt().sdr_status,
+                &[who, &format!("{}", rate / 1000), link_text(status.link)],
+            );
+            strip_line(ui, body_width(ui, &text));
+            ui.colored_label(colour, text);
             if status.overload {
                 ui.colored_label(self.theme.error, txt().overload)
                     .on_hover_text(txt().sdr_overload_tip);
@@ -426,12 +427,13 @@ impl CwApp {
             if lost > 0 {
                 ui.colored_label(self.theme.warn, fill(txt().sdr_lost, &[&lost.to_string()]));
             }
-            ui.separator();
             let label = if rec.is_some() {
                 txt().sdr_rec_stop
             } else {
                 txt().sdr_rec
             };
+            let pad = 2.0 * ui.spacing().button_padding.x;
+            strip_line(ui, body_width(ui, label) + pad);
             if ui.button(label).on_hover_text(txt().sdr_rec_tip).clicked() {
                 toggle_rec = true;
             }
@@ -816,7 +818,7 @@ mod tests {
     }
 
     fn app_in(dir: &str, settings: Settings) -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-sdr-{}-{dir}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-sdr-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         CwApp::with_settings(settings, d.join("settings.json"))
     }
@@ -1168,7 +1170,7 @@ mod tests {
             });
             out.textures_delta.clear();
         }
-        let wav = std::env::temp_dir().join(format!("cw-app-sdr-u1c-{}.wav", std::process::id()));
+        let wav = cw_testkit::temp_dir().join(format!("cw-app-sdr-u1c-{}.wav", std::process::id()));
         cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000], 8000).unwrap();
         app.wav_path = wav.to_str().unwrap().into();
         app.start_file();
@@ -1210,6 +1212,58 @@ mod tests {
             app.main_layout(ui, app.effective_decoder());
         });
         out.textures_delta.clear();
+        app.stop();
+    }
+
+    /// T67.33b: the strip names the Demo in the language of the window, also when that changes while it runs (with `--sdr` the reception starts
+    /// before the language is set).
+    #[test]
+    fn the_strip_names_the_demo_in_the_language_of_the_window() {
+        use crate::strings::{with_lang, Lang};
+        let mut app = app_in("demo-name", sdr_settings());
+        with_lang(Lang::Pl, || app.start());
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        for l in [Lang::Pl, Lang::En, Lang::De] {
+            let texts = with_lang(l, || {
+                crate::band_ui::texts_of(1600.0, |ui| app.sdr_strip(ui))
+            });
+            let name = l.strings().sdr_demo;
+            assert!(texts.iter().any(|t| t.contains(name)), "{l:?}: {texts:?}");
+        }
+        app.stop();
+    }
+
+    /// T67.33b: the frequency of the status bar is the one of the signal that is decoded, as the strip and the reading say, not the dial
+    /// and a tone of 600 Hz.
+    #[test]
+    fn the_status_bar_says_the_frequency_of_the_decoded_tone() {
+        let mut app = app_in("qrg-tone", sdr_settings());
+        app.start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        let dial = app.sdr.as_ref().unwrap().handle.dial_hz();
+        for tone in [600.0, 700.0, 850.0] {
+            app.freq_hz = tone;
+            let said = app.rig_status_text();
+            let rf = crate::rig::khz_text(sdr::rf_of_tone(dial, tone));
+            assert!(said.contains(&rf), "{tone}: {said}, not {rf}");
+        }
+        // with several signals the field of the tone is off: its old value is nobody's
+        app.mode = crate::settings::ModeChoice::Multi;
+        assert!((app.decoded_tone_hz() - SDR_LISTEN_TONE_HZ).abs() < 1e-9);
+        let said = app.rig_status_text();
+        let rf = crate::rig::khz_text(sdr::rf_of_tone(dial, SDR_LISTEN_TONE_HZ));
+        assert!(said.contains(&rf), "{said}, not {rf}");
+        app.mode = crate::settings::ModeChoice::Single;
+        // in RTTY it is the mark, in the strip too (the page has it in both)
+        app.extra.rtty_enabled = true;
+        let mark = app.extra.rtty.mark_hz();
+        assert_eq!(app.decoded_tone_hz(), mark);
+        let rf = sdr::rf_of_tone(dial, mark);
+        let said = app.rig_status_text();
+        assert!(said.contains(&crate::rig::khz_text(rf)), "{said}");
+        let strip = crate::band_ui::texts_of(1600.0, |ui| app.sdr_strip(ui));
+        let rf = sdr::dial_text(rf, crate::strings::lang().decimal_comma());
+        assert!(strip.iter().any(|t| t.contains(&rf)), "{strip:?}, not {rf}");
         app.stop();
     }
 }

@@ -73,12 +73,18 @@ export function startServer({ root, port = 0, rig = null, extra = null }) {
       else fs.createReadStream(file).pipe(res);
     });
   });
+  // a browser opens connections in advance: one that never sends a request would keep `close` waiting for ever
+  const close = () =>
+    new Promise((done) => {
+      server.close(done);
+      server.closeAllConnections();
+    });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
       const p = server.address().port;
       if (rig) rigHandler = makeRigHandler({ rig: parseRig(rig), port: p });
-      resolve({ server, port: p, url: `http://localhost:${p}/`, close: () => new Promise((r) => server.close(r)) });
+      resolve({ server, port: p, url: `http://localhost:${p}/`, close });
     });
   });
 }

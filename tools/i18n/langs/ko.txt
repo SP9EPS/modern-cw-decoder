@@ -5,55 +5,65 @@ stop | 정지
 record | 녹음
 recording | 녹음 중
 context | 문맥
-context_tip | 텍스트를 언어 모델로 교정합니다. '진행 중 교정'이나 두 번째 의견이 켜져 있으면 송신 중에도 교정합니다. 교정된 문자는 밑줄이 그어지고 원래 결과는 마우스를 올리면 보입니다
+context_tip | 텍스트를 언어 모델로 교정합니다. “진행 중 교정”이나 두 번째 의견이 켜져 있으면 송신 중에도 교정합니다. 교정된 문자는 밑줄이 그어지고 원래 결과는 마우스를 올리면 보입니다
 context_needs_neural | 문맥은 신경망 디코더에서만 동작합니다
 context_rolling | 진행 중 교정
 context_rolling_tip | 문맥이 송신이 끝난 뒤가 아니라 송신 중에 최대 12초 전까지의 텍스트를 교정합니다. Ragchew 영역에서만 동작합니다. 아직 바뀌는 중인 텍스트는 흐리게 표시됩니다.
-context_rolling_general_only | Ragchew 영역에서만 동작합니다. 콘테스트와 DX에서는 꺼집니다
+context_rolling_general_only | Ragchew 영역에서만 동작합니다. Contest와 DX에서는 꺼집니다
 context_rolling_needs_context | 우선 문맥을 켜세요
 context_rolling_inactive | 문맥이 켜져 있을 때만 동작합니다(위 참조)
-context_rolling_iq | IQ 파일을 해독하는 동안에는 사용되지 않습니다
+context_rolling_iq | IQ 파일을 디코딩하는 동안에는 사용되지 않습니다
 context_rolling_band | 대역 모드에서는 사용되지 않습니다
 context_rolling_hint | 흐리게 표시된 끝부분의 텍스트는 아직 변할 수 있습니다.
 context_rolling_fixed | “진행 중 교정”이 켜져 있는 동안 고정
 context_rolling_no_lm | {}을(를) 찾을 수 없음: 일반 언어 모델로, 단어 보너스 없이 진행 중 교정합니다.
 context_rolling_no_words | {}을(를) 찾을 수 없음: 단어 보너스 없이 진행 중 교정합니다.
 second_opinion | 두 번째 의견
-second_opinion_tip | 첫 번째 디코더가 확신하지 못한 텍스트를 두 번째 디코더가 소리에서 다시 읽어 자신의 결과로 바꿉니다. '진행 중 교정'이 켜져 있으면 수동 전건이나 버그 키로 보낸 텍스트도 모두 다시 읽습니다. 수정된 글자와 숫자는 밑줄로 표시되고, 위치만 달라진 공백에는 표시가 없습니다. 아무도 송신하지 않은 곳에는 작게 '노이즈'라고 남습니다. 수신기의 CW 필터가 약 150 Hz보다 좁으면 처음 읽은 내용이 남습니다. CW 전용입니다. 프로세서 시간이 더 필요합니다.
+second_opinion_tip | 첫 번째 디코더가 확신하지 못한 텍스트를 두 번째 디코더가 소리에서 다시 읽어 자신의 결과로 바꿉니다. “진행 중 교정”이 켜져 있으면 스트레이트 키나 버그 키로 보낸 텍스트도 모두 다시 읽습니다. 수정된 글자와 숫자는 밑줄로 표시되고, 위치만 달라진 공백에는 표시가 없습니다. 아무도 송신하지 않은 곳에는 작게 “노이즈”라고 남습니다. 수신기의 CW 필터가 약 150 Hz보다 좁으면 처음 읽은 내용이 남습니다. CW 전용입니다. 프로세서 시간이 더 필요합니다.
+second_opinion_behind | 이 컴퓨터가 두 번째 의견을 따라가지 못해 교정의 일부를 건너뛰고 있습니다.
 second_opinion_cw | CW 전용, 신경망 디코더 사용 시 (디코더 탭)
-app:second_opinion_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 몇 초 뒤에 수정합니다. '전체' 모드에서는 송신이 끝난 뒤에 수정합니다. 데이터베이스에 없는 호출부호는 유사한 다른 호출부호로 변경되는 경우가 있습니다. 마우스를 올리면 처음 읽은 내용을 볼 수 있습니다. 호출부호 목록, 메모, 스팟은 이 수정을 기다리고, 카드와 알람은 기다리지 않습니다. N1MM은 처음 읽은 내용만 받습니다. 느린 컴퓨터에서는 끄세요.
-web:second_opinion_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 몇 초 뒤에 수정합니다. '전체' 모드에서는 송신이 끝난 뒤에 수정합니다. 데이터베이스에 없는 호출부호는 유사한 다른 호출부호로 변경되는 경우가 있습니다. 마우스를 올리거나 누르면 처음 읽은 내용을 볼 수 있습니다. 호출부호 목록, 메모, 스팟은 이 수정을 기다리고, 카드와 알람은 기다리지 않습니다. N1MM은 처음 읽은 내용만 받습니다. 느린 컴퓨터에서는 끄세요.
+context_rtty | 이 스위치들은 CW 전용입니다. RTTY용 스위치는 디코더 탭에 따로 있습니다.
+app:second_opinion_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 몇 초 뒤에 수정합니다. “전체” 모드에서는 송신이 끝난 뒤에 수정합니다. 데이터베이스에 없는 호출부호는 데이터베이스에 있는 비슷한 호출부호로 바뀔 수 있습니다. 마우스를 올리면 처음 읽은 내용을 볼 수 있습니다. 호출부호 목록, 메모, 스팟은 이 수정을 기다리고, 카드와 경보는 기다리지 않습니다. N1MM은 처음 읽은 내용만 받습니다. 느린 컴퓨터에서는 끄세요.
+web:second_opinion_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 몇 초 뒤에 수정합니다. “전체” 모드에서는 송신이 끝난 뒤에 수정합니다. 데이터베이스에 없는 호출부호는 데이터베이스에 있는 비슷한 호출부호로 바뀔 수 있습니다. 마우스를 올리거나 누르면 처음 읽은 내용을 볼 수 있습니다. 호출부호 목록, 메모, 스팟은 이 수정을 기다리고, 카드와 경보는 기다리지 않습니다. N1MM은 처음 읽은 내용만 받습니다. 느린 컴퓨터에서는 끄세요.
 second_opinion_no_lm | {}을(를) 찾을 수 없음: 두 번째 의견을 쓸 수 없습니다.
+later_sound | 더 기다려 더 정확하게 교정
+later_sound_tip | 한 무선국과 교신할 때 프로그램이 텍스트 한 부분을 교정하기 전에 소리를 2초 더 기다립니다. 모의 시험에서는 100자당 오류가 1.61자에서 1.53자로 줄고, 교정은 약 1초 늦게 나타납니다. Ragchew 영역에서만 동작합니다.
+later_sound_single | 막대에서 “하나”를 선택했을 때만 동작합니다
+later_sound_needs | 먼저 “진행 중 교정”과 “두 번째 의견”을 켜세요
 second_opinion_band | 대역은 시작할 때의 설정으로 디코딩됩니다. 변경은 대역을 다시 시작하면 적용됩니다.
-context_missing_file | 프로그램 옆과 작업 폴더에 {} 이(가) 없습니다
+band_profile_old | 대역은 시작할 때의 영역과 콘테스트로 디코딩됩니다. 변경은 정지 후 다시 시작하면 적용됩니다.
+band_rtty_contest | RTTY 콘테스트가 선택되었지만 대역 모드는 지금 CW만 읽습니다. RTTY는 정지한 후 SDR 탭에서 켭니다.
+second_opinion_band_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 송신이 끝난 뒤 표에서 수정합니다. 데이터베이스에 없는 호출부호는 데이터베이스에 있는 비슷한 호출부호로 바뀔 수 있습니다. 스팟은 이 수정을 기다립니다. 느린 컴퓨터에서는 끄세요.
+context_missing_file | 프로그램 옆과 작업 폴더에 {}이(가) 없습니다
 tnc_port | TNC 포트
 tnc_hint | 예: COM16
 tut_title | 처음 시작: {} / {} 단계
 tut_call_head | 내 호출부호
 tut_call_text | 호출부호를 입력하세요. 전파에서 들리면 프로그램이 알려 줍니다. 건너뛰고 나중에 위쪽 막대에서 입력해도 됩니다.
 tut_audio_head | 오디오 입력
-tut_audio_text | 무선기가 연결된 입력을 고르고 소리가 들리는지 확인하세요.
+tut_audio_text | 무전기가 연결된 입력을 고르고 소리가 들리는지 확인하세요.
 tut_check | 레벨 확인
 tut_check_stop | 확인 종료
 tut_check_help | 이 단계가 끝날 때까지 들어 봅니다. 무선 신호에서 미터가 켜져야 합니다. 피크는 -6 dBFS 아래로 유지하세요. 계속 꺼져 있으면 다른 입력을 고르거나 시스템에서 음량을 높이세요.
 tut_mode_head | 동작 모드
 tut_mode_text | 하나: 설정한 주파수의 신호 하나를 디코딩합니다. 전체: 대역 안의 모든 신호를 디코딩합니다.
-app:tut_where | 위치 안내: 수신한 신호의 글자는 전사(창 가운데), 목록의 호출부호는 "호출부호" 패널, 내 호출부호 경보는 위쪽 막대 아래 배너이며, 단축키는 "설정"에 마우스를 올리면 보입니다.
-web:tut_where | 위치 안내: 수신한 신호의 글자는 전사(창 가운데), 목록의 호출부호는 "호출부호" 패널, 내 호출부호 경보는 위쪽 막대 아래 배너이며, 단축키는 "설정"의 "화면" 탭에 있습니다.
+app:tut_where | 위치 안내: 수신한 신호의 글자는 수신 텍스트(창 가운데), 목록의 호출부호는 “호출부호” 패널, 내 호출부호 경보는 위쪽 막대 아래 배너이며, 단축키는 “설정”에 마우스를 올리면 보입니다.
+web:tut_where | 위치 안내: 수신한 신호의 글자는 수신 텍스트(창 가운데), 목록의 호출부호는 “호출부호” 패널, 내 호출부호 경보는 위쪽 막대 아래 배너이며, 단축키는 “설정”의 “화면” 탭에 있습니다.
 tut_areas_head | 작업 영역
-tut_areas_text | Ragchew, Contest, DX는 세 가지 작업 영역입니다. 각 영역은 자체 설정(컨텍스트, 글자 크기, 사이드 카드, 워터폴 높이)을 유지하며, 전환해도 텍스트는 그대로 남습니다. 아래에서 고르거나 Ctrl+1, Ctrl+2, Ctrl+3을 누르세요.
-tut_area_ragchew | Ragchew는 대화용입니다. 컨텍스트는 언어 모델과 호출부호 목록을 사용합니다. 사이드 카드는 QSO 메모(이름, QTH, 리포트)를 보여 주며, 이 영역에서는 기본으로 켜져 있습니다.
-tut_area_contest | Contest는 대회 교환용입니다. 목록에서 대회를 고르거나 직접 교환 형식(존, 일련번호, 임의, 파일의 목록)을 고릅니다. 사이드 카드는 교환 내용(CALL, RST, ZONE, NR, FIELD)을 보여 주고, 컨텍스트는 교환 필드를 우선합니다.
-tut_area_dx | DX는 원정국용입니다. 그 국의 호출부호(선택 사항)를 입력하면, 컨텍스트가 그 호출부호와 고정 문구, “UP n”을 우선합니다. 사이드 카드는 DX 국의 신호를 따라가며, 시간당 QSO 속도와 이미 교신한 국을 보여 줍니다. “호출국 읽기”를 켜면 그 국이 실제로 어디를 듣는지도 보여 줍니다.
+tut_areas_text | Ragchew, Contest, DX, 학습은 네 가지 작업 영역입니다. 각 영역은 자체 설정(문맥, 글자 크기, 사이드 카드, 워터폴 높이)을 유지하며, 전환해도 텍스트는 그대로 남습니다. 학습은 뒤의 단계에서 설명합니다. 아래에서 나머지 중 하나를 고르거나 Ctrl+1, Ctrl+2, Ctrl+3을 누르세요.
+tut_area_ragchew | Ragchew는 대화용입니다. 문맥은 언어 모델과 호출부호 데이터베이스를 사용합니다. 사이드 카드는 QSO 메모(이름, QTH, 리포트)를 보여 주며, 이 영역에서는 기본으로 켜져 있습니다.
+tut_area_contest | Contest는 콘테스트 교환용입니다. 목록에서 콘테스트를 고르거나 직접 교환 형식(존, 일련번호, 임의, 파일의 목록)을 고릅니다. 사이드 카드는 교환 내용(호출부호, RST, 존, 번호, 항목)을 보여 주고, 문맥은 교환 항목을 우선합니다.
+tut_area_dx | DX는 원정국용입니다. 그 국의 호출부호(선택 사항)를 입력하면, 문맥이 그 호출부호와 고정 문구, “UP n”을 우선합니다. 사이드 카드는 DX 국의 신호를 따라가며, 시간당 QSO 속도와 이미 교신한 국을 보여 줍니다. “호출국 읽기”를 켜면 그 국이 실제로 어디를 듣는지도 보여 줍니다.
 tut_marks_head | 불확실한 글자 읽기
-tut_marks_text | 디코더는 각 글자에 대한 확신 정도를 표시합니다. 확실한 글자는 평범하게 보입니다. 아래 줄에 모든 표시가 있으니 왼쪽에서 오른쪽으로 읽으세요.
-tut_marks_example | 각 표시를 보여 주기 위해 지어낸 예입니다. CQ DE SP9ABC? 에서 9는 확신 45%로 읽혔고(회색), A는 H에 대한 컨텍스트의 수정입니다(주황색 밑줄, 첫 번째 읽기는 툴팁에 있음). B는 58%로 읽혔고 차선인 8은 37%입니다(보라색 밑줄, 위첨자 8). ?는 읽을 수 없었습니다(확신 30% 미만).
-tut_marks_grey | 회색(9): 디코더가 그 글자를 확신하지 못합니다. 확신이 회색 기준값(기본 60%) 아래입니다.
-tut_marks_q | ? : 확신이 물음표 기준값(기본 30%) 아래이므로 글자를 읽을 수 없으며, 프로그램은 추측하지 않습니다.
+tut_marks_text | 디코더는 각 글자에 대한 신뢰도를 표시합니다. 확실한 글자는 평범하게 보입니다. 아래 줄에 모든 표시가 있으니 왼쪽에서 오른쪽으로 읽으세요.
+tut_marks_example | 각 표시를 보여 주기 위해 지어낸 예입니다. CQ DE SP9ABC? 에서 9는 신뢰도 45%로 읽혔고(회색), A는 H에 대한 문맥의 수정입니다(주황색 밑줄, 처음 읽은 내용은 툴팁에 있음). B는 신뢰도 58%로 읽혔고 차선인 8은 37%입니다(보라색 밑줄, 위첨자 8). ?는 읽을 수 없었습니다(신뢰도 30% 미만).
+tut_marks_grey | 회색(9): 디코더가 그 글자를 확신하지 못합니다. 신뢰도가 회색 기준값(기본 60%) 아래입니다.
+tut_marks_q | ? : 신뢰도가 물음표 기준값(기본 30%) 아래이므로 글자를 읽을 수 없으며, 프로그램은 추측하지 않습니다.
 app:tut_marks_orange | 주황색 밑줄(A): 이 글자는 잠시 뒤 바뀌었습니다. 문맥이나 두 번째 의견이 수정했습니다. 두 번째 의견은 불확실한 텍스트를 소리에서 다시 읽는 두 번째 디코더입니다. 마우스를 올리면 처음 읽은 내용을 볼 수 있습니다.
 web:tut_marks_orange | 주황색 밑줄(A): 이 글자는 잠시 뒤 바뀌었습니다. 문맥이나 두 번째 의견이 수정했습니다. 두 번째 의견은 불확실한 텍스트를 소리에서 다시 읽는 두 번째 디코더입니다. 마우스를 올리거나 누르면 처음 읽은 내용을 볼 수 있습니다.
-tut_marks_noise | 줄 안의 … 또는 텍스트 전체를 대신하는 작은 '노이즈': 그곳에서는 아무도 송신하지 않았다고 두 번째 의견이 판단했습니다. 마우스를 올리면 처음 읽기를 볼 수 있습니다.
-tut_marks_purple | 보라색 밑줄과 작은 위첨자(B와 8): 디코더의 차선 선택입니다. “텍스트에”에서는 위첨자가 보이고, “마우스 올릴 때”에는 툴팁(“B 58% · 8 37%”)에만 보이며, “끔”에서는 보이지 않습니다.
+app:tut_marks_noise | 줄 안의 … 또는 텍스트 전체를 대신하는 작은 “노이즈”: 그곳에서는 아무도 송신하지 않았다고 두 번째 의견이 판단했습니다. 마우스를 올리면 처음 읽은 내용을 볼 수 있습니다.
+web:tut_marks_noise | 줄 안의 … 또는 텍스트 전체를 대신하는 작은 “노이즈”: 그곳에서는 아무도 송신하지 않았다고 두 번째 의견이 판단했습니다. 마우스를 올리거나 누르면 처음 읽은 내용을 볼 수 있습니다.
+tut_marks_purple | 보라색 밑줄과 작은 위첨자(B와 8): 디코더의 차선 선택입니다. “텍스트 안”에서는 위첨자가 보이고, “마우스를 올릴 때”에는 툴팁(“B 58% · 8 37%”)에만 보이며, “끔”에서는 보이지 않습니다.
 tut_next | 다음
 tut_back | 이전
 tut_done | 완료
@@ -67,7 +77,7 @@ tnc_tip | N1MM의 CW Reader 창용 디코딩 텍스트(TNC 엔진, com0com 포�
 tnc_single_only | TNC 포트는 단일 신호 모드에서만 동작합니다
 port_open | 포트 열림
 model_dir_missing | 프로그램 옆과 작업 폴더에 {}/{} 폴더가 없습니다
-model_missing | 모델 {} 이(가) 없습니다: 클래식 디코더를 사용합니다
+model_missing | 모델 {}이(가) 없습니다: 클래식 디코더를 사용합니다
 custom | 수동 교환
 unverified | (미확인)
 not_in_catalogue | {} (목록에 없음)
@@ -83,18 +93,18 @@ time | 시간: {} s
 overruns | 손실된 오디오: {}초
 overruns_tip | 컴퓨터가 따라가지 못합니다. 두 번째 의견을 끄세요: 설정, 문맥 탭.
 clear | 지우기
-uncertain_lt | 불확실 <
-unreadable_for | "?"로 표시할 기준
+uncertain_lt | 회색으로 표시할 기준
+unreadable_for | “?”로 표시할 기준
 marks_off_context | 표시 √ 와 ≈ 가 나타나지 않습니다: 설정에서 문맥이 꺼져 있습니다.
 marks_off_lm | 표시 √ 와 ≈ 가 나타나지 않습니다: 언어 모델 파일(lm-v1.json)이 없습니다.
-marks_off_classic | 표시 √ 와 ≈ 가 나타나지 않습니다: 클래식 디코더는 호출부호 목록을 쓰지 않습니다(신경망 모델을 고르세요).
-marks_off_book | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 목록을 찾지 못했습니다({}).
-marks_off_book_unreadable | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 목록 {} 을(를) 읽을 수 없습니다: {}.
+marks_off_classic | 표시 √ 와 ≈ 가 나타나지 않습니다: 클래식 디코더는 호출부호 데이터베이스를 쓰지 않습니다(신경망 모델을 고르세요).
+marks_off_book | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 데이터베이스가 없습니다({}).
+marks_off_book_unreadable | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 데이터베이스 {}을(를) 읽지 못했습니다: {}.
 show_qso_notes | QSO 메모 표시
 show_qso_notes_tip | 교신 메모(이름, QTH, 리포트) 카드를 텍스트 옆에 표시합니다. 카드를 숨겨도 데이터는 수집됩니다
 mode_single | 하나
 mode_multi | 전체
-mode_tip | 선택한 주파수의 신호 하나, 감지된 모든 신호, 또는 RTTY (Ctrl+M: 하나/여러 개, Ctrl+Y: RTTY)
+mode_tip | 선택한 주파수의 신호 하나, 감지된 모든 신호, 또는 RTTY (Ctrl+M: 하나/전체, Ctrl+Y: RTTY)
 status_mode | 신호: {}
 on_top_label | 항상 위
 on_top_tip | 전체 창을 다른 창 위에 유지합니다 (Ctrl+T). 막대가 아닙니다: 막대는 항상 위에 있습니다.
@@ -112,16 +122,16 @@ alert_near | ⚑ 내 호출부호일 수 있음
 alert_partial | ⚑ 내 호출부호의 일부
 alert_dismiss | 닫기
 alert_show | 보기
-alert_line | =
+alert_line | “{}”   {}   {} Hz
 quoted | =
 alerts_header | 경보
-alert_hist_tip | 클릭하면 전사를 이 위치로 스크롤합니다
+alert_hist_tip | 클릭하면 수신 텍스트를 이 위치로 스크롤합니다
 tab_mycall | 내 호출부호와 경보
 tab_session | 세션
 session_log_label | 세션 로그 쓰기
 session_log_tip | 실시간 입력으로 디코더를 실행할 때마다 텍스트, UTC 시각, 표시, 경보가 담긴 파일을 남깁니다.
 session_audio_label | 디스크의 세션 보관: 오디오도 녹음
-session_audio_help | {}분 단위 WAV 파일, 8 kHz, 16비트: 시간당 약 58 MB. 백그라운드에서 저절로 동작하며, 막대의 "녹음" 버튼은 필요할 때 녹음합니다.
+session_audio_help | {}분 단위 WAV 파일, 8 kHz, 16비트: 시간당 약 58 MB. 백그라운드에서 저절로 동작하며, 막대의 “녹음” 버튼은 필요할 때 녹음합니다.
 session_dir_label | 세션 폴더
 session_dir_hint | =
 session_keep_label | 다음보다 오래된 날짜 삭제
@@ -149,7 +159,7 @@ alert_sound_label | 경보 소리
 alert_volume_label | 음량
 alert_device_label | 출력 장치
 alert_test | 테스트
-alert_sound_help | 무선을 듣는 장치와 다른 장치를 고르거나 꺼 두세요.
+alert_sound_help | 무전기 소리를 듣는 장치와 다른 장치를 고르거나 꺼 두세요.
 sound_error | 경보 소리
 channel_label | =
 click_listen_tip | 클릭: 이 신호만 디코딩
@@ -158,13 +168,13 @@ menu_copy_freq | 주파수 복사
 meter_tip | 피크가 −6 dBFS 아래에 머물도록 레벨을 맞추세요
 overload | 과입력
 wf_range_label | 워터폴 대비
-wf_range_tip | 워터폴 대비（dB）. 자동이 켜져 있으면 자동 범위에서의 이동일 뿐입니다.
+wf_range_tip | 워터폴 대비(dB). 자동이 켜져 있으면 자동 범위에 대한 보정값일 뿐입니다.
 rule_unknown | CW 디코더가 부문을 바꾸는지 규정에서 확인하세요
 rule_rtty | 규정은 CW 디코더에 대해서만 확인했습니다. 이 콘테스트의 RTTY 규정을 확인하세요
 rule_stamp | {} 기준. 규정은 바뀝니다.
 rule_stamp_no_date | 규정은 바뀝니다.
 rule_source | 규정: {}
-rule_multi_warn | 여러 신호 모드 = 규정상 다채널 디코더
+rule_multi_warn | “전체” 모드 = 규정상 다중 채널 디코더
 card_exchange | 교환
 card_call | 호출부호
 card_rst | =
@@ -181,11 +191,12 @@ card_zone_warn | 존이 호출부호의 국가와 맞지 않습니다 (cty.dat)
 card_dx | =
 card_dx_call | DX 호출부호
 card_dx_listens | 청취: {} ({})
-card_dx_listens_none | 아직 UP/DN 소리가 없음
+card_dx_listens_none | 아직 UP/DN이 들리지 않음
 card_dx_rate | 속도: {} QSO/h
 card_dx_worked | 교신 완료
 card_dx_free | 지금 호출
-card_dx_suggest | {} 을(를) DX 국으로 설정할까요?
+card_dx_enter | DX 호출부호 입력
+card_dx_suggest | {}을(를) DX 국으로 설정할까요?
 card_dx_suggest_btn | 설정
 card_dx_tip | DX 국 자신의 신호(송신 주파수)를 기준으로 동작합니다. “호출국 읽기”를 켜면 그 국이 실제로 어디를 듣는지도 보여 줍니다.
 ago_s | {}초 전
@@ -214,9 +225,9 @@ learn_lag | 지연
 learn_show_all | 모두 표시
 learn_mask | 마스크
 learn_keybar | 점과 선
-learn_keybar_tip | 최근 몇 초 동안의 키 모양을 소리에 맞춰 보여 주는 막대입니다. 점, 선, 쉬는 시간의 실제 길이만 보여 주고 글자는 보여 주지 않습니다. 신경망 디코더가 필요하며, 실시간 소리에서는 약 0.5초 늦습니다.
-stations_title | 스테이션
-stations_tip | 주파수, 속도, 신호 세기만 표시합니다. 정답을 알려 주지 않도록 다른 스테이션의 문자는 표시하지 않습니다. 줄을 클릭하면 그 스테이션으로 학습합니다.
+learn_keybar_tip | 최근 몇 초 동안의 키잉 패턴을 소리에 맞춰 보여 주는 막대입니다. 점, 선, 쉬는 시간의 실제 길이만 보여 주고 글자는 보여 주지 않습니다. 신경망 디코더가 필요하며, 실시간 소리에서는 약 0.5초 늦습니다.
+stations_title | 국 목록
+stations_tip | 주파수, 속도, 신호 세기만 표시합니다. 정답을 알려 주지 않도록 다른 국의 문자는 표시하지 않습니다. 줄을 클릭하면 그 국으로 학습합니다.
 stations_level | 수준
 stations_level_beginner | 초급
 stations_level_intermediate | 중급
@@ -232,12 +243,14 @@ stations_why_tempo | {} WPM (한도 {})
 stations_why_strength | 세기 {} dB (기준 {} dB)
 stations_why_ok | 속도와 세기가 수준 범위 안입니다
 stations_why_unknown | 속도 또는 세기를 아직 읽지 못했습니다 (문자 수 부족)
-stations_none | 아직 스테이션이 없습니다. 신호를 기다리는 중입니다.
-glossary | AR|메시지 끝\nSK|교신 끝\nBT|메시지 부분 사이의 구분\nKN|송신하세요, 호출한 국만\nCT|송신 시작, 주의\nAS|잠시 기다리세요\nBK|브레이크, 돌려드립니다\nQRG|정확한 주파수\nQRL|주파수 사용 중; 바쁘십니까?\nQRM|다른 국의 간섭\nQRN|공전 잡음\nQRO|고출력\nQRP|저출력\nQRQ|더 빠르게 송신\nQRS|더 느리게 송신\nQRT|운용 종료\nQRV|준비되었습니다\nQRX|기다리세요, 다시 호출하겠습니다\nQRZ|누가 저를 부르십니까?\nQSB|신호가 페이딩됨\nQSK|풀 브레이크인, 내 부호 사이에도 수신\nQSL|확인; 수신함\nQSO|두 국 사이의 교신\nQSY|주파수 변경\nQTH|위치\nCQ|모든 국에 대한 일반 호출\nDE|발신, 여기는\nK|송신하세요, 누구나 응답 가능\nR|수신, 이해함\nTU|감사합니다\nTNX|감사합니다\nTKS|감사합니다\nFB|훌륭합니다\nOM|OM: 남성 운용자\nYL|여성 운용자\nXYL|아내\nHI|웃음\nHR|여기\nUR|당신의; 당신은\nES|그리고\nWX|날씨\nPWR|출력\nRIG|무선기\nANT|안테나\nAGN|다시, 반복해 주세요\nPSE|부탁합니다\nRPT|반복\nCFM|확인\nNR|번호\nSRI|죄송합니다\nOP|운용자\nCUL|나중에 만나요\nGM|좋은 아침\nGA|좋은 오후; 송신하세요의 뜻도 있음\nGE|좋은 저녁\nGN|안녕히 주무세요\nGL|행운을 빕니다\nDX|먼 곳의 국, 장거리\nTEST|콘테스트\nHW|제 신호가 어떻습니까?\nRST|리포트: 가독성, 세기, 음조\n5NN|리포트 599 (N은 9의 약식)\n599|최고의 리포트: 완전 판독, 매우 강함, 완벽한 음조\n73|안부 인사\n88|사랑과 키스
-learn_tip | [ 와 ] 로 지연을 1씩 변경, R 로 모두 표시
+stations_none | 아직 국이 없습니다. 신호를 기다리는 중입니다.
+glossary | AR|메시지 끝\nSK|교신 끝\nBT|메시지 부분 사이의 구분\nKN|송신하세요, 호출한 국만\nCT|송신 시작, 주의\nAS|잠시 기다리세요\nBK|브레이크, 돌려드립니다\nQRG|정확한 주파수\nQRL|주파수 사용 중; 바쁘십니까?\nQRM|혼신(인위적 간섭)\nQRN|공전 잡음\nQRO|고출력\nQRP|저출력\nQRQ|더 빠르게 송신\nQRS|더 느리게 송신\nQRT|운용 종료\nQRV|준비되었습니다\nQRX|기다리세요, 다시 호출하겠습니다\nQRZ|누가 저를 부르십니까?\nQSB|신호가 페이딩됨\nQSK|풀 브레이크인, 내 부호 사이에도 수신\nQSL|확인; 수신함\nQSO|두 국 사이의 교신\nQSY|주파수 변경\nQTH|위치\nCQ|모든 국에 대한 일반 호출\nDE|발신, 여기는\nK|송신하세요, 누구나 응답 가능\nR|수신, 이해함\nTU|감사합니다\nTNX|감사합니다\nTKS|감사합니다\nFB|훌륭합니다\nOM|남성 운용자\nYL|여성 운용자\nXYL|아내\nHI|웃음\nHR|여기\nUR|당신의; 당신은\nES|그리고\nWX|날씨\nPWR|출력\nRIG|무전기\nANT|안테나\nAGN|다시, 반복해 주세요\nPSE|부탁합니다\nRPT|반복\nCFM|확인\nNR|번호\nSRI|죄송합니다\nOP|운용자\nCUL|나중에 만나요\nGM|좋은 아침\nGA|좋은 오후; 송신하세요의 뜻도 있음\nGE|좋은 저녁\nGN|안녕히 주무세요\nGL|행운을 빕니다\nDX|먼 곳의 국, 장거리\nTEST|콘테스트\nHW|제 신호가 어떻습니까?\nRST|리포트: 명료도, 세기, 음조\n5NN|리포트 599 (N은 9의 약식)\n599|최고의 리포트: 완전 판독, 매우 강함, 완벽한 음조\n73|안부 인사\n88|사랑과 키스
+learn_tip | [ 와 ] 로 지연을 1씩 변경, R로 모두 표시
 learn_monitor | 청취
 learn_monitor_tip | 수신한 소리를 약간의 지연과 함께 이 컴퓨터의 출력으로 재생합니다. 헤드폰을 사용하세요. 스피커를 쓰면 마이크가 소리를 다시 받아 되먹임이 생깁니다. 사운드 카드와 SDR 입력에서 동작합니다.
 learn_file_nosound | 파일에는 모니터 소리가 없습니다. 마스크가 들을 수 없는 텍스트를 가립니다. 지연을 0으로 하거나 마스크를 끄면 읽을 수 있습니다.
+learn_file_nosound_repeats | “{}”은(는) 마스크가 없어도 반복된 송신을 가립니다. R (“{}”)로 공개합니다.
+learn_monitor_page_tip | 수신한 소리를 약간의 지연과 함께 이 컴퓨터의 출력으로 재생합니다. 헤드폰을 사용하세요. 스피커를 쓰면 마이크가 소리를 다시 받아 되먹임이 생깁니다. 사운드 카드에서만 동작하며 SDR에서는 동작하지 않습니다.
 learn_replay_quiet | 모니터가 꺼져 있습니다. 텍스트만 뒤로 이동했고 소리는 나지 않습니다.
 learn_volume | 음량
 learn_output | 출력
@@ -309,49 +322,51 @@ rig_source_rigctld | =
 rig_source_flrig | =
 rig_addr | rigctld 주소
 rig_addr_tip | 호스트:포트, 기본값 127.0.0.1:4532(이 컴퓨터)
-rig_addr_remote | 이 컴퓨터 밖의 주소입니다. 접근할 수 있는 누구나 무전기와 교신할 수 있습니다.
+rig_addr_remote | 이 컴퓨터 밖의 주소입니다. 이 주소에 접근할 수 있으면 누구나 무전기를 제어할 수 있습니다.
 rig_manual | 무전기 주파수(kHz)
 rig_display | 무전기 표시 내용
 rig_display_signal | 음높이에서 들리는 신호
 rig_display_carrier | 반송파(BFO)
 rig_pitch | 무전기 청취 음높이
-rig_tune | 클릭으로 무전기를 조정할 수 있음
-rig_tune_tip | 운용자의 명시적 명령으로만: 워터폴, Ctrl+Enter 또는 Ctrl+R.
+rig_tune | 클릭으로 무전기를 동조할 수 있음
+rig_tune_tip | 운용자의 명시적 명령으로만: 워터폴 메뉴, Ctrl+Enter 또는 Ctrl+R.
 rig_axis_rf | 워터폴 축을 무전기 kHz로
 rig_status_qrg | =
 rig_status_stale | {}(오래됨)
 rig_status_tx | =
 rig_status_error | 무전기: 연결 없음
-menu_tune_radio | 여기로 무전기 조정
+menu_tune_radio | 여기로 무전기 동조
 menu_tune_sdr | 여기로 수신기 맞추기
-rig_tuning | 무전기 조정 중…
-rig_refuse_off | 무전기 조정이 꺼져 있습니다(설정, 무전기)
+rig_tuning | 무전기 동조 중…
+rig_refuse_off | 무전기 동조가 꺼져 있습니다(설정, 무전기)
 rig_refuse_source | 연결된 무전기가 없습니다(설정, 무전기)
 rig_refuse_stale | 무전기의 최신 주파수가 없습니다
-rig_refuse_tx | 무전기가 송신 중: 조정하지 않음
-rig_refuse_ptt | 무전기가 송신 여부를 알리지 않음: 조정하지 않음
+rig_refuse_tx | 무전기가 송신 중: 동조하지 않음
+rig_refuse_ptt | 무전기가 송신 여부를 알리지 않음: 동조하지 않음
 rig_refuse_range | 무전기 범위 밖이거나 변환할 수 없는 모드
-rig_tune_failed | 무전기가 조정되지 않았습니다({})
+rig_tune_failed | 무전기가 동조되지 않았습니다({})
 spots_title | 로거용 스팟(telnet)
 spots_enable | 이 컴퓨터의 로거에 스팟 제공
-spots_tip | 로거(예: N1MM Logger+)가 DX 클러스터처럼 이 포트에 접속해 프로그램이 해독한 호출부호를 받습니다. 이 컴퓨터의 프로그램만 접속할 수 있습니다.
+spots_tip | 로거(예: N1MM Logger+)가 DX 클러스터처럼 이 포트에 접속해 프로그램이 디코딩한 호출부호를 받습니다. 이 컴퓨터의 프로그램만 접속할 수 있습니다.
 spots_port | 포트
 spots_port_tip | 127.0.0.1의 TCP 포트. 로거의 Telnet 항목에 127.0.0.1과 이 포트를 입력하고 아무 호출부호로 로그인하세요.
 spots_provisional | 디코더가 호출부호를 두 번 읽은 뒤에야 로거로 전달됩니다(가짜 스팟 감소).
-spots_category | 디코더 스팟은 스키머나 DX 클러스터처럼 작동합니다. 대회에서는 규정에 다른 말이 없는 한 Assisted 부문에서만 사용하세요.
+spots_category | 디코더 스팟은 스키머나 DX 클러스터처럼 작동합니다. 콘테스트에서는 규정에 다른 말이 없는 한 Assisted 부문에서만 사용하세요.
 spots_no_call | 스팟 대기 중: 호출부호를 입력하세요(탭 “{}”)
-spots_no_qrg | 스팟이 무전기 주파수를 기다리는 중: 위에서 소스를 설정하세요
+spots_no_qrg | 스팟이 무전기 주파수를 기다리는 중: 위에서 출처를 설정하세요
 spots_bar | 스팟 → 로거: 연결된 로거 {}, 전송한 스팟 {}(Assisted)
-spots_busy | 스팟: 포트 {}를 다른 프로그램이 사용 중
+spots_busy | 스팟: 포트 {}을(를) 다른 프로그램이 사용 중
 spots_fill_address | {} 입력
 spots_copy_command | 명령 복사
 spots_bridge_no_spots | 스팟: 브리지가 스팟 없이 실행 중(--spots-port로 시작하세요)
 spots_bar_wait | 스팟: 대기 중
+spots_bar_demo | 스팟: 없음(데모)
 spots_bar_short | 스팟: 로거 {}, 전송 {}
 spots_wait_live | 스팟이 실시간 CW 수신을 기다리는 중(시작)
+spots_demo | 데모의 무선국은 실제로 전파를 내지 않으므로 스팟을 만들지 않습니다.
 spots_no_bridge | 스팟: 위 주소에서 브리지가 응답하지 않음
 spots_bridge_help | 페이지가 호출부호를 이 컴퓨터의 브리지에 넘기고, 브리지가 로거에 제공합니다. 1) 아래 명령으로 브리지를 시작합니다. 2) 위 칸에 그 주소를 입력합니다(보통 http://127.0.0.1:8765).
-spots_busy_help | 다른 프로그램(DX 클러스터 클라이언트, 두 번째 디코더)이 포트 {}를 쓰고 있습니다. 여기서 다른 포트를 고르고 로거에도 같은 포트를 입력하세요.
+spots_busy_help | 다른 프로그램(DX 클러스터 클라이언트, 두 번째 디코더)이 포트 {}을(를) 쓰고 있습니다. 여기서 다른 포트를 고르고 로거에도 같은 포트를 입력하세요.
 spots_failed | 스팟: 포트 {}에서 대기할 수 없음 ({})
 spots_howto | 로거에서 DX 클러스터(Telnet) 연결을 추가하세요: 127.0.0.1:{}, 아무 호출부호로 로그인하세요.
 input_device | 입력 장치
@@ -366,17 +381,17 @@ rtty_reverse | mark와 space 바꾸기
 rtty_usos | 공백 뒤 글자로 복귀 (USOS)
 rtty_usos_tip | 공백 뒤에 수신기가 글자로 돌아갑니다. 글자 전환을 명시적으로 보내는 송신국에는 끄세요
 rtty_context | 송신이 끝난 뒤 텍스트 수정 (시험)
-rtty_context_tip | 송신이 끝나면 언어와 데이터베이스의 호출부호를 참고해 다시 읽고 텍스트를 수정합니다. 주의: 데이터베이스에 없는 호출부호를 데이터베이스의 유사한 호출부호로 변경하는 일이 있습니다. 수정된 글자는 밑줄로 표시되고 이전 글자는 도움말에 나옵니다. 호출부호 목록, 카드, 알람은 처음 읽은 내용을 유지합니다. 교환 번호는 Contest 영역에서 RTTY 콘테스트를 선택했을 때만 사용됩니다 (문맥 탭)
-rtty_context_error | RTTY 텍스트를 수정하지 않습니다: 언어 모델을 읽을 수 없습니다. 수신은 계속됩니다. ({})
+rtty_context_tip | 송신이 끝나면 언어와 데이터베이스의 호출부호를 참고해 다시 읽고 텍스트를 수정합니다. 주의: 데이터베이스에 없는 호출부호가 데이터베이스에 있는 비슷한 호출부호로 바뀔 수 있습니다. 수정된 글자는 밑줄로 표시되고 이전 글자는 툴팁에 나옵니다. 호출부호 목록, 카드, 경보는 처음 읽은 내용을 유지합니다. 교환 내용은 Contest 영역에서 RTTY 콘테스트를 선택했을 때만 사용됩니다 (문맥 탭)
+rtty_context_error | RTTY 텍스트를 수정하지 않습니다: 언어 모델을 읽을 수 없습니다. 수신은 계속됩니다.
 status_rtty_baud | =
 afc | 자동 동조 (AFC)
 capture_range | 포착 범위
-decoder_multi_label | "여러" 모드의 디코더 (별도 선택)
+decoder_multi_label | “전체” 모드의 디코더 (별도 선택)
 max_channels | 최대 채널 수
 models_dir | 모델 폴더
 context_files | 문맥 파일
 lm_path | 언어 모델
-scp_path | 호출부호 목록 (MASTER.SCP)
+scp_path | 호출부호 데이터베이스 (MASTER.SCP)
 cty_path | 국가와 존 (cty.dat)
 lm_weight | 언어 모델 가중치
 call_bonus | 알려진 호출부호 가산점
@@ -387,11 +402,11 @@ theme_light | 밝게
 theme_system | 시스템
 rx_divider | — 수신기: {} · {} —
 card_alt | 또는: {}
-marks_off_book_status | 호출부호 목록: 없음
-marks_off_book_short | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 목록을 찾지 못했습니다 (찾은 위치는 툴팁에 나옵니다).
-marks_off_book_unreadable_short | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 목록을 읽을 수 없습니다 (자세한 내용은 툴팁).
+marks_off_book_status | 호출부호 데이터베이스: 없음
+marks_off_book_short | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 데이터베이스를 찾지 못했습니다 (찾은 위치는 툴팁에 나옵니다).
+marks_off_book_unreadable_short | 표시 √ 와 ≈ 가 나타나지 않습니다: 호출부호 데이터베이스를 읽을 수 없습니다 (자세한 내용은 툴팁).
 input_locked_hint | 입력 장치와 채널을 바꾸려면 디코더를 정지하세요.
-text_time_label | 전사에 시각 표시
+text_time_label | 수신 텍스트에 시각 표시
 assisted_tag | =
 wf_brightness_label | 워터폴 밝기
 wf_brightness_tip | 화면만: 워터폴을 어둡게 합니다 (야간용). 디코딩은 바뀌지 않습니다.
@@ -422,18 +437,18 @@ interface_error | 인터페이스
 engine_error | 엔진
 decoder_failed_note | 디코더가 작동을 멈춰 더 이상 텍스트를 쓰지 않습니다. 정지를 누른 다음 시작을 누르세요
 state_decoder_failed | 디코더 고장
-sound_lost_note | 소리 출력이 없어 알람이 들리지 않습니다. 다음 알람 때 다시 시도합니다.
+sound_lost_note | 소리 출력이 없어 경보가 들리지 않습니다. 다음 경보 때 다시 시도합니다.
 no_wpm | =
 wpm_unit | =
 profile_tip | 문맥 프로필. 클릭하면 변경
 rec_interrupted | 녹음이 중단되었습니다: {}
-zone_mismatch | 존 {} 은(는) {} 과(와) 맞지 않습니다 (해당 국가의 존: {})
-note_no_contest | 콘테스트 "{}" 이(가) 목록에 없습니다. 수동 설정을 사용합니다
+zone_mismatch | 존 {}은(는) {}과(와) 맞지 않습니다 (해당 국가의 존: {})
+note_no_contest | 콘테스트 “{}”이(가) 목록에 없습니다. 수동 설정을 사용합니다
 note_catalogue | 콘테스트 목록: {}. 수동 설정을 사용합니다
-note_list_missing | 목록 파일 "{}" 이(가) 없습니다
-note_list_error | 교환 목록: {}. "임의"를 사용합니다
-note_bad_dx_call | "{}" 은(는) 호출부호로 보이지 않습니다. 호출부호 없는 DX 프로필
-catalogue_missing | contests.json 이 없습니다
+note_list_missing | 목록 파일 “{}”이(가) 없습니다
+note_list_error | 교환 목록: {}. “임의”를 사용합니다
+note_bad_dx_call | “{}”은(는) 호출부호로 보이지 않습니다. 호출부호 없는 DX 프로필
+catalogue_missing | contests.json이 없습니다
 tnc_open_error | TNC 포트 {}: {}
 tnc_write_error | N1MM이 포트 {}을(를) 닫았습니다. 다시 열리기를 기다립니다
 tnc_not_answering | N1MM이 TNC 포트 {}의 텍스트를 받지 않습니다. N1MM을 실행하고 포트 쌍의 다른 포트가 CW Reader로 설정되어 있는지 확인하세요. 디코딩은 계속되며 자동으로 연결합니다.
@@ -458,8 +473,9 @@ about_scp_release | , 릴리스 {}
 about_scp_missing | , 불러오지 않음
 about_data_label | 감사의 말
 about_rbn | 디코더 개발에 Reverse Beacon Network({}) 데이터를 사용했습니다.
-record_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때). 디스크의 자동 세션 보관은 설정의 "세션" 탭에서 켭니다.
+record_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때). 디스크의 자동 세션 보관은 설정의 “세션” 탭에서 켭니다.
 card_seen | {}회 수신
+record_page_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때).
 device_locked_tip | 입력 장치를 바꾸려면 디코더를 정지하세요.
 advanced | 고급
 decoder_label | 디코더
@@ -469,16 +485,16 @@ marking_off | 끔
 marking_soft | 약하게
 marking_strong | 뚜렷하게
 marking_custom | 직접 기준
-marking_tip | 의심스러운 문자는 회색, 매우 의심스러운 문자는 "?"로 표시됩니다. 정확한 기준은 "고급"에 있습니다.
+marking_tip | 의심스러운 문자는 회색, 매우 의심스러운 문자는 “?”로 표시됩니다. 정확한 기준은 “고급”에 있습니다.
 dim_label | 신뢰도가 낮은 송신 흐리게 표시
-dim_tip | 문자의 평균 신뢰도가 0.7보다 낮은 끝난 송신은 흐리게 표시됩니다. 텍스트, 경보, 국 목록, 로그용 데이터는 바뀌지 않습니다.
+dim_tip | 문자의 평균 신뢰도가 0.7보다 낮은 끝난 송신은 흐리게 표시됩니다. 텍스트, 경보, 호출부호 목록, 로그용 데이터는 바뀌지 않습니다.
 dim_inactive_tip | CW의 신경망 디코더에만 적용됩니다. 클래식 디코더와 RTTY는 신뢰도 기준이 달라 흐리게 표시되지 않습니다.
 dim_row_tip | 송신 신뢰도 낮음(평균 {})
 dim_hint | 흐리게 표시된 줄의 왼쪽에는 반쯤 채운 원이 붙습니다.
-dim_multi_tip | "전체" 모드에서는 흐리게 표시되지 않습니다. 이 모드는 송신이 아니라 채널을 보여 줍니다.
+dim_multi_tip | “전체” 모드에서는 흐리게 표시되지 않습니다. 이 모드는 송신이 아니라 채널을 보여 줍니다.
 marks_off_status | 표시 √ ≈ 비활성
 tnc_port_list_tip | 감지된 시리얼 포트 (열 때 갱신). 이름을 직접 입력할 수도 있습니다.
-ctx_area_general | Ragchew 영역은 언어 모델과 호출부호 목록을 사용합니다. 콘테스트(Contest)와 DX 호출부호는 막대에서 영역을 바꾼 뒤 설정합니다.
+ctx_area_general | Ragchew 영역은 언어 모델과 호출부호 데이터베이스를 사용합니다. 콘테스트(Contest)와 DX 호출부호는 막대에서 영역을 바꾼 뒤 설정합니다.
 tune_step_label | 화살표 키와 휠의 동조 단위
 tune_step_tip | 화살표나 휠에 Shift를 더하면 다섯 단위입니다.
 open_wav | WAV 열기…
@@ -487,7 +503,7 @@ input_channel_label | 입력 채널
 channel_left | 왼쪽
 channel_right | 오른쪽
 channel_mix | 합성
-input_channel_tip | 스테레오 입력에서 디코딩할 채널. "합성"은 모든 채널을 섞습니다. 변경은 다음 시작부터 적용됩니다.
+input_channel_tip | 스테레오 입력에서 디코딩할 채널. “합성”은 모든 채널을 섞습니다. 변경은 다음 시작부터 적용됩니다.
 history_label | 텍스트 기록 길이 (문자 수)
 history_tip | 채널이 이 문자 수를 (약 1000자 넘게) 넘으면 가장 오래된 텍스트를 버립니다. 닫힌 채널은 한 시간 뒤에 사라집니다.
 chips_max_label | 목록의 호출부호 수
@@ -495,8 +511,8 @@ chip_fade_label | 호출부호가 흐려지기까지 (초)
 chip_fade_tip | 호출부호는 마지막으로 들은 지 60초 뒤부터 회색이 되기 시작하며, 이 시간이 지나면 완전히 흐려집니다.
 session_segment_label | 세션 WAV 파일 길이 (분)
 alert_watch_exact | ⚑ 감시 호출부호 {}
-alert_watch_near | ⚑ 감시 호출부호 {} 일 수 있음
-alert_watch_partial | ⚑ 감시 호출부호 {} 의 일부
+alert_watch_near | ⚑ 감시 호출부호 {}일 수 있음
+alert_watch_partial | ⚑ 감시 호출부호 {}의 일부
 watch_label | 감시할 호출부호
 watch_hint | 예: 3Y0J, ZL7DX
 watch_help | 목록의 각 호출부호에 대해 내 호출부호와 같은 경보(같은 종류, 배너, 소리)를 냅니다. DX 영역의 DX 호출부호는 그 영역이 켜져 있는 동안 목록과 함께 감시됩니다.
@@ -540,7 +556,7 @@ iq_run_from_cursor | 커서부터
 iq_run_speed_tip | 재생 속도
 iq_run_whole | 전체
 iq_run_wait | 디코딩 대기 중
-iq_run_decode_tip | 선택한 구간에서 신호를 찾아 디코딩합니다(다중 신호 모드와 같음). 그림에서 Shift를 누르고 드래그하면 구간과 대역을 선택합니다.
+iq_run_decode_tip | 선택한 구간에서 신호를 찾아 디코딩합니다(“전체” 모드와 같음). 그림에서 Shift를 누르고 드래그하면 구간과 대역을 선택합니다.
 iq_run_no_model | 디코딩 모델이 없음
 iq_listen_label | 듣는 중: {} kHz
 iq_listen_off | 듣기 중지
@@ -563,7 +579,7 @@ iq_center | 중심 주파수
 iq_start | 시작
 iq_unknown | 알 수 없음
 iq_decode | 디코딩
-iq_decode_ok | 지원되는 샘플링 주파수
+iq_decode_ok | 지원되는 샘플링 속도
 iq_decode_no | 불가능: 샘플링 속도는 16000–384000 Hz 범위의 4000 Hz 배수여야 합니다(대역은 계속 표시할 수 있습니다)
 iq_center_tip | 파일에 없습니다. 중심 주파수를 입력하세요: 7048(kHz), 7.048 MHz 또는 7048000 Hz. 대역의 무선 주파수 표시에 사용됩니다.
 iq_center_bad | 1 kHz – 6 GHz 범위를 벗어난 주파수
@@ -585,25 +601,25 @@ iq_note_wrapped | 헤더의 데이터 크기가 넘쳤습니다(4 GiB 초과 파
 iq_note_trailing | 마지막 완전한 프레임 뒤의 바이트를 무시했습니다: {}
 iq_note_unquoted | .xattr 파일에서 “{}”의 값에 따옴표가 없습니다
 iq_note_line | .xattr 파일의 한 줄을 이해하지 못했습니다: {}
-iq_note_rate | 샘플링 주파수: 헤더 {}, .xattr 파일 {}
+iq_note_rate | 샘플링 속도: 헤더 {}, .xattr 파일 {}
 iq_note_start | 시작 시각이 {} 차이 납니다(출처: {} 및 {})
 iq_note_center | 중심 주파수가 {} 차이 납니다(출처: {} 및 {})
 iq_note_more | … 외 {}개
 iq_note_xattr_large | .xattr 파일이 1 MiB보다 커서 사용하지 않았습니다
 iq_note_xattr_utf8 | .xattr 파일이 UTF-8 텍스트가 아니어서 사용하지 않았습니다
-iq_decode_low | 불가: 샘플링 주파수가 너무 낮습니다({}). 디코더에는 최소 16 kHz가 필요합니다(대역은 계속 표시할 수 있습니다)
+iq_decode_low | 불가능: 샘플링 속도가 너무 낮습니다({}). 디코더에는 최소 16 kHz가 필요합니다(대역은 계속 표시할 수 있습니다)
 iq_header_long | {}: 파일 헤더가 1 MiB보다 길어 페이지에서 읽을 수 없습니다. 프로그램에서는 이 파일을 열 수 있습니다.
 iq_busy | {}: 지금은 열 수 없습니다. 이전 입력이 아직 멈추는 중입니다. 잠시 후 다시 시도하세요.
 iq_only_dump | {}은(는) 녹음의 설명 파일(.xattr)이며 녹음이 아닙니다. WAV 파일을 함께 선택하세요.
 iq_status | IQ 파일: {} ({})
-open_wav_tip | WAV 파일이나 IQ 녹음(24비트, 48 kHz 초과 샘플링 주파수 또는 녹음기의 표시가 있는 것)을 엽니다. 48 kHz 이하의 일반 16비트 스테레오는 소리로 열리며 ‘IQ로 열기’를 안내합니다. 녹음은 .xattr 파일과 함께 선택할 수 있습니다.
+open_wav_tip | WAV 파일이나 IQ 녹음(24비트, 48 kHz 초과 샘플링 속도 또는 녹음기의 표시가 있는 것)을 엽니다. 48 kHz 이하의 일반 16비트 스테레오는 소리로 열리며 “IQ로 열기”를 안내합니다. 녹음은 .xattr 파일과 함께 선택할 수 있습니다.
 card_to | {} 앞
 file_divider | — 파일: {} —
 note_0 | 호출부호
 note_1 | 이름
 note_2 | =
 note_3 | =
-note_4 | 무선기
+note_4 | 무전기
 note_5 | 출력
 note_6 | 안테나
 note_7 | 날씨
@@ -611,7 +627,7 @@ note_8 | 나이
 text_size_label | 글자 크기
 side_toggle | 카드
 side_toggle_tip | 텍스트 위의 카드(메모, 교환, DX)를 표시하거나 숨깁니다
-channel_filter | 전사 채널
+channel_filter | 수신 텍스트 채널
 all_channels | 모든 채널
 record_audio | 녹음
 save_recording | WAV 저장
@@ -640,11 +656,12 @@ state_running | 수신 중
 state_stopping | 정지하는 중…
 loaded | 모델을 {} ms에 불러왔습니다
 privacy | 오디오는 이 브라우저 안에서 처리되며 어디로도 전송되지 않습니다.
+privacy_short | 오디오는 전송되지 않습니다.
 text_empty | 디코딩된 텍스트가 여기에 표시됩니다.
 err_unsupported | 이 브라우저는 다음을 지원하지 않습니다: {}. 컴퓨터의 최신 Chrome 또는 Edge를 사용하고 HTTPS 또는 http://localhost 로 페이지를 여세요.
 err_secure | 보안 컨텍스트 (HTTPS 또는 localhost)
 err_denied | 마이크 접근이 허용되지 않았습니다. 사이트 설정에서 허용한 뒤 다시 시도하세요.
-err_no_device | 입력 장치 "{}" 을(를) 찾지 못했습니다. 목록을 새로 고치고 다른 장치를 고르세요.
+err_no_device | 입력 장치 “{}”을(를) 찾지 못했습니다. 목록을 새로 고치고 다른 장치를 고르세요.
 err_rate | 브라우저가 {} Hz로 오디오를 시작했으며 디코더는 이를 지원하지 않습니다.
 err_start | 시작할 수 없습니다: {}
 err_worker | 디코더 오류: {}
@@ -664,9 +681,9 @@ session_web_help | 세션 저널은 직접 내려받습니다. 페이지가 스�
 status_baud | =
 call_none | 내 호출부호
 journal_btn | 저널 다운로드
-journal_tip | 세션 저널 (JSONL, SPEC §12.5): 문자, UTC 시각, 표시, 경보. 오디오는 없음
+journal_tip | 세션 저널 (JSONL): 문자, UTC 시각, 표시, 경보. 오디오는 없음
 journal_none | 아직 저널이 없습니다: 디코더를 시작하세요
-journal_full | 세션 저널이 20 MB에 도달해 더 늘지 않습니다: 새 이벤트는 기록되지 않습니다 (내려받고 새 세션을 시작하세요).
+journal_full | 세션 저널이 {} MB에 도달해 더 늘지 않습니다: 새 이벤트는 기록되지 않습니다 (내려받고 새 세션을 시작하세요).
 mark_line | ⚑ 잘못 디코딩됨 {}
 shortcuts_title | 키보드 단축키
 contest_label | 콘테스트
@@ -676,6 +693,7 @@ alert_none | 경보 없음
 mycall_title_mark | =
 call_tip | 클릭: 복사
 copied_call | 복사됨 {}
+copied_none | 복사할 호출부호가 없습니다
 first_reading | 처음 읽은 내용
 new_tip | 맨 아래로 스크롤 (End 키)
 wf_aria | 워터폴: 클릭하면 동조, 휠은 주파수를 {} Hz씩 변경 (Shift는 {} Hz)
@@ -684,7 +702,7 @@ tnc_state_open | 포트 열림
 tnc_no_serial | 이 브라우저에는 Web Serial이 없습니다 (컴퓨터의 Chrome 또는 Edge 사용): N1MM으로 텍스트가 전송되지 않습니다.
 tnc_format_tip | ASCII, 줄 끝은 CRLF
 tnc_error_open | TNC 포트: 열 수 없습니다: {}
-tnc_error_write | TNC 포트: 쓰기 오류: {}. 쓰기 일시 중지. '연결'을 누르면 다시 시작합니다.
+tnc_error_write | TNC 포트: 쓰기 오류: {}. 쓰기 일시 중지. “TNC 포트 연결”을 누르면 다시 시작합니다.
 tnc_lost | TNC 포트 연결이 끊어졌습니다.
 tnc_stalled | N1MM이 TNC 포트의 텍스트를 받지 않습니다. N1MM을 실행하고 포트 쌍의 다른 포트가 CW Reader로 설정되어 있는지 확인하세요. 디코딩은 계속되며 자동으로 연결합니다.
 tnc_forget | 포트 권한 지우기
@@ -695,10 +713,11 @@ tnc_dropped | N1MM에 전달되지 않은 문자: {}자 (디코더의 텍스트�
 tnc_title | N1MM (TNC 포트)
 ws_label | 작업 영역
 context_loading | 문맥 데이터 불러오는 중…
-context_error | 문맥을 사용할 수 없습니다: {}
+context_error | 문맥 데이터를 읽을 수 없어 텍스트를 수정하지 않으며 두 번째 의견도 없습니다. 디코딩은 계속되고, 네트워크가 돌아오면 페이지가 스스로 다시 시도합니다.
+context_waiting | 문맥 데이터를 읽을 수 없습니다. 페이지가 스스로 다시 시도합니다
 scp_label | 직접 만든 MASTER.SCP 파일 (선택)
-scp_loaded | 호출부호 목록: 파일 {}
-context_ready | 문맥: 언어 모델 로드됨 ({} ms), 호출부호 목록: {}
+scp_loaded | 호출부호 데이터베이스: 파일 {}
+context_ready | 문맥: 언어 모델 로드됨 ({} ms), 호출부호 데이터베이스: {}
 book_bundled | 내장
 book_file | 파일에서
 book_none | 없음
@@ -708,16 +727,17 @@ install | 앱 설치
 offline_ready | 오프라인으로 쓸 수 있습니다.
 update_ready | 페이지의 새 버전이 있습니다.
 update_now | 업데이트
-unreadable_lt | "?"로 표시할 기준
-mode_select_help | 끔: 설정한 주파수의 신호 하나. 켬: 동조가 신호를 따라갑니다. 대역 안의 모든 신호는 막대의 "전체"입니다.
-track_help | 동조는 포착 범위 안에서 신호를 따라갑니다 ("오디오" 탭의 "고급").
-adv_audio_empty | 포착 범위는 "신호 따라가기" 모드에서 작동합니다 ("디코더" 탭의 "고급").
+unreadable_lt | “?”로 표시할 기준
+mode_select_help | 끔: 설정한 주파수의 신호 하나. 켬: 동조가 신호를 따라갑니다. 대역 안의 모든 신호는 막대의 “전체”입니다.
+mode_follow | 신호 따라가기
+track_help | 동조는 포착 범위 안에서 신호를 따라갑니다.
+adv_audio_empty | 포착 범위는 “신호 따라가기” 모드에서 작동합니다 (“디코더” 탭의 “고급”).
 history_page_hint | 0 = 제한 없음 (기본값 4000, 프로그램과 같음)
 side_aria | 사이드 패널
 
 
 rule_assisted | CW 디코더는 보조 수단으로 간주됩니다. Assisted 부문으로 참가하세요.
-rule_multi_forbidden | 다중 채널 디코더는 Unlimited 부문 외에는 금지됩니다. 여러 신호를 동시에 보여 주는 프로그램(다중 신호 모드)은 다중 채널입니다.
+rule_multi_forbidden | 다중 채널 디코더는 Unlimited 부문 외에는 금지됩니다. 여러 신호를 동시에 보여 주는 프로그램(“전체” 모드)은 다중 채널입니다.
 rule_allowed_all | 모든 부문에서 보조 수단이 허용됩니다.
 rule_allowed_no_classic | Classic 오버레이를 제외한 모든 부문에서 보조 수단이 허용됩니다(Classic에서는 금지).
 rule_forbidden | 규정에서 디코더 사용을 금지합니다. 이 콘테스트에서는 귀로 수신하세요.
@@ -725,13 +745,13 @@ rule_forbidden_status | 규정상 디코더 사용 금지
 state_file | 파일 재생 중
 state_capture_stopped | 사운드 카드 수신이 중지되었습니다. 시작을 누르면 재개됩니다
 zone_hint | {}: CQ 존 {}?
-area_run | CQ국(런)
+area_run | CQ 국(런)
 area_caller | 호출국(QSO)
 per_channel_cards | 채널별 카드(전체)
-per_channel_cards_tip | 다중 신호 모드: 채널마다 자체 교환 카드가 생기며, 서로 다른 채널의 단어가 한 카드에 섞이지 않습니다. 끔: 이전처럼 카드 하나. 가로 워터폴은 이 옵션이 켜져 있을 때만 채널의 호출 부호를 표시합니다
+per_channel_cards_tip | “전체” 모드: 채널마다 자체 교환 카드가 생기며, 서로 다른 채널의 단어가 한 카드에 섞이지 않습니다. 끔: 이전처럼 카드 하나. 가로 워터폴은 이 옵션이 켜져 있을 때만 채널의 호출부호를 표시합니다
 dx_listen_label | 호출국도 읽기(DX 영역)
-dx_listen_tip | DX국과 함께 최대 32개의 호출국을 읽어 실제로 어디를 듣는지 찾습니다. "하나" 모드, CW, 신경망 디코더, 무전기의 넓은 필터에서만 동작합니다. 프로세서를 더 많이 사용합니다.
-dx_listen_off | 지금은 동작하지 않습니다. "하나"와 신경망 디코더를 선택하세요.
+dx_listen_tip | DX 국과 함께 최대 32개의 호출국을 읽어 실제로 어디를 듣는지 찾습니다. “하나” 모드, CW, 신경망 디코더, 무전기의 넓은 필터에서만 동작합니다. 프로세서를 더 많이 사용합니다.
+dx_listen_off | 지금은 동작하지 않습니다. “하나”와 신경망 디코더를 선택하세요.
 card_channels | 채널 카드
 card_follow | 최근 따라가기
 card_follow_tip | 마지막으로 송신한 채널의 카드를 따라갑니다(줄을 클릭하면 그 카드로 고정)
@@ -742,7 +762,7 @@ rev_nobody | 두 번째 의견: 아무도 송신하지 않음
 rev_noise | 노이즈
 rev_nothing | 없음
 listen_only | 호출부호 없음(수신만)
-listen_only_tip | 막대의 '내 호출부호' 안내와 교환 카드 옆 힌트를 숨깁니다
+listen_only_tip | 막대의 “내 호출부호” 안내와 교환 카드 옆 힌트를 숨깁니다
 wf_look_label | 워터폴 모양
 wf_look_classic | 클래식
 wf_look_ice | 아이스
@@ -774,30 +794,33 @@ wf_panel_tip | 워터폴 설정 패널: 모양, 애니메이션, 대비, 범위,
 wf_panel_title | 워터폴 설정
 wf_panel_close | 패널 닫기
 tut_panel_head | 워터폴 설정
-tut_panel_where | 워터폴 아래 막대의 오른쪽 끝에 있는 「워터폴」 단추를 누르면 워터폴의 모든 설정이 있는 패널이 열립니다. 창의 나머지 부분을 막지 않으므로 계속 클릭하고 입력하고 스크롤할 수 있습니다.
-tut_panel_now | 모든 변경은 바로 적용되며, 설정은 설정 창의 「모양」 탭과 같습니다. 워터폴에는 열 가지 모양이 있으며, 「종이」는 낮에 쓰기 좋은 밝은 바탕입니다.
-tut_panel_presets | 준비된 애니메이션 설정: 「차분함」(부드러운 스크롤, 약간의 페이드), 「활기」(신호가 들어올 때 번짐과 가장자리 번쩍임), 「Retro CRT」(단계별, 선명한 픽셀, 강한 페이드). 설정은 애니메이션만 바꾸고 모양은 바꾸지 않습니다.
-side_split_aria | 측면 패널 너비 변경
+tut_panel_where | 워터폴 아래 막대의 오른쪽 끝에 있는 “워터폴” 버튼을 누르면 워터폴의 모든 설정이 있는 패널이 열립니다. 창의 나머지 부분을 막지 않으므로 계속 클릭하고 입력하고 스크롤할 수 있습니다.
+tut_panel_now | 모든 변경은 바로 적용되며, 설정은 설정 창의 “화면” 탭과 같습니다. 워터폴에는 열 가지 모양이 있으며, “종이”는 낮에 쓰기 좋은 밝은 바탕입니다.
+tut_panel_presets | 준비된 애니메이션 설정: “차분함”(부드러운 스크롤, 약간의 페이드), “활기”(신호가 들어올 때 번짐과 가장자리 번쩍임), “Retro CRT”(단계별, 선명한 픽셀, 강한 페이드). 설정은 애니메이션만 바꾸고 모양은 바꾸지 않습니다.
+side_split_aria | 사이드 패널 너비 변경
 wf_split_aria | 워터폴 높이 변경
-tut_about | 버전, 작성자, 라이선스는 설정의 마지막 탭 「정보」에 있습니다 (Ctrl+F1).
+tut_about | 버전, 제작자, 라이선스는 설정의 마지막 탭 “정보”에 있습니다 (Ctrl+F1).
 tut_panel_esc | 패널은 머리글의 ✕ 로 닫거나, 키보드가 패널 안에 있을 때 Esc로 닫습니다.
 tut_rtty_head | RTTY (텔레프린터)
-tut_rtty_text | 프로그램은 RTTY(텔레프린터)도 수신합니다. 막대의 “RTTY” 단추나 Ctrl+Y로 켭니다.
+tut_rtty_text | 프로그램은 RTTY(텔레프린터)도 수신합니다. 막대의 “RTTY” 버튼이나 Ctrl+Y로 켭니다.
 tut_learn_head | 온에어 학습
-tut_learn_text | 학습 영역(Ctrl+4)은 실시간 신호로 CW 청취 판독을 연습하는 곳입니다. 디코더가 정답지입니다. 청취를 켜고 헤드폰을 착용하고 직접 듣고 읽으세요. 글자는 지연 후에 나타나며(그때까지는 점 •), R 는 모두 보여 주고 « 5 s 는 마지막 몇 초를 다시 재생합니다. 실시간 입력(사운드 카드 또는 SDR)이 필요하며 파일에는 청취 소리가 없습니다.
+tut_learn_text | 학습 영역(Ctrl+4)은 실시간 신호로 CW 청취 판독을 연습하는 곳입니다. 디코더가 정답지입니다. 청취를 켜고 헤드폰을 착용하고 직접 듣고 읽으세요. 글자는 지연 후에 나타나며(그때까지는 점 •), R은 모두 보여 주고 « 5 s 는 마지막 몇 초를 다시 재생합니다. 실시간 입력(사운드 카드 또는 SDR)이 필요하며 파일에는 청취 소리가 없습니다.
+tut_begin_text | 시작하려면 시작을 누른 다음 워터폴에서 신호를 클릭하세요. 디코딩된 텍스트는 워터폴 아래에 나타납니다.
 sc_copy_call | Ctrl+Shift+C 최신 호출부호 복사
+tut_learn_page_text | 학습 영역(Ctrl+4)은 실시간 신호로 CW 청취 판독을 연습하는 곳입니다. 디코더가 정답지입니다. 청취를 켜고 헤드폰을 착용하고 직접 듣고 읽으세요. 글자는 지연 후에 나타나며(그때까지는 점 •), R은 모두 보여 주고 « 5 s 는 마지막 몇 초를 다시 재생합니다. 사운드 카드 입력이 필요하며, 여기서는 파일과 SDR에 청취 소리가 없습니다.
 pick_input_btn | 입력 선택
 audio_settings_btn | 오디오 설정
 decoder_settings_btn | 디코더 설정
 close_error_btn | 닫기 (Esc)
 state_load_failed | 불러오기 실패
-no_input_hint | 오디오 입력을 찾을 수 없습니다. 사운드 카드나 무선기 인터페이스를 연결하고 "새로 고침"을 누르세요.
+no_input_hint | 오디오 입력을 찾을 수 없습니다. 사운드 카드나 무전기 인터페이스를 연결하고 “새로 고침”을 누르세요.
 level_status | 레벨: {}
 level_quiet | 너무 작음
+level_silent | 소리가 없습니다. 입력을 확인하세요
 level_good | 좋음
 level_loud | 너무 큼
-level_quiet_tip | 무선기의 출력 레벨이나 사운드 카드의 입력 레벨을 높이세요.
-level_loud_tip | 피크가 −6 dBFS 아래에 머물도록 무선기의 출력 레벨이나 사운드 카드의 입력 레벨을 낮추세요.
+level_quiet_tip | 무전기의 출력 레벨이나 사운드 카드의 입력 레벨을 높이세요.
+level_loud_tip | 피크가 −6 dBFS 아래에 머물도록 무전기의 출력 레벨이나 사운드 카드의 입력 레벨을 낮추세요.
 tnc_closed_word | 닫힘
 tnc_forget_hint | N1MM이 포트가 사용 중이라고 알릴 때 사용하세요. 페이지가 쓰지 않는 포트를 해제합니다. 다음에 연결할 때 포트를 다시 선택합니다.
 tnc_forget_none | 페이지가 다른 포트를 보유하고 있지 않습니다
@@ -814,7 +837,7 @@ card_dx_count | 찾음: {} / {}
 card_dx_up | 위로 이동 중
 card_dx_down | 아래로 이동 중
 card_dx_steady | 이동 없음
-card_dx_measured_tip | DX 국이 응답한 국이 호출하던 위치로, DX 주파수를 기준으로 합니다(정확도 약 100 Hz). 두 국이 모두 들려야 하며 약 2.5 kHz 이내여야 합니다. 파일업이 강하면 수신기의 AGC를 느리게 하거나 끄십시오. 숫자는 DX 국의 최근 응답 4개 중 위치를 찾은 개수입니다. 워터폴의 삼각형이 그 위치를 나타내며, 가장 최근 것이 가장 밝습니다.
+card_dx_measured_tip | DX 국이 응답한 국이 호출하던 위치로, DX 주파수를 기준으로 합니다(정확도 약 100 Hz). 두 국이 모두 들려야 하며 약 2.5 kHz 이내여야 합니다. 파일업이 강하면 수신기의 AGC를 느리게 하거나 끄세요. 숫자는 DX 국의 최근 응답 4개 중 위치를 찾은 개수입니다. 워터폴의 삼각형이 그 위치를 나타내며, 가장 최근 것이 가장 밝습니다.
 new_paragraphs | ↓ 새 글: {}
 copy_all_tip | 전체 텍스트를 시각과 함께 한 단락당 한 줄로 복사합니다
 uncertain_tip | 신뢰도가 이 값보다 낮은 문자는 회색으로 표시됩니다
@@ -835,12 +858,15 @@ wf_speed_label | 속도
 wf_speed_unit | 행/초
 wf_speed_tip | 워터폴이 보이는 동안 + 와 − 로 속도를 바꿉니다
 card_swap | 교체
-card_swap_tip | 이 교환에서 진행 국과 상대 국을 맞바꿉니다 (X 키)
+card_swap_tip | 이 교환에서 CQ 국과 호출국을 맞바꿉니다 (X 키)
 card_swapped | 수동으로 교체됨 (X로 되돌림)
 card_first | 처음 읽음
 card_first_tip | 처음 읽은 내용, 두 번째 의견은 잠시 후에 나옵니다
+card_by_ear | 귀로 확인하세요
+card_from_list | 앞서 여기서 들린 호출부호, 이번에 카드가 읽은 것은 {}입니다
+copied_from_list | 앞서 들림, 카드가 읽은 것은 {}
 card_swapped_touch | 수동으로 교체됨 (⇄로 되돌림)
-sc_swap | X 진행 국과 상대 국 맞바꾸기 (콘테스트)
+sc_swap | X CQ 국과 호출국 맞바꾸기 (Contest)
 wav_why_empty | 파일이 비어 있습니다(0 B)
 wav_why_not_wav | WAV 파일이 아닙니다
 wav_why_truncated | 파일이 중간에 잘려 있습니다
@@ -860,13 +886,13 @@ iq_open_as_audio | 오디오로 열기
 iq_open_as_audio_tip | 이 파일을 소리(왼쪽 채널)로 재생하고 IQ 녹음이 아닌 오디오로 디코딩합니다.
 iq_open_as_iq | IQ로 열기
 iq_open_as_iq_tip | 이 파일에는 채널이 두 개 있습니다. IQ 녹음(I와 Q)이면 IQ 패널에서 여세요. 중심 주파수는 파일에서 읽거나 직접 입력합니다.
-iq_offer_note | 이 파일에는 채널이 두 개 있습니다. 상태 표시줄에 ‘IQ로 열기’가 표시됩니다.
-iq_why_audio | 사운드 카드 녹음이라면 ‘오디오로 열기’를 사용하세요.
+iq_offer_note | 이 파일에는 채널이 두 개 있습니다. 상태 표시줄에 “IQ로 열기”가 표시됩니다.
+iq_why_audio | 사운드 카드 녹음이라면 “오디오로 열기”를 사용하세요.
 iq_why_chosen | 요청하신 대로 IQ로 열었습니다.
 iq_why_marks | IQ로 열었습니다. 녹음기의 표시가 있습니다(.xattr 파일 또는 파일 이름).
-iq_why_rate | 샘플링 주파수 때문에 IQ로 열었습니다({}은(는) 48 kHz를 넘습니다).
+iq_why_rate | 샘플링 속도 때문에 IQ로 열었습니다({}은(는) 48 kHz를 넘습니다).
 iq_why_bits | IQ로 열었습니다. 24비트 스테레오는 대부분 IQ 녹음입니다.
-wav_rate | 샘플링 주파수 {} Hz는 지원되지 않습니다(지원: 8, 12, 16, 22.05, 44.1, 48, 88.2, 96, 176.4, 192 kHz)
+wav_rate | 샘플링 속도 {} Hz는 지원되지 않습니다(지원: 8, 12, 16, 22.05, 44.1, 48, 88.2, 96, 176.4, 192 kHz)
 rate_hint | 카드가 {} Hz로 동작 중입니다. 48 kHz면 충분하고 부하도 줄어듭니다(Windows: 소리 → 장치 → 속성 → 고급)
 wide_building | 워터폴 준비 중: {} %
 wide_cancel | 중단
@@ -877,7 +903,7 @@ wide_detail | 더 세밀한 화면: {} %
 wide_plane_label | 레벨
 wide_plane_mean | 평균
 wide_plane_peak | 피크
-wide_plane_tip | 평균은 점유 상태와 약한 지속 신호를, 피크는 짧은 송신과 잡음을 보여 줍니다.
+wide_plane_tip | 평균은 점유 상태와 약한 지속 신호를, 피크는 짧은 송신과 클릭 잡음을 보여 줍니다.
 wide_na_iq | IQ 파일에는 적용되지 않습니다
 wide_only_iq | IQ 파일에서만 사용할 수 있습니다
 wide_mode_iq | IQ 파일은 “{}” 모드에서만 작동합니다.
@@ -903,14 +929,14 @@ wide_view_tip | 클릭: 여기에 표시. 끌기: 이동. 휠: 시간. Shift+휠
 sc_wide_keys | IQ 파일: 화살표로 화면 이동, + 와 − 로 시간 확대·축소, [ 와 ] 로 대역, 0은 파일 전체, Home은 처음, End는 표시, Space는 재생 / 일시정지
 wide_mem_note | 색인은 메모리에만 있습니다(캐시 폴더를 사용할 수 없습니다).
 wide_busy_note | 다른 창이 이 파일을 색인하는 중입니다. 이 색인은 메모리에만 있습니다.
-iq_run_no_context | 이 페이지에서는 IQ 파일을 컨텍스트 없이 디코딩합니다. 프로그램은 컨텍스트 설정을 따릅니다.
+iq_run_no_context | 이 페이지에서는 IQ 파일을 문맥 없이 디코딩합니다. 프로그램은 문맥 설정을 따릅니다.
 iq_run_band_clear | 선택 해제: 녹음 전체와 대역 전체
 iq_run_no_n1mm | 재생은 이 창에만 표시되며 N1MM이나 TNC 포트로는 전달되지 않습니다
 iq_run_band_khz | =
 iq_run_band_hz | =
 wf_snap_to | =
 listen_device_label | 듣기 출력 장치
-listen_device_help | IQ 녹음 트랙의 소리가 여기로 나옵니다. 알람 장치와는 별개입니다. 시스템 기본 출력은 무전기의 USB 코덱인 경우가 많아, VOX가 켜져 있으면 소리가 송신기로 들어갑니다. 스피커나 헤드폰을 선택하세요.
+listen_device_help | 듣고 있는 신호가 여기로 나옵니다(IQ 녹음의 신호, 프로그램에서는 “대역” 모드의 신호도). 경보 장치와는 별개입니다. 시스템 기본 출력은 무전기의 USB 코덱인 경우가 많아, VOX가 켜져 있으면 소리가 송신기로 들어갑니다. 스피커나 헤드폰을 선택하세요.
 listen_device_web_none | 이 브라우저에서는 듣기 출력 장치를 고를 수 없습니다. 소리는 시스템 기본 출력으로 나갑니다. 그것이 무전기의 USB 코덱이고 VOX가 켜져 있다면 시스템에서 출력을 바꾸세요.
 iq_listen_offset | 듣는 중: 오프셋 {} kHz
 iq_listen_on_device | 출력 장치: {}
@@ -922,10 +948,10 @@ iq_listen_gesture | 브라우저가 소리를 차단했습니다. 다시 클릭�
 iq_listen_mute | 음소거
 iq_listen_unmute | 음소거 해제
 iq_listen_pause_note | 재생 일시정지: 다시 재생하면 소리가 돌아옵니다
-iq_listen_pitch_raised | 음높이를 {} Hz로 올렸습니다: 이 필터에 필요한 값입니다
+iq_listen_pitch_raised | 톤을 {} Hz로 올렸습니다: 이 필터에 필요한 값입니다
 iq_listen_hover | 클릭: 소리
-wide_view_tip_track | 국의 선을 클릭: 그 국의 소리.
-iq_listen_no_rf | 이 행에 해당하는 트랙이 없습니다. 이미지에서 트랙의 선을 선택하세요.
+wide_view_tip_track | 신호의 선을 클릭: 그 신호의 소리.
+iq_listen_no_rf | 이 행에 해당하는 신호가 없습니다. 이미지에서 신호의 선을 선택하세요.
 row_tip_iq | 클릭하면 이 신호의 텍스트를 보고 들을 수 있습니다. 다시 클릭하면 소리가 꺼집니다
 rig_source_bridge | 무전기 브리지 (rigctld, flrig)
 rig_bridge_addr | 브리지 주소
@@ -936,7 +962,7 @@ sdr_src_card | 사운드카드 또는 파일
 sdr_src_sdr | SDR 수신기
 sdr_receiver | 수신기
 sdr_demo | 데모(모의 수신기)
-sdr_no_helper | 프로그램 옆에 SDR 보조 프로그램이 없습니다. SoapySDR와 보조 프로그램은 SDR.md에 따라 설치합니다.
+sdr_no_helper | 프로그램 옆에 SDR 보조 프로그램이 없습니다. SoapySDR과 보조 프로그램은 SDR.md에 따라 설치합니다.
 sdr_no_device | 보조 프로그램이 SDR 수신기를 찾지 못했습니다. 연결한 뒤 새로 고침을 누르세요.
 sdr_dial | 주파수 (kHz)
 sdr_dial_tip | 무전기처럼 수신기의 주파수입니다. 주파수 + 700 Hz의 신호는 700 Hz 음으로 들립니다. kHz로 입력하거나 단위를 붙이세요(7.03 MHz).
@@ -947,8 +973,8 @@ sdr_rate_tip | 넓을수록 더 많은 대역을 덮지만 프로세서를 더 �
 sdr_gain | 이득 (dB)
 sdr_gain_keep | 수신기 설정 그대로
 sdr_device_agc | 수신기 AGC(드라이버가 지원하는 경우)
-sdr_follow_rig | 무선기 주파수 따라가기
-sdr_follow_rig_tip | SDR 주파수가 라디오 탭의 무전기 주파수를 따라가며, 워터폴을 클릭하면 무전기가 조정됩니다. 무전기와의 연결이 필요합니다.
+sdr_follow_rig | 무전기 주파수 따라가기
+sdr_follow_rig_tip | SDR 주파수가 “무전기” 탭의 무전기 주파수를 따라가며, 워터폴을 클릭하면 무전기가 동조됩니다. 무전기와의 연결이 필요합니다.
 sdr_audio_agc | 오디오 레벨 제어(AGC)
 sdr_antenna | 안테나
 sdr_helper | 보조 프로그램
@@ -976,7 +1002,7 @@ sdr_mode_band | 대역(모든 신호)
 sdr_mode_tip | 수신기는 설정한 주파수의 신호 하나를 디코딩합니다. 대역은 전체 스트림을 훑어 신호를 찾아 각각 디코딩합니다. 신호를 클릭하면 들을 수 있습니다.
 sdr_max_tracks | 동시에 디코딩하는 신호 수
 sdr_rtty | RTTY도 디코딩
-sdr_rtty_tip | 170 Hz 차이의 두 음(마크는 높은 음, 자동 반전 없음)은 CW가 아니라 RTTY(45.45, 50, 75 보)로 디코딩되고 spot에도 RTTY로 표시됩니다. 다음 시작부터 적용되며 처리량이 조금 늘어납니다.
+sdr_rtty_tip | 170 Hz 차이의 두 음(mark는 높은 음, 자동 반전 없음)은 CW가 아니라 RTTY(45.45, 50, 75 보)로 디코딩되고 스팟에도 RTTY로 표시됩니다. 다음 시작부터 적용되며 처리량이 조금 늘어납니다.
 band_centre | 중심(kHz)
 band_centre_tip | 수신기가 덮는 스트림의 중심입니다. 96 kS/s에서는 양쪽 약 45 kHz까지의 신호가 보입니다.
 band_status | {}개 발견 · {}개 디코딩 중
@@ -985,6 +1011,7 @@ band_listen_stop | 중지
 band_click_tip | 그림이나 표의 신호를 클릭하면 들을 수 있습니다.
 band_volume | 음량
 band_empty | 아직 신호가 없습니다. 신호가 몇 초 동안 키잉되면 목록에 나타납니다.
+band_stopped | 정지됨 {}: 마지막 텍스트는 다음 시작까지 남습니다.
 band_col_freq | 주파수(kHz)
 band_col_snr | SNR
 band_col_state | 상태
@@ -996,12 +1023,12 @@ band_state_shed | 교체됨
 band_state_broken | 중단됨
 sdr_page_use | 브리지를 통한 SDR 수신
 sdr_page_tip | 이 컴퓨터의 SDR 수신기입니다. 페이지는 브리지 `cw-cli bridge --sdr`에서 오디오를 읽으며 직접 아무것도 열지 않습니다.
-sdr_page_help | 이 컴퓨터에서 cw-cli bridge --sdr를 실행하세요(주소가 없으면 페이지가 자체 서버에서 브리지를 찾습니다). 페이지는 수신기 주파수의 신호 하나를 디코딩하며, “밴드” 모드(모든 신호)는 프로그램에 있습니다.
-sdr_page_no_bridge | 이 주소에서 SDR 브리지가 응답하지 않습니다. cw-cli bridge --sdr를 실행하고 주소를 확인하세요.
+sdr_page_help | 이 컴퓨터에서 cw-cli bridge --sdr을 실행하세요(주소가 없으면 페이지가 자체 서버에서 브리지를 찾습니다). 페이지는 수신기 주파수의 신호 하나를 디코딩하며, “대역” 모드(모든 신호)는 프로그램에 있습니다.
+sdr_page_no_bridge | 이 주소에서 SDR 브리지가 응답하지 않습니다. cw-cli bridge --sdr을 실행하고 주소를 확인하세요.
 sdr_page_no_sdr | 이 브리지에는 SDR이 없습니다. --sdr로 실행하세요.
 sdr_page_failed | SDR을 설정하지 못했습니다: {}
 learn_unit_blind | 블라인드
-learn_unit_blind_tip | 블라인드: R(모두 보기)을 누르거나 다시 듣기를 재생할 때까지 텍스트가 숨겨져 있습니다. 무음 뒤에도 저절로 표시되지 않습니다.
+learn_unit_blind_tip | 블라인드: R(모두 표시)을 누르거나 다시 듣기를 재생할 때까지 텍스트가 숨겨져 있습니다. 무음 뒤에도 저절로 표시되지 않습니다.
 learn_tone | 지정 음높이
 learn_tone_tip | 국이 보내는 음높이와 관계없이 선택한 음높이로 재생합니다. 국 주변의 좁은 대역만 들립니다(CW 필터처럼). 실시간 소리, 다시 듣기, 느린 다시 듣기에 적용됩니다. 디코더는 소리를 그대로 받습니다.
 learn_loop | 반복
@@ -1009,39 +1036,39 @@ learn_loop_tip | 반복: 마지막으로 고른 구간(5, 10, 20초 또는 마�
 learn_loop_hidden | 구간의 글자가 숨겨져 있습니다. R을 누르면 소리 속도에 맞춰 보입니다.
 sc_learn_loop | O 학습 영역에서 마지막 구간 반복 (끝내기: O, Esc 또는 L)
 learn_quiz | 퀴즈
-learn_quiz_tip | 퀴즈: 교환이 끝나고 그 전체 텍스트가 보이면, 상대국이 보낸 호출부호가 무엇인지 묻습니다(보기 1~4, Esc로 닫기). 아무것도 저장되지 않습니다. 블라인드 모드와 다시 듣기, 반복 중에는 묻지 않습니다.
-quiz_title | 상대국이 보낸 호출부호는 무엇입니까?
+learn_quiz_tip | 퀴즈: 교환이 끝나고 그 전체 텍스트가 보이면, 그 국이 보낸 호출부호가 무엇인지 묻습니다(보기 1~4, Esc로 닫기). 아무것도 저장되지 않습니다. 블라인드 모드와 다시 듣기, 반복 중에는 묻지 않습니다.
+quiz_title | 이 국이 보낸 호출부호는 무엇입니까?
 quiz_right | 정답입니다.
-quiz_wrong | 아쉽습니다. 호출부호는 {}였습니다.
+quiz_wrong | 아쉽습니다. 정답은 {}입니다.
 quiz_chosen | 선택: {}.
 quiz_close | 닫기 (Esc)
 sc_learn_quiz | 1-4 학습 영역에서 퀴즈에 답하기 (Esc로 닫기)
 learn_origin | 발신 위치
-learn_origin_tip | 이미 공개된 호출부호 아래에 국가, CQ 구역, 접두어와 접미어 구분을 표시합니다. ?가 없고 두 번 이상 읽은 호출부호만 해당합니다.
+learn_origin_tip | 이미 받아 적은 호출부호 아래에 국가, CQ 존, 접두어와 접미어 구분을 표시합니다. ?가 없고 두 번 이상 읽은 호출부호만 해당합니다.
 learn_origin_hint | 국가 힌트
 learn_origin_hint_tip | 호출부호의 글자가 아직 점일 때 그 국가만 표시합니다(글자는 표시하지 않음). 블라인드 모드에서는 사용할 수 없습니다.
-learn_origin_line | {}: {} · CQ 구역 {} · 접두어 {} + 접미어 {}
+learn_origin_line | {}: {} · CQ 존 {} · 접두어 {} + 접미어 {}
 learn_origin_hint_line | 국가: {}
-learn_repeats | 반복
-learn_repeats_tip | 국이 같은 내용을 계속 반복해 보내면(CQ 반복, 비콘) “N번째”라는 줄이 표시되고, 반복된 문장은 모두 보기(R)를 누를 때까지 가려집니다.
+learn_repeats | 반복 횟수
+learn_repeats_tip | 국이 같은 내용을 계속 반복해 보내면(CQ 반복, 비콘) “N번째”라는 줄이 표시되고, 반복된 문장은 모두 표시(R)를 누를 때까지 가려집니다.
 learn_repeat_line | {}번째
 learn_repeat_held_line | {}번째 — R로 공개
 learn_trace | 속도·세기 추이
 learn_trace_tip | 텍스트 아래에 가는 선 두 개를 표시합니다. 마지막 송신 동안 국의 속도(WPM)와 세기(dB)입니다. 선을 클릭하면 그 지점부터 재생합니다.
 learn_trace_legend | 속도 {}–{} WPM(굵은 선) · 세기 {}–{} dB(가는 선)
 learn_trace_hover | {}초: {} WPM, {} dB. 클릭하면 여기서부터 재생합니다.
-learn_hand | 오퍼레이터의 손
-learn_hand_tip | 텍스트 아래에 점의 길이로 본 이 국의 키잉이 얼마나 고른지 표시합니다. '고름'은 키어 또는 패들(점의 길이가 거의 달라지지 않음), '수동'은 손으로 다루는 키(점의 길이가 들쭉날쭉함)입니다. 키를 다루는 방식만 알려 줄 뿐, 무엇을 보내는지나 얼마나 잘 하는지는 알려 주지 않습니다.
-learn_hand_even_line | 오퍼레이터의 손: 고름 · 점의 편차 {} %
-learn_hand_manual_line | 오퍼레이터의 손: 수동 · 점의 편차 {} %
+learn_hand | 운용자의 키잉
+learn_hand_tip | 텍스트 아래에 점의 길이로 본 이 국의 키잉이 얼마나 고른지 표시합니다. “고름”은 키어 또는 패들(점의 길이가 거의 달라지지 않음), “수동”은 손으로 다루는 키(점의 길이가 들쭉날쭉함)입니다. 키를 다루는 방식만 알려 줄 뿐, 무엇을 보내는지나 얼마나 잘 하는지는 알려 주지 않습니다.
+learn_hand_even_line | 운용자의 키잉: 고름 · 점의 편차 {} %
+learn_hand_manual_line | 운용자의 키잉: 수동 · 점의 편차 {} %
 learn_auto | 자동 속도
-learn_auto_tip | 읽을 수 있는 속도(국 카드의 최대 WPM을 국의 속도로 나눈 값)로 소리를 늦추고, 1.5초를 넘는 무음을 잘라 지연을 따라잡습니다(앞뒤 0.35초는 남깁니다). 지연이 30초가 되면 24초 아래로 내려갈 때까지 감속을 멈춥니다. 이때 속도 버튼은 비활성이며, ‘라이브’는 수동으로 유지됩니다.
+learn_auto_tip | 읽을 수 있는 속도(국 목록 카드의 최고 속도를 국의 속도로 나눈 값)로 소리를 늦추고, 1.5초를 넘는 무음을 잘라 지연을 따라잡습니다(앞뒤 0.35초는 남깁니다). 지연이 30초가 되면 24초 아래로 내려갈 때까지 감속을 멈춥니다. 이때 속도 버튼은 비활성이며, “실시간”은 수동으로 유지됩니다.
 learn_farns | =
-learn_farns_tip | Farnsworth: 다시 듣기에서 문자 사이와 단어 사이의 간격을 1.5배, 2배 또는 3배로 늘립니다. 문자 자체의 속도와 음높이는 그대로입니다. 다시 듣기, 반복, 일시정지 뒤에 작동하며 실시간 소리에는 작동하지 않습니다. 문자 경계는 디코더의 키 트랙에서 가져오며, 불확실하면 소리를 그대로 재생합니다. 자동 속도에서는 사용할 수 없습니다.
-learn_aids | 도움말
-stations_collapse | 스테이션 카드 접기
-stations_expand | 스테이션 카드 펼치기
-stations_no_pick | 선택된 스테이션 없음
+learn_farns_tip | Farnsworth: 다시 듣기에서 문자 사이와 단어 사이의 간격을 1.5배, 2배 또는 3배로 늘립니다. 문자 자체의 속도와 음높이는 그대로입니다. 다시 듣기, 반복, 일시정지 뒤에 작동하며 실시간 소리에는 작동하지 않습니다. 문자 경계는 디코더의 키잉 트랙에서 가져오며, 불확실하면 소리를 그대로 재생합니다. 자동 속도에서는 사용할 수 없습니다.
+learn_aids | 힌트
+stations_collapse | 국 목록 카드 접기
+stations_expand | 국 목록 카드 펼치기
+stations_no_pick | 선택된 국 없음
 learn_slow_off | 감속을 쓸 수 없습니다. 다시 듣기는 원래 속도로 재생됩니다
 radar_title | 레이더
 radar_tip | 수신한 구간의 국들, CW와 RTTY. 들린 내용을 보여 주며, 누가 누구에게 응답했는지는 판단하지 않습니다.
@@ -1062,9 +1089,9 @@ radar_fact | 사실
 radar_guess | 추측
 radar_src_words | 단어에서
 radar_src_automaton | 교환에서
-radar_src_station | 단어와 아는 콜사인에서
+radar_src_station | 단어와 알려진 호출부호에서
 radar_ongoing | 지금
-radar_call_unsure | 콜사인이 아직 불확실
+radar_call_unsure | 호출부호가 아직 불확실
 radar_doubt | {} / {} 글자 불확실
 radar_level_tip | 신호 수준과 속도
 sap_own_tempo | 내 속도
@@ -1073,7 +1100,7 @@ sap_strategy | 전략
 sap_strategy_easy | 쉬운 교신
 sap_strategy_fast | 빠른 교신
 sap_strategy_quiet | 경쟁 적음
-sap_strategy_tip | 가장 중시하는 것: 쉬움＝내 속도에 가까움, 빠름＝방금 끝난 CQ, 경쟁 적음＝응답이 들리지 않는 반복 CQ.
+sap_strategy_tip | 가장 중시하는 것: 쉬운 교신 = 내 속도에 가까움, 빠른 교신 = 방금 끝난 CQ, 경쟁 적음 = 응답이 들리지 않는 반복 CQ.
 sap_group_window | 호출 가능
 sap_group_prepare | 준비
 sap_group_watch | 관찰
@@ -1091,9 +1118,9 @@ sap_r_strong | 강한 신호({} dB)
 sap_r_weak | 약한 신호({} dB)
 sap_r_text_clean | 깨끗한 텍스트
 sap_r_cq_repeat | CQ {}회 연속, 교환 들리지 않음
-sap_r_call_sure | 콜사인 확실
-sap_r_call_unsure | 콜사인 불확실
-sap_r_call_none | 콜사인 없음
+sap_r_call_sure | 호출부호 확실
+sap_r_call_unsure | 호출부호 불확실
+sap_r_call_none | 호출부호 없음
 sap_r_doubt | 의심 문자 {}개
 sap_r_no_data | 측정이 너무 적음
 sap_q_lost | 고정한 국이 사라졌습니다
@@ -1104,24 +1131,24 @@ sap_q_skip | 건너뛰기
 sap_q_listen | 듣기
 sap_q_back | 실행 취소
 sap_q_tip | 국 평가 기준 상위 3개 제안입니다(채점 설정은 아래). 고정한 국은 사라질 때까지 남습니다. 이 버튼들은 무전기나 로그로 아무것도 보내지 않으며 듣기는 이 프로그램의 톤만 옮깁니다.
-sc_sap_next | N 다음 제안 (콘테스트)
-sc_sap_pin | F 선택한 국 고정/해제 (콘테스트)
-sc_sap_skip | K 선택한 국을 다음 CQ까지 건너뛰기 (콘테스트)
-sc_sap_listen | H 선택한 국 듣기 (프로그램 톤, 무전기 없음) (콘테스트)
-sc_sap_back | B 이전 선택으로 (콘테스트)
+sc_sap_next | N 다음 제안 (Contest)
+sc_sap_pin | F 선택한 국 고정/해제 (Contest)
+sc_sap_skip | K 선택한 국을 다음 CQ까지 건너뛰기 (Contest)
+sc_sap_listen | H 선택한 국 듣기 (프로그램 톤, 무전기는 그대로) (Contest)
+sc_sap_back | B 목록의 마지막 선택 취소 (Contest)
 fc_setting | 종료 예측(실험)
-fc_setting_tip | 교신 교환 끝부터 마무리 끝까지의 이전 주기를 3번 이상 보인 국에 대해 ‘마무리는 약 A–B초 후 끝날 예정’을 표시합니다. 추측이며 생성된 세션에서만 측정했습니다. CW 전용, 기본값은 꺼짐.
+fc_setting_tip | 교신 교환 끝부터 마무리 끝까지의 이전 주기를 3번 이상 보인 국에 대해 “마무리는 약 A–B초 후 끝날 예정”을 표시합니다. 추측이며 생성된 세션에서만 측정했습니다. CW 전용, 기본값은 꺼짐.
 fc_label | 마무리는 약 {}초 후 끝날 예정
 fc_tip | 이 국의 이전 {}회 주기(교환 끝부터 마무리 끝까지)로 한 추측입니다. 반복, CQ, 속도 변화가 있거나 시간이 지나면 사라집니다.
 mg_title | 매직 선택
-mg_hint | 워터폴을 드래그해 구간을 고르거나, Z를 눌러 조정 주파수 주변 최근 6초를 선택하세요.
+mg_hint | 워터폴을 드래그해 구간을 고르거나, Z를 눌러 동조 주파수 주변 최근 6초를 선택하세요.
 mg_sel | {}초, {} - {} Hz
 mg_confirm | 다시 읽기
 mg_play | 재생
 mg_stop | 정지
 mg_tone | 내 음높이로
 mg_tone_tip | 국의 음높이와 관계없이 학습 영역에 설정한 음높이로 선택 구간을 재생합니다.
-mg_original | 원래 해독
+mg_original | 원래 디코딩
 mg_reread | 선택 구간 다시 읽기
 mg_reading | 읽는 중...
 mg_empty | (읽은 것 없음)
@@ -1131,8 +1158,9 @@ mg_ref_time | 선택 구간은 0.5~20초입니다.
 mg_ref_band | 대역폭은 40~1000 Hz이며 3900 Hz 아래여야 합니다.
 mg_ref_expired | 해당 구간은 버퍼(5분)에서 벗어났습니다.
 mg_ref_nosound | 아직 그 구간에 소리가 없습니다.
-mg_no_monitor | 선택에는 실시간 소리(실시간 입력, 데모 또는 재생 중인 파일)가 필요합니다.
+mg_no_monitor | 선택에는 사운드 카드 또는 수신기 모드 SDR의 실시간 소리가 필요합니다. 재생 중인 파일에는 없습니다.
 sc_magnify | Z 매직 선택: 워터폴 일부를 골라 듣고 다시 읽기 (화살표 이동, Shift+화살표 크기, Enter, Space, S, Esc)
+mg_no_monitor_page | 선택에는 사운드 카드의 실시간 소리가 필요합니다. 여기서는 파일과 SDR에 없습니다.
 sc_file_pause | Space는 재생 중인 WAV 파일 일시정지 / 재개
 file_pause_tip | 파일 일시정지 / 재개 (Space)
 start_file_tip | 시작: 파일이 {}부터 이어집니다
@@ -1143,10 +1171,11 @@ rx_overload | 과입력
 rx_waiting | 신호 대기 중
 rx_receiving | 수신 중
 rx_stopped_tip | 아무것도 수신하지 않습니다. 시작을 누르면 수신을 시작합니다.
-rx_file_tip | 파일을 재생 중입니다. 텍스트는 무선기가 아니라 녹음에서 나옵니다.
+rx_file_tip | 파일을 재생 중입니다. 텍스트는 무전기가 아니라 녹음에서 나옵니다.
 rx_overload_tip | 입력 피크가 최근 2초 동안 −1 dBFS를 넘었습니다. 입력 레벨이나 RF 게인을 낮추지 않으면 신호가 왜곡됩니다.
-rx_waiting_tip | 10초 동안 해독된 문자가 없습니다. 신호가 없거나, 너무 약해 읽을 수 없거나, 동조가 맞지 않습니다.
-rx_receiving_tip | 수신 중입니다. 최근 10초 안에 텍스트를 해독했습니다.
+rx_waiting_tip | 10초 동안 디코딩된 문자가 없습니다. 신호가 없거나, 너무 약해 읽을 수 없거나, 동조가 맞지 않습니다.
+tone_elsewhere | {} Hz에 신호가 보입니다. 워터폴에서 클릭하세요.
+rx_receiving_tip | 수신 중입니다. 최근 10초 안에 텍스트를 디코딩했습니다.
 sap_window_left | {}초 남음
 sap_settings | 점수 설정
 bar_next | 다음: {}
@@ -1154,13 +1183,13 @@ card_exchange_contest_hint | 설정에서 콘테스트를 선택하세요(문맥
 learn_panel_sound | 소리
 learn_panel_show | 패널 표시(선택이 기억됨)
 learn_panel_hide | 패널 숨기기
-transcript_label | 전사 텍스트
+transcript_label | 수신 텍스트
 learn_rows_label | 학습 줄
 wf_labels_off | 끄기
 wf_labels_call | 호출부호
 wf_labels_full | 전체(+ 남은 시간)
 wf_letters_label | 워터폴에 글자 표시
-wf_letters_tip | 가로 방향에서는 디코딩한 글자를 해당 신호에 직접 표시하고, 세로 방향에서는 국의 신호 옆에 단어 단위로 표시합니다. 학습, RTTY, 세로 방향의 "능선" 모양에서는 표시하지 않습니다.
+wf_letters_tip | 가로 방향에서는 디코딩한 글자를 해당 신호에 직접 표시하고, 세로 방향에서는 국의 신호 옆에 단어 단위로 표시합니다. 학습, RTTY, 세로 방향의 “능선” 모양에서는 표시하지 않습니다.
 qso_steps_label | QSO 단계
 qso_step_call | 호출
 role_cq | CQ
@@ -1178,25 +1207,25 @@ exchange_collapse | 교환 카드 접기
 exchange_expand | 교환 카드 펼치기
 radar_map_label | 국 지도(화살표: 다음 국)
 wf_labels_sr | 워터폴의 국 라벨
-sc_tune_next | Ctrl+Enter 무전기를 대기열의 다음 국에 맞추기 (콘테스트)
-sc_tune_back | Ctrl+R 무전기를 Ctrl+Enter 이전 주파수로 되돌리기 (콘테스트)
+sc_tune_next | Ctrl+Enter 무전기를 대기열의 다음 국에 맞추기 (Contest)
+sc_tune_back | Ctrl+R 무전기를 Ctrl+Enter 이전 주파수로 되돌리기 (Contest)
 rig_refuse_home | 돌아갈 주파수가 없음
-rig_refuse_home_band | 돌아갈 주파수가 다른 밴드에 있음: 조정하지 않음
-rig_refuse_home_hidden | Ctrl+R: ↩ 주파수가 보일 때만 조정(Contest)
+rig_refuse_home_band | 돌아갈 주파수가 다른 밴드에 있음: 동조하지 않음
+rig_refuse_home_hidden | Ctrl+R: ↩ 주파수가 보일 때만 동조(Contest)
 rig_refuse_target | 무전기를 맞출 국이 없음
-rig_refuse_heard | 이 국이 들리지 않음: 조정하지 않음
-rig_refuse_hidden | Ctrl+Enter: 다음 국이 보일 때만 조정(Contest)
-rig_refuse_file | 파일 재생 중: 조정하지 않음
+rig_refuse_heard | 이 국이 들리지 않음: 동조하지 않음
+rig_refuse_hidden | Ctrl+Enter: 다음 국이 보일 때만 동조(Contest)
+rig_refuse_file | 파일 재생 중: 동조하지 않음
 rig_refuse_changed | 대상 변경: 다시 누르세요
 rig_source_n1mm | =
 rig_tune_n1mm | N1MM의 확인이 없습니다. 무전기 주파수를 확인하세요
 rig_refuse_n1mm_radio | N1MM이 무전기와 연결되어 있지 않아 동조하지 않습니다
 rig_n1mm_changed | N1MM의 활성 무전기가 바뀌었습니다. 주파수를 확인하세요
-rig_tune_n1mm_note | 무전기에 연결된 키나 PTT로 송신하면 프로그램은 이를 알지 못해 무전기 주파수를 바꿀 수 있습니다. 키는 이 프로그램 창에서 작동하며, N1MM에서 Ctrl+Enter는 교신을 기록합니다.
+rig_tune_n1mm_note | 무전기에 연결된 키나 PTT로 송신하면 프로그램은 이를 알지 못해 무전기 주파수를 바꿀 수 있습니다. 단축키는 이 프로그램 창에서 작동하며, N1MM에서 Ctrl+Enter는 교신을 기록합니다.
 n1mm_enable | N1MM에서 데이터 받기 (UDP)
 n1mm_tip | 주파수, 모드, N1MM의 송신 여부. 기록된 교신도 받습니다. 이 컴퓨터에서만 받습니다. 프로그램이 UDP로 N1MM에 보내는 것은 무전기 동조뿐이며, 사용자가 명령할 때만 보냅니다.
 n1mm_port | UDP 포트
-n1mm_howto | N1MM에서: Config, Config Ports, Broadcast Data: Radio + Contacts를 선택하고 주소 127.0.0.1:{}를 추가하세요. 다른 주소는 그대로 두세요.
+n1mm_howto | N1MM에서: Config, Config Ports, Broadcast Data: Radio + Contacts를 선택하고 주소 127.0.0.1:{}을(를) 추가하세요. 다른 주소는 그대로 두세요.
 n1mm_key_note | N1MM은 자신이 송신하는 것만 알립니다. 무전기에 연결된 키나 PTT는 알지 못합니다.
 n1mm_waiting | N1MM을 기다리는 중 (포트 {})
 n1mm_no_radio | N1MM: 패킷은 오지만 주파수가 없습니다. Broadcast Data에서 Radio를 선택하세요.
@@ -1204,12 +1233,12 @@ n1mm_unreadable | N1MM: 읽을 수 없는 패킷 ({})
 n1mm_busy_help | 그 프로그램을 닫거나 여기에 다른 포트를 입력하고 N1MM에도 추가하세요. 프로그램이 스스로 다시 시도합니다.
 n1mm_use | N1MM의 주파수 사용
 n1mm_ok | N1MM: 수신 {}, 거부 {}
-n1mm_busy | N1MM: 다른 프로그램이 포트 {}를 쓰고 있습니다
+n1mm_busy | N1MM: 다른 프로그램이 포트 {}을(를) 쓰고 있습니다
 n1mm_failed | N1MM: 포트 {}에서 수신할 수 없습니다 ({})
 n1mm_follow | 내 호출부호와 콘테스트를 N1MM에 맞추기
 n1mm_follow_tip | N1MM이 새 값을 알릴 때만 적용되며, 나중에 여기서 바꾼 것은 유지됩니다. 콘테스트는 첫 교신이 기록된 뒤에 알 수 있습니다.
 n1mm_close | 교신이 기록되면 교환 카드 닫기
-n1mm_close_tip | 끄면 무선국에 B4(이미 교신함) 표시만 붙습니다.
+n1mm_close_tip | 끄면 국에 B4(이미 교신함) 표시만 붙습니다.
 n1mm_no_rig | N1MM이 무전기와 연결되어 있지 않습니다. 주파수는 N1MM에 입력한 값입니다.
 n1mm_log | N1MM 로그: {}, 프로그램 시작 후 교신: {}
 worked_tip | 이 밴드에서 {} UTC에 교신함 (N1MM 로그)
@@ -1221,19 +1250,21 @@ check_target | {} 맞음
 check_other | 다른 국: {} (예상: {})
 check_silence | 읽지 못함: {}
 check_unknown | {}인지 알 수 없음
-rig_refuse_band | 국이 아마추어 밴드 밖에 있음: 조정하지 않음
-rig_refuse_other_band | 국이 무전기와 다른 밴드에 있음: 조정하지 않음
-rig_refuse_soon | 무전기를 방금 조정했습니다: 다시 누르세요
+rig_refuse_band | 국이 아마추어 밴드 밖에 있음: 동조하지 않음
+rig_refuse_other_band | 국이 무전기와 다른 밴드에 있음: 동조하지 않음
+rig_refuse_soon | 무전기를 방금 동조했습니다: 다시 누르세요
 next_title | 다음 국
 next_none | 지금은 대상이 없습니다. 국을 읽으면 표시됩니다.
+next_empty | 아직 없음
 next_heard | 수신 {} dB
+next_card | 카드: {}
 next_free_waiting | CQ 끝, 대기 중
 next_free_cq | CQ 호출 중
 next_free_repeats | CQ 반복
 next_free_ending | 교신이 끝나는 듯
 next_free_busy | 교신 중
-next_free_unknown | 비었는지 모름
-bar_free | 비어 있음
+next_free_unknown | 호출 가능한지 모름
+bar_free | 호출 가능
 bar_busy | 교신 중
 next_away | 보류:
 next_away_cq | 새 CQ까지
@@ -1247,7 +1278,7 @@ here_other_who | 여기는 {}
 here_busy | 다른 국에 응답: {}
 here_silence | 읽지 못함
 ears_title | 백그라운드 SDR
-ears_enable | 무전기 음성을 해독하는 동안 SDR이 밴드 전체를 수신
+ears_enable | 무전기 음성을 디코딩하는 동안 SDR이 밴드 전체를 수신
 ears_tip | 들리는 범위 밖의 국은 “다음 국” 카드에 들어갑니다(Contest, CW). 프로그램이 SDR을 무전기의 밴드로 맞춥니다. 무전기는 바꾸지 않습니다. CQ를 위한 조용한 곳도 찾습니다(Ragchew, Contest, DX).
 ears_main | SDR이 주 신호원입니다(설정, SDR). 그래서 백그라운드에서 수신하지 않습니다.
 ears_pick | “{}” 버튼을 누르고 수신기를 선택하세요(가상 수신기는 여기서 작동하지 않습니다)
@@ -1257,7 +1288,7 @@ ears_run | {}–{} kHz
 ears_clock | SDR 클록: 보정 {} ppm
 ears_clock_new | SDR 클록을 아직 확인하지 않았습니다. 국의 주파수가 수백 Hz 다를 수 있습니다. 무전기와 SDR이 모두 수신한 첫 국으로 보정합니다.
 ears_clock_forget | 보정 삭제
-ears_clock_forget_tip | SDR 클록의 보정을 삭제합니다. 동조가 국과 다를 때 사용하세요. RIT가 켜져 있으면 무전기의 주파수가 다를 수 있습니다. RIT를 끄세요.
+ears_clock_forget_tip | SDR 클록의 보정을 삭제합니다. “동조”를 눌러도 국이 맞지 않을 때 사용하세요. RIT가 켜져 있으면 무전기의 주파수가 다를 수 있습니다. RIT를 끄세요.
 ears_listen | 이 국은 SDR에만 들립니다. Ctrl+Enter로 무전기를 맞춥니다.
 ears_off | 작동하지 않음
 ears_fail | 작동하지 않음, 15초마다 다시 시도: {}
@@ -1265,10 +1296,10 @@ ears_card_off | SDR 작동하지 않음
 ears_card_off_tip | 목록에는 무전기에 들리는 국만 있습니다.
 ears_unchecked | 클록 확인 전
 ears_quiet | 읽은 것이 없습니다. SDR 클록 확인 전이니 근처를 찾아보세요
-ears_category | 백그라운드 SDR은 스키머처럼 작동합니다. 대회에서는 규정에 다른 말이 없는 한 Assisted 부문에서만 사용하세요.
+ears_category | 백그라운드 SDR은 스키머처럼 작동합니다. 콘테스트에서는 규정에 다른 말이 없는 한 Assisted 부문에서만 사용하세요.
 ears_rig | 무전기 연결이 필요합니다: Hamlib 또는 flrig(위)
 ears_row_tip | SDR에는 들리지만 무전기에는 아직 들리지 않습니다. 레벨은 SDR 안테나의 것입니다.
-ears_signals | 해독 중인 국: {}
+ears_signals | 디코딩 중인 국: {}
 ears_over | SDR 과부하
 ears_locked | 수신기를 바꾸려면 백그라운드 SDR을 잠시 끄세요.
 here_unknown | 이 국인지 모름
@@ -1277,8 +1308,8 @@ film_callers | 호출국: {}+
 film_will_answer | {} 응답할까?
 film_answers | 응답…
 film_you | 당신에게!
-film_sends | {} 송신 중인 콜사인
-film_own_call | 당신의 콜사인
+film_sends | {}이(가) 보내는 호출부호
+film_own_call | 당신의 호출부호
 film_on_air | 송신 중
 film_others | 다른 호출국: 최소 {}
 film_try | 브라우저에서 바로 열기, 설치 불필요:
@@ -1286,7 +1317,7 @@ replay_btn | 다시 보기
 replay_tip | 이 교신의 짧은 영상: 소리, 워터폴, 글자
 replay_title | DX 교신 다시 보기
 replay_list | 교신(최근 10개, 닫을 때까지만)
-replay_my_call | 내 콜사인
+replay_my_call | 내 호출부호
 replay_english | 글자를 영어로
 replay_play | 재생
 replay_stop | 정지
@@ -1301,11 +1332,11 @@ replay_hidden | 탭이 가려져 녹화가 중단되었습니다. 다시 저장�
 replay_error | 영상을 녹화하지 못했습니다: {}
 replay_webm | 이 브라우저는 MP4가 아닌 WebM으로 저장합니다. 일부 휴대폰과 메신저에서 열리지 않습니다.
 replay_no_format | 이 브라우저는 영상을 녹화할 수 없습니다.
-replay_none | 이 교신의 영상이 없습니다. 콜사인을 모두 읽지 못했거나 소리가 남아 있지 않습니다.
+replay_none | 이 교신의 영상이 없습니다. 호출부호를 모두 읽지 못했거나 소리가 남아 있지 않습니다.
 replay_live | 교신이 아직 진행 중입니다. 끝나면 전체 영상이 여기에 나타납니다.
 replay_local | 영상은 이 기기에서 만들어집니다. 프로그램은 어디에도 보내지 않습니다.
 replay_open | 브라우저에서 영상 열기
-replay_open_hint | 프로그램이 녹음 폴더에 파일을 저장하고 브라우저에서 엽니다. 거기서 영상을 보고 콜사인을 고친 뒤 동영상을 저장할 수 있습니다.
+replay_open_hint | 프로그램이 녹음 폴더에 파일을 저장하고 브라우저에서 엽니다. 거기서 영상을 보고 호출부호를 고친 뒤 동영상을 저장할 수 있습니다.
 replay_file | 저장됨: {}
 replay_write_failed | 파일을 쓰지 못했습니다: {}
 replay_file_hint | 브라우저가 열리지 않으면 이 파일을 여세요.
@@ -1348,6 +1379,6 @@ cq_filter | 좁은 필터는 근처의 국을 숨깁니다. 잠시 넓히세요.
 cq_ask_rtty | “조용함”은 여기서 아무것도 들리지 않는다는 뜻입니다. CQ 전에 듣고 주파수가 사용 중인지 물어보세요.
 cq_tuned_busy | 신호가 들립니다: CQ 전에 들으세요
 cq_quiet_least | 최소 {} 동안 조용함
-cq_refuse_segment | 이 자리는 CW 구간 밖에 있음: 조정하지 않음
-cq_refuse_band | SDR이 무전기와 다른 밴드를 듣고 있음: 조정하지 않음
+cq_refuse_segment | 이 자리는 CW 구간 밖에 있음: 동조하지 않음
+cq_refuse_band | SDR이 무전기와 다른 밴드를 듣고 있음: 동조하지 않음
 sc_cq | Q CQ 자리: CQ를 내려는 곳이 조용한지

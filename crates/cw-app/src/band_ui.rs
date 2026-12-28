@@ -4,15 +4,52 @@
 
 use crate::app::CwApp;
 use crate::band::{BandRun, TrackEntry, TrackState, KEEP_ROWS};
+use crate::revision::DChar;
 use crate::sdr;
 use crate::sdr_ui::{failure_text, link_text, read_dial};
 use crate::strings::{fill, s as txt};
+use crate::textpanel::Span;
+use crate::topbar::{body_width, strip_line};
 use cw_iq::live::WaterRow;
 use cw_iq::spectrum::USABLE_FRACTION;
+use cw_lang::exchange::{is_exchange_number, is_report};
+use cw_lang::words::WordKind;
 use std::collections::VecDeque;
 
 /// How far from a signal a click still picks it for the table (Hz).
 const PICK_HZ: f64 = 250.0;
+
+/// How long the small window stays on a signal that sends no more while another one does, seconds: a pause between words is no end.
+const BAR_STAY_S: f64 = 4.0;
+
+/// How far from the frequency that is listened to a signal is heard, Hz: half of the filter of the listening.
+const HEARD_HZ: f64 = cw_iq::listen::DEFAULT_WIDTH_HZ / 2.0;
+
+/// The signal whose text the small window shows (T67.33b): the one listened to (the nearest that is heard: a click beside a silent station, or
+/// a station that comes back on a new track, is not on its frequency to the hertz), else the one picked while it is decoded, else the one that
+/// sent the newest character. `shown` is the one of the last frame: it stays until it has sent nothing for [`BAR_STAY_S`] while another one did,
+/// because on a band with several signals the newest character is at another one many times a second.
+fn bar_track(
+    tracks: &[TrackEntry],
+    listening: Option<f64>,
+    selected: Option<u32>,
+    shown: Option<u32>,
+) -> Option<&TrackEntry> {
+    let decoded = |t: &&TrackEntry| t.state == TrackState::Decoding;
+    let with_text = || tracks.iter().filter(|t| !t.text.trim().is_empty());
+    let newest = with_text().max_by(|a, b| a.t_text.total_cmp(&b.t_text));
+    let stays = |t: &&TrackEntry| newest.is_some_and(|n| n.t_text - t.t_text < BAR_STAY_S);
+    let by_id = |id: Option<u32>| move |t: &&TrackEntry| Some(t.id) == id;
+    let away = |t: &TrackEntry| listening.map_or(f64::INFINITY, |b| (b - t.bb_hz).abs());
+    tracks
+        .iter()
+        .filter(decoded)
+        .filter(|t| away(t) <= HEARD_HZ)
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .or_else(|| tracks.iter().filter(decoded).find(by_id(selected)))
+        .or_else(|| with_text().find(by_id(shown)).filter(stays))
+        .or(newest)
+}
 
 /// The picture of the stream: the rows the thread made, newest last, on the axis of one centre frequency.
 #[derive(Default)]
@@ -118,6 +155,8 @@ pub struct BandUi {
     pub tracks: Vec<TrackEntry>,
     /// The track picked in the table (kept by number).
     pub selected: Option<u32>,
+    /// The track whose text the small window shows.
+    pub shown: Option<u32>,
     /// The baseband frequency listened to, as the thread reported it.
     pub listening: Option<f64>,
     /// Counters read at the last look: signals found, seconds of the stream.
@@ -142,12 +181,20 @@ pub struct BandUi {
     pub rate: u32,
     /// The texture of the picture.
     texture: Option<egui::TextureHandle>,
-    /// The version of the picture the texture shows.
-    texture_version: u64,
+    /// The version of the picture the texture shows, and whether it has the one tint of the night palette.
+    texture_version: (u64, bool),
     /// The volume of the sound, 0 to 1.
     pub volume: f32,
     /// The decoders were started with the second opinion.
     pub second: bool,
+    /// The area and the contest the decoders were started with ([`crate::settings::ProfileKey::in_force`]).
+    pub profile: Option<crate::settings::ProfileKey>,
+    /// The band was started with the decoding of RTTY.
+    pub rtty: bool,
+    /// The band mode was stopped and its last table stays on the screen, until the next start of a source or a Clear (T67.50a).
+    pub stopped: bool,
+    /// When it was stopped, Unix seconds.
+    pub stopped_at: Option<f64>,
 }
 
 impl CwApp {
@@ -195,14 +242,12 @@ impl CwApp {
         ) {
             Ok(run) => {
                 self.wide_detach();
-                self.input_name = if run.name.is_empty() {
-                    txt().sdr_demo.to_string()
-                } else {
-                    run.name.clone()
-                };
+                self.input_name = run.name.clone();
                 self.band_ui = BandUi {
                     volume: 0.5,
                     second,
+                    profile: Some(crate::settings::ProfileKey::of(&self.extra).in_force()),
+                    rtty: self.extra.sdr.rtty,
                     ..BandUi::default()
                 };
                 run.volume(0.5);
@@ -214,10 +259,85 @@ impl CwApp {
         }
     }
 
+    /// What to say about the chosen contest and the band mode (T67.33b), the more important first: an RTTY contest while the mode reads (or
+    /// would read after Start) CW only; another area or contest than the one the running decoders were started with. Without the second
+    /// opinion the decoders have no context, so nothing of the contest reaches them.
+    pub(crate) fn band_contest_notes(&self) -> Vec<&'static str> {
+        use crate::settings::{ProfileChoice, ProfileKey};
+        let runs = self.band.is_some();
+        let rtty_read = match runs {
+            true => self.band_ui.rtty,
+            false => self.extra.sdr.rtty,
+        };
+        let rtty_contest = self.extra.profile == ProfileChoice::Contest
+            && self
+                .contest_entry()
+                .is_some_and(|e| e.mode == cw_lang::contest::ContestMode::Rtty);
+        let now = ProfileKey::of(&self.extra).in_force();
+        let old = runs && self.band_ui.second && self.band_ui.profile.as_ref() != Some(&now);
+        let mut notes = Vec::new();
+        if self.band_is_meant() && rtty_contest && !rtty_read {
+            notes.push(txt().band_rtty_contest);
+        }
+        if old {
+            notes.push(txt().band_profile_old);
+        }
+        notes
+    }
+
     /// Ends the band mode (the thread, the receiver and the helper with it).
     pub(crate) fn stop_band(&mut self) {
-        self.band = None;
-        self.band_ui.listening = None;
+        if self.band.take().is_none() {
+            return;
+        }
+        let ui = &mut self.band_ui;
+        ui.listening = None;
+        // nothing is decoded any more; a word that was being sent is not whole, so it does not become a callsign
+        ui.stopped = !ui.tracks.is_empty();
+        ui.stopped_at = crate::app::system_unix_s();
+        for t in &mut ui.tracks {
+            if t.state == TrackState::Decoding {
+                t.state = TrackState::Ended;
+            }
+        }
+    }
+
+    /// Whether the window shows the band mode: it runs, or its last table stays after Stop.
+    pub(crate) fn band_shown(&self) -> bool {
+        // (the Learn area has the place to itself: the table is there again when the area is left)
+        let learn = self.extra.workspace_kind() == crate::workspace::Workspace::Learn;
+        self.band.is_some() || (self.band_ui.stopped && !learn)
+    }
+
+    /// The last table goes when another source begins (once per frame of the window).
+    pub(crate) fn end_stopped_band(&mut self) {
+        if self.worker.is_some() || self.sdr.is_some() || self.band.is_some() {
+            self.drop_stopped_band();
+        }
+    }
+
+    /// Another source begins or a file is opened: the last table goes, and with it the one that a Clear took away a moment ago.
+    pub(crate) fn drop_stopped_band(&mut self) {
+        if self.band_ui.stopped {
+            self.band_ui = BandUi::default();
+        }
+        if self.band_cleared.take().is_some() {
+            self.clear_undo = None;
+        }
+    }
+
+    /// The strip over the last table: that the band mode is stopped, and the button that takes the table away.
+    pub(crate) fn band_stopped_strip(&mut self, ui: &mut egui::Ui) {
+        // `21:14 UTC`: how old the table is
+        let at = self.band_ui.stopped_at.unwrap_or_default().max(0.0) as u64;
+        let date = crate::replay_ui::film_date(at);
+        let said = fill(txt().band_stopped, &[date.get(11..).unwrap_or(&date)]);
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(self.theme.warn, format!("\u{25a0} {said}"));
+            if ui.button(txt().clear).clicked() {
+                self.clear_text();
+            }
+        });
     }
 
     /// Once per frame: takes what the thread has made into the window's own state and asks for the next frame.
@@ -242,7 +362,10 @@ impl CwApp {
             ui.center_hz = v.settings.as_ref().map_or(0.0, |s| s.center_hz);
             ui.rate = v.rate;
             ui.listening = v.listening;
-            ui.sound_error = v.sound_error.clone();
+            ui.sound_error = v
+                .sound_error
+                .as_ref()
+                .map(crate::iqlisten::ListenError::text);
             error = v.error.clone();
             if v.decoder_failed.is_some() {
                 self.state.decoder_failed.clone_from(&v.decoder_failed);
@@ -268,6 +391,16 @@ impl CwApp {
         }
         self.feed_band_spots();
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// The signal of the small window ([`bar_track`]): its radio frequency in kHz with a tenth, and the end of its text.
+    pub(crate) fn band_bar_text(&mut self) -> Option<(String, String)> {
+        let ui = &mut self.band_ui;
+        let t = bar_track(&ui.tracks, ui.listening, ui.selected, ui.shown);
+        ui.shown = t.map(|t| t.id);
+        let t = t?;
+        let rf = t.rf_hz.unwrap_or(ui.center_hz + t.bb_hz);
+        Some((crate::rig::khz_text(rf), t.text.clone()))
     }
 
     /// Moves the centre of the band (the strip, the band buttons, the field).
@@ -316,25 +449,19 @@ impl CwApp {
             if let Some(n) = &self.band_ui.centre_note {
                 ui.colored_label(self.theme.warn, n);
             }
-            ui.separator();
-            // the name of the Demo in the language of now: the band can start before the language is set (`--band`)
-            let device = self.band.as_ref().map(|run| run.name.clone());
-            let who = device
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| txt().sdr_demo.to_string());
+            let who = crate::sdr_ui::shown_name(self.band.as_ref().map_or("", |run| &run.name));
             let link = self.band_ui.link.unwrap_or(cw_sdr::LinkState::Connecting);
             let colour = crate::sdr_ui::status_colour(&self.theme, link);
-            ui.colored_label(
-                colour,
-                fill(
-                    txt().sdr_status,
-                    &[
-                        &who,
-                        &format!("{}", self.band_ui.rate / 1000),
-                        link_text(link),
-                    ],
-                ),
+            let status = fill(
+                txt().sdr_status,
+                &[
+                    who,
+                    &format!("{}", self.band_ui.rate / 1000),
+                    link_text(link),
+                ],
             );
+            strip_line(ui, body_width(ui, &status));
+            ui.colored_label(colour, status);
             if self.band_ui.overload {
                 ui.colored_label(self.theme.error, txt().overload)
                     .on_hover_text(txt().sdr_overload_tip);
@@ -345,31 +472,40 @@ impl CwApp {
                     fill(txt().sdr_lost, &[&self.band_ui.lost.to_string()]),
                 );
             }
-            ui.separator();
             let decoding = self
                 .band_ui
                 .tracks
                 .iter()
                 .filter(|t| t.state == TrackState::Decoding)
                 .count();
-            ui.label(fill(
+            let status = fill(
                 txt().band_status,
                 &[&self.band_ui.found.to_string(), &decoding.to_string()],
-            ));
-            ui.separator();
+            );
+            strip_line(ui, body_width(ui, &status));
+            ui.label(status);
             match self.band_ui.listening {
                 Some(bb) => {
                     let rf = self.band_ui.center_hz + bb;
-                    ui.label(fill(txt().band_listening, &[&sdr::dial_text(rf, comma)]));
+                    let text = fill(txt().band_listening, &[&sdr::dial_text(rf, comma)]);
+                    strip_line(ui, body_width(ui, &text));
+                    ui.label(text);
                     if ui.button(txt().band_listen_stop).clicked() {
                         stop_listen = true;
                     }
                 }
                 None => {
+                    strip_line(ui, body_width(ui, txt().band_click_tip));
                     ui.weak(txt().band_click_tip);
                 }
             }
             let mut vol = self.band_ui.volume;
+            // the slider does not wrap by itself: it goes to the next row together with its name
+            let gap = ui.spacing().item_spacing.x;
+            let volume_w = body_width(ui, txt().band_volume) + gap + ui.spacing().slider_width;
+            if ui.available_size_before_wrap().x < volume_w {
+                crate::topbar::strip_row(ui);
+            }
             ui.label(txt().band_volume);
             if ui
                 .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
@@ -382,6 +518,11 @@ impl CwApp {
             }
             if let Some(e) = &self.band_ui.sound_error {
                 ui.colored_label(self.theme.warn, e);
+            }
+            let notes = self.band_contest_notes();
+            if let Some(n) = notes.first().filter(|_| self.band.is_some()) {
+                let text = egui::RichText::new(*n).color(self.theme.warn);
+                ui.add(egui::Label::new(text).wrap());
             }
             // last, so that nothing moves aside for it; a long text of a driver goes on in the next row
             if let Some(n) = &self.sdr_ui.refused {
@@ -401,6 +542,7 @@ impl CwApp {
 
     /// The whole window of the band mode: the picture over the table of signals.
     pub(crate) fn band_view(&mut self, ui: &mut egui::Ui) {
+        self.end_copied_note();
         let h = ui.available_height();
         let picture_h = (h * 0.5).clamp(120.0, 420.0);
         egui::Panel::top("band-picture")
@@ -420,18 +562,21 @@ impl CwApp {
         let image_rect = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, axis_h), rect.max);
         let style = self.wf_style();
         let range = self.extra.wf_range_db;
+        // the night palette has one tint here too, as in the view of an IQ file (B3 of the second UX review)
+        let amber = self.theme.wf_amber;
         let ui_state = &mut self.band_ui;
-        if ui_state.picture.version != ui_state.texture_version || ui_state.texture.is_none() {
+        let version = (ui_state.picture.version, amber.is_some());
+        if version != ui_state.texture_version || ui_state.texture.is_none() {
             let (w, h, rgba) = ui_state.picture.rgba(range, &style);
             if w > 0 {
-                let image = crate::waterfall::color_image(w, h, &rgba, None);
+                let image = crate::waterfall::color_image(w, h, &rgba, amber);
                 let options = if self.extra.wf_smooth_image {
                     egui::TextureOptions::LINEAR
                 } else {
                     egui::TextureOptions::NEAREST
                 };
                 ui_state.texture = Some(ui.ctx().load_texture("band-picture", image, options));
-                ui_state.texture_version = ui_state.picture.version;
+                ui_state.texture_version = version;
             }
         }
         let response = ui.allocate_rect(rect, egui::Sense::click());
@@ -587,7 +732,7 @@ impl CwApp {
                     let near = ui_state
                         .tracks
                         .iter()
-                        .filter(|t| t.state == TrackState::Decoding)
+                        .filter(|t| t.state == TrackState::Decoding || ui_state.stopped)
                         .min_by(|a, b| (a.bb_hz - bb).abs().total_cmp(&(b.bb_hz - bb).abs()))
                         .filter(|t| (t.bb_hz - bb).abs() <= PICK_HZ)
                         .map(|t| (t.id, t.bb_hz));
@@ -612,7 +757,16 @@ impl CwApp {
         }
         let center = self.band_ui.center_hz;
         let tracks = self.band_ui.tracks.clone();
-        let mut pick: Option<(u32, f64)> = None;
+        let mut pick: Option<u32> = None;
+        let text_pt = crate::textpanel::table_text_size(self.extra.text_size_pt);
+        // the height of a row is that of its text: with that of a button half as many signals fit
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 2.0;
+        let text_font = egui::FontId::monospace(text_pt);
+        let line_h = row_h.max(ui.fonts_mut(|f| f.row_height(&text_font)));
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = row_h;
+        spacing.button_padding.y = 0.0;
+        spacing.item_spacing.y = 2.0;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -627,37 +781,146 @@ impl CwApp {
                         ui.strong(txt().band_col_state);
                         crate::textpanel::fill_cell(ui, right, |ui| ui.strong(txt().band_col_text));
                         ui.end_row();
-                        for t in &tracks {
+                        let on_stripe = self.theme.on_stripe();
+                        for (i, t) in tracks.iter().enumerate() {
+                            let theme = crate::textpanel::stripe_theme(i, &self.theme, &on_stripe);
                             let rf = t.rf_hz.unwrap_or(center + t.bb_hz);
                             let picked = self.band_ui.selected == Some(t.id);
                             let listened = self
                                 .band_ui
                                 .listening
                                 .is_some_and(|b| (b - t.bb_hz).abs() < 1.0);
+                            // the whole row is the place to click (B5 of the second UX review): what is empty in it lies under the cells, whose
+                            // texts can still be marked with the mouse
+                            let min = ui.cursor().left_top();
+                            let row =
+                                egui::Rect::from_min_max(min, egui::pos2(right, min.y + line_h));
+                            let under = ui
+                                .interact(
+                                    row,
+                                    ui.scope_id().with(("row", t.id)),
+                                    egui::Sense::CLICK,
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                             let label = format!(
                                 "{}{}",
                                 if listened { "♪ " } else { "" },
                                 sdr::dial_text(rf, comma)
                             );
-                            if ui.selectable_label(picked, label).clicked() {
-                                pick = Some((t.id, t.bb_hz));
+                            let clicked = [
+                                under,
+                                ui.selectable_label(picked, label),
+                                ui.label(format!("{:.0}", t.snr_db)),
+                                ui.label(state_text(t.state)),
+                                crate::textpanel::fill_cell(ui, right, |ui| {
+                                    self.band_text_ui(ui, right, t, text_pt, theme)
+                                }),
+                            ];
+                            if clicked.iter().any(egui::Response::clicked) {
+                                pick = Some(t.id);
                             }
-                            ui.label(format!("{:.0}", t.snr_db));
-                            ui.label(state_text(t.state));
-                            crate::textpanel::fill_cell(ui, right, |ui| {
-                                ui.label(t.text.replace('\n', " "))
-                            });
                             ui.end_row();
                         }
                     });
             });
-        if let Some((id, _)) = pick {
+        if let Some(id) = pick {
             self.band_ui.selected = Some(id);
             if let Some(run) = &self.band {
                 run.listen_track(id);
             }
         }
     }
+}
+
+impl CwApp {
+    /// The decoded text of a signal in the table, in the colours and the type of the other decoded texts: its end (the newest characters) when the
+    /// whole does not fit in the row, which ends at `right`; the whole is on hover then.
+    fn band_text_ui(
+        &self,
+        ui: &mut egui::Ui,
+        right: f32,
+        track: &TrackEntry,
+        size: f32,
+        theme: &crate::theme::Theme,
+    ) -> egui::Response {
+        let spans = word_spans(track, &self.extra.my_call);
+        let (r, _, cut) = crate::textpanel::tail_cell(ui, right, &spans, size, theme);
+        if cut {
+            r.on_hover_text(track.text.as_str())
+        } else {
+            r
+        }
+    }
+
+    /// The callsign that Ctrl+Shift+C copies in the band mode: the newest one in the text of the signal listened to, else of the one picked; with
+    /// neither, of the signal that sent last. Never the operator's own.
+    pub(crate) fn band_newest_call(&self) -> Option<String> {
+        let ui = &self.band_ui;
+        let away = |t: &TrackEntry| ui.listening.map_or(f64::INFINITY, |b| (b - t.bb_hz).abs());
+        let heard = ui.tracks.iter().filter(|t| away(t) <= HEARD_HZ);
+        let chosen = heard
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+            .or_else(|| ui.tracks.iter().find(|t| Some(t.id) == ui.selected));
+        let mut from: Vec<&TrackEntry> = match (chosen, ui.listening) {
+            (Some(t), _) => vec![t],
+            // a silent place is listened to: the callsign of another station is not what the operator hears
+            (None, Some(_)) => Vec::new(),
+            (None, None) => ui.tracks.iter().collect(),
+        };
+        from.sort_by(|a, b| b.t_text.total_cmp(&a.t_text));
+        let own = self.extra.my_call.trim();
+        from.iter().find_map(|t| newest_call_of(t, own))
+    }
+}
+
+/// The newest callsign in the text of a signal, not the operator's `own`. The number after a report (`5NN 9A5N`, `5NN NR 9A5N BK 9A5N`) is none, as in the
+/// list of callsigns (`cw_lang::calltracker`, T67.46d), unless the same word was read as a callsign before it.
+fn newest_call_of(track: &TrackEntry, own: &str) -> Option<String> {
+    let mut newest = None;
+    let mut known: Vec<&str> = Vec::new();
+    // the number of the report before, empty until it comes
+    let mut report: Option<String> = None;
+    let marked = word_spans(track, own).into_iter();
+    let calls: Vec<String> = marked
+        .filter(|s| s.kind == WordKind::Call)
+        .filter_map(|s| s.call)
+        .collect();
+    for word in track.text.split_whitespace() {
+        if is_report(word) {
+            report = Some(String::new());
+            continue;
+        }
+        if report.is_some() && matches!(word, "NR" | "BK") {
+            continue;
+        }
+        let follows = |was: &String| was.is_empty() || was == word;
+        if report.as_ref().is_some_and(follows)
+            && is_exchange_number(word)
+            && !known.contains(&word)
+        {
+            report = Some(word.to_string());
+            continue;
+        }
+        report = None;
+        if calls.iter().any(|c| c == word) && !word.eq_ignore_ascii_case(own.trim()) {
+            known.push(word);
+            newest = Some(word.to_string());
+        }
+    }
+    newest
+}
+
+/// The text of a signal with its callsigns marked ([`crate::textpanel::table_spans`]). The first word is plain when the beginning of the text was
+/// dropped: it may be the rest of a word.
+fn word_spans(track: &TrackEntry, own: &str) -> Vec<Span> {
+    let chars: Vec<DChar> = track
+        .text
+        .chars()
+        .map(|c| DChar::plain(c.to_string(), 1.0))
+        .collect();
+    let cut = chars.len() >= crate::band::KEEP_TEXT;
+    let policy = crate::textpanel::Policy::default();
+    crate::textpanel::table_spans(&chars, &[], &policy, own, cut, track.word_open)
 }
 
 /// The word for the state of a track.
@@ -686,10 +949,146 @@ pub fn tick_step_hz(span_hz: f64, width_px: f32) -> f64 {
     step
 }
 
+/// The texts that `add` draws in a window `width` points wide.
+#[cfg(test)]
+pub(crate) fn texts_of(width: f32, add: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    let shapes = text_shapes_of(width, add);
+    shapes.iter().map(|t| t.galley.text().into()).collect()
+}
+
+/// [`texts_of`] with the place and the look of each text.
+#[cfg(test)]
+pub(crate) fn text_shapes_of(
+    width: f32,
+    mut add: impl FnMut(&mut egui::Ui),
+) -> Vec<egui::epaint::TextShape> {
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    // (a table takes the widths of its columns from the frame before)
+    ctx.run_ui(input.clone(), &mut add).textures_delta.clear();
+    let mut out = ctx.run_ui(input, add);
+    out.textures_delta.clear();
+    let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+        egui::Shape::Text(t) => Some(t.clone()),
+        _ => None,
+    };
+    out.shapes.iter().filter_map(text).collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    /// What a strip draws in a window `width` points wide: its texts, its upright lines (x and y) and the right end of everything.
+    fn drawn(
+        width: f32,
+        mut add: impl FnMut(&mut egui::Ui),
+    ) -> (Vec<(String, egui::Rect)>, Vec<egui::Pos2>, f32) {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut right = 0.0f32;
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = ui.scope(|ui| add(ui)).response.rect;
+            right = r.right();
+        });
+        out.textures_delta.clear();
+        let (mut texts, mut lines) = (Vec::new(), Vec::new());
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Text(t) => {
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    assert!(
+                        s.clip_rect.right() >= r.right() - 0.5,
+                        "{width}: cut: {}",
+                        t.galley.text()
+                    );
+                    texts.push((t.galley.text().to_string(), r));
+                }
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    lines.push(points[0].lerp(points[1], 0.5));
+                }
+                _ => {}
+            }
+        }
+        (texts, lines, right)
+    }
+
+    /// T67.33b: in the strip of the band and in the one of the receiver no line is left at the end of a row, and nothing, the volume
+    /// included, goes over the right edge, whatever the width of the window.
+    #[test]
+    fn the_strips_wrap_without_a_line_at_the_end_of_a_row_or_a_part_over_the_edge() {
+        let mut app = band_app("wrap");
+        app.start_band_with(false);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let check =
+            |width: f32,
+             (texts, lines, right): (Vec<(String, egui::Rect)>, Vec<egui::Pos2>, f32)| {
+                assert!(right <= width + 0.5, "{width}: {right}");
+                for l in lines {
+                    let after = |(_, r): &(String, egui::Rect)| {
+                        r.left() > l.x && r.top() < l.y && r.bottom() > l.y
+                    };
+                    assert!(
+                        texts.iter().any(after),
+                        "{width}: a line at {l:?} ends its row"
+                    );
+                }
+            };
+        for width in (600..1700).step_by(20) {
+            let width = width as f32;
+            check(width, drawn(width, |ui| app.band_strip(ui)));
+        }
+        app.stop();
+        app.extra.sdr.mode = Default::default();
+        app.start_sdr();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        for width in (600..1700).step_by(20) {
+            let width = width as f32;
+            check(width, drawn(width, |ui| app.sdr_strip(ui)));
+        }
+        app.stop();
+    }
+
+    /// T67.33b: what does not fit in one row of the status bar goes on in the next one, whole; the time stays in the first row.
+    #[test]
+    fn the_status_bar_goes_on_in_a_second_row_instead_of_losing_its_end() {
+        let mut app = band_app("two-rows");
+        app.extra.rtty_enabled = true;
+        app.extra.spots_enabled = true;
+        app.extra.my_call = "SP0XXX".into();
+        let wide = drawn(2400.0, |ui| {
+            app.status_bar(ui);
+        });
+        for width in [600.0, 768.0, 1000.0] {
+            // (that no text is cut is checked in `drawn`)
+            let narrow = drawn(width, |ui| {
+                app.status_bar(ui);
+            });
+            assert_eq!(narrow.0.len(), wide.0.len(), "{width}");
+            let time = app.time_status_text();
+            let top = narrow
+                .0
+                .iter()
+                .map(|(_, r)| r.top())
+                .fold(f32::MAX, f32::min);
+            let r = narrow.0.iter().find(|(t, _)| *t == time).unwrap().1;
+            assert!(r.top() < top + 6.0, "{width}: {r:?} {top}");
+        }
+        assert!(app.time_status_text().len() > 3);
+    }
 
     fn row(center: Option<f64>, n: usize, hot: usize) -> WaterRow {
         let mut db = vec![-90.0f32; n];
@@ -702,7 +1101,7 @@ mod tests {
     }
 
     fn band_app(dir: &str) -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-band-{}-{dir}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-band-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut s = crate::settings::Settings::default();
         s.sdr.use_sdr = true;
@@ -827,6 +1226,194 @@ mod tests {
         app.stop();
     }
 
+    /// T67.33b: a click in the picture beside a station that is silent listens at the frequency of the pixel; when the station sends again, on
+    /// its own frequency, the small window shows it and not the station that sent the newest character. The nearest one that is heard counts.
+    #[test]
+    fn the_bar_shows_the_station_heard_beside_the_place_of_the_click() {
+        let track = |id: u32, bb_hz: f64, t_text: f64| TrackEntry {
+            id,
+            bb_hz,
+            rf_hz: None,
+            snr_db: 20.0,
+            t_first: 0.0,
+            state: TrackState::Decoding,
+            text: "CQ".into(),
+            t_text,
+            word_open: true,
+        };
+        let tracks = [
+            track(1, 5_000.0, 10.0),
+            track(2, 5_170.0, 11.0),
+            track(3, 9_000.0, 99.0),
+        ];
+        let shown = |at: f64| bar_track(&tracks, Some(at), None, None).map(|t| t.id);
+        assert_eq!(shown(5_000.0), Some(1));
+        assert_eq!(shown(4_955.0), Some(1));
+        assert_eq!(shown(5_060.0), Some(1));
+        assert_eq!(shown(5_120.0), Some(2));
+        // outside the filter nothing of it is heard
+        assert_eq!(shown(5_400.0), Some(3));
+        assert_eq!(bar_track(&tracks, None, None, None).map(|t| t.id), Some(3));
+    }
+
+    fn signal(id: u32, bb_hz: f64, text: &str, t_text: f64) -> TrackEntry {
+        TrackEntry {
+            id,
+            bb_hz,
+            rf_hz: None,
+            snr_db: 20.0,
+            t_first: 0.0,
+            state: TrackState::Decoding,
+            text: text.into(),
+            t_text,
+            word_open: !text.ends_with(' '),
+        }
+    }
+
+    /// B4 of the second UX review: a callsign has its look in the table when its word is over, and the rest of a dropped word never has.
+    #[test]
+    fn the_callsigns_of_the_table_stand_out_when_their_word_is_over() {
+        let calls = |t: &TrackEntry| -> Vec<String> {
+            let spans = word_spans(t, "SP9XYZ");
+            let all: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(all, t.text, "the text is the same");
+            let call = |s: Span| (s.kind == WordKind::Call).then_some(s.text);
+            spans.into_iter().filter_map(call).collect()
+        };
+        let mut t = signal(1, 0.0, "CQ DE  SP9ABC SP9AB", 1.0);
+        assert_eq!(calls(&t), ["SP9ABC"]);
+        // a silence ends the word as a space does
+        t.word_open = false;
+        assert_eq!(calls(&t), ["SP9ABC", "SP9AB"]);
+        // the own callsign has its own look, another one has not
+        let own = signal(1, 0.0, "SP9XYZ DE G4ABC K ", 1.0);
+        let marked: Vec<String> = word_spans(&own, " sp9xyz")
+            .into_iter()
+            .filter_map(|s| s.alarm.map(|_| s.text))
+            .collect();
+        assert_eq!(marked, ["SP9XYZ"]);
+        t.text = format!("P9ABC {}", "CQ ".repeat(78));
+        assert_eq!(t.text.len(), crate::band::KEEP_TEXT);
+        assert!(calls(&t).is_empty());
+    }
+
+    /// B4: Ctrl+Shift+C takes the callsign of the signal that is heard or picked, else the newest one, never the own; without one it says so.
+    #[test]
+    fn the_shortcut_copies_the_callsign_of_the_signal_that_is_meant() {
+        let mut app = band_app("copy");
+        app.extra.my_call = "SP9XYZ".into();
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let ctx = egui::Context::default();
+        app.band_ui.tracks.clear();
+        app.copy_newest_call(&ctx);
+        assert!(status_texts(&app).contains(&txt().copied_none.to_string()));
+        app.band_ui.tracks = vec![
+            signal(1, 5_000.0, "CQ DE DL1ABC DL1ABC K ", 10.0),
+            signal(2, 9_000.0, "SP9XYZ DE G4ABC G4ABC SP9XYZ ", 20.0),
+            signal(3, 12_000.0, "TEST ", 30.0),
+        ];
+        assert_eq!(app.band_newest_call().as_deref(), Some("G4ABC"));
+        app.band_ui.selected = Some(1);
+        assert_eq!(app.band_newest_call().as_deref(), Some("DL1ABC"));
+        app.band_ui.listening = Some(9_010.0);
+        assert_eq!(app.band_newest_call().as_deref(), Some("G4ABC"));
+        app.band_ui.selected = None;
+        app.band_ui.listening = Some(12_000.0);
+        assert_eq!(app.band_newest_call(), None);
+        app.band_ui.listening = None;
+        app.copy_newest_call(&ctx);
+        let said = fill(txt().copied_call, &["G4ABC"]);
+        assert!(status_texts(&app).contains(&said));
+        app.stop();
+    }
+
+    /// T67.46c with T67.46d: what the list of callsigns takes for the number of an exchange is not copied as a callsign from the table either.
+    #[test]
+    fn the_number_after_a_report_is_not_copied_as_a_callsign() {
+        for (text, call) in [
+            ("DL1ABC 5NN 9A5N ", Some("DL1ABC")),
+            ("DL1ABC 5NN NR A6T3 BK A6T3 TU ", Some("DL1ABC")),
+            ("DL1ABC 5NN 9A5N G4ABC ", Some("G4ABC")),
+            ("5NN 9A5N ", None),
+            // a callsign: read before the report, or not right after it
+            ("CQ 9A5N 9A5N TEST DL1ABC 5NN 9A5N ", Some("9A5N")),
+            ("DL1ABC 5NN TU 9A5N ", Some("9A5N")),
+            ("DL1ABC 5NN K1T ", Some("K1T")),
+        ] {
+            let t = signal(1, 0.0, text, 1.0);
+            assert_eq!(newest_call_of(&t, "SP9XYZ").as_deref(), call, "{text}");
+        }
+    }
+
+    /// B5: a click anywhere in a row, on a text or beside it, picks the signal.
+    #[test]
+    fn a_click_anywhere_in_a_row_of_the_table_picks_its_signal() {
+        let mut app = band_app("row");
+        app.band_ui.tracks = vec![
+            signal(1, 5_000.0, "CQ DE DL1ABC ", 1.0),
+            signal(2, 9_000.0, "CQ DE G4ABC ", 2.0),
+        ];
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let show = |app: &mut CwApp, events: Vec<egui::Event>| {
+            let size = egui::vec2(900.0, 300.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.band_table_ui(ui));
+            out.textures_delta.clear();
+            let place = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("G4ABC") => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            };
+            out.shapes.iter().find_map(place)
+        };
+        show(&mut app, vec![]);
+        let text = show(&mut app, vec![]).expect("the row is drawn");
+        for x in [
+            12.0,
+            130.0,
+            200.0,
+            text.center().x,
+            text.right() + 80.0,
+            880.0,
+        ] {
+            app.band_ui.selected = Some(1);
+            let pos = egui::pos2(x, text.center().y);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            show(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            show(&mut app, vec![button(true)]);
+            show(&mut app, vec![button(false)]);
+            assert_eq!(app.band_ui.selected, Some(2), "a click at {x}");
+        }
+    }
+
+    /// B3: in the night palette nothing of the picture of the band is blue.
+    #[test]
+    fn the_picture_of_the_band_is_amber_at_night() {
+        let mut p = BandPicture::default();
+        p.push(row(Some(7.0e6), 64, 30), (-48_000.0, 1500.0));
+        let style = crate::waterfall_look::Style::of("classic", 0);
+        let (w, h, rgba) = p.rgba(40.0, &style);
+        let blue = |t: &crate::theme::Theme| {
+            let image = crate::waterfall::color_image(w, h, &rgba, t.wf_amber);
+            image.pixels.iter().any(|c| c.b() > c.r())
+        };
+        let night = crate::theme::Theme::resolve(crate::theme::ThemeChoice::Night, None);
+        let dark = crate::theme::Theme::resolve(crate::theme::ThemeChoice::Dark, None);
+        assert!(blue(&dark) && !blue(&night));
+    }
+
     /// The texts of the status bar.
     fn status_texts(app: &CwApp) -> Vec<String> {
         let ctx = egui::Context::default();
@@ -840,6 +1427,27 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| {
             app.status_bar(ui);
+        });
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
+    }
+
+    fn bar_texts(app: &mut CwApp) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(2400.0, 60.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.top_bar(ui);
         });
         out.textures_delta.clear();
         let text = |s: &egui::epaint::ClippedShape| match &s.shape {
@@ -918,7 +1526,9 @@ mod tests {
             assert!(app.band.is_some(), "{:?}", app.ui_error);
             let ctx = egui::Context::default();
             let t0 = std::time::Instant::now();
-            while app.band_ui.time_s < 3.0 && t0.elapsed() < std::time::Duration::from_secs(60) {
+            while (app.band_ui.time_s < 3.0 || app.band_ui.tracks.is_empty())
+                && t0.elapsed() < std::time::Duration::from_secs(60)
+            {
                 app.drain_while_hidden(&ctx);
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -942,7 +1552,135 @@ mod tests {
             let rolling = app.rolling_off_reason();
             assert_eq!(rolling, Some(txt().context_rolling_band));
             app.stop_band();
+            // the last table is still that of the band, and one of the three modes can be chosen again (T67.50c)
+            assert!(app.band_shown() && !app.mode_is_fixed());
+            let texts = status_texts(&app);
+            assert!(has(&texts, &mode(txt().sdr_mode_band)), "{texts:?}");
+            // nothing of one signal in the status bar: the time and the model of the band, no AFC, no RTTY
+            let time = crate::settings_ui::decimal_text(app.band_ui.time_s, 1);
+            assert!(has(&texts, &fill(txt().time, &[&time])), "{texts:?}");
+            assert!(texts.iter().any(|t| t.contains(&model)), "{texts:?}");
+            assert!(!has(&texts, txt().afc_on) && !has(&texts, &app.rtty_status()));
+            assert!(has(&bar_texts(&mut app), "Pasmo"), "the bar at the top too");
+            app.clear_text();
             check_one_signal(&app);
+            assert!(!has(&bar_texts(&mut app), "Pasmo"));
+        }
+    }
+
+    /// T67.50a, a4: after Stop the last table stays, marked as stopped; its callsigns can still be copied, nothing goes to the spots; a Clear, another
+    /// source and a new Start take it away.
+    #[test]
+    fn the_last_table_stays_after_stop_until_a_clear_or_the_next_start() {
+        let mut app = band_app("stopped");
+        // 2026-12-28 21:14:30 UTC
+        crate::app::TEST_NOW.with(|t| t.set(Some(1_798_492_470.0)));
+        let said = fill(txt().band_stopped, &["21:14 UTC"]);
+        let ctx = egui::Context::default();
+        let table = || {
+            vec![
+                signal(1, 700.0, "CQ DE SP9ABC K ", 1.0),
+                signal(2, 5_100.0, "CQ DE DL1AB", 3.0),
+            ]
+        };
+        let texts = |app: &mut CwApp| -> String {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 760.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.drain_while_hidden(ui.ctx());
+                app.main_layout(ui, app.effective_decoder());
+            });
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            };
+            let all: Vec<String> = out.shapes.iter().filter_map(text).collect();
+            all.join("\n")
+        };
+        // nothing found yet: nothing to keep
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        app.band_ui.tracks.clear();
+        app.stop_band();
+        assert!(!app.band_shown());
+        for by_start in [false, true] {
+            app.start_band_with(true);
+            assert!(app.band_ui.tracks.is_empty() && !app.band_ui.stopped);
+            app.band_ui.tracks = table();
+            app.stop_band();
+            assert!(app.band.is_none() && app.band_shown() && !app.receiving());
+            let shown = texts(&mut app);
+            for want in ["CQ DE SP9ABC K", "CQ DE DL1AB", said.as_str()] {
+                assert!(shown.contains(want), "{want}: {shown}");
+            }
+            assert!(
+                !shown.lines().any(|l| l == txt().band_state_decoding),
+                "{shown}"
+            );
+            // the word that was cut by Stop is no callsign
+            app.copy_newest_call(&ctx);
+            let copied = &app.copied.as_ref().unwrap().0;
+            assert!(copied.contains("SP9ABC"), "{copied}");
+            // a second Stop changes nothing
+            app.stop_band();
+            assert_eq!(app.band_ui.tracks.len(), 2);
+            if by_start {
+                app.start_band_with(true);
+                assert!(app.band.is_some() && app.band_ui.tracks.is_empty());
+                assert!(!app.band_ui.stopped);
+                app.stop_band();
+            } else {
+                // the Learn area has the place to itself, and the table waits
+                let area = app.extra.workspace_kind();
+                app.switch_workspace(crate::workspace::Workspace::Learn);
+                assert!(!app.band_shown() && !texts(&mut app).contains(&said));
+                app.switch_workspace(area);
+                assert!(app.band_shown());
+                app.clear_text();
+                assert!(!app.band_shown() && app.band_ui.tracks.is_empty());
+                // a Clear is taken back, and so is the choice of another mode
+                assert!(texts(&mut app).contains(txt().undo));
+                app.undo_clear_text();
+                assert!(app.band_shown() && app.band_ui.tracks.len() == 2);
+                app.set_mode(crate::settings::ModeChoice::Single);
+                assert!(!app.band_shown());
+                app.undo_clear_text();
+                assert!(app.band_shown());
+                app.clear_text();
+                app.undo_clear_text();
+                // an IQ file that stayed open waits behind the table; one that is opened takes its place
+                app.iq_file = Some(crate::iq_file::IqOpen::new(crate::iq_file::tests::info(
+                    None,
+                )));
+                assert!(app.band_shown() && !app.iq_panel_shown());
+                assert!(texts(&mut app).contains("CQ DE SP9ABC K"));
+                app.clear_text();
+                assert!(app.iq_panel_shown());
+                // (the view of the file asks for the mode "All" while it is shown, and gives the mode of before back)
+                if let Some(open) = app.iq_file.as_mut() {
+                    open.path = Some("no-such-file.wav".into());
+                }
+                app.wide_sync();
+                assert!(app.wide_view_shown());
+                app.undo_clear_text();
+                app.wide_sync();
+                texts(&mut app);
+                assert!(
+                    app.band_shown(),
+                    "the undo holds with the file behind the table"
+                );
+                app.drop_stopped_band();
+                assert!(!app.band_shown() && app.band_ui.tracks.is_empty());
+                app.undo_clear_text();
+                assert!(!app.band_shown(), "the undo went with it");
+                app.iq_file = None;
+            }
         }
     }
 
@@ -1054,5 +1792,165 @@ mod tests {
         p.push(row(Some(7_000_000.0), 256, 0), (-48_000.0, 375.0));
         assert!((p.bb_of_column(0.0) + 48_000.0).abs() < 1e-9);
         assert!((p.bb_of_column(128.0) - 0.0).abs() < 1e-9);
+    }
+
+    /// A table of the band: every signal (its frequency in the baseband, the time of its first character, its text).
+    fn table_of(signals: &[(f64, f64, &str)]) -> Vec<TrackEntry> {
+        use cw_core::token::{encode, SPACE};
+        use cw_engine::EngineEvent;
+        use cw_iq::live::LiveEvent;
+        let mut table = crate::band::TrackTable::default();
+        for (track, (bb, from_s, text)) in (1u32..).zip(signals) {
+            table.apply(&LiveEvent::Opened {
+                track,
+                bb_hz: *bb,
+                rf_hz: Some(7_030_000.0 + bb),
+                t_first: *from_s,
+                snr_db: 20.0,
+            });
+            for (i, c) in text.chars().enumerate() {
+                let token = match c {
+                    ' ' => SPACE,
+                    c => encode(&c.to_string()).unwrap()[0],
+                };
+                let time_s = from_s + 0.1 * i as f64;
+                table.apply(&LiveEvent::Engine(cw_iq::decode::TrackEvent {
+                    track,
+                    time_s,
+                    event: EngineEvent::Char {
+                        channel: track,
+                        ch: cw_core::decoder::DecodedChar::new(token, time_s, 0.9),
+                    },
+                }));
+            }
+        }
+        table.list()
+    }
+
+    /// T67.33b: the decoded text of the table looks as the decoded text of the other tables does, the rows are low, and of a long text the end
+    /// is seen (the newest characters), inside the window.
+    #[test]
+    fn the_text_of_the_table_is_as_visible_as_the_other_decoded_texts() {
+        let mut app = band_app("table");
+        let long = format!("{} TU SP9ABC", "CQ TEST DE SP9ABC ".repeat(13).trim_end());
+        let mut signals = vec![(-100.0, 1.0, long.as_str())];
+        for k in 0..9 {
+            signals.push((1_000.0 * f64::from(k), 1.0, "CQ DE DL1ABC K"));
+        }
+        app.band_ui.tracks = table_of(&signals);
+        for width in [600.0, 1000.0] {
+            let shapes = text_shapes_of(width, |ui| app.band_table_ui(ui));
+            let texts: Vec<_> = shapes
+                .iter()
+                .filter(|s| s.galley.text().contains("DL1ABC"))
+                .collect();
+            assert_eq!(texts.len(), 9);
+            let format = &texts[0].galley.job.sections[0].format;
+            let size = crate::textpanel::table_text_size(app.extra.text_size_pt);
+            assert_eq!(format.font_id, egui::FontId::monospace(size));
+            assert_eq!(format.color, app.theme.text);
+            for two in texts.windows(2) {
+                let row = two[1].pos.y - two[0].pos.y;
+                assert!((size..=26.0).contains(&row), "a row of {row} points");
+            }
+            let end = shapes
+                .iter()
+                .find(|s| s.galley.text().ends_with("TU SP9ABC"))
+                .expect("the newest characters are drawn");
+            let right = end.pos.x + end.galley.rect.right();
+            assert!(right <= width, "{width}: {right}");
+        }
+    }
+
+    /// The text of the small window, one row or two.
+    fn bar_text(app: &mut CwApp, height: f32) -> String {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let size = egui::vec2(900.0, height);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.compact_ui(ui));
+        out.textures_delta.clear();
+        let tail = ctx.data(|d| d.get_temp::<String>(crate::compact::bar_tail_id()));
+        tail.unwrap_or_default()
+    }
+
+    /// T67.33b: the small window shows the text of one signal with its radio frequency: the one listened to, else the one picked, else the one
+    /// that sent last, and it stays on it while that one goes on.
+    #[test]
+    fn the_small_window_shows_the_newest_text_of_the_band_with_its_frequency() {
+        let mut app = band_app("bar");
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let b = "CQ DE DL1ABC";
+        let at = |hz: f64, text: &str| format!("{} {text}", crate::rig::khz_text(hz));
+        let (first, second) = (7_030_700.0, 7_035_100.0);
+        for height in [80.0, 110.0] {
+            app.band_ui.shown = None;
+            app.band_ui.tracks = Vec::new();
+            assert_eq!(bar_text(&mut app, height), "");
+            app.band_ui.tracks = table_of(&[(700.0, 1.0, "CQ DE SP9ABC"), (5_100.0, 3.0, b)]);
+            assert_eq!(bar_text(&mut app, height), at(second, b));
+            // the other one sends a character later: the text does not jump
+            let a = "CQ DE SP9ABC SP9ABC K";
+            app.band_ui.tracks = table_of(&[(700.0, 3.0, a), (5_100.0, 3.0, b)]);
+            assert_eq!(bar_text(&mut app, height), at(second, b));
+            // it goes on while the first one is silent
+            app.band_ui.tracks = table_of(&[(700.0, 9.0, a), (5_100.0, 3.0, b)]);
+            assert_eq!(bar_text(&mut app, height), at(first, a));
+            // the one picked in the table, then the one listened to
+            app.band_ui.selected = Some(2);
+            assert_eq!(bar_text(&mut app, height), at(second, b));
+            app.band_ui.listening = Some(700.0);
+            assert_eq!(bar_text(&mut app, height), at(first, a));
+            (app.band_ui.selected, app.band_ui.listening) = (None, None);
+        }
+        app.stop();
+    }
+
+    /// T67.33b: in the smallest bar the frequency and a callsign still fit, and nothing lies on anything else.
+    #[test]
+    fn a_callsign_fits_in_the_narrowest_bar_of_the_band() {
+        let mut app = band_app("narrow-bar");
+        app.extra.my_call = "SP9XYZ".into();
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        app.band_ui.tracks = table_of(&[(700.0, 1.0, "CQ CQ DE SP9ABC")]);
+        (app.band_ui.link, app.band_ui.found) = (Some(cw_sdr::LinkState::Running), 26);
+        for width in [crate::compact::MIN_COMPACT.0, 560.0, 640.0, 900.0] {
+            let ctx = egui::Context::default();
+            crate::glyphs::install(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 80.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            for _ in 0..4 {
+                ctx.data_mut(|d| {
+                    d.remove::<Vec<(&'static str, egui::Rect)>>(crate::topbar::rects_id())
+                });
+                let mut out = ctx.run_ui(input.clone(), |ui| app.compact_ui(ui));
+                out.textures_delta.clear();
+            }
+            let rects: Vec<(&'static str, egui::Rect)> = ctx
+                .data(|d| d.get_temp(crate::topbar::rects_id()))
+                .unwrap_or_default();
+            let tail = ctx.data(|d| d.get_temp::<String>(crate::compact::bar_tail_id()));
+            let tail = tail.unwrap_or_default();
+            let at = crate::rig::khz_text(7_030_700.0);
+            assert!(tail.starts_with(&at) && tail.ends_with("SP9ABC"), "{tail}");
+            assert!(rects.iter().any(|(n, _)| *n == "tail"));
+            for (i, (a, ra)) in rects.iter().enumerate() {
+                assert!(screen.expand(0.5).contains_rect(*ra), "{width}: {a} {ra:?}");
+                for (b, rb) in &rects[i + 1..] {
+                    let both = ra.intersect(*rb);
+                    let apart = both.width() <= 0.1 || both.height() <= 0.1;
+                    assert!(apart, "{width}: {a} {ra:?} on {b} {rb:?}");
+                }
+            }
+        }
+        app.stop();
     }
 }

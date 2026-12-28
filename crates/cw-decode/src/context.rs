@@ -16,8 +16,9 @@ use cw_core::decoder::{ChannelMemory, Revision, Transmission};
 use cw_core::score::callsign_shaped;
 use cw_core::timing::out_time;
 use cw_core::token::{decode, BLANK, SPACE};
-use cw_lang::{beam_search, ctc_log_prob, CallBook, MemoryScorer, Scorer};
+use cw_lang::{beam_search, ctc_log_prob, ctc_places, CallBook, MemoryScorer, Scorer};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Output frames per second (stride 4 of the 250 feature frames per second).
@@ -60,8 +61,21 @@ const PART_FORCE_FRAMES: usize = PART_HARD_FRAMES + 55;
 /// A text that may be keyed by hand is corrected early only where the mean confidence of the network is below this: a part tells the second
 /// reader less than a segment, which costs strong stations characters, above all behind the CW filter of a receiver.
 const CLEARLY_UNSURE: f64 = 0.80;
-/// Parts that may wait for readings made elsewhere: more than fit in [`ROLLING_HORIZON_S`], after which they are made here.
+/// Parts that may wait for readings made elsewhere: more than fit in [`ROLLING_HORIZON_S`], after which they are left out.
 const PARTS_PENDING: usize = 8;
+/// Searches of a channel on the air that may run at once on threads, in place of [`MAX_PENDING`]: most only wait for the one before them.
+const LIVE_THREADS: usize = 16;
+/// With [`SecondConfig::later_sound`](crate::second::SecondConfig::later_sound) (T74.1b) a segment or a part of a conversation is searched and read
+/// when so many frames after it have come (2.0 s): a character at its end is heard with the sound on both sides ...
+const LATER_FRAMES: usize = 125;
+/// ... the search has as many frames before it, too ...
+const EARLIER_FRAMES: usize = 125;
+/// ... and a segment ends so much sooner (1.0 s) than [`ROLL_TARGET_FRAMES`] ...
+const LATER_TARGET_LESS: usize = 62;
+/// ... and at most so much sooner (1.5 s) than [`ROLL_HARD_FRAMES`] and [`ROLL_FORCE_FRAMES`]. It waits no longer than until so many frames have come
+/// since it began: its text has as much time until [`ROLLING_HORIZON_S`] as that of a segment of [`ROLL_HARD_FRAMES`] without this.
+const LATER_HARD_LESS: usize = 94;
+const LATER_LONGEST_FRAMES: usize = ROLL_HARD_FRAMES;
 /// Speed (WPM) for the length of a gap as long as nobody knows that of the station.
 const PART_WPM: f64 = 20.0;
 /// A revision is dropped when its acoustic log-probability is this much below the raw one.
@@ -70,7 +84,7 @@ pub const MAX_AM_LOSS: f32 = 3.0;
 /// hard limit): with [`ContextBuf::rolling`] on, the engine drops and counts a revision whose first
 /// frame is older than this when it is handed out, and never reports it.
 pub const ROLLING_HORIZON_S: f64 = 12.0;
-/// A segment that waits for a second reading made elsewhere waits until so long before that (s); then the reading is made here (T67.27).
+/// A segment or a part on the air waits for its second reading until so long before that (s); then the first reading stays (T67.33e).
 const HORIZON_MARGIN_S: f64 = 0.25;
 /// Transmissions whose rows are kept for the caller (oldest dropped beyond this).
 pub const MAX_KEPT_ROWS: usize = 8;
@@ -91,6 +105,16 @@ pub const MEMORY_MAX: usize = 64;
 /// The log-probability rows of one finished transmission, for a caller that scores hypotheses
 /// itself (`CallPosterior`, T21.7; P2). Nothing is kept unless [`ContextBuf::keep_rows`] asks for it.
 pub use cw_core::decoder::TransmissionRows;
+
+/// A stretch of a transmission that is over and waits for the rows after it ([`LATER_FRAMES`]).
+struct Held {
+    rows: Vec<f32>,
+    start: u64,
+    last: u64,
+    end: End,
+    /// Whether it is only a part of a segment ([`Sound::is_early`]).
+    early: bool,
+}
 
 /// Buffer of the current transmission and the revisions made so far.
 pub struct ContextBuf {
@@ -159,10 +183,19 @@ pub struct ContextBuf {
     sound: Option<Sound>,
     /// Cut a transmission into short parts for the second reader (see [`ContextBuf::in_parts`]).
     parts: bool,
+    /// One of many channels (see [`ContextBuf::one_of_many`]), and one that ends while the others go on.
+    many: bool,
+    hurried: bool,
     /// How sure the network is of the rows since the last cut; only in parts, for texts that may be keyed by hand.
     trust: Option<Trust>,
     /// Rows of the segment that is going on that were cut off as early parts; only with `trust`.
     early_frames: usize,
+    /// Whether a stretch waits for the rows after it, those that wait, and the last rows before the first of them.
+    later: bool,
+    held: VecDeque<Held>,
+    earlier: Vec<f32>,
+    /// The first row after the last cut of the sound.
+    earlier_from: u64,
 }
 
 /// What is searched, a transmission or one of its segments, and what the ordered release of the results needs to know about it.
@@ -172,8 +205,7 @@ struct Tag {
     part: Option<(u64, usize)>,
     /// Number over the whole stream.
     seq: u64,
-    /// Channel time at which it begins and at which it ends (`out_time` of its first and last frame).
-    t_start: f64,
+    /// Channel time at which it ends (`out_time` of its last frame).
     t_end: f64,
 }
 
@@ -239,8 +271,14 @@ impl ContextBuf {
             judged_s: None,
             sound: None,
             parts: false,
+            many: false,
+            hurried: false,
             trust: None,
             early_frames: 0,
+            later: false,
+            held: VecDeque::new(),
+            earlier: Vec::new(),
+            earlier_from: 0,
         }
     }
 
@@ -262,11 +300,13 @@ impl ContextBuf {
         let mut sound = Sound::new(reader, heard, temperature);
         sound.in_segments(self.rolling);
         self.sound = Some(sound);
+        self.in_time();
         self
     }
 
-    /// Cuts every transmission into short parts, each of which is searched and read a second time as soon as it is over (T67.29; SPEC §35, "W silniku",
-    /// "Części"), in place of the segments of [`ContextBuf::rolling`] and of whole transmissions. Only for a channel that listens to one station, after
+    /// Cuts every transmission into short parts, each of which is searched and read a second time as soon as it is over, or in a conversation when
+    /// two seconds more have come ([`SecondConfig::later_sound`](crate::second::SecondConfig::later_sound)) (T67.29; SPEC §35, "W silniku",
+    /// "Części"), in place of the segments of [`ContextBuf::rolling`] and of whole transmissions. For a channel of a live engine, after
     /// [`ContextBuf::second`] and [`ContextBuf::rolling`]: without a second reader it has no effect. Off by default.
     ///
     /// When [`PART_LONGEST_FRAMES`] rows have come since the last cut and the network does not write blanks for [`PART_QUIET_FRAMES`], the part ends in the best gap that lies
@@ -277,29 +317,85 @@ impl ContextBuf {
         if let Some(sound) = &mut self.sound {
             self.parts = on;
             self.trust = sound.trust().filter(|_| on);
+            self.later = on && sound.hears_later();
             self.jobs
                 .set_most_here(if on { PARTS_PENDING } else { MAX_PENDING });
             sound.in_parts(on);
             sound.in_segments(on || self.rolling);
         }
+        self.in_time();
         self
+    }
+
+    /// The text of a segment or of a part comes in time or not at all when the channel is on the air ([`Sound::in_time`]).
+    fn in_time(&mut self) {
+        if let Some(sound) = &mut self.sound {
+            let is_cut = self.rolling || self.parts;
+            sound.in_time(is_cut.then_some(ROLLING_HORIZON_S - HORIZON_MARGIN_S));
+            // the sound does not wait for a reading that is left out anyway
+            self.jobs.set_most_threads(match sound.is_in_time() {
+                true => LIVE_THREADS,
+                false => MAX_PENDING,
+            });
+        }
+    }
+
+    /// The channel listens to one station (T67.40; SPEC §35, "Obca stacja obok"): what is sent while another station sends close to it is not read a second
+    /// time. After [`ContextBuf::second`]; without a second reader it has no effect. Off by default.
+    pub fn one_station(mut self, on: bool) -> Self {
+        if let Some(sound) = &mut self.sound {
+            sound.one_station(on);
+        }
+        self
+    }
+
+    /// The channel is one of many that the same thread decodes (T67.32; SPEC §35): the sound of all of them goes before the second reading of one.
+    /// On threads a reading waits longer for its turn ([`MANY_WAIT`](crate::second::MANY_WAIT)), and a channel that ends while the others go on
+    /// ([`ContextBuf::hurry`]) waits for no reading made elsewhere; no stretch waits for the sound after it
+    /// ([`SecondConfig::later_sound`](crate::second::SecondConfig::later_sound)). After [`ContextBuf::second`]: without a second reader it has no effect. Off by default.
+    pub fn one_of_many(mut self, on: bool) -> Self {
+        if let Some(sound) = &mut self.sound {
+            self.many = on;
+            sound.one_of_many(on);
+            self.later = self.parts && sound.hears_later();
+        }
+        self
+    }
+
+    /// The channel ends while others go on: with [`ContextBuf::one_of_many`], [`ContextBuf::finish`] waits for no reading made elsewhere.
+    pub fn hurry(&mut self) {
+        self.hurried = self.many;
     }
 
     /// The sound (8 kHz) of the frames that come next, from the start of the channel on without gaps, and the tone the channel
     /// listens at (Hz). Only for [`ContextBuf::second`].
     pub fn push_sound(&mut self, audio: &[f32], tone_hz: f64) {
-        let open = !self.rows.is_empty() || self.seg_no > 0;
+        let open = self.is_open().then_some(self.first());
         if let Some(s) = &mut self.sound {
-            s.push(audio, tone_hz, open.then_some(self.start));
+            s.push(audio, tone_hz, open);
         }
     }
 
     /// The sound is cut here (the dial of the radio was turned, samples are missing): the transmission that is going on is not
     /// read a second time.
     pub fn sound_cut(&mut self) {
+        // what is over was sent before the cut
+        self.release_held(true);
+        self.earlier.clear();
+        self.earlier_from = self.last + 1;
         if let Some(s) = &mut self.sound {
             s.cut();
         }
+    }
+
+    /// Whether a transmission is going on.
+    fn is_open(&self) -> bool {
+        self.seg_no > 0 || !self.rows.is_empty() || !self.held.is_empty()
+    }
+
+    /// The first row that no search has got.
+    fn first(&self) -> u64 {
+        self.held.front().map_or(self.start, |h| h.start)
     }
 
     /// A row outside a transmission.
@@ -347,6 +443,7 @@ impl ContextBuf {
         if let Some(s) = &mut self.sound {
             s.in_segments(on);
         }
+        self.in_time();
         self
     }
 
@@ -498,21 +595,21 @@ impl ContextBuf {
             });
         }
         let width = (beam, n_best);
-        let tag = self.tag(None, start, last);
+        let tag = self.tag(None, last);
         let done = self.jobs.submit_steps(tag, move || {
-            search(&rows, scorer.as_ref(), start, last, width, again)
+            let own = 0..rows.len() / VOCAB;
+            search(&rows, own, scorer.as_ref(), [start, last], width, again)
         });
         self.collect(done);
     }
 
-    /// The tag of the next search, of the rows `start..=last`.
-    fn tag(&mut self, part: Option<(u64, usize)>, start: u64, last: u64) -> Tag {
+    /// The tag of the next search, of the rows up to `last`.
+    fn tag(&mut self, part: Option<(u64, usize)>, last: u64) -> Tag {
         let seq = self.next_seq;
         self.next_seq += 1;
         Tag {
             part,
             seq,
-            t_start: out_time(start),
             t_end: out_time(last),
         }
     }
@@ -552,6 +649,11 @@ impl ContextBuf {
 
     /// Waits for the searches that are still running.
     pub fn wait(&mut self) {
+        // only the jobs of this thread: one that runs on another is waited for below
+        while self.hurried && self.jobs.next_here().is_some() {
+            let done = self.jobs.give_up_first();
+            self.collect(done);
+        }
         while let Some(done) = self.jobs.join_oldest() {
             self.collect([done]);
         }
@@ -562,14 +664,6 @@ impl ContextBuf {
         // finished searches are joined without waiting; order by the transmission they belong to
         let done = self.jobs.take_finished();
         self.collect(done);
-        if let (true, Some(sound)) = (self.rolling || self.parts, &self.sound) {
-            // the text of a segment must not come too late to be shown
-            let late_s = sound.end_s() - (ROLLING_HORIZON_S - HORIZON_MARGIN_S);
-            while self.jobs.next_here().is_some_and(|t| t.t_start <= late_s) {
-                let done = self.jobs.join_oldest();
-                self.collect(done);
-            }
-        }
         self.revisions
             .sort_by(|a, b| a.t_start.total_cmp(&b.t_start));
         out.append(&mut self.revisions);
@@ -686,8 +780,7 @@ impl ContextBuf {
 
     /// One output frame with [`ContextBuf::rolling`] or [`ContextBuf::in_parts`] on.
     fn frame_rolling(&mut self, index: u64, logits: &[f32], blank_run: u64) {
-        let in_transmission = self.seg_no > 0 || !self.rows.is_empty();
-        if !in_transmission && blank_run > 0 {
+        if !self.is_open() && blank_run > 0 {
             self.silent(index, logits);
             return; // silence before the first character
         }
@@ -707,6 +800,7 @@ impl ContextBuf {
             trust.push(index, &self.rows[self.rows.len() - VOCAB..]);
         }
         self.last = index;
+        self.release_held(false);
         self.tail_blank = if blank_run > 0 {
             self.tail_blank + 1
         } else {
@@ -724,8 +818,10 @@ impl ContextBuf {
             return;
         }
         let segment = self.early_frames + seg;
+        let less = if self.later { LATER_HARD_LESS } else { 0 };
         if in_segments
-            && (segment >= ROLL_FORCE_FRAMES || (segment >= ROLL_HARD_FRAMES && blank_run > 0))
+            && (segment + less >= ROLL_FORCE_FRAMES
+                || (segment + less >= ROLL_HARD_FRAMES && blank_run > 0))
         {
             self.cut_segment(seg, None, false);
             return;
@@ -795,7 +891,8 @@ impl ContextBuf {
             return None;
         }
         let cut = n - run + run.div_ceil(2);
-        if self.early_frames + cut < ROLL_TARGET_FRAMES {
+        let less = if self.later { LATER_TARGET_LESS } else { 0 };
+        if self.early_frames + cut + less < ROLL_TARGET_FRAMES {
             return None;
         }
         let rows = self.rows.as_chunks::<VOCAB>().0;
@@ -826,30 +923,55 @@ impl ContextBuf {
         if let Some(trust) = &mut self.trust {
             trust.restart(self.start, &self.rows);
         }
-        if let Some(sound) = &mut self.sound {
-            sound.is_early(early || self.early_frames > 0);
-        }
+        let is_part = early || self.early_frames > 0;
         self.early_frames = match early && self.trust.is_some() {
             true => self.early_frames + cut,
             false => 0,
         };
-        self.submit_segment(rows, start, last, End::Inside(next));
+        self.held.push_back(Held {
+            rows,
+            start,
+            last,
+            end: End::Inside(next),
+            early: is_part,
+        });
+        self.release_held(!self.later);
+    }
+
+    /// Searches the stretches after which [`LATER_FRAMES`] rows have come, or `all` that wait.
+    fn release_held(&mut self, all: bool) {
+        while let Some(first) = self.held.front() {
+            let after = self.last.saturating_sub(first.last) as usize;
+            let long = first.rows.len() / VOCAB + after >= LATER_LONGEST_FRAMES;
+            if !all && after < LATER_FRAMES && !long {
+                return;
+            }
+            let Some(held) = self.held.pop_front() else {
+                return;
+            };
+            self.submit_segment(held);
+        }
     }
 
     /// The end of a transmission with [`ContextBuf::rolling`] on: the segment that is open is the
     /// last one, and the group of segments is closed.
     fn end_rolling(&mut self, end: End) {
-        if self.rows.is_empty() && self.seg_no == 0 {
+        if !self.is_open() {
             return;
         }
+        self.release_held(true);
         if !self.rows.is_empty() {
             let rows = std::mem::take(&mut self.rows);
             let (start, last) = (self.start, self.last);
-            if let Some(sound) = &mut self.sound {
-                sound.is_early(self.early_frames > 0);
-            }
-            self.submit_segment(rows, start, last, end);
+            self.submit_segment(Held {
+                rows,
+                start,
+                last,
+                end,
+                early: self.early_frames > 0,
+            });
         }
+        self.earlier.clear();
         self.early_frames = 0;
         let (id, total) = (self.group, self.seg_no);
         self.group += 1;
@@ -865,19 +987,45 @@ impl ContextBuf {
     }
 
     /// Searches one segment (on a thread, or inline) as `end_transmission` searches a transmission.
-    fn submit_segment(&mut self, rows: Vec<f32>, start: u64, last: u64, end: End) {
-        let seg = self.seg_no;
-        let tag = self.tag(Some((self.group, seg)), start, last);
-        self.seg_no += 1;
-        let later = std::mem::take(&mut self.rows);
-        let again = self.again(
-            &rows,
+    fn submit_segment(&mut self, held: Held) {
+        let Held {
+            rows,
             start,
             last,
             end,
-            if self.parts { &later } else { &[] },
-        );
-        self.rows = later;
+            early,
+        } = held;
+        if let Some(sound) = &mut self.sound {
+            sound.is_early(early);
+        }
+        let seg = self.seg_no;
+        let tag = self.tag(Some((self.group, seg)), last);
+        self.seg_no += 1;
+        let mut later: Vec<f32> = Vec::new();
+        if self.parts {
+            let waiting = self.held.iter().map(|h| &h.rows);
+            for r in waiting.chain([&self.rows]) {
+                later.extend_from_slice(r);
+            }
+        }
+        if self.later {
+            later.truncate(LATER_FRAMES * VOCAB);
+        }
+        let again = self.again(&rows, start, last, end, &later);
+        // the search hears more than the stretch, too, and gives the text of its own rows only
+        let from = self.earlier.len();
+        let own = from / VOCAB..(from + rows.len()) / VOCAB;
+        let (heard, own) = match self.later {
+            true => ([&self.earlier[..], &rows, &later].concat(), own),
+            false => (Vec::new(), 0..rows.len() / VOCAB),
+        };
+        if self.later {
+            self.earlier.extend_from_slice(&rows);
+            // nothing from before a cut of the sound
+            let most = EARLIER_FRAMES.min((last + 1).saturating_sub(self.earlier_from) as usize);
+            let gone = self.earlier.len().saturating_sub(most * VOCAB);
+            self.earlier.drain(..gone);
+        }
         let scorer = match (&self.group_scorer, seg) {
             (Some(s), n) if n > 0 => Arc::clone(s),
             _ => {
@@ -903,7 +1051,8 @@ impl ContextBuf {
         }
         let width = (beam, n_best);
         let done = self.jobs.submit_steps(tag, move || {
-            search(&rows, scorer.as_ref(), start, last, width, again)
+            let heard = if heard.is_empty() { &rows } else { &heard };
+            search(heard, own, scorer.as_ref(), [start, last], width, again)
         });
         self.collect(done);
     }
@@ -959,9 +1108,15 @@ impl ContextBuf {
         out.append(&mut self.transmissions);
     }
 
+    /// How many second readings were made with the knowledge of foreign conversations ([`SecondReader::learn_foreign`]).
+    pub fn foreign_readings(&self) -> u64 {
+        self.sound.as_ref().map_or(0, Sound::foreign_readings)
+    }
+
     /// Bytes reserved by the frame buffer, and by the sound with a second reader.
     pub fn buffer_bytes(&self) -> usize {
-        self.rows.capacity() * std::mem::size_of::<f32>()
+        let held = self.held.iter().map(|h| h.rows.capacity()).sum::<usize>();
+        (self.rows.capacity() + self.earlier.capacity() + held) * std::mem::size_of::<f32>()
             + self.sound.as_ref().map_or(0, Sound::bytes)
     }
 }
@@ -983,19 +1138,22 @@ impl Scorer for WithMemory {
 }
 
 /// The beam search (`width` = beam and hypotheses kept) of one finished transmission, and its second reading (`again`) when it
-/// needs one: its final text and the revision, if any.
+/// needs one: its final text and the revision, if any. `rows` may hold more than the stretch from the row `start` to `last`, which has those of `own`.
 fn search(
     rows: &[f32],
+    own: Range<usize>,
     scorer: &dyn Scorer,
-    start: u64,
-    last: u64,
-    (beam, n_best): (usize, usize),
+    [start, last]: [u64; 2],
+    width: (usize, usize),
     again: Option<Job>,
 ) -> Step<Outcome> {
-    let rev = revise(rows, scorer, start, last, beam, n_best);
-    let raw = greedy_tokens(rows);
+    let (rev, all) = revise(rows, &own, scorer, [start, last], width);
+    let raw = greedy_tokens(&rows[own.start * VOCAB..own.end * VOCAB]);
     let rev = match again {
-        Some(job) => second_text(raw.clone(), start, last, rev, job),
+        Some(mut job) => {
+            job.set_heard(all, [own.start > 0, own.end < rows.len() / VOCAB]);
+            second_text(raw.clone(), start, last, rev, job)
+        }
         None => Step::Done(rev),
     };
     rev.map(move |rev| {
@@ -1047,53 +1205,69 @@ fn second_text(
             ctx_tokens: read.tokens,
             ctx_times: read.times,
             second: read.second,
+            apart: read.apart,
         })
     })
 }
 
 /// The revision of one transmission, or `None` when context agrees with the greedy text, or the
-/// acoustic evidence does not allow the change.
+/// acoustic evidence does not allow the change; and the text of all `rows`, of which the transmission has those of `own`.
 fn revise(
     rows: &[f32],
+    own: &Range<usize>,
     scorer: &dyn Scorer,
-    start: u64,
-    last: u64,
-    beam: usize,
-    n_best: usize,
-) -> Option<Revision> {
-    let raw_tokens = greedy_tokens(rows);
+    [start, last]: [u64; 2],
+    (beam, n_best): (usize, usize),
+) -> (Option<Revision>, Vec<u8>) {
+    let all_raw = greedy_tokens(rows);
     let hyps = beam_search(rows, beam, n_best, scorer);
-    let best = hyps.first()?;
-    if best.tokens == raw_tokens {
-        return None;
-    }
+    let Some(best) = hyps.first().filter(|b| b.tokens != all_raw) else {
+        return (None, all_raw);
+    };
     // Both readings are scored by the same exact forward algorithm: the beam's own `log_am`
     // is a pruned lower bound and would favour the greedy text on long transmissions. The
     // context must not push through a hypothesis the acoustic model finds much worse.
-    let raw_am = ctc_log_prob(rows, &raw_tokens);
+    let raw_am = ctc_log_prob(rows, &all_raw);
     let ctx_am = ctc_log_prob(rows, &best.tokens);
     if !(raw_am.is_finite() && ctx_am.is_finite()) || ctx_am < raw_am - MAX_AM_LOSS {
-        return None;
+        return (None, all_raw);
     }
-    let ctx = decode(&best.tokens);
+    let raw_tokens = greedy_tokens(&rows[own.start * VOCAB..own.end * VOCAB]);
+    let ctx_tokens = within(rows, &best.tokens, own);
+    if ctx_tokens == raw_tokens {
+        return (None, best.tokens.clone());
+    }
+    let ctx = decode(&ctx_tokens);
     let mut alternatives: Vec<String> = Vec::new();
     for h in &hyps[1..] {
-        let t = decode(&h.tokens);
+        let t = decode(&within(rows, &h.tokens, own));
         if t != ctx && !alternatives.contains(&t) {
             alternatives.push(t);
         }
     }
-    Some(Revision {
+    let rev = Revision {
         t_start: out_time(start),
         t_end: out_time(last),
         raw: decode(&raw_tokens),
         ctx,
         alternatives,
         raw_tokens,
-        ctx_tokens: best.tokens.clone(),
+        ctx_tokens,
         ctx_times: Vec::new(),
         second: false,
-    })
+        apart: false,
+    };
+    (Some(rev), best.tokens.clone())
+}
+
+/// The tokens of `tokens`, a text of `rows`, that begin in the rows `own`.
+fn within(rows: &[f32], tokens: &[u8], own: &Range<usize>) -> Vec<u8> {
+    if *own == (0..rows.len() / VOCAB) {
+        return tokens.to_vec();
+    }
+    let at = ctc_places(rows, tokens);
+    let inside = at.iter().zip(tokens).filter(|(row, _)| own.contains(row));
+    inside.map(|(_, t)| *t).collect()
 }
 
 /// Index of the largest value of a row (the lowest index on ties).
@@ -2492,6 +2666,7 @@ mod rolling_tests {
             ctx_tokens: Vec::new(),
             ctx_times: Vec::new(),
             second: false,
+            apart: false,
         }
     }
 
@@ -2499,7 +2674,6 @@ mod rolling_tests {
         Tag {
             part: Some((0, seq as usize)),
             seq,
-            t_start: 0.0,
             t_end,
         }
     }
@@ -2835,6 +3009,52 @@ mod second_tests {
         }
     }
 
+    /// The final text leaves out only the space of a silence, so the revision has to say which one that is.
+    #[test]
+    fn only_the_space_of_a_silence_is_marked() {
+        for (p, one, two, want, apart) in [
+            (0.99, "CQ UR5NN", "TU", " TU", true),
+            (0.99, "CQ UR5NN", "TU = R", " TU = R", true),
+            // the letters are read again, too
+            (0.9, "CQ UR5NN", "DL2XYZ", " DL2XYZ", true),
+            // two texts written as one word (T67.6), and words that are divided inside a text
+            (0.99, "CQ K1ABC", "5NN 14", " 5NN 14", false),
+            (0.99, "CQ UR5NN ", "TU = K1ABC5NN", "TU = K1ABC 5NN", false),
+        ] {
+            // two seconds of silence, or a new line
+            let after_s = if one.ends_with(' ') { 3.1 } else { 2.0 };
+            let one = one.trim();
+            let mut chars = written(one, one, 0.0, 0.99);
+            let ends_s = chars[chars.len() - 1].0;
+            let from_s = ends_s + after_s - written(two, two, 0.0, p)[0].0;
+            chars.extend(written(two, two, from_s, p));
+            let mut sound = vec![0.0; (8000.0 * from_s) as usize];
+            sound.extend(audio(two, 0.05));
+            sound.extend(audio("", 0.05));
+            let with = |silence_space: bool| {
+                let cfg = SecondConfig {
+                    silence_space,
+                    ..SecondConfig::default()
+                };
+                let r = Arc::new(reader(cfg, &["K1ABC", "DL2XYZ"]));
+                let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer));
+                let buf = buf.second(r, HeardCalls::default(), 1.0);
+                channel(buf, &sound, &chars, None).0
+            };
+            let revs = with(true);
+            let of_two: Vec<_> = revs.iter().filter(|r| r.raw == two).collect();
+            assert_eq!(of_two.len(), 1, "{two}: {revs:?}");
+            assert_eq!((of_two[0].ctx.as_str(), of_two[0].apart), (want, apart));
+            // on by default; switched off, the rule writes no space and changes nothing else
+            assert!(SecondConfig::default().silence_space);
+            let off = with(false);
+            let of_two: Vec<_> = off.iter().filter(|r| r.raw == two).collect();
+            let text = of_two.first().map_or(two, |r| r.ctx.as_str());
+            assert_eq!(text, if apart { want.trim_start() } else { want });
+            assert!(off.iter().all(|r| !r.apart));
+        }
+    }
+
     #[test]
     fn letters_that_nobody_sent_go_and_the_text_before_is_not_read_twice() {
         let first = audio("CQ K1ABC", 0.05);
@@ -2926,6 +3146,63 @@ mod second_tests {
             last.extend(revs.iter().map(|r| k as f64 * 0.032 - r.t_start));
         }
         assert!(last.len() > 6 && last.iter().all(|s| *s < 6.5), "{last:?}");
+    }
+
+    /// T67.32: a channel that ends while the others go on waits for no reading made elsewhere; one alone, and all of them at the end of the stream, make
+    /// what is still missing. A reading that comes too late is left out in both (T67.33e).
+    #[test]
+    fn one_of_many_channels_is_never_held_up_by_a_reading() {
+        let (sound, chars) = long();
+        let run = |many: bool, hurried: bool| {
+            let desk = Arc::new(Desk::default());
+            desk.set_open(true);
+            let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+            let r = Arc::new(r.with_desk(Arc::clone(&desk)));
+            let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer));
+            let buf = buf.second(r, HeardCalls::default(), 1.0);
+            let mut buf = buf.in_parts(true).one_of_many(many);
+            if hurried {
+                buf.hurry();
+            }
+            // nobody answers
+            let (revs, txs) = channel(buf, &sound, &chars, None);
+            assert_eq!((txs.len(), desk.waiting()), (1, 0));
+            assert!(revs.is_sorted_by(|a, b| a.t_end <= b.t_start));
+            let read = revs.iter().filter(|r| r.second).count();
+            (read, desk.left_out())
+        };
+        // the last 11.75 s before the end are read when the stream ends
+        let (read, late) = run(true, false);
+        assert!(read > 0 && late > 0, "{read} {late}");
+        // one that is alone waits for its readings whatever the others do
+        assert_eq!(run(false, true), (read, late));
+        let (none, more) = run(true, true);
+        assert!(none == 0 && more > late, "{none} {more} {late}");
+    }
+
+    /// A search that runs on a thread is waited for, also by a channel in a hurry whose next searches would run here.
+    #[test]
+    fn a_channel_in_a_hurry_waits_for_a_search_that_runs_on_a_thread() {
+        let mut buf = with_reader().one_of_many(true).inline(false);
+        buf.push_sound(
+            &[audio("CQ TEST K1ABC", 0.05), audio("", 0.05)].concat(),
+            600.0,
+        );
+        let chars = written("CQ TEST K1ABC", "CQ TEST K1AEC", 0.0, 0.9);
+        let mut blanks = 0;
+        for j in 0..(chars[chars.len() - 1].0 * 62.5) as u64 + 200 {
+            let t = out_time(j);
+            let now = chars.iter().find(|c| t >= c.0 && t < c.0 + 0.04);
+            blanks = if now.is_some() { 0 } else { blanks + 1 };
+            let r = now.map_or_else(blank, |c| row(&[(c.1, c.2)]));
+            buf.frame(j, &r, blanks);
+        }
+        assert!(buf.jobs.len() == 1 && buf.jobs.next_here().is_none());
+        buf = buf.inline(true);
+        buf.hurry();
+        let (revs, _) = collect(&mut buf);
+        assert!(revs.len() == 1 && revs[0].second, "{revs:?}");
+        assert!(buf.jobs.is_empty());
     }
 
     #[test]
@@ -3129,6 +3406,168 @@ mod second_tests {
         assert!(parts.windows(2).all(|w| w[1] - w[0] < 400), "{parts:?}");
     }
 
+    /// A buffer for a conversation, in segments and parts, that hears more of the sound after a border or not (T74.1b).
+    fn talk(later_sound: bool) -> ContextBuf {
+        let cfg = SecondConfig {
+            by_hand: true,
+            later_sound,
+            ..SecondConfig::default()
+        };
+        let r = Arc::new(reader(cfg, &["K1ABC", "DL2XYZ"]));
+        let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer)).rolling(true);
+        let buf = buf.second(r, HeardCalls::default(), 1.0).in_parts(true);
+        buf.inline(true)
+    }
+
+    #[test]
+    fn a_segment_of_a_conversation_is_read_when_two_seconds_after_it_have_come() {
+        let (sound, chars) = long();
+        // clearly unsure at some places only: there are segments and early parts
+        for p in [0.9, 0.6] {
+            let chars: Vec<_> = chars.iter().map(|c| (c.0, c.1, c.2.min(p))).collect();
+            let run = |later| {
+                let mut out: Vec<(f64, Revision)> = Vec::new();
+                let (mut buf, mut blanks, mut j) = (talk(later), 0, 0u64);
+                for (k, chunk) in sound.chunks(256).enumerate() {
+                    buf.push_sound(chunk, 600.0);
+                    while 128 * j as usize + 3920 <= (k + 1) * 256 {
+                        let t = out_time(j);
+                        let now = chars.iter().find(|c| t >= c.0 && t < c.0 + 0.04);
+                        blanks = if now.is_some() { 0 } else { blanks + 1 };
+                        let r = now.map_or_else(blank, |c| row(&[(c.1, c.2)]));
+                        buf.frame(j, &r, blanks);
+                        let mut revs = Vec::new();
+                        buf.take(&mut revs);
+                        out.extend(revs.into_iter().map(|r| (t, r)));
+                        j += 1;
+                    }
+                }
+                buf.finish();
+                let (revs, txs) = collect(&mut buf);
+                assert!(revs.is_empty() && buf.held.is_empty() && buf.earlier.is_empty());
+                assert_eq!((txs.len(), txs[0].text.as_str()), (1, LONG), "{p} {later}");
+                out
+            };
+            let (today, rule) = (run(false), run(true));
+            for out in [&today, &rule] {
+                let text: String = out.iter().map(|r| r.1.ctx.as_str()).collect();
+                assert_eq!(text, LONG);
+                for w in out.windows(2) {
+                    assert!((w[1].1.t_start - w[0].1.t_end - 0.016).abs() < 1e-9);
+                }
+            }
+            // the last one ends with the transmission and waits for nothing
+            let waits = |out: &[(f64, Revision)]| {
+                let inside = &out[..out.len() - 1];
+                inside.iter().map(|r| r.0 - r.1.t_end).collect::<Vec<_>>()
+            };
+            assert!(waits(&today).iter().any(|s| *s < 0.5), "{today:?}");
+            assert!(waits(&rule).iter().all(|s| *s > 1.49), "{rule:?}");
+            // less than two seconds only where it is as long as the longest segment without the rule
+            let whole = |r: &(f64, Revision)| r.0 - r.1.t_end > 1.99 || r.0 - r.1.t_start > 9.98;
+            assert!(rule[..rule.len() - 1].iter().all(whole), "{rule:?}");
+            // in time for the screen, with room for the reading
+            assert!(rule.iter().all(|r| r.0 - r.1.t_start < 10.1), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_that_waits_is_read_when_the_sound_is_cut() {
+        let (sound, chars) = long();
+        // the first segment is over and has not yet the sound after it
+        let (revs, txs) = channel(talk(true), &sound, &chars, Some(11.5));
+        assert!(
+            revs[0].second && revs[0].t_end < 11.0 && LONG.starts_with(&revs[0].ctx),
+            "{revs:?}"
+        );
+        assert_eq!(txs.len(), 1);
+    }
+
+    #[test]
+    fn a_word_that_a_border_divides_is_put_right_once_with_the_sound_on_both_sides() {
+        let (_, chars) = long();
+        // no sound: the context alone, which knows a callsign that the network is not sure of
+        let run = |later| {
+            let mut buf = talk(later);
+            buf.scorer = Arc::new(cw_lang::CallScorer {
+                book: cw_lang::CallBook::from_calls(["K1ABC".to_string()]),
+                bonus: 2.0,
+            });
+            let (mut blanks, mut peak) = (0, 0);
+            for j in 0..(52.0 * 62.5) as u64 {
+                let t = out_time(j);
+                let now = chars.iter().position(|c| t >= c.0 && t < c.0 + 0.04);
+                blanks = if now.is_some() { 0 } else { blanks + 1 };
+                let in_call = |k: usize| k > 0 && [chars[k - 1].1, chars[k].1] == *tok("AE");
+                let r = match now.map(|k| (in_call(k), chars[k])) {
+                    Some((true, c)) => row(&[(c.1, 0.5), (tok("B")[0], 0.4)]),
+                    Some((false, c)) => row(&[(c.1, 0.95)]),
+                    None => blank(),
+                };
+                buf.frame(j, &r, blanks);
+                peak = peak.max(buf.buffer_bytes());
+            }
+            buf.finish();
+            assert!(
+                peak < 2 * ROLL_FORCE_FRAMES * VOCAB * 4 + (1 << 20),
+                "{peak}"
+            );
+            let (revs, txs) = collect(&mut buf);
+            for r in &revs {
+                assert_eq!(r.raw_tokens.len(), r.ctx_tokens.len(), "{r:?}");
+            }
+            assert_eq!(txs.len(), 1);
+            let divided = revs.iter().any(|r| r.raw.ends_with("K1A"));
+            (divided, txs[0].text.matches("K1ABC").count())
+        };
+        let all = LONG.matches("K1ABC").count();
+        assert_eq!((run(true), run(false)), ((true, all), (false, all)));
+    }
+
+    #[test]
+    fn only_a_conversation_in_parts_hears_what_comes_later() {
+        assert!(talk(true).later && !talk(false).later);
+        // one of many channels has no time for it
+        let many = talk(true).one_of_many(true);
+        assert!(!many.later && !many.in_parts(true).later);
+        assert!(talk(true).one_of_many(false).later);
+        let r = || {
+            Arc::new(reader(
+                SecondConfig {
+                    later_sound: true,
+                    ..SecondConfig::default()
+                },
+                &[],
+            ))
+        };
+        let buf = || ContextBuf::new(Arc::new(cw_lang::NullScorer)).rolling(true);
+        // nobody keys by hand, or no parts
+        let contest = buf().second(r(), HeardCalls::default(), 1.0).in_parts(true);
+        assert!(!contest.later);
+        assert!(!talk(true).in_parts(false).later);
+        assert!(!SecondConfig::default().later_sound && !SecondConfig::talk().later_sound);
+    }
+
+    #[test]
+    fn a_text_is_the_part_of_what_was_heard() {
+        let at = |t: &str, p: f64| row(&[(tok(t)[0], p)]);
+        let rows = [
+            blank(),
+            at("A", 0.9),
+            blank(),
+            at("B", 0.9),
+            at("B", 0.9),
+            blank(),
+            at("C", 0.9),
+        ]
+        .concat();
+        let text = tok("ABC");
+        assert_eq!(within(&rows, &text, &(0..7)), text);
+        assert_eq!(within(&rows, &text, &(2..6)), tok("B"));
+        assert_eq!(within(&rows, &text, &(4..7)), tok("C"));
+        assert!(within(&rows, &text, &(5..6)).is_empty());
+    }
+
     /// The sound of six transmissions, and a network that hears a sign of each one wrong.
     fn six() -> (Vec<f32>, Vec<(f64, u8, f64)>) {
         let (mut sound, mut chars) = (Vec::new(), Vec::new());
@@ -3161,8 +3600,13 @@ mod second_tests {
             let want = channel(how(with_reader()), &sound, &chars, None);
             assert!(want.0.len() >= 6 && want.0.iter().all(|r| r.second));
             assert_eq!(want.1.len(), 6);
-            // an answer comes when so many blocks of 32 ms have passed; at 250 one is still open at the end, and it is made there
-            for late in [1, 40, 250] {
+            // an answer comes when so many blocks of 32 ms have passed; at 250 one is still open at the end, and it is made there. That long only
+            // whole transmissions wait: the text of a segment or a part would come too late (`a_reading_that_comes_too_late_is_left_out_...`)
+            let is_cut = rolling || parts;
+            for late in [1, 40, 250]
+                .into_iter()
+                .filter(|late| !is_cut || *late < 250)
+            {
                 let (buf, desk) = with_desk();
                 let mut made = 0;
                 let got = channel_with(how(buf), &sound, &chars, None, |k| {
@@ -3176,7 +3620,7 @@ mod second_tests {
                 assert!(made >= 3, "{made}");
                 assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling} {late}");
             }
-            // nobody answers, and the desk is closed in the middle: no text is lost
+            // nobody answers, and the desk is closed in the middle: no text is lost, and all that is not late then is read
             let (buf, desk) = with_desk();
             let mut taken = Vec::new();
             let got = channel_with(how(buf), &sound, &chars, None, |k| {
@@ -3186,26 +3630,121 @@ mod second_tests {
                 }
             });
             assert!(!taken.is_empty());
-            assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling}");
+            if !is_cut {
+                assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling}");
+                continue;
+            }
+            let closed_s = sound.len() as f64 / 8000.0 / 2.0;
+            let late = |r: &&Revision| r.t_end < closed_s;
+            let left = left_out(&got, &want);
+            let most = want.0.iter().filter(late).count();
+            assert!(left > 0 && left <= most, "{left} of {most}");
+        }
+    }
+
+    /// How many revisions of `want` are missing in `got` because their readings were left out. All others are the same ones, and the text of every
+    /// transmission has either the second reading of a stretch or the first one, once.
+    fn left_out(
+        got: &(Vec<Revision>, Vec<Transmission>),
+        want: &(Vec<Revision>, Vec<Transmission>),
+    ) -> usize {
+        let at = |r: &Revision| (r.t_start * 1000.0).round() as i64;
+        let seconds: Vec<&Revision> = got.0.iter().filter(|r| r.second).collect();
+        for r in &seconds {
+            assert!(want.0.iter().any(|w| at(w) == at(r)), "{r:?}");
+        }
+        assert_eq!(got.1.len(), want.1.len());
+        for (g, w) in got.1.iter().zip(&want.1) {
+            let of = |r: &&Revision| r.t_start >= w.t_start - 1e-9 && r.t_end <= w.t_end + 1e-9;
+            let texts = want.0.iter().filter(of).map(|r| {
+                let own = seconds.iter().find(|s| at(s) == at(r));
+                own.map_or(r.raw.as_str(), |s| s.ctx.as_str())
+            });
+            assert_eq!(g.text, texts.collect::<String>());
+        }
+        want.0.len() - seconds.len()
+    }
+
+    #[test]
+    fn a_reading_that_comes_too_late_is_left_out_and_nothing_waits_for_it() {
+        let (sound, chars) = long();
+        let there = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+        for (rolling, parts) in [(true, false), (false, true), (true, true)] {
+            let how = |buf: ContextBuf| buf.rolling(rolling).in_parts(parts);
+            let want = channel(how(with_reader()), &sound, &chars, None);
+            // the desk stays open and nobody answers: only the newest stretches are read, at the end of the stream and there
+            let (buf, desk) = with_desk();
+            let got = channel_with(how(buf), &sound, &chars, None, |_| {
+                desk.take();
+            });
+            let end_s = sound.len() as f64 / 8000.0;
+            let late = |r: &&Revision| r.t_start + ROLLING_HORIZON_S < end_s;
+            let left = left_out(&got, &want);
+            let late = want.0.iter().filter(late).count();
+            assert!(late >= 2 && (late..want.0.len()).contains(&left), "{left}");
+            assert_eq!(desk.waiting(), 0);
+            // the other worker needs so many blocks of 32 ms for a reading, one after another, also for one that nobody waits for any more
+            // (a segment lasts longer than a part: six seconds more are too many)
+            let some = if parts { 2 } else { 0 };
+            for (blocks, least) in [(30, want.0.len()), (190, some)] {
+                let (buf, desk) = with_desk();
+                let mut out: Option<(usize, Vec<u8>)> = None;
+                let got = channel_with(how(buf), &sound, &chars, None, |k| {
+                    if out.as_ref().is_some_and(|x| k >= x.0) {
+                        if let Some((_, order)) = out.take() {
+                            desk.answer(there.answer(&order));
+                        }
+                    }
+                    if out.is_none() {
+                        out = desk.take().map(|order| (k + blocks, order));
+                    }
+                });
+                let left = left_out(&got, &want);
+                assert!(want.0.len() - left >= least, "{blocks} {left}");
+                assert!(blocks < 100 || !parts || left > 0, "{blocks}");
+            }
         }
     }
 
     #[test]
-    fn a_segment_is_read_here_before_its_text_would_come_too_late() {
+    fn an_answer_counts_once_and_only_for_the_channel_that_ordered_it() {
         let (sound, chars) = long();
-        for (rolling, parts) in [(true, false), (false, true), (true, true)] {
-            let how = |buf: ContextBuf| buf.rolling(rolling).in_parts(parts);
-            let want = channel(how(with_reader()), &sound, &chars, None);
-            // the desk stays open and nobody answers
-            let (buf, desk) = with_desk();
-            let mut ordered = 0;
-            let got = channel_with(how(buf), &sound, &chars, None, |_| {
-                ordered += usize::from(desk.take().is_some());
-            });
-            // (the last one may be ordered when the stream ends)
-            assert!((want.0.len() - 1..=want.0.len()).contains(&ordered));
-            assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling} {parts}");
+        let there = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+        let want = channel(with_reader().in_parts(true), &sound, &chars, None);
+        let (buf, desk) = with_desk();
+        let mut old = Vec::new();
+        // the first channel is closed while its reading is made ("Clear", another station, area or mode)
+        let mut first = buf.in_parts(true);
+        first.push_sound(&sound[..3840], 600.0);
+        let mut blanks = 0;
+        for j in 0..600 {
+            let at = 3840 + 128 * j as usize;
+            first.push_sound(&sound[at..at + 128], 600.0);
+            let t = out_time(j);
+            let now = chars.iter().find(|c| t >= c.0 && t < c.0 + 0.04);
+            blanks = if now.is_some() { 0 } else { blanks + 1 };
+            first.frame(j, &now.map_or_else(blank, |c| row(&[(c.1, c.2)])), blanks);
+            old.extend(desk.take());
         }
+        assert!(!old.is_empty() && desk.waiting() == 1);
+        drop(first);
+        assert!(desk.waiting() == 0 && desk.take().is_none());
+        // the next one gets the answers of the first one, and each of its own twice
+        let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]).with_desk(Arc::clone(&desk));
+        let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer));
+        let buf = buf.second(Arc::new(r), HeardCalls::default(), 1.0);
+        let got = channel_with(buf.in_parts(true), &sound, &chars, None, |_| {
+            for order in &old {
+                assert!(!desk.answer(there.answer(order)));
+            }
+            if let Some(order) = desk.take() {
+                old.clear();
+                let answer = there.answer(&order);
+                assert!(desk.answer(answer.clone()) && !desk.answer(answer));
+                old.push(order);
+            }
+        });
+        assert_eq!(format!("{got:?}"), format!("{want:?}"));
     }
 
     #[test]

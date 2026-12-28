@@ -34,6 +34,12 @@ pub struct WavPicker {
     not_opened: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What the system dialog answers in the test of this thread: a path, or a cancel (`Some(None)`).
+    pub static TEST_ANSWER: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The system dialog, started in the folder of `current` when there is one. `parent` is a dialog that already
 /// has the main window as its parent (built on the window's thread; the window handle cannot be had on the
 /// thread of the dialog): the dialog is then modal to the window and cannot open behind it.
@@ -85,6 +91,15 @@ impl WavPicker {
         if self.pending.is_some() {
             return;
         }
+        // no window of the system opens over the person who runs the random operator
+        #[cfg(test)]
+        let dialog = match TEST_ANSWER.with(|a| a.borrow().clone()) {
+            Some(answer) => Box::new(move || {
+                std::thread::sleep(NOT_OPENED_WITHIN);
+                answer
+            }),
+            None => dialog,
+        };
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("wav-dialog".into())
@@ -215,7 +230,7 @@ mod tests {
 
     #[test]
     fn the_dialog_opens_in_the_folder_of_the_current_file_when_it_exists() {
-        let dir = std::env::temp_dir();
+        let dir = cw_testkit::temp_dir();
         let file = dir.join("some.wav");
         assert_eq!(start_dir(&file), Some(dir.as_path()));
         assert_eq!(start_dir(&PathBuf::from("no-such-folder-xyz/a.wav")), None);

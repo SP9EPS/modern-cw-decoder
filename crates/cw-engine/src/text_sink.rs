@@ -418,7 +418,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_refuses_a_plain_file_and_a_missing_path_without_opening() {
-        let d = std::env::temp_dir().join(format!("cw-sink-chk-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-sink-chk-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("log.adi");
         std::fs::write(&f, b"x").unwrap();
@@ -606,7 +606,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-tnc-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-tnc-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d

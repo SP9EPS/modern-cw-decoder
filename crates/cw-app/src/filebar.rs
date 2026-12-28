@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn the_bar_fills_the_window_width_and_stays_inside_it() {
         // UX review 2026-12-16: the slider was 100 px whatever the window, with a gap before `+10 s`
-        let dir = std::env::temp_dir().join(format!("cw-app-filebar-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-filebar-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         for width in [800.0_f32, 1366.0] {
             let mut app = CwApp::with_settings(
@@ -239,7 +239,8 @@ mod tests {
     #[test]
     fn the_status_time_of_a_waiting_file_is_its_place_not_zero() {
         // UX decision D4 (T57.1): after Stop in the middle of a file the bar says where Start goes on from
-        let dir = std::env::temp_dir().join(format!("cw-app-filebar-time-{}", std::process::id()));
+        let dir =
+            cw_testkit::temp_dir().join(format!("cw-app-filebar-time-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),

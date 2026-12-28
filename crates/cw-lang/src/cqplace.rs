@@ -524,15 +524,23 @@ impl QuietHere {
         let near = signals()
             .filter(|s| inside(s.0) == now && s.1 < if now { HERE_NOW_S } else { HERE_NEAR_S })
             .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-        // the columns of one signal: its middle is the strongest of them
-        let neighbour = near.and_then(|n| {
+        // the columns of one signal: its middle is the strongest of them. A gap in the sound makes a strong signal wider than one look
+        // around the nearest column, so from the strongest column the look is repeated until nothing beside is stronger
+        let strongest_by = |at: (f64, f64, f64)| {
             signals()
-                .filter(|s| (s.0 - n.0).abs() <= 2.0 * HERE_GUARD_HZ && s.1 <= HERE_NEAR_S)
+                .filter(|s| (s.0 - at.0).abs() <= 2.0 * HERE_GUARD_HZ && s.1 <= HERE_NEAR_S)
                 .max_by(|a, b| a.2.total_cmp(&b.2))
-                .map(|(offset_hz, _, over_floor_db)| Neighbour {
-                    offset_hz,
-                    over_floor_db,
-                })
+                .filter(|s| s.2 > at.2)
+        };
+        let neighbour = near.map(|n| {
+            let mut top = n;
+            while let Some(higher) = strongest_by(top) {
+                top = higher;
+            }
+            Neighbour {
+                offset_hz: top.0,
+                over_floor_db: top.2,
+            }
         });
         Some(Here {
             quiet_s,
@@ -918,6 +926,48 @@ mod tests {
             !n.strong() && (n.offset_hz - 20.0 * COL).abs() < 1e-6,
             "{n:?}"
         );
+    }
+
+    /// T67.33d: the page test saw it once in 11 runs, a strong station shown as weak.
+    #[test]
+    fn a_gap_in_the_sound_does_not_make_a_strong_neighbour_weak() {
+        let mut rng = cw_core::rng::Rng::from_seed(11);
+        // 3 s of a station 700 Hz above the tone, keyed as in `test-cqplace`; 10 ms of it are lost, a moment after an element has begun
+        let lost = 2000..2080;
+        let sound: Vec<f64> = (0..24_000)
+            .map(|i| {
+                let t = f64::from(i) / 8000.0;
+                let on = t % 0.24 < 0.18 && !lost.contains(&i);
+                let tone = (std::f64::consts::TAU * 1300.0 * t).sin();
+                (rng.f64() - 0.5) * 600.0 + if on { 6000.0 * tone } else { 0.0 }
+            })
+            .collect();
+        // the rows of the engine: a Hann window of 1024 samples every 256. Only the bins around the station are calculated, the others are noise
+        let noise = 384.0 * 600.0 * 600.0 / 12.0;
+        let turn: Vec<(f64, f64)> = (0..1024)
+            .map(|k| (std::f64::consts::TAU * f64::from(k) / 1024.0).sin_cos())
+            .collect();
+        let mut h = QuietHere::default();
+        for row in sound.windows(1024).step_by(256) {
+            let bins: Vec<f32> = (0..513)
+                .map(|b| {
+                    if !(110..=222).contains(&b) {
+                        return noise as f32;
+                    }
+                    let (re, im) = row.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, x)| {
+                        let (sin, cos) = turn[i * b % 1024];
+                        let x = x * (0.5 - 0.5 * turn[i].1);
+                        (re + x * cos, im + x * sin)
+                    });
+                    (re * re + im * im) as f32
+                })
+                .collect();
+            h.push_audio(&bins, false);
+            if let Some(n) = h.at(600.0).and_then(|here| here.neighbour) {
+                assert!(n.strong() && (n.offset_hz - 700.0).abs() < 8.0, "{n:?}");
+            }
+        }
+        assert!(h.at(600.0).unwrap().neighbour.is_some());
     }
 
     #[test]

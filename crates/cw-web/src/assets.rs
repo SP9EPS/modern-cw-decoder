@@ -19,6 +19,9 @@ pub struct Assets {
     pub lm_json: Option<String>,
     /// Text of the character model of the second opinion (`lm-v1.json` whatever `lm_json` is, T67.7); needed only for it.
     pub second_lm_json: Option<String>,
+    /// Text of the language model of the conversations that are not in English (`lm-ragchew-foreign-v2.json`, T74.5); optional: the page reads it when a
+    /// station speaks such a language for the first time.
+    pub foreign_lm_json: Option<String>,
     /// Bytes of a `MASTER.SCP` callsign book; optional.
     pub scp: Option<Vec<u8>>,
     /// Text of `cty.dat` for the zone check; optional.
@@ -57,6 +60,12 @@ impl Assets {
             self.second_lm_json.as_deref(),
             "character model of the second opinion",
         )
+    }
+
+    /// The language model of the conversations that are not in English, if it was supplied.
+    pub fn foreign_lm(&self) -> Result<Option<NgramModel>, WebError> {
+        let json = self.foreign_lm_json.as_deref();
+        json.map(parse_foreign_lm).transpose()
     }
 
     /// The callsign book, if one was supplied.
@@ -104,6 +113,11 @@ impl Assets {
             None => Ok(None),
         }
     }
+}
+
+/// Parses the language model of the conversations that are not in English.
+pub fn parse_foreign_lm(json: &str) -> Result<NgramModel, WebError> {
+    parse_lm(Some(json), "model of foreign conversations")
 }
 
 fn parse_lm(json: Option<&str>, what: &str) -> Result<NgramModel, WebError> {

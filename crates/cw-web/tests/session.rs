@@ -520,7 +520,9 @@ fn a_station_picked_from_many_is_labelled_with_the_call_heard_on_its_tone() {
     s.set_mode(r#"{"mode":"single","decoder":"classic","freq_hz":815}"#)
         .unwrap();
     let one = cards(&mut s);
-    assert_eq!(one["exchange"]["run"]["call"], "DL5QSL", "the last QSO");
+    // the last QSO was of the other station (T67.33c): the card begins anew
+    let run = &one["exchange"]["run"]["call"];
+    assert_eq!(run, &serde_json::Value::Null);
     assert_eq!(calls(&one), ["CQ G4QRN"]);
     let open: serde_json::Value = serde_json::from_str(&s.channels_json()).unwrap();
     assert_eq!(one["channel_calls"][0]["channel"], open[0]["channel"]);
@@ -1086,7 +1088,7 @@ fn the_context_corrects_an_rtty_transmission_as_in_the_program() {
     assert_eq!(text_of(&plain), text_of(&with), "the live text is the same");
     assert!(plain.iter().all(|o| o["type"] != "revision"));
 
-    let scp = std::env::temp_dir().join(format!("cw-t692-{}.scp", std::process::id()));
+    let scp = cw_testkit::temp_dir().join(format!("cw-t692-{}.scp", std::process::id()));
     std::fs::write(&scp, "W1AW\n").unwrap();
     let mut e = Engine::new(EngineConfig {
         rtty: Some(cw_rtty::RttyConfig::default()),
@@ -1386,4 +1388,37 @@ fn the_dx_card_says_where_the_station_listens_only_when_the_callers_are_read() {
     assert!(dx_card(&start(""), Some(&other), &audio[..80_000])
         .0
         .is_null());
+}
+
+/// T67.50 nr 3: Stop, a change of the settings and another mode in the middle of a callsign put no `DL5QS` on the cards; the end of a file does.
+#[test]
+fn a_callsign_that_the_page_cuts_is_no_station_on_the_cards() {
+    let whole = clip8k_at("CQ TEST DE DL5QSL", 25.0, 600.0);
+    // the clip ends with 1.5 s of noise; the last letter takes 0.6 s at 25 WPM
+    let audio = &whole[..whole.len() - (1.75 * 8000.0) as usize];
+    let config = r#"{"sample_rate":8000,"mode":"single","freq_hz":600,"decoder":"classic","workspace":"contest"}"#;
+    let mut seen = Vec::new();
+    let mut texts = Vec::new();
+    for how in ["file", "stop", "mode", "context"] {
+        let mut s = Session::new(&parse_config(config).unwrap(), &Assets::default()).unwrap();
+        let mut json: Vec<String> = audio.chunks(2048).map(|b| s.push_audio(b)).collect();
+        json.push(match how {
+            "file" => s.finish(),
+            "stop" => s.stop(),
+            "mode" => s
+                .set_mode(r#"{"mode":"single","decoder":"classic","freq_hz":900}"#)
+                .unwrap(),
+            _ => s.set_context(config, &Assets::default()).unwrap(),
+        });
+        let mut all = json.concat();
+        all.push_str(&s.take_cards().unwrap_or_default());
+        // a callsign by its look, a sender, a row of the list, a station of the exchange
+        let named = [r#""kind":"call""#, r#""label":"DL5Q"#, r#""call":"DL5Q"#];
+        seen.push((how, named.iter().filter(|x| all.contains(**x)).count()));
+        texts.push(text_of(&objects(&json)));
+    }
+    assert!(texts[0].contains("DL5Q"), "{texts:?}");
+    assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+    let want = [("file", 3), ("stop", 0), ("mode", 0), ("context", 0)];
+    assert_eq!(seen, want);
 }

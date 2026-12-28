@@ -217,7 +217,7 @@ pub(crate) fn listen_loop(
             sinks.events(&events)?;
             sinks.tick(engine.stream_time_s())?;
             if let Some(sp) = sinks.spots.as_mut() {
-                sp.block(&events, &engine.channels(), engine.stream_time_s())?;
+                sp.block(&events, &engine.channels_shown(), engine.stream_time_s())?;
             }
         } else if source.is_finished() {
             break;
@@ -226,6 +226,9 @@ pub(crate) fn listen_loop(
         }
     }
     events.clear();
+    if stop.load(Ordering::Relaxed) {
+        engine.end_here(); // the operator ends it, maybe in the middle of a word
+    }
     engine.finish(&mut events);
     sinks.events(&events)?;
     if let Some(sp) = sinks.spots.as_mut() {
@@ -454,10 +457,11 @@ mod tests {
         )
     }
 
-    /// A source that has nothing to give and never ends (a quiet live input).
-    struct Quiet;
+    /// A source that has nothing to give and never ends (a quiet live input); it tells of every read.
+    struct Quiet(std::sync::mpsc::Sender<()>);
     impl AudioSource for Quiet {
         fn read(&mut self, _: &mut [f32]) -> usize {
+            self.0.send(()).ok();
             0
         }
         fn is_finished(&self) -> bool {
@@ -525,12 +529,14 @@ mod tests {
         let mut s = sinks(&log);
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        // the stop comes from another thread while the loop runs: after its third read, not after a time in which it may not have begun
+        let (read, reads) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(reads.iter().take(3).count(), 3);
             stop2.store(true, Ordering::Relaxed);
         });
         let mut clock = |_: f64| Some(1_000.0);
-        listen_loop(&mut Quiet, &mut engine(), &mut s, &mut clock, &stop).unwrap();
+        listen_loop(&mut Quiet(read), &mut engine(), &mut s, &mut clock, &stop).unwrap();
         t.join().unwrap();
         // the log has its header and the first anchor even though nothing was decoded
         let recs = read_log(log.0.lock().unwrap().as_slice()).unwrap();

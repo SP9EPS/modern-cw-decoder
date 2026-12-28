@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_damaged_font_file_is_no_fallback_and_no_crash() {
-        let dir = std::env::temp_dir().join(format!("cw-font-test-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-font-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let zero = dir.join("zero.ttc");
         std::fs::write(&zero, vec![0u8; 1000]).expect("write");

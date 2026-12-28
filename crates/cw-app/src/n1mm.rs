@@ -449,7 +449,7 @@ impl crate::app::CwApp {
     fn follow_doubt(&mut self) {
         let now = self.state.stream_time_s;
         let own = self.extra.my_call.trim().to_uppercase();
-        let book = self.scp_book.as_ref();
+        let book = self.scp_book.as_deref();
         let readings: Vec<_> = self.state.exch.logged_readings().collect();
         let doubts = readings.iter().filter_map(|r| {
             let read = r
@@ -517,8 +517,10 @@ impl crate::app::CwApp {
     }
 
     /// Where the station of the contact `c`, saved at the stream time `t`, stands on the card of `channel` (`None`: the main card), which shows `areas` at
-    /// `hz`: 0 is the place of the run station, 1 that of the caller. The operator may have logged the first reading that stands beside a callsign of the second
-    /// opinion (T67.24); a place with the logged callsign itself comes before it.
+    /// `hz`: 0 is the place of the run station, 1 that of the caller. The operator may have logged the callsign that was sent, where the card shows one of the
+    /// list and has read that one itself (T67.20), or the first reading that stands beside a callsign of the second opinion (T67.24); a place that shows the
+    /// logged callsign comes before the others. The log may come late: a place that has the callsign only by the list does not count when a caller before was
+    /// read with it, for then the contact is that one's.
     fn place_on_card(
         &mut self,
         c: &Contact,
@@ -527,14 +529,14 @@ impl crate::app::CwApp {
         areas: &Areas,
         hz: f64,
     ) -> Option<usize> {
-        let first = self.state.first_marks(areas, channel);
-        let areas = [&areas.run, &areas.caller];
         let last = |a: &Area| a.exchange.as_ref().map(|v| v.t_last);
         // a station that was only named by the other one is as fresh as that one's exchange
-        let newest = areas.into_iter().filter_map(last).reduce(f64::max);
-        let is = |i: usize, before: Option<&str>| {
-            let t_last = last(areas[i]).or(newest);
-            let (Some(call), Some(t_last)) = (areas[i].call.as_deref(), t_last) else {
+        let newest = [&areas.run, &areas.caller].into_iter().filter_map(last);
+        let newest = newest.reduce(f64::max);
+        let is = |areas: &Areas, i: usize, before: Option<&str>| {
+            let area = [&areas.run, &areas.caller][i];
+            let t_last = last(area).or(newest);
+            let (Some(call), Some(t_last)) = (area.call.as_deref(), t_last) else {
                 return false;
             };
             let card = CardStation {
@@ -545,10 +547,35 @@ impl crate::app::CwApp {
             };
             is_contact_of(c, t, &card)
         };
+        let read = self.state.exch.read_on(channel, areas);
+        let of_one_before = || {
+            let before = self.state.exch.callers_before(channel);
+            before.iter().any(|(call, t_last)| {
+                let (before, t_last) = (None, *t_last);
+                let card = CardStation {
+                    call,
+                    before,
+                    t_last,
+                    hz,
+                };
+                is_contact_of(c, t, &card)
+            })
+        };
+        let shown = |i: &usize| is(areas, *i, None) && (read[*i].is_none() || !of_one_before());
+        if let Some(i) = (0..2).find(shown) {
+            return Some(i);
+        }
+        // the same card with the callsigns that it has read itself: the first readings are beside those
+        let mut own = areas.clone();
+        for (area, read) in [&mut own.run, &mut own.caller].into_iter().zip(read) {
+            area.call = read.or(area.call.take());
+        }
+        let first = self.state.first_marks(&own, channel);
         // (its letters can stand apart: `G4 XYA`)
         let before = |i: usize| first[i].call.as_ref().map(|f| f.text.replace(' ', ""));
-        let now = (0..areas.len()).find(|i| is(*i, None));
-        now.or_else(|| (0..areas.len()).find(|i| is(*i, before(*i).as_deref())))
+        (0..2)
+            .find(|i| is(&own, *i, None))
+            .or_else(|| (0..2).find(|i| is(&own, *i, before(*i).as_deref())))
     }
 
     /// When the station was worked on the band the radio is on, Unix seconds; `None` when it was not or the band is not known.
@@ -762,7 +789,7 @@ pub(crate) mod tests {
     }
 
     fn app(dir: &str) -> crate::app::CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-n1mm-{}-{dir}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-n1mm-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         crate::app::CwApp::with_settings(Settings::default(), d.join("settings.json"))
     }
@@ -1136,7 +1163,7 @@ pub(crate) mod tests {
         a.extra.n1mm_enabled = true;
         a.extra.rig_source = "n1mm".into();
         a.test_live = true;
-        let wav = std::env::temp_dir().join(format!("cw-app-n1mm-{}.wav", std::process::id()));
+        let wav = cw_testkit::temp_dir().join(format!("cw-app-n1mm-{}.wav", std::process::id()));
         cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * 4], 8000).unwrap();
         a.wav_path = wav.to_str().unwrap().into();
         a.start_file();
@@ -1161,7 +1188,7 @@ pub(crate) mod tests {
     #[test]
     fn packets_write_nothing_to_the_serial_port() {
         let mut a = app("tnc");
-        let d = std::env::temp_dir().join(format!("cw-app-n1mm-tnc-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-n1mm-tnc-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let fifo = cw_testkit::FifoCapture::new(d.join("port"));
         let name = d.join("port").to_str().unwrap().to_string();
@@ -1323,10 +1350,10 @@ pub(crate) mod tests {
         for (i, (early, after)) in orders.concat().into_iter().enumerate() {
             let mut a = app_with_card(&format!("doubt{i}"));
             let calls = ["DL1ABC", "G3XYZ", "G4XYZ", "F5ABC"].map(String::from);
-            a.scp_book = Some(cw_lang::CallBook::from_calls(calls));
+            a.scp_book = Some(cw_lang::CallBook::from_calls(calls).into());
             if after == "book" {
                 // the second opinion has a callsign that no one knows
-                a.scp_book = Some(cw_lang::CallBook::from_calls(["G4XYA".to_string()]));
+                a.scp_book = Some(cw_lang::CallBook::from_calls(["G4XYA".to_string()]).into());
             }
             if after == "own" {
                 a.extra.my_call = " g4xyz ".into();
@@ -1594,6 +1621,95 @@ pub(crate) mod tests {
         assert_eq!(got, want);
         a.stop();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// T67.20: the operator logs the callsign that stands on the card, from the list, or the one that he heard, which the card had read.
+    #[test]
+    fn a_logged_contact_closes_the_card_by_the_callsign_of_the_list_and_by_that_of_the_card() {
+        for (n, call, closes) in [(1, "G3ABZ", true), (2, "G3XYZ", true), (3, "G3ABC", false)] {
+            let mut a = app_with_card(&format!("listed-{n}"));
+            let book = cw_lang::CallBook::from_calls(["G3ABZ".to_string()]);
+            a.state.exch.set_book(Some(std::sync::Arc::new(book)));
+            a.state.exch.set_tone_calls(Vec::new(), true);
+            let listed = cw_lang::CallCandidate {
+                t_first: 15.0,
+                t_last: 16.0,
+                ..cw_lang::CallCandidate::named("G3ABZ", 0)
+            };
+            a.state.exch.candidate(&listed, false);
+            let areas = a.state.exch.areas(None);
+            assert_eq!(areas.caller.call.as_deref(), Some("G3ABZ"));
+            say(&mut a, &logged("contactinfo", "1", call, "1402800", ""));
+            assert_eq!(card_open(&a), !closes, "{call}");
+            a.stop();
+        }
+    }
+
+    /// T67.20: the log of a contact comes when the next caller, with a similar callsign that nobody knows, has the card already.
+    #[test]
+    fn a_late_log_does_not_close_the_card_of_the_next_caller_with_a_similar_callsign() {
+        let listed = |a: &mut crate::app::CwApp, call: &str, t: f64| {
+            let call = cw_lang::CallCandidate {
+                id: u32::from(call == "DL1ABC"),
+                t_first: 1.0,
+                t_last: t,
+                ..cw_lang::CallCandidate::named(call, 0)
+            };
+            a.state.exch.candidate(&call, false);
+        };
+        let start = |dir: &str| {
+            let mut a = app_with_card(dir);
+            let known = ["DL1ABC", "G3XYZ"].map(str::to_string);
+            let book = cw_lang::CallBook::from_calls(known);
+            a.state.exch.set_book(Some(std::sync::Arc::new(book)));
+            a.state.exch.set_tone_calls(Vec::new(), true);
+            listed(&mut a, "DL1ABC", 5.0);
+            listed(&mut a, "G3XYZ", 21.0);
+            a
+        };
+        let calls = |a: &crate::app::CwApp| {
+            let areas = a.state.exch.areas(None);
+            [areas.run.call, areas.caller.call].map(Option::unwrap_or_default)
+        };
+        // G3XYZ is worked, then G3XAB sends its exchange
+        let mut a = start("late");
+        hear(&mut a, 28.5, "5NN 15");
+        hear(&mut a, 32.0, "TU DL1ABC TEST");
+        hear(&mut a, 38.0, "G3XAB 5NN 14");
+        hear(&mut a, 42.0, "5NN 15");
+        assert_eq!(calls(&a), ["DL1ABC", "G3XYZ"]);
+        let log = |s: i32| {
+            let text = logged("contactinfo", "1", "G3XYZ", "1402800", "");
+            let time = format!("18:{:02}:{:02}", s / 60, s % 60);
+            text.replace("18:00:40", &time)
+        };
+        // (the stream time 30 s)
+        say(&mut a, &log(47));
+        assert!(card_open(&a), "the contact was the one before");
+        a.stop();
+        // much later it is the station that the card shows
+        let mut a = start("again");
+        hear(&mut a, 28.5, "5NN 15");
+        hear(&mut a, 32.0, "TU DL1ABC TEST");
+        listed(&mut a, "G3XYZ", 310.0);
+        hear(&mut a, 311.0, "CQ TEST DL1ABC DL1ABC TEST");
+        hear(&mut a, 320.0, "G3XAB 5NN 14");
+        hear(&mut a, 324.0, "5NN 15");
+        assert_eq!(a.state.exch.callers_before(None)[0].0, "G3XYZ");
+        assert_eq!(calls(&a), ["DL1ABC", "G3XYZ"]);
+        say(&mut a, &log(342));
+        assert!(!card_open(&a), "worked again");
+        a.stop();
+        // the run station has sent its exchange to others before, with the callsign that is in the log
+        let mut a = start("run");
+        hear(&mut a, 30.0, "TU DL1ABC TEST");
+        hear(&mut a, 38.0, "CQ TEST DL1AXC TEST");
+        hear(&mut a, 46.0, "OK1XYZ 5NN 14");
+        assert_eq!(calls(&a)[0], "DL1ABC");
+        let log = log(66).replace("G3XYZ", "DL1ABC");
+        say(&mut a, &log);
+        assert!(!card_open(&a), "the run station");
+        a.stop();
     }
 
     #[test]

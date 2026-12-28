@@ -217,6 +217,8 @@ pub struct SenderRule {
     to_called: bool,
     /// The previous word was a report.
     after_report: bool,
+    /// The number of the report before it: when the report, its `NR` or the number ended, and the number, once it was read ([`SenderRule::number_of_report`]).
+    report_number: Option<(f64, String)>,
     /// The countries of the callsigns ([`SenderRule::set_zones`]).
     zones: Option<Arc<CtyTable>>,
     frozen: bool,
@@ -240,6 +242,8 @@ pub struct SenderRule {
     after_ack: bool,
     /// Overs begun so far (each [`SenderRule::new_over`] begins one).
     over_no: u32,
+    /// Transmissions begun so far, counting also those that only a shorter pause begins ([`SenderRule::turn`]).
+    turn_no: u32,
     /// Stream time of a report sent to the operator's own callsign (`SP9XYZ 5NN 14`): an acknowledgement and a bare report right
     /// after it in the same over (`TU 5NN 15`) are the operator's own over (T38.11).
     to_operator: Option<f64>,
@@ -250,6 +254,10 @@ pub struct SenderRule {
     /// The readings of callsigns heard in the current QSO and how often each was heard (T38.20 step A2). A QSO begins with a `CQ`
     /// or a `TEST` that begins an over, and ends with a `TU`; nothing is compared across QSOs.
     qso_heard: Vec<(String, u32)>,
+    /// The turn (`turn_no`) in which each of them was read first.
+    qso_overs: Vec<(String, u32)>,
+    /// Those that a later turn of the QSO had again.
+    qso_again: Vec<String>,
     /// The caller of the current QSO as the rule last gave it (its reading as settled by [`SenderRule::settle_caller`]).
     qso_caller: Option<(String, f64)>,
     /// The callsign in front of the last `DE` (`DL1ABC DE DL1ABD`): when it is the run station, the sender after `DE` is the caller
@@ -334,6 +342,18 @@ impl SenderRule {
         // a `CQ` at the end of an over names nobody in the next one (L8-a4)
         self.run.end_over(gap);
         self.over_no = self.over_no.wrapping_add(1);
+        self.turn();
+    }
+
+    /// The key was at rest before the next word for clearly longer than between two words of one hand ([`crate::rest`]), though too short for another over: a
+    /// callsign that is read alike before and after it was read twice (T67.46d). Nothing else of the rule asks for it.
+    pub(crate) fn turn(&mut self) {
+        self.turn_no = self.turn_no.wrapping_add(1);
+    }
+
+    /// The number of the transmission that is being read, counting also those that only a shorter pause begins ([`SenderRule::turn`]).
+    pub(crate) fn turn_no(&self) -> u32 {
+        self.turn_no
     }
 
     /// Whether it takes the number of the report that begins at `t` to say who sends it. The word after the report is read first then, and the report goes
@@ -366,6 +386,19 @@ impl SenderRule {
         self.feed_with(text, t_start, t_end, is_report, None)
     }
 
+    /// Whether the word `text` that begins at `t_start` is the number of the report before it, or that number once more, though it has the shape of a callsign
+    /// (`5NN 38N`, `5NN NR A6T3`, `5NN 38N BK 38N`). `number`: the word is a number that the exchange may have. A callsign that was heard before stays one, and so does a word
+    /// after the pause between two transmissions (T67.46d). To be asked before the word is fed.
+    pub(crate) fn number_of_report(&self, text: &str, t_start: f64, number: bool) -> bool {
+        let follows = |(end, was): &(f64, String)| {
+            t_start - end <= crate::over::OVER_GAP_S && (was.is_empty() || was == text)
+        };
+        number
+            && crate::exchange::cut_number(text).is_some()
+            && self.report_number.as_ref().is_some_and(follows)
+            && !self.heard.iter().any(|(c, _)| c == text)
+    }
+
     /// [`SenderRule::feed`] with a number (as received): the number of the report, when it is known already, or the word itself, when it is a number.
     pub fn feed_with(
         &mut self,
@@ -375,6 +408,19 @@ impl SenderRule {
         is_report: bool,
         number: Option<&str>,
     ) -> Option<Attribution> {
+        let is_number = !is_report && self.number_of_report(text, t_start, number.is_some());
+        let of_report = self.report_number.take();
+        self.report_number = if is_report {
+            // (`5NN001` has its number already: a callsign after it is one)
+            let glued = number.filter(|n| text.len() > 3 && text.ends_with(n));
+            Some((t_end, glued.unwrap_or_default().to_string()))
+        } else if is_number {
+            Some((t_end, text.to_string()))
+        } else {
+            of_report
+                .filter(|_| matches!(text, "NR" | "BK"))
+                .map(|(_, was)| (t_end, was))
+        };
         let after_report = std::mem::replace(&mut self.after_report, is_report);
         if !is_report {
             self.sent_to_called(number);
@@ -390,7 +436,8 @@ impl SenderRule {
         let after_de = std::mem::replace(&mut self.after_de, text == "DE");
         let after_tu = std::mem::replace(&mut self.after_tu, text == "TU");
         let after_ack = std::mem::replace(&mut self.after_ack, matches!(text, "TU" | "R" | "QSL"));
-        let call = !is_report && valid_call(text) && !crate::words::is_call_lookalike(text);
+        let call =
+            !is_report && !is_number && valid_call(text) && !crate::words::is_call_lookalike(text);
         if text == "DE" {
             self.de_lead = lead.as_ref().map(|(l, _, _)| l.clone());
         }
@@ -405,6 +452,8 @@ impl SenderRule {
         let test_first = self.run.test_would_open(text);
         if text == "CQ" || text == "TU" || test_first {
             self.qso_heard.clear();
+            self.qso_overs.clear();
+            self.qso_again.clear();
             self.qso_caller = None;
         }
         if call {
@@ -517,6 +566,18 @@ impl SenderRule {
         } else if self.qso_heard.len() < QSO_SPELLINGS_KEPT {
             self.qso_heard.push((text.to_string(), 1));
         }
+        let first = self.qso_overs.iter().find(|(c, _)| c == text);
+        match first.map(|(_, turn)| *turn) {
+            Some(turn) if turn != self.turn_no => {
+                if !self.read_again(text) {
+                    self.qso_again.push(text.to_string());
+                }
+            }
+            None if self.qso_overs.len() < QSO_SPELLINGS_KEPT => {
+                self.qso_overs.push((text.to_string(), self.turn_no));
+            }
+            _ => {}
+        }
     }
 
     /// How often the reading `text` was heard in the current QSO (0 when never).
@@ -525,6 +586,11 @@ impl SenderRule {
             .iter()
             .find(|(c, _)| c == text)
             .map_or(0, |(_, n)| *n)
+    }
+
+    /// Whether the callsign was read as `call`, letter by letter, in more than one transmission of the current QSO (T67.46a).
+    pub(crate) fn read_again(&self, call: &str) -> bool {
+        self.qso_again.iter().any(|c| c == call)
     }
 
     /// The sender the rule gives the run station (`run`, its callsign now) when the text names `s`: a reading one letter off is the

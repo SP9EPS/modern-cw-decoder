@@ -200,6 +200,12 @@ impl CallTree {
         word.len() > 2 && digits > 0 && digits < word.len() && self.contains(word)
     }
 
+    /// Whether a callsign of the list begins with the word (as tokens), or is it.
+    pub(super) fn has_start(&self, word: &[u8]) -> bool {
+        let step = |k: u32, t: &u8| Some(self.step(k, *t)).filter(|k| *k != OUT);
+        !self.is_empty() && word.iter().try_fold(0, step).is_some()
+    }
+
     /// Whether the node `to` lies on the way to the callsign that ends at the node `call`.
     #[inline]
     pub(super) fn leads(&self, to: u32, call: u32) -> bool {
@@ -255,6 +261,20 @@ mod tests {
         let t = CallTree::new(["CQ", "TEST", "599"]);
         assert!(t.contains(&word("TEST")) && !t.is_call(&word("TEST")));
         assert!(!t.is_call(&word("599")) && !t.is_call(&word("CQ")));
+    }
+
+    #[test]
+    fn a_word_may_be_the_start_of_a_callsign() {
+        let t = CallTree::new(["K1ABC", "DL2XYZ"]);
+        for (w, is_start) in [
+            ("K1", true),
+            ("K1ABC", true),
+            ("K1ABCD", false),
+            ("K2", false),
+        ] {
+            assert_eq!(t.has_start(&word(w)), is_start, "{w}");
+        }
+        assert!(!CallTree::new([]).has_start(&word("K1")));
     }
 
     #[test]

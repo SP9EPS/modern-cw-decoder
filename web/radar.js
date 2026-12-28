@@ -929,6 +929,12 @@ export class RadarView {
   }
 }
 
+/** Whether the card of the next stations has more to show than that there is no station yet (T67.33a; the program's `next_ui::has_stations`). */
+export function hasStations(q) {
+  const some = (x) => x !== null && x !== undefined;
+  return Boolean(q) && (some(q.pinned) || (q.slots || []).length > 0 || (q.away || []).length > 0 || some(q.lost) || Boolean(q.can_back));
+}
+
 /**
  * The buttons of the queue "Next Best Station" (M50, T50.4; M66: the places of the queue are the pins and the lines of the Radar card) in `root`,
  * which act on the choice, and the note of a lost station. `act(kind, channel)` is called with the key of the list drawn (`epoch` is in `this.queue`):
@@ -942,7 +948,9 @@ export class QueueView {
     this.act = act;
     this.low = opts.low || (() => false); // a low window: two stations (the program's `LOW_CARD_H`)
     this.comma = opts.comma || (() => false);
+    this.card = opts.card || (() => null); // the callsign of the list that the exchange card shows for a station (T67.20)
     this.data = null;
+    this.open = false; // a station has stood in the card in this session: its places and buttons stay (the program's `CwApp::next_open`)
     // the row of a lone button changes with the width of the panel
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => markAlone(root.querySelector('.sq-buttons'))).observe(root);
     root.addEventListener('click', (e) => {
@@ -972,13 +980,16 @@ export class QueueView {
       return s;
     };
     const free = sc?.free;
+    // in the place of the level, which the tip has: the callsign to send and to log is that of the card (the program's `next_ui::under_call`)
+    const card = this.card(r);
+    const under = card ? t('next_card', card.shown) : heardText(r, t);
     b.append(
       part('nx-n', queueTag(q, r.channel) || ''), part('nx-call', nextCall(r)), part('nx-freq', `${Math.round(r.freq_hz)}\u00a0Hz`),
-      part('nx-heard', heardText(r, t)), part(`nx-free${isFree(free) ? ' ok' : ''}${free === 'ending' ? ' maybe' : ''}`, freeText(free, t)),
+      part(card ? 'nx-heard nx-listed' : 'nx-heard', under), part(`nx-free${isFree(free) ? ' ok' : ''}${free === 'ending' ? ' maybe' : ''}`, freeText(free, t)),
     );
     const x = sapTexts(sc, t, this.comma());
     const why = x ? [...x.reasons.map((w) => w[0]), ...x.caveats, ...(x.left ? [x.left] : [])] : [];
-    b.title = [nextCall(r), `${heardText(r, t)}  ${freeText(free, t)}`.trim(), ...why.map((w) => `\u2022 ${w}`)].join('\n');
+    b.title = [nextCall(r), `${heardText(r, t)}  ${freeText(free, t)}`.trim(), ...(card ? [`\u2022 ${under}: ${t('card_from_list', card.read)}`] : []), ...why.map((w) => `\u2022 ${w}`)].join('\n');
     return b;
   }
 
@@ -1012,13 +1023,25 @@ export class QueueView {
     return this.data?.sap?.queue?.epoch ?? -1;
   }
 
-  /** The newest list or null. */
+  /** The newest list, or null when the session ended or the area was left: the card is one line again until the next station. */
   setData(data) {
     this.data = data;
+    this.open = data !== null && (this.open || hasStations(data.sap?.queue));
     this.render();
   }
 
+  /** The callsigns that the exchange card shows for the stations, as one text. */
+  cardCalls() {
+    return (this.data?.rows || []).map((r) => this.card(r)?.shown || '').join();
+  }
+
+  /** Whether the exchange card shows other callsigns for the stations than when this was drawn (T67.20): the two come in messages of their own. */
+  stale() {
+    return this.cardCalls() !== this.drawnCalls;
+  }
+
   render() {
+    this.drawnCalls = this.cardCalls();
     keepFocus(this.root, () => this.draw());
   }
 
@@ -1032,6 +1055,18 @@ export class QueueView {
     const title = document.createElement('h2');
     title.className = 'nx-title';
     title.textContent = t('next_title');
+    if (!this.open) {
+      // one line, so that an empty card does not push the exchange card down (T67.33a; the program's `next_ui::show_empty_card`)
+      const none = document.createElement('span');
+      none.className = 'nx-empty';
+      none.textContent = t('next_empty');
+      title.classList.add('nx-one');
+      title.title = t('next_none');
+      title.append(none);
+      this.root.append(title);
+      if (this.note) this.note.hidden = true;
+      return;
+    }
     const list = document.createElement('div');
     list.className = 'nx-list';
     const shown = nextPlaces(q, low ? 2 : 3).map((ch) => rows.find((r) => r.channel === ch)).filter(Boolean);

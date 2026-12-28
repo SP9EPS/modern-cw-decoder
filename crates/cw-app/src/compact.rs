@@ -4,6 +4,7 @@
 
 use crate::app::CwApp;
 use crate::settings::{Settings, MIN_WINDOW};
+use crate::statusbar::LevelWord;
 use crate::strings::{fill, s as txt};
 use crate::textpanel::{classified_spans, layout_job, Policy, Span};
 use crate::transcript::newest_text;
@@ -351,8 +352,21 @@ impl CwApp {
                 .then_some(self.extra.unreadable_below),
             alt: self.extra.alt_policy(),
         };
-        let (channel, spans) = self.newest_spans(&policy);
-        self.bar_channel = channel;
+        // the band mode has no text of one station: the bar shows that of one signal, after its frequency (T67.33b)
+        let band = self.band_shown().then(|| self.band_bar_text());
+        let (at, spans) = match band {
+            Some(shown) => {
+                let (at, text) = shown.unzip();
+                let span = text.map(|t| crate::learn_ui::plain_span(t, false));
+                self.bar_channel = None;
+                (at, span.into_iter().collect())
+            }
+            None => {
+                let (channel, spans) = self.newest_spans(&policy);
+                self.bar_channel = channel;
+                (None, spans)
+            }
+        };
         let ctx = ui.ctx().clone();
         let window_h = ctx.content_rect().height();
         let size = bar_font_size(window_h);
@@ -373,7 +387,7 @@ impl CwApp {
             }
             self.bar_next = self.bar_next_line();
             if bar_rows(window_h) == 2 {
-                self.bar_two_rows(ui, &spans, size, state, focused, &mut back);
+                self.bar_two_rows(ui, (at.as_deref(), &spans), size, state, focused, &mut back);
                 return;
             }
             ui.allocate_ui_with_layout(
@@ -415,25 +429,7 @@ impl CwApp {
                             // what the left part may not take (read by `bar_left` next frame)
                             let used = ui.min_rect().width();
                             ui.ctx().data_mut(|d| d.insert_temp(bar_right_id(), used));
-                            let width = ui.available_width();
-                            let theme = &self.theme;
-                            let painter = ui.painter().clone();
-                            let shown = fit_tail(&spans, width, size, |sp| {
-                                painter.layout_job(layout_job(sp, size, theme)).size().x
-                            });
-                            let tail: String = shown.iter().map(|s| s.text.as_str()).collect();
-                            ui.ctx().data_mut(|d| d.insert_temp(bar_tail_id(), tail));
-                            if shown.iter().any(|s| !s.text.trim().is_empty()) {
-                                let r = ui.add(
-                                    egui::Label::new(layout_job(&shown, size, theme))
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                                crate::topbar::report(ui, "tail", r.rect);
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(txt().no_text).color(theme.text_faint),
-                                );
-                            }
+                            self.bar_text(ui, at.as_deref(), &spans, size);
                         },
                     );
                 },
@@ -461,6 +457,48 @@ impl CwApp {
         // Ctrl+Shift+B works in the bar too: its modal window must be drawn here, or it would stay open unseen and keep every
         // shortcut blocked (T61.1)
         self.mark_window_ui(&ctx);
+    }
+
+    /// The end of the decoded text at the right edge of the bar, as much of it as fits; of the band mode with the radio frequency `at` of
+    /// its signal in front, in the colour of a callsign. The type is then smaller in a narrow bar, so that a callsign fits after the frequency.
+    fn bar_text(&self, ui: &mut egui::Ui, at: Option<&str>, spans: &[Span], size: f32) {
+        let theme = &self.theme;
+        let painter = ui.painter().clone();
+        let mut width = ui.available_width();
+        let mut size = size;
+        let mut head = None;
+        if let Some(at) = at {
+            size = size.min(width / (BAND_TEXT_CHARS * 0.6)).max(BAR_SMALL_PT);
+            let font = egui::FontId::monospace(size);
+            let galley = painter.layout_no_wrap(at.to_string(), font, theme.call);
+            // the row runs from the right to the left: the text, the width of a character, the frequency
+            ui.spacing_mut().item_spacing.x = size * 0.6;
+            width -= galley.size().x + ui.spacing().item_spacing.x;
+            head = Some(galley);
+        }
+        let shown = fit_tail(spans, width, size, |sp| {
+            painter.layout_job(layout_job(sp, size, theme)).size().x
+        });
+        let empty = shown.iter().all(|s| s.text.trim().is_empty());
+        let end: String = shown.iter().map(|s| s.text.as_str()).collect();
+        let tail = match at {
+            _ if empty => String::new(),
+            Some(at) => format!("{at} {end}"),
+            None => end,
+        };
+        ui.ctx().data_mut(|d| d.insert_temp(bar_tail_id(), tail));
+        if empty {
+            ui.label(egui::RichText::new(txt().no_text).color(theme.text_faint));
+            return;
+        }
+        let r = ui.add(
+            egui::Label::new(layout_job(&shown, size, theme)).wrap_mode(egui::TextWrapMode::Extend),
+        );
+        let mut rect = r.rect;
+        if let Some(head) = head {
+            rect = rect.union(ui.add(egui::Label::new(head)).rect);
+        }
+        crate::topbar::report(ui, "tail", rect);
     }
 
     /// What came of an action on the radio (FUNC2.7), in the place of the state of the bar for the few seconds it is shown: next to the
@@ -558,7 +596,7 @@ impl CwApp {
     fn bar_two_rows(
         &mut self,
         ui: &mut egui::Ui,
-        spans: &[Span],
+        (at, spans): (Option<&str>, &[Span]),
         size: f32,
         state: BarState,
         focused: bool,
@@ -591,22 +629,7 @@ impl CwApp {
                     return;
                 }
                 // the error of the start is in the second row here (T39.58): the first row keeps the decoder's text
-                let width = ui.available_width();
-                let painter = ui.painter().clone();
-                let shown = fit_tail(spans, width, size, |sp| {
-                    painter.layout_job(layout_job(sp, size, &theme)).size().x
-                });
-                let tail: String = shown.iter().map(|s| s.text.as_str()).collect();
-                ui.ctx().data_mut(|d| d.insert_temp(bar_tail_id(), tail));
-                if shown.iter().any(|s| !s.text.trim().is_empty()) {
-                    let r = ui.add(
-                        egui::Label::new(layout_job(&shown, size, &theme))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
-                    crate::topbar::report(ui, "tail", r.rect);
-                } else {
-                    ui.label(egui::RichText::new(txt().no_text).color(theme.text_faint));
-                }
+                self.bar_text(ui, at, spans, size);
             },
         );
         ui.allocate_ui_with_layout(
@@ -654,7 +677,9 @@ impl CwApp {
                         let r = ui.scope(|ui| self.level_meter(ui));
                         crate::topbar::report(ui, "level", r.response.rect);
                     }
-                    let level = self.level_word_now().map(|w| {
+                    // (without any sound the place of the state says it, T67.38a)
+                    let level = self.level_word_now().filter(|w| *w != LevelWord::Silent);
+                    let level = level.map(|w| {
                         let word = crate::statusbar::level_word_text(w);
                         (w, fill(txt().level_status, &[word]))
                     });
@@ -679,15 +704,16 @@ impl CwApp {
                     self.my_call_widget_sized(ui, true, BAR_ROW2_PT);
                     if self.tnc_shown() {
                         let (text, colour) = self.tnc_state_now();
-                        // short, so that it never runs into the buttons at the right (the whole text is on hover)
-                        let r = ui.colored_label(
-                            colour,
-                            egui::RichText::new(crate::settings_ui::truncate_chars(
-                                &text,
-                                BAR_TNC_CHARS,
-                            ))
-                            .size(BAR_ROW2_PT),
-                        );
+                        // short, so that it never runs into the buttons at the right (the whole text is on hover); in a language with
+                        // longer words the room to them is the limit (T67.51)
+                        let short = crate::settings_ui::truncate_chars(&text, BAR_TNC_CHARS);
+                        let short = egui::RichText::new(short).size(BAR_ROW2_PT).color(colour);
+                        let room = (ui.available_width() - right_w).max(0.0);
+                        let r = ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(egui::Label::new(short).truncate())
+                        });
+                        let r = r.inner;
                         let r = match self.tnc_wait_hover() {
                             Some(tip) if self.tnc_waiting() => {
                                 r.on_hover_text(format!("{text}\n{tip}"))
@@ -837,7 +863,7 @@ impl CwApp {
             .unwrap_or_default();
         let exch = exch.filter(|line| !tail_has_exchange(&tail, line));
         // the level in words, beside the meter (T39.46): an optional item, as the exchange line
-        if let Some(w) = self.level_word_now() {
+        if let Some(w) = self.level_word_now().filter(|w| *w != LevelWord::Silent) {
             let text = fill(txt().level_status, &[crate::statusbar::level_word_text(w)]);
             if text_w(ui, &text) <= room {
                 room -= text_w(ui, &text);
@@ -879,12 +905,14 @@ impl CwApp {
                     self.theme.text,
                     self.theme.zone_warn,
                 );
-                let mut r = ui.label(job);
-                if let Some(tip) =
-                    crate::cards::bar_line_warning(&self.exchange_areas_of(self.bar_channel))
-                {
-                    r = r.on_hover_text(tip);
-                }
+                let areas = self.exchange_areas_of(self.bar_channel);
+                let warning = crate::cards::bar_line_warning(&areas);
+                let listed = self.listed_of(self.bar_channel);
+                let once = self.once_of(self.bar_channel);
+                let job = crate::cards::with_once(job, once.as_ref(), self.theme.by_ear());
+                let by_ear = once.as_ref().map(|_| txt().card_by_ear);
+                let warning = warning.as_deref().or(by_ear);
+                let r = crate::listed::line_label(ui, job, &listed, warning, &self.theme);
                 crate::topbar::report(ui, "exch", r.rect);
                 self.bar_exchange_shown = true;
             }
@@ -922,6 +950,9 @@ impl CwApp {
 /// Size of the small items of the bar mode (tempo, callsign, exchange, TNC, "on top"), points: the
 /// bar is read at a glance next to the logger, so none of it is smaller than this.
 pub const BAR_SMALL_PT: f32 = 11.0;
+
+/// The characters the bar has room for in the band mode at least: a frequency, a space and ten characters of the text (`DE SP9ABC`).
+const BAND_TEXT_CHARS: f32 = 17.0;
 
 /// Longest error text in the bar (its whole text is on hover; T39.44).
 pub const BAR_ERROR_CHARS: usize = 60;
@@ -1068,11 +1099,15 @@ pub fn fit_tail(
         .collect();
     // the estimate may be too small for narrow fonts: allow it to grow, then trim by measure
     let start = chars_that_fit(width, size) + 4;
+    let chars: Vec<char> = flat.iter().flat_map(|s| s.text.chars()).collect();
     let mut n = start;
     while n > 0 {
-        let t = tail_spans(&flat, n);
-        if measure(&t) <= width && !cuts_a_word(&flat, n) {
-            return t;
+        // only the borders between words are measured: a table does this for every row of every picture
+        if !cut_in_word(&chars, n) {
+            let t = tail_spans(&flat, n);
+            if measure(&t) <= width {
+                return t;
+            }
         }
         n -= 1;
     }
@@ -1095,8 +1130,14 @@ pub fn fit_tail(
 
 /// True when keeping the last `n` characters of `spans` cuts a word in two: the character before the cut and the
 /// first one kept are both not white space. (A tail that starts with half a callsign reads as another callsign.)
-pub fn cuts_a_word(spans: &[Span], n: usize) -> bool {
+#[cfg(test)]
+fn cuts_a_word(spans: &[Span], n: usize) -> bool {
     let chars: Vec<char> = spans.iter().flat_map(|s| s.text.chars()).collect();
+    cut_in_word(&chars, n)
+}
+
+/// [`cuts_a_word`] on the characters of the text.
+fn cut_in_word(chars: &[char], n: usize) -> bool {
     let Some(cut) = chars.len().checked_sub(n).filter(|c| *c > 0) else {
         return false;
     };
@@ -1400,7 +1441,7 @@ mod tests {
     #[test]
     fn the_bar_mode_never_overlaps_down_to_its_minimum_width() {
         use cw_engine::EngineEvent;
-        let d = std::env::temp_dir().join(format!("cw-app-compact-rects-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-compact-rects-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut settings = Settings {
             my_call: "SP9XYZ/QRP".into(),
@@ -1474,7 +1515,7 @@ mod tests {
     /// An app in the Contest area whose channel 0 has sent `texts` (each `(start time, text)`).
     fn bar_app(texts: &[(f64, &str)]) -> (crate::app::CwApp, egui::Context) {
         use cw_engine::EngineEvent;
-        let d = std::env::temp_dir().join(format!(
+        let d = cw_testkit::temp_dir().join(format!(
             "cw-app-compact-once-{}-{}",
             std::process::id(),
             texts.len()

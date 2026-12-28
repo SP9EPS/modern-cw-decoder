@@ -1,6 +1,6 @@
 //! Decoded text: grouping by confidence, rows for the multi-signal table, drawing.
 
-use crate::revision::{display_chars_settled, AppliedRevision, DChar, SecondMark};
+use crate::revision::{display_chars_from, end_from, AppliedRevision, DChar, SecondMark};
 use crate::state::ChannelView;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
@@ -15,7 +15,9 @@ use cw_lang::words::{classify_masked, mask_low_confidence, WordKind, CALL_MIN_CO
 /// the text looks, and is the same in the chips and on the page.
 pub const LOW_CONFIDENCE: f32 = 0.6;
 /// Characters shown per channel in the multi-signal table.
-pub const TABLE_CHARS: usize = 60;
+pub const TABLE_CHARS: usize = 400;
+/// The letters that a row of the table is made of beyond those that fit: the word at the cut is known whole.
+const ROW_SPARE: usize = 24;
 /// Closed channels disappear from the table after this many seconds of stream time.
 pub const TABLE_KEEP_S: f64 = 30.0;
 
@@ -287,7 +289,7 @@ pub struct TableRow {
     pub freq_hz: f64,
     /// Speed estimate.
     pub wpm: Option<f32>,
-    /// The last [`TABLE_CHARS`] characters.
+    /// The last characters, as many as [`table_rows`] was asked for.
     pub spans: Vec<Span>,
 }
 
@@ -313,14 +315,45 @@ pub struct IqTable {
     pub listened_rf_hz: Option<f64>,
 }
 
+/// The characters that the last `letters` of a row are made of, with at least one before them when the text is longer. A row is made for every
+/// picture, and a channel may have thousands of characters: where the end of the text can be drawn alone ([`end_from`]), only the end is, a longer
+/// one when the revisions took too much of it away; else, and with `whole`, the whole text. The letters are the same.
+fn row_chars(c: &ChannelView, revised: bool, letters: usize, whole: bool) -> Vec<DChar> {
+    let draw = |from: usize, from_t: f64| -> Vec<DChar> {
+        let (revs, marks) = (&c.revisions, &c.zone_marks);
+        display_chars_from(&c.chars[from..], revs, revised, marks, c.settled_t, from_t)
+            .into_iter()
+            .map(|(_, d)| d)
+            // (a cell has one tooltip for all of its text: a sign could not say what is gone there, it would only be a riddle)
+            .filter(|d| d.gone().is_none())
+            .collect()
+    };
+    for more in [1, 2, 4].into_iter().filter(|_| !whole) {
+        let raw = more * (letters + ROW_SPARE);
+        let Some((from, from_t)) = end_from(&c.chars, &c.revisions, revised, raw) else {
+            break;
+        };
+        let shown = draw(from, from_t);
+        // (whether a space is missing before the first character of the end is not known there: that one must not be in sight)
+        let first = shown.iter().position(|d| d.mark.is_none());
+        if first.is_some_and(|first| first + letters < shown.len()) {
+            return shown;
+        }
+    }
+    draw(0, f64::NEG_INFINITY)
+}
+
 /// Rows sorted by frequency; channels closed more than [`TABLE_KEEP_S`] ago, or at a tone that the radio was tuned away from, are left out, unless `keep_closed` (over an IQ file the
 /// table stays what the playback made: a station is picked from it also after the whole file was played).
+/// A row has its last `letters` characters, at most [`TABLE_CHARS`].
 pub fn table_rows(
     channels: &[ChannelView],
     now_s: f64,
     policy: &Policy,
     revised: bool,
     keep_closed: bool,
+    own: &str,
+    letters: usize,
 ) -> Vec<TableRow> {
     let mut rows: Vec<TableRow> = channels
         .iter()
@@ -332,19 +365,21 @@ pub fn table_rows(
             keep_closed || !c.closed || recent && !out
         })
         .map(|c| {
-            let shown: Vec<DChar> =
-                display_chars_settled(&c.chars, &c.revisions, revised, &c.zone_marks, c.settled_t)
-                    .into_iter()
-                    .map(|(_, d)| d)
-                    // (a cell has one tooltip for all of its text: a sign could not say what is gone there, it would only be a riddle)
-                    .filter(|d| d.gone().is_none())
-                    .collect();
-            let from = shown.len().saturating_sub(TABLE_CHARS);
+            let letters = letters.min(TABLE_CHARS);
+            let shown = row_chars(c, revised, letters, false);
+            let from = shown.len().saturating_sub(letters);
             TableRow {
                 id: c.id,
                 freq_hz: c.freq_hz + c.moved_hz,
                 wpm: c.wpm,
-                spans: display_spans(&shown[from..], &c.revisions, policy),
+                spans: table_spans(
+                    &shown[from..],
+                    &c.revisions,
+                    policy,
+                    own,
+                    from > 0 && shown[from - 1].text != " ",
+                    c.unfinished(),
+                ),
             }
         })
         .collect();
@@ -540,6 +575,46 @@ pub fn classified_spans(
             out.extend(sup);
         }
         i = j;
+    }
+    out
+}
+
+/// The end of a text for a row of a table of signals ("Many" and "Band"): the callsigns stand out by the rule of the transcript
+/// ([`classified_spans`]), the operator's own (`own`) in its own look, and no other word has a colour. A word that is still being sent (`open`) is
+/// plain, and so is the first one when the text begins inside it or may do so (`cut`): it can be the rest of a word.
+pub fn table_spans(
+    chars: &[DChar],
+    revs: &[AppliedRevision],
+    policy: &Policy,
+    own: &str,
+    cut: bool,
+    open: bool,
+) -> Vec<Span> {
+    let own = own.trim();
+    let first = if cut {
+        chars
+            .iter()
+            .position(|c| c.text == " ")
+            .unwrap_or(chars.len())
+    } else {
+        0
+    };
+    let mut out = display_spans(&chars[..first], revs, policy);
+    for mut s in classified_spans(&chars[first..], revs, policy, !open) {
+        // (a row has no small raised characters)
+        if s.sup {
+            continue;
+        }
+        if s.kind != WordKind::Call {
+            s.kind = WordKind::Plain;
+        } else if s
+            .call
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(own))
+        {
+            s.alarm = Some(OwnCallKind::Exact);
+        }
+        out.push(s);
     }
     out
 }
@@ -748,6 +823,66 @@ pub fn fill_width(left: f32, right: f32) -> f32 {
     (right - left).max(0.0)
 }
 
+/// The least height at which the multi-signal table starts above the text of the picked signal, points.
+const TABLE_MIN_H: f32 = 180.0;
+
+/// The place of the multi-signal table: all that is left of the panel when it is `alone`, otherwise a panel above the text of the picked signal, at first
+/// half of the place, that the operator drags to another height.
+pub fn table_place<R>(ui: &mut egui::Ui, alone: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if alone {
+        return add(ui);
+    }
+    egui::Panel::top("table")
+        .resizable(true)
+        .default_size((ui.available_height() * 0.5).max(TABLE_MIN_H))
+        .show(ui, add)
+        .inner
+}
+
+/// The palette of the row `i` (from 0, under the row of the names) of a striped table: every other row has the darker or lighter ground of a stripe.
+pub(crate) fn stripe_theme<'a>(i: usize, plain: &'a Theme, on_stripe: &'a Theme) -> &'a Theme {
+    if i.is_multiple_of(2) {
+        on_stripe
+    } else {
+        plain
+    }
+}
+
+/// The text of a signal in a row of a table ("Many" and "Band"): its end, whose newest letters are always whole on the screen, in the place that is left
+/// up to `right`; what does not fit is left out at its beginning, at a border between two words. The second value is the text that is shown, the third tells whether something is left out.
+pub(crate) fn tail_cell(
+    ui: &mut egui::Ui,
+    right: f32,
+    spans: &[Span],
+    size: f32,
+    theme: &Theme,
+) -> (egui::Response, Vec<Span>, bool) {
+    let font = egui::FontId::monospace(size);
+    let width = fill_width(ui.cursor().left(), right);
+    let measure = |spans: &[Span]| {
+        let chars = spans.iter().flat_map(|s| s.text.chars());
+        ui.fonts_mut(|f| chars.map(|c| f.glyph_width(&font, c)).sum())
+    };
+    let mut shown = crate::compact::fit_tail(spans, width, size, measure);
+    let count = |spans: &[Span]| -> usize { spans.iter().map(|s| s.text.chars().count()).sum() };
+    // ("…" stands for the letters of one word that is wider than the row)
+    let dots = |spans: &[Span]| spans.first().is_some_and(|s| s.text.starts_with('…'));
+    let cut = count(&shown) < count(spans) || dots(&shown) && !dots(spans);
+    // the rows start under one another: no space in front of the first word that is left
+    while let Some(first) = shown.first_mut() {
+        first.text = first.text.trim_start().to_string();
+        if !first.text.is_empty() {
+            break;
+        }
+        shown.remove(0);
+    }
+    let job = layout_job(&shown, size, theme);
+    let label = egui::Label::new(job)
+        .selectable(true)
+        .wrap_mode(egui::TextWrapMode::Extend);
+    (ui.add(label), shown, cut)
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Draws the multi-signal table: frequency, speed, last characters.
 pub fn show_table(
@@ -760,12 +895,15 @@ pub fn show_table(
     size: f32,
     selected: Option<u32>,
     iq: Option<IqTable>,
+    own: &str,
 ) -> Option<u32> {
     let size = table_text_size(size);
     let mut clicked = None;
-    let rows = table_rows(channels, now_s, policy, revised, iq.is_some());
     // the stripes run to the right edge of the panel (U21)
     let right = ui.max_rect().right() - ui.spacing().scroll.allocated_width();
+    // only the letters that can be in sight, and a word more: they are made and coloured for every row of every picture
+    let letters = crate::compact::chars_that_fit(right - ui.max_rect().left(), size) + ROW_SPARE;
+    let rows = table_rows(channels, now_s, policy, revised, iq.is_some(), own, letters);
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -776,7 +914,8 @@ pub fn show_table(
                 ui.strong(txt().col_wpm);
                 fill_cell(ui, right, |ui| ui.strong(txt().col_text));
                 ui.end_row();
-                for r in &rows {
+                let on_stripe = theme.on_stripe();
+                for (i, r) in rows.iter().enumerate() {
                     // only the text column is meant to be copied
                     // the row of the track that is listened to has the colour of its trace and a marker
                     let heard = iq
@@ -813,11 +952,25 @@ pub fn show_table(
                     ui.add(
                         egui::Label::new(egui::RichText::new(wpm).monospace()).selectable(false),
                     );
-                    let job = layout_job(&r.spans, size, theme);
-                    let cell = fill_cell(ui, right, |ui| {
-                        ui.add(egui::Label::new(job).selectable(true))
-                    });
-                    let tips = hover_lines(&r.spans);
+                    let theme = stripe_theme(i, theme, &on_stripe);
+                    let (cell, shown, cut) =
+                        fill_cell(ui, right, |ui| tail_cell(ui, right, &r.spans, size, theme));
+                    // the whole text of a row that does not fit, as in the table of the band mode
+                    let cell = if cut {
+                        cell.on_hover_ui(|ui| {
+                            let of = channels.iter().find(|c| c.id == r.id);
+                            let of = of.map_or(&[][..], std::slice::from_ref);
+                            let keep = iq.is_some();
+                            let all =
+                                table_rows(of, now_s, policy, revised, keep, own, TABLE_CHARS);
+                            let spans = all.iter().flat_map(|r| &r.spans);
+                            ui.label(spans.map(|s| s.text.as_str()).collect::<String>());
+                        })
+                    } else {
+                        cell
+                    };
+                    // (only of the letters that are there: a long weak text would give a tooltip as high as the window)
+                    let tips = hover_lines(&shown);
                     if !tips.is_empty() {
                         cell.on_hover_text(format!(
                             "{}\n{}",
@@ -844,6 +997,274 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_table_shows_every_signal_while_none_is_picked() {
+        // the table had 180 points whatever was below it: the fifth signal was out of sight in an empty window
+        let height = |alone: bool| {
+            let ctx = egui::Context::default();
+            let mut h = 0.0;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(700.0, 500.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        h = table_place(ui, alone, |ui| {
+                            let h = ui.available_height();
+                            ui.allocate_space(ui.available_size());
+                            h
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            h
+        };
+        assert!(height(true) > 480.0, "{}", height(true));
+        let above = height(false);
+        assert!((230.0..=260.0).contains(&above), "{above}");
+    }
+
+    /// T67.50c, c1: the newest letters are whole on the screen at every width, the text takes the width that is there, and what does not fit is left out at
+    /// its beginning, at a border between two words.
+    #[test]
+    fn the_end_of_a_row_is_on_the_screen_at_every_width() {
+        let words = ["CQ", "TEST", "DL1ABC", "5NN", "TU", "OK1ABC/P", "K"];
+        let text: Vec<&str> = words.iter().copied().cycle().take(70).collect();
+        let text = text.join(" ");
+        for iq in [false, true] {
+            let mut c = view(1, 600.0, &cw_core::token::encode(&text).unwrap());
+            if iq {
+                c.freq_hz = 7_010_000.0;
+            }
+            let short = view(2, 900.0, &cw_core::token::encode("CQ DE S52AB").unwrap());
+            let channels = [c, short];
+            for width in [600.0f32, 800.0, 1024.0, 1366.0, 1920.0] {
+                for size in [13.0, 18.0, 24.0] {
+                    let ctx = egui::Context::default();
+                    crate::glyphs::install(&ctx);
+                    let mut got = Vec::new();
+                    for _ in 0..3 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 300.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let table = iq.then_some(IqTable {
+                            listened_rf_hz: None,
+                        });
+                        let mut out = ctx.run_ui(input, |ui| {
+                            show_table(
+                                ui,
+                                &channels,
+                                1.0,
+                                &Policy::default(),
+                                false,
+                                &Theme::dark(),
+                                size,
+                                None,
+                                table,
+                                "",
+                            );
+                        });
+                        out.textures_delta.clear();
+                        got = out
+                            .shapes
+                            .iter()
+                            .filter_map(|s| match &s.shape {
+                                egui::Shape::Text(t) => Some((
+                                    t.galley.text().to_string(),
+                                    t.pos.x + t.galley.rect.left(),
+                                    t.pos.x + t.galley.rect.right(),
+                                )),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    let what = format!("{width} {size} {iq}: {got:?}");
+                    let (shown, left, right) = got
+                        .iter()
+                        .find(|t| t.0.ends_with(&text[text.len() - 12..]))
+                        .unwrap_or_else(|| panic!("{what}"));
+                    assert!(*right <= width, "{what}");
+                    let first = shown.split(' ').next().unwrap();
+                    assert!(words.contains(&first), "{what}");
+                    // no more is left empty than the longest word and its space
+                    let letter = (right - left) / shown.chars().count() as f32;
+                    let empty = width - right;
+                    let whole = shown.len() == text.len();
+                    assert!(whole || empty < 9.0 * letter + 24.0, "{empty} {what}");
+                    assert!(got.iter().any(|t| t.0 == "CQ DE S52AB"), "{what}");
+                }
+            }
+        }
+    }
+
+    /// A row made of the end of a text is letter for letter that of the whole text: random texts with letters of one time, revisions that add, remove and
+    /// replace letters, lie over one another, take whole texts away and come out of order, ends of words, zone marks and a dimmed end.
+    #[test]
+    fn a_row_made_of_the_end_of_the_text_is_that_of_the_whole_text() {
+        use cw_core::token::SPACE;
+        let (mut cut, mut rows) = (0, 0);
+        for seed in 0..400u64 {
+            let mut rng = cw_core::rng::Rng::from_seed(seed);
+            let mut token = {
+                let mut rng = rng.fork(1);
+                move || match rng.bool(0.2) {
+                    true => SPACE,
+                    false => rng.int_range(2, 37) as u8,
+                }
+            };
+            let n = rng.int_range(20, 700) as usize;
+            let tokens: Vec<u8> = (0..n).map(|_| token()).collect();
+            let mut c = view(1, 600.0, &tokens);
+            let mut t = 0.0;
+            for ch in &mut c.chars {
+                ch.time_s = t;
+                ch.confidence = rng.range(0.2, 1.0) as f32;
+                // (the space of a pause may have the time of the letter after it)
+                t += if rng.bool(0.1) {
+                    0.0
+                } else {
+                    rng.range(0.01, 0.4)
+                };
+            }
+            let longest = [3, 12, 90][seed as usize % 3];
+            for _ in 0..rng.int_range(0, n as i64 / 6) {
+                let from = rng.int_range(0, n as i64 - 1) as usize;
+                let to = (from + rng.int_range(0, longest) as usize).min(n - 1);
+                if rng.bool(0.15) {
+                    let end = AppliedRevision::word_end(c.chars[to].time_s);
+                    c.revisions.push(end);
+                    continue;
+                }
+                let raw_tokens: Vec<u8> = tokens[from..=to].to_vec();
+                let mut ctx_tokens = Vec::new();
+                if !rng.bool(0.25) {
+                    for &k in &raw_tokens {
+                        match rng.int_range(0, 9) {
+                            0 => {}
+                            1 => ctx_tokens.push(token()),
+                            2 => ctx_tokens.extend([token(), k]),
+                            3 => ctx_tokens.extend([k, SPACE]),
+                            _ => ctx_tokens.push(k),
+                        }
+                    }
+                }
+                let mut r = AppliedRevision {
+                    t_start: c.chars[from].time_s,
+                    t_end: c.chars[to].time_s,
+                    raw: cw_core::token::decode(&raw_tokens),
+                    raw_tokens,
+                    ctx_tokens,
+                    second: rng.bool(0.5),
+                    ..Default::default()
+                };
+                if r.place(&c.chars) {
+                    c.revisions.push(r);
+                }
+            }
+            for _ in 0..rng.int_range(0, 3) {
+                c.zone_marks.push((rng.range(0.0, t), "x".into()));
+            }
+            c.settled_t = rng.bool(0.5).then(|| rng.range(0.8 * t, t));
+            c.word_open = rng.bool(0.5);
+            for revised in [true, false] {
+                for letters in [1, 7, 30, 90, 200] {
+                    let policy = Policy::default();
+                    let got = row_chars(&c, revised, letters, false);
+                    let all = row_chars(&c, revised, letters, true);
+                    rows += 1;
+                    cut += usize::from(got.len() < all.len());
+                    let end = |v: &[DChar]| v[v.len().saturating_sub(letters + 1)..].to_vec();
+                    // (of the character before the row only its text counts)
+                    let (a, b) = (end(&got), end(&all));
+                    assert_eq!(a.len(), b.len(), "{seed} {revised} {letters}");
+                    let of = std::slice::from_ref(&c);
+                    let row = table_rows(of, 1.0, &policy, revised, false, "", letters);
+                    let from = all.len().saturating_sub(letters);
+                    let inside = from > 0 && all[from - 1].text != " ";
+                    let revs = &c.revisions;
+                    let spans = table_spans(&all[from..], revs, &policy, "", inside, c.word_open);
+                    assert_eq!(row[0].spans, spans, "{seed} {revised} {letters}");
+                    assert_eq!(a[1..], b[1..], "{seed} {revised} {letters}");
+                }
+            }
+        }
+        assert!(cut * 3 > rows, "the end alone was drawn: {cut} of {rows}");
+        println!("the end alone was drawn {cut} times of {rows}");
+    }
+
+    /// How long one picture of the table takes: 16 channels of 2000 letters at 1366x768, without revisions and with 100 of the second opinion in
+    /// each channel (`docs/results/t6746c-pasmo.md`, T67.50c). Run with
+    /// `cargo test --release -p cw-app time_of_the_table -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn time_of_the_table() {
+        let text = "CQ TEST DL1ABC DL1ABC TEST OK1ABC 5NN 14 R 5NN 15 TU ".repeat(40);
+        let tokens = cw_core::token::encode(&text[..2000]).unwrap();
+        for (revisions, size) in [(0, 18.0), (0, 24.0), (100, 18.0), (100, 24.0)] {
+            let channel = |i: u32| {
+                let mut c = view(i, 400.0 + 100.0 * f64::from(i), &tokens);
+                for (k, ch) in c.chars.iter_mut().enumerate() {
+                    ch.time_s = k as f64 * 0.2;
+                }
+                for k in 0..revisions {
+                    // eight letters and spaces of every twenty, one of them changed
+                    let raw = &c.chars[k * 20..k * 20 + 8];
+                    let raw_tokens: Vec<u8> = raw.iter().map(|c| c.token).collect();
+                    let mut ctx_tokens = raw_tokens.clone();
+                    ctx_tokens[3] = 9;
+                    let mut r = AppliedRevision {
+                        t_start: raw[0].time_s,
+                        t_end: raw[7].time_s,
+                        raw: cw_core::token::decode(&raw_tokens),
+                        raw_tokens,
+                        ctx_tokens,
+                        second: true,
+                        ..Default::default()
+                    };
+                    assert!(r.place(&c.chars));
+                    c.revisions.push(r);
+                }
+                c
+            };
+            let channels: Vec<ChannelView> = (0..16).map(channel).collect();
+            let ctx = egui::Context::default();
+            crate::glyphs::install(&ctx);
+            let mut times = Vec::new();
+            for _ in 0..400 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1366.0, 768.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let t = std::time::Instant::now();
+                    let (policy, theme) = (Policy::default(), Theme::dark());
+                    show_table(
+                        ui, &channels, 1.0, &policy, true, &theme, size, None, None, "",
+                    );
+                    times.push(t.elapsed().as_secs_f64() * 1000.0);
+                });
+                out.textures_delta.clear();
+            }
+            times.sort_by(f64::total_cmp);
+            let (median, high) = (times[200], times[380]);
+            println!(
+                "{revisions} revisions, text {size}: median {median:.3} ms, 95 % {high:.3} ms"
+            );
+        }
+    }
 
     #[test]
     fn a_striped_table_runs_to_the_right_edge_with_its_last_cell_filled() {
@@ -944,6 +1365,70 @@ mod tests {
         display_spans(&shown, &c.revisions, policy)
     }
 
+    /// T67.50a, a2: the table of "Many" marks the callsigns by the rule of the table of "Band": the operator's own in its own look, nothing that
+    /// is still being sent and not the rest of a word that the row cuts.
+    #[test]
+    fn a_row_of_the_table_marks_whole_callsigns_and_the_own_one() {
+        let chars = |t: &str| -> Vec<DChar> {
+            t.chars()
+                .map(|c| DChar::plain(c.to_string(), 0.95))
+                .collect()
+        };
+        let marks = |t: &str, cut: bool, open: bool| -> Vec<(String, bool)> {
+            let spans = table_spans(&chars(t), &[], &Policy::default(), " sp9xyz", cut, open);
+            let all: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(all, t, "the text is the same");
+            spans
+                .into_iter()
+                .filter(|s| s.kind != WordKind::Plain)
+                .map(|s| (s.text, s.alarm.is_some()))
+                .collect()
+        };
+        let call = |t: &str| (t.to_string(), false);
+        let own = ("SP9XYZ".to_string(), true);
+        assert_eq!(
+            marks("SP9XYZ DE G4ABC K DL1ABC", false, true),
+            [own.clone(), call("G4ABC")]
+        );
+        assert_eq!(
+            marks("K1ABC SP9XYZ DE DL1ABC", true, false),
+            [own, call("DL1ABC")]
+        );
+        assert!(marks("K1ABC", true, false).is_empty());
+        // a doubtful callsign is none, as in the transcript
+        let mut doubtful = chars("G4ABC K");
+        doubtful[1].confidence = 0.4;
+        let spans = table_spans(&doubtful, &[], &Policy::default(), "", false, false);
+        assert!(spans.iter().all(|s| s.kind == WordKind::Plain));
+        // the rows are made by it: one that starts inside a callsign, and one whose last word is still being sent
+        let row = |text: &str, open: bool| {
+            let mut c = view(1, 600.0, &cw_core::token::encode(text).unwrap());
+            c.word_open = open;
+            c
+        };
+        let calls = |c: ChannelView| -> Vec<String> {
+            table_rows(
+                &[c],
+                1.0,
+                &Policy::default(),
+                false,
+                false,
+                "SP9XYZ",
+                TABLE_CHARS,
+            )
+            .remove(0)
+            .spans
+            .into_iter()
+            .filter(|s| s.kind == WordKind::Call)
+            .map(|s| s.text)
+            .collect()
+        };
+        let long = format!("SP9ABC {}DL1ABC", "K ".repeat((TABLE_CHARS - 12) / 2));
+        assert_eq!(long.chars().count(), TABLE_CHARS + 1);
+        assert_eq!(calls(row(&long, false)), ["DL1ABC"]);
+        assert!(calls(row(&long, true)).is_empty());
+    }
+
     fn alt_char(text: &str, conf: f32, alt: &str, alt_prob: f32) -> DChar {
         DChar {
             text: text.into(),
@@ -954,6 +1439,7 @@ mod tests {
             alarm: None,
             unsettled: false,
             turned: false,
+            begins: false,
             alt: Some((alt.into(), alt_prob)),
             second: None,
         }
@@ -1110,6 +1596,7 @@ mod tests {
                 alarm: None,
                 unsettled: false,
                 turned: false,
+                begins: false,
                 alt: None,
                 second: None,
             })
@@ -1300,6 +1787,8 @@ mod tests {
             id,
             freq_hz: freq,
             wpm: Some(20.0),
+            measured: true,
+            stamp: None,
             chars: tokens.iter().map(|&t| ch(t, 0.9)).collect(),
             revisions: Vec::new(),
             settled_t: None,
@@ -1308,6 +1797,7 @@ mod tests {
             moved_hz: 0.0,
             tuned_out: false,
             word_open: false,
+            cut: false,
         }
     }
 
@@ -1350,6 +1840,7 @@ mod tests {
             alarm: None,
             unsettled,
             turned: false,
+            begins: false,
             alt: None,
             second: None,
         };
@@ -1678,7 +2169,7 @@ mod tests {
             )
         );
         // the table shows the revised text as well
-        let rows = table_rows(&[c], 10.0, &policy, true, false);
+        let rows = table_rows(&[c], 10.0, &policy, true, false, "", TABLE_CHARS);
         assert!(rows[0].spans.iter().any(|s| s.changed));
     }
 
@@ -1725,7 +2216,7 @@ mod tests {
         assert_eq!(spans[3], gone);
         let theme = Theme::dark();
         assert_eq!(span_color(&gone, &theme), theme.text_faint);
-        let rows = table_rows(&[c], 10.0, &Policy::default(), true, false);
+        let rows = table_rows(&[c], 10.0, &Policy::default(), true, false, "", TABLE_CHARS);
         assert_eq!(rows[0].spans.len(), 3);
         assert!(rows[0].spans.iter().all(|s| !s.gone));
     }
@@ -1753,7 +2244,7 @@ mod tests {
 
     #[test]
     fn table_is_sorted_limited_and_drops_old_closed() {
-        let mut long = view(0, 900.0, &[2u8; 100]);
+        let mut long = view(0, 900.0, &[2u8; TABLE_CHARS + 40]);
         long.wpm = None;
         let mut old = view(1, 500.0, &[2]);
         old.closed = true;
@@ -1767,6 +2258,8 @@ mod tests {
             &Policy::default(),
             false,
             false,
+            "",
+            TABLE_CHARS,
         );
         let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![2, 0]); // sorted by frequency, old closed row dropped
@@ -1776,16 +2269,40 @@ mod tests {
         for (moved_hz, shown) in [(-490.0, Some(210.0)), (-560.0, None)] {
             let mut gone = view(3, 700.0, &[2]);
             (gone.closed, gone.closed_at_s, gone.moved_hz) = (true, Some(99.0), moved_hz);
-            let rows = table_rows(&[gone.clone()], 100.0, &Policy::default(), false, false);
+            let rows = table_rows(
+                &[gone.clone()],
+                100.0,
+                &Policy::default(),
+                false,
+                false,
+                "",
+                TABLE_CHARS,
+            );
             assert_eq!(rows.first().map(|r| r.freq_hz), shown);
-            let kept = table_rows(&[gone], 100.0, &Policy::default(), false, true);
+            let kept = table_rows(
+                &[gone],
+                100.0,
+                &Policy::default(),
+                false,
+                true,
+                "",
+                TABLE_CHARS,
+            );
             assert_eq!(kept.len(), 1);
         }
         // over an IQ file the closed channels stay: a station is picked from the table after the whole file was played
         let mut old = view(1, 500.0, &[2]);
         old.closed = true;
         old.closed_at_s = Some(10.0);
-        let kept = table_rows(&[old], 1000.0, &Policy::default(), false, true);
+        let kept = table_rows(
+            &[old],
+            1000.0,
+            &Policy::default(),
+            false,
+            true,
+            "",
+            TABLE_CHARS,
+        );
         assert_eq!(kept.len(), 1);
     }
 

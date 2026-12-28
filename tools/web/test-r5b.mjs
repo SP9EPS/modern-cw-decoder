@@ -100,6 +100,20 @@ try {
   check('RU-18: a line has the frequency, the run station with its field, the caller and the sign of a wrong zone', lines[0] === '600 DL1ABC 14 | OK1ABC 15' && lines[1] === '900 K3LR 05 | SP9ABC 15 ⚠', JSON.stringify(lines));
   const hz = await page.$$eval('.chan-hz', (els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.right, getComputedStyle(e).textAlign]; }));
   check('RU-18: the frequencies end at one place (right-aligned)', Math.abs(hz[0][0] - hz[1][0]) < 1 && hz[0][1] === 'right', JSON.stringify(hz));
+  // an IQ recording: a radio frequency is in kHz with the hertz, in the list and in the one line, as in the rows of the text; the mark is that of the language
+  const rf = chData(A(1).map((c, i) => ({ ...c, hz: 7_011_496.2 + 900 * i })), 1);
+  const rfTexts = () => page.evaluate((d) => {
+    window.__cw.sideCards.update(d);
+    const chan = document.querySelector('#exchange-channels button.chan');
+    return [chan.textContent, chan.getAttribute('aria-label').split(', ')[0], document.getElementById('exchange-line').textContent.split(': ')[0], window.__cw.transcript.freqText(d.exchange.channels[0].hz)];
+  }, rf);
+  const rfEn = await rfTexts();
+  await page.setLang('pl');
+  const rfPl = await rfTexts();
+  await page.setLang('en');
+  await page.evaluate((d) => window.__cw.sideCards.update(d), chData(A(1), 1));
+  check('a radio frequency in the list and in the one line is in kHz, as in the rows of the text', JSON.stringify([rfEn, rfPl]) === JSON.stringify([
+    ['7011.496 DL1ABC 14 | OK1ABC 15', '7011.496 kHz', '7012.396', '7011.496 kHz'], ['7011,496 DL1ABC 14 | OK1ABC 15', '7011,496 kHz', '7012,396', '7011,496 kHz']]), JSON.stringify([rfEn, rfPl]));
   // RU-13: the lines do not overlap
   const rects = await page.$$eval('#exchange-channels li', (els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; }));
   check('RU-13: the lines of the list do not overlap', rects[0][1] <= rects[1][0] + 0.5, JSON.stringify(rects));
@@ -221,6 +235,16 @@ try {
   await on.waitForFunction(() => /^\d+$/.test(document.getElementById('wpm-readout').textContent), null, { timeout: 5000 }).catch(() => {});
   const onWpm = await on.textContent('#wpm-readout');
   check('PL-2: a signal in the window gives a number after a few characters', /^\d+$/.test(onWpm), onWpm);
+  // T67.33f: the station that is listened to has no speed yet: "--", not the speed of another station
+  const bar = async (list) => {
+    await on.evaluate((json) => window.__cwTest.channelsJson(json), JSON.stringify(list));
+    await on.waitForTimeout(400);
+    return on.textContent('#wpm-readout');
+  };
+  const beside = { channel: 91, freq_hz: 900, wpm: 31 };
+  const without = await bar([{ channel: 90, freq_hz: 600, wpm: null }, beside]);
+  const withOwn = await bar([{ channel: 90, freq_hz: 600, wpm: 22 }, beside]);
+  check('T67.33f: a station without a speed does not show the one of another station', without === '--' && withOwn === '22', `${without} ${withOwn}`);
   await on.context().close();
   // PL-7: "I have no callsign (listening only)" quiets the prompt of the bar and the hint of the card
   await page.evaluate(() => { localStorage.setItem('cw.mycall', ''); });

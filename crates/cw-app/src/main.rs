@@ -29,6 +29,7 @@ mod iqlisten;
 mod iqplay;
 mod iqrun;
 mod learn_ui;
+mod listed;
 mod magnify;
 mod models;
 mod monitor;

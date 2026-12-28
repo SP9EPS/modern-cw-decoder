@@ -1,13 +1,13 @@
 // T13.8: the page in headless Chromium with a fake audio device that plays a keyed tone.
 // usage: node tools/web/test-ui.mjs   (needs `tools/web/build.sh` first and Playwright for Node)
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startServer } from './serve.mjs';
 import { keyedTone, wavBuffer } from './lib.mjs';
 import { setMode, withSettings, openSettings, closeSettings, choose } from './ui.mjs';
+import { tempDir } from './tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -19,7 +19,7 @@ const check = (name, ok, detail = '') => {
   if (!ok) failures++;
 };
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-ui-'));
+const tmp = tempDir('cw-ui-');
 // 3 s of silence first: the page needs time between the permission and the first audio block
 const wav = path.join(tmp, 'cq-test.wav');
 fs.writeFileSync(wav, wavBuffer(keyedTone(['CQ', 'TEST'], { leadS: 3, tailS: 3 }), 48000));

@@ -32,6 +32,7 @@ pub mod rtty;
 pub mod rtty_sets;
 pub mod rx;
 pub mod scenario;
+pub mod soak;
 pub mod stress;
 pub mod textgen;
 pub mod tokens;

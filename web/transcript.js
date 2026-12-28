@@ -1,4 +1,6 @@
 // The decoded text: rows (one per transmission and channel), characters coloured by confidence.
+import { lineStarts, reportSpaces } from './lines.js';
+
 // Thresholds as in the desktop program (settings.rs): grey below 0.6, "?" below 0.3.
 export const UNCERTAIN_BELOW = 0.6;
 export const UNREADABLE_BELOW = 0.3;
@@ -10,6 +12,14 @@ export const ALT_MAX_CONF = 0.9;
 export const DOM_ROWS_MAX = 3000;
 /** The rows taken out of the document at once, while the view is at the bottom. */
 export const DOM_ROWS_TRIM = 200;
+/**
+ * The text of all channels together is at most about so many characters (T67.35): the history length is that of one channel, and a contest of two days
+ * opens thousands of them. Beyond it the channels that closed first are forgotten (the program forgets a closed channel after an hour). A full band writes
+ * some 100,000 an hour.
+ */
+export const ALL_CHARS_MAX = 300000;
+/** A closed channel without any text is remembered this long (stream seconds; `KEEP_CLOSED_S` of the program). */
+export const KEEP_CLOSED_S = 3600;
 const TRIM_STEP = 1000; // characters a channel may go over the history length before it is cut (as the desktop)
 /**
  * B2, dimming of a closed transmission of a low mean confidence: the rule of `cw_engine::paragraph` (`DIM_BELOW`, `mean_confidence`,
@@ -19,6 +29,64 @@ const TRIM_STEP = 1000; // characters a channel may go over the history length b
 export const DIM_BELOW = Math.fround(0.7);
 /** A pause of exactly this many stream seconds still belongs to the paragraph (`cw_lang::over::PARAGRAPH_GAP_S`). */
 export const PARAGRAPH_GAP_S = 3.0;
+
+/** A reader who comes back to less than this many pixels from the end goes on with the newest text. */
+const BACK_PX = 40;
+
+/** What a screen reader is told of a row that is still open (T67.38p): a word is over for this many seconds (the first corrections have come) ... */
+export const TELL_AFTER_S = 3.0;
+/** ... and it ends an over or an exchange, or the oldest text that was not told waits for longer than this. */
+export const TELL_WAIT_S = 15.0;
+const OVER_ENDS = new Set(['TU', 'TEST', 'QRZ', 'QRZ?', 'K', 'KN', 'BK', 'AR', 'SK', '<AR>', '<KN>', '<BK>', '<SK>']);
+
+/**
+ * The characters of a row that a screen reader was not told, whole words apart: a word that was told and then got a corrected letter is not told again,
+ * a word put in between two told ones is.
+ */
+export function untold(chars) {
+  const rest = [];
+  let apart = false; // told text lies between
+  for (let i = 0; i < chars.length; ) {
+    let end = i;
+    while (end < chars.length && chars[end].raw !== ' ') end++;
+    const word = chars.slice(i, end);
+    const told = word.filter((c) => c.told).length;
+    for (const c of word) {
+      if (c.told || (c.revised && 2 * told >= word.length)) {
+        apart = true;
+        continue;
+      }
+      if (apart && rest.length > 0 && rest[rest.length - 1].raw !== ' ') rest.push({ raw: ' ', shown: ' ', time: c.time });
+      apart = false;
+      rest.push(c);
+    }
+    if (end < chars.length && !chars[end].told) rest.push(chars[end]);
+    i = end + 1;
+  }
+  return rest;
+}
+
+/**
+ * How many of the characters `chars` (`{ raw, shown, time }`, the ones not told yet) are finished at the stream time `now`: up to the last word that
+ * ends an over ("TEST" of "CQ TEST" does not), or up to the last whole word when the first one has waited too long. 0 when there is nothing to tell.
+ */
+export function finishedPart(chars, now) {
+  let [word, before, end, whole, over] = ['', '', 0, 0, 0];
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i].raw !== ' ') {
+      word += chars[i].shown;
+      end = chars[i].time;
+      continue;
+    }
+    if (word === '') continue;
+    if (now - end < TELL_AFTER_S) break;
+    whole = i + 1;
+    if (OVER_ENDS.has(word) && !(word === 'TEST' && before === 'CQ')) over = i + 1;
+    [before, word] = [word, ''];
+  }
+  const first = chars.find((c) => c.raw !== ' ');
+  return first && now - first.time > TELL_WAIT_S ? whole : over;
+}
 /** The longest gap between two characters that still belong to one word when dimmed text is pulled back to the start of a word (T48.5; as the program). */
 export const WORD_GAP_MAX_S = 2.0;
 
@@ -140,6 +208,8 @@ export class Transcript {
     this.highlights = []; // the "my callsign" alarms: {channel, t_start, t_end, kind}
     this.altMode = 'inline'; // off | hover | inline
     this.historyChars = 0; // 0 = keep everything; else the oldest rows of a channel go when its text is longer
+    this.closed = new Map(); // closed channel of this session -> when (stream time), the oldest first
+    this.onForget = null; // called with the channels that are forgotten (the page has them in its choice)
     this.sinceTrim = 0;
     this.uncertainBelow = UNCERTAIN_BELOW;
     this.unreadableBelow = UNREADABLE_BELOW; // 0 = no "?"
@@ -151,11 +221,65 @@ export class Transcript {
     this.dimOn = false; // B2: closed transmissions of a low mean confidence are drawn dimmed (the setting is on)
     this.dimApplicable = false; // B2: the receiver is the neural CW decoder in the single-signal mode (rows made now are of it)
     this.dimTip = (mean) => `${mean}`; // the tooltip of the sign of a dimmed row, set by the page (language)
-    this.texts = { call: '', me: 'JA', revised: 'revised', second: 'second opinion', nobody: 'nobody was sending', noise: 'noise', nothing: 'nothing', raw: (text) => `raw: ${text}`, zone: () => '', mark: (clock) => clock }; // the texts of the page in the rows, see setTexts
+    this.texts = { call: '', me: 'moje', revised: 'revised', second: 'second opinion', nobody: 'nobody was sending', noise: 'noise', nothing: 'nothing', raw: (text) => `raw: ${text}`, zone: () => '', mark: (clock) => clock }; // the texts of the page in the rows, see setTexts
     this.now = 0; // the stream time of the last status message (a pause makes the newest transmission closed)
     this.settled = new Map(); // channel -> "settled up to" stream time (T48.5): the text after it may still change (class `unsettled`)
     this.rollingActive = false; // "revise as it goes" is in force in the running session: a channel without a time yet is dimmed whole
     this.boundary = new Map(); // channel -> the span that carries the thin line before the first dimmed word (class `unsettled-start`)
+    // the view that stood at the newest text stays there when the field gets another size or the text over the end another height (T67.38p)
+    this.ownTop = 0; // where the field stood at the end
+    this.seenTop = 0; // where it was seen last
+    this.wasHidden = false;
+    this.follow(true);
+    container.addEventListener('scroll', () => this.noteScroll(), { passive: true });
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.keepEnd()).observe(container);
+    // the size of the letters (on the root), the times, the senders and the frequencies of the rows (classes)
+    if (typeof MutationObserver !== 'undefined') {
+      const look = new MutationObserver(() => this.keepEnd());
+      look.observe(container, { attributes: true, attributeFilter: ['class'] });
+      look.observe(container.ownerDocument.documentElement, { attributes: true, attributeFilter: ['style'] });
+    }
+  }
+
+  /** Whether the view goes with the newest text. While it does the browser does not hold an older row in its place, so every move but ours is the reader's. */
+  follow(on) {
+    this.following = on;
+    this.container.style.overflowAnchor = on ? 'none' : '';
+  }
+
+  /**
+   * Looks where the field stands now. From the end any move up of more than 1 px is the reader's; the view follows again when it comes back to less than
+   * `BACK_PX` from the end. A hidden field (another area, the small bar) has no place: it keeps what it was, and goes to the end when it is shown again.
+   */
+  noteScroll() {
+    const c = this.container;
+    if (c.clientHeight === 0) {
+      this.wasHidden = true;
+      return;
+    }
+    const top = c.scrollTop;
+    if (this.wasHidden) {
+      this.wasHidden = false;
+      if (this.following) this.scrollToEnd();
+      else this.seenTop = top;
+      return;
+    }
+    const left = c.scrollHeight - top - c.clientHeight;
+    if (this.following) {
+      const moved = top - this.ownTop;
+      if (Math.abs(moved) <= 1) return; // (at that place more text may have come since)
+      if (left <= 1 || (moved > 0 && left < BACK_PX)) this.ownTop = top; // the text got shorter, or the field higher
+      else this.follow(false);
+    } else if (left <= 1 || (left < BACK_PX && top > this.seenTop)) {
+      this.follow(true);
+      this.ownTop = top;
+    }
+    this.seenTop = top;
+  }
+
+  /** The text may have another height: a view that stood at its end goes there again. Not when the reader has just moved it (the event comes later). */
+  keepEnd() {
+    if (this.atBottom()) this.scrollToEnd();
   }
 
   /**
@@ -175,25 +299,37 @@ export class Transcript {
   /**
    * A row is closed: nothing more will change in it (unless a letter comes after a pause that closed it, then it opens again). The text of it
    * that was not told yet goes to `onRowDone` (T61.4), once: the live region of the page does not hear the rows that are redrawn at every
-   * correction of the decoder, only the finished ones.
+   * correction of the decoder, only what is finished (`tellFinished` does the same for the finished overs of an open row).
    */
   closeRow(row, tell = true) {
     row.closed = true;
+    this.placeLines(row);
     this.refreshDim(row);
-    if (!tell || !this.onRowDone || row.el.hidden) return;
-    const text = row.text.trim();
-    const told = row.told || 0;
-    if (text.length > told) {
-      row.told = text.length;
-      this.onRowDone(text.slice(told).trim(), row);
-    }
+    if (tell) this.tell(row, (rest) => rest.length);
+  }
+
+  /** The finished overs of a row that is still open are told: on a busy frequency a row can stay open for minutes (T67.38p). */
+  tellFinished(row) {
+    this.tell(row, (rest) => finishedPart(rest, this.now));
+  }
+
+  /** Tells the first `count(rest)` of the characters that were not told yet, and marks them (the mark goes on to what a correction makes of them). */
+  tell(row, count) {
+    if (!this.onRowDone || row.el.hidden) return;
+    const rest = untold(row.chars);
+    const part = rest.slice(0, count(rest));
+    for (const c of part) c.told = true;
+    const text = part.map((c) => c.shown).join('').trim();
+    if (text !== '') this.onRowDone(text, row);
   }
 
   /** The stream time now: the newest transmission of a channel is closed once more than the gap of silence has passed. */
   setNow(t) {
     this.now = t;
     for (const row of this.last.values()) {
-      if (!row.closed && isClosed(false, false, row.lastLetter, t)) this.closeRow(row);
+      if (row.closed) continue;
+      if (isClosed(false, false, row.lastLetter, t)) this.closeRow(row);
+      else this.tellFinished(row);
     }
   }
 
@@ -250,6 +386,7 @@ export class Transcript {
     const old = this.texts;
     this.texts = texts;
     this.relabel(this.rows, this.marks, old);
+    this.keepEnd();
   }
 
   /** Gives `rows` and `marks`, which have the texts `old`, the texts of now; the frequencies over an IQ file get the decimal mark of the language. */
@@ -343,6 +480,7 @@ export class Transcript {
     this.container.append(el);
     const row = { session: this.session, channel, el, body, label, hz, sender, time, clock, lastTime: time, text: '', chars: [], time_el: t, rawConfs: [], lastLetter: time, closed: false, alarm: false, dimSlot, dimMark, dimScope: this.dimApplicable };
     el.hidden = this.focus !== null && channel !== this.focus;
+    this.closed.delete(channel); // it writes, so it is open (`forgetClosed` may have taken it for a closed one after Clear and Undo)
     this.rows.push(row);
     this.markListened(row);
     // the transmission before it on the channel is closed now (B2)
@@ -360,10 +498,11 @@ export class Transcript {
    * taken out in one go (the view stays at the bottom). Their text stays in `this.rows`, so the copy and the download keep all of it.
    */
   trimDom(stick) {
-    // the rows before `this.detachedUpTo` are out of the document already; the others are in it (a row only leaves from the top)
+    // the rows before `this.detachedUpTo` are out of the document already. Of the others some may be too (the count starts again at 0 when rows are
+    // forgotten or come back), so each is asked: counted as shown, 200 rows that can be seen would go at every new one (T67.35)
     if (!stick || this.rows.length - this.detachedUpTo <= DOM_ROWS_MAX) return;
     // (an emptied paragraph that another row stands for takes no room: it counts for nothing)
-    if (this.rows.slice(this.detachedUpTo).filter((row) => !row.lead).length <= DOM_ROWS_MAX) return;
+    if (this.rows.slice(this.detachedUpTo).filter((row) => !row.lead && row.el.isConnected).length <= DOM_ROWS_MAX) return;
     let left = DOM_ROWS_TRIM;
     let lost = false;
     while (this.detachedUpTo < this.rows.length && left > 0) {
@@ -384,6 +523,7 @@ export class Transcript {
   setHideNoise(on) {
     this.hideNoise = Boolean(on);
     for (const row of this.rows) this.refreshNoise(row);
+    this.keepEnd();
   }
 
   /** Shows or hides one paragraph by the rule of [setHideNoise]. */
@@ -460,6 +600,7 @@ export class Transcript {
     if (row.gaps) this.placeBorders(row);
     this.giveRoom(row);
     this.showEmptied(row);
+    this.placeLines(row);
     // after the push: the newest character counts (it was left out, so that "UV" was judged by "U" alone, RU6-11)
     this.refreshNoise(row);
     this.decorate(entry);
@@ -469,6 +610,11 @@ export class Transcript {
       this.trim(TRIM_STEP);
     }
     if (stick) this.scrollToEnd();
+  }
+
+  /** Whether the channel of a revision has a character before it on the page. */
+  hasTextBefore(rev) {
+    return this.rows.some((r) => r.session === this.session && r.channel === rev.channel && r.chars.some((c) => c.time < rev.t_start - 1e-6));
   }
 
   /**
@@ -493,14 +639,40 @@ export class Transcript {
       row.chars.forEach((c, i) => {
         if (c.time >= rev.t_start - eps && c.time <= rev.t_end + eps) idx.push(i);
       });
-      if (idx.length === 0) continue;
-      const first = idx[0];
-      const last = idx[idx.length - 1];
+      // a raw text without a letter: its characters were all dropped, as the end of a run of T (T67.33e). The new text comes where they were, as long as
+      // something before it is there (it was not cleared; as `AppliedRevision::place` of the program)
+      const none = rev.raw === '';
+      if (none ? row.time > rev.t_start + eps || !this.hasTextBefore(rev) : idx.length === 0) continue;
+      const first = none ? row.chars.filter((c) => c.time < rev.t_start - eps).length : idx[0];
+      const last = none ? first - 1 : idx[idx.length - 1];
       // the row has no space before its first letter (`addChar`), the revision may have one: it counts, with the time of that letter
       const dropped = first === 0 && rev.raw.startsWith(' ') && row.chars[0].raw !== ' ';
       const old = row.chars.slice(first, last + 1);
       if (dropped) old.unshift({ raw: ' ', time: old[0].time, conf: 1, rcs: [] });
       if (old.map((c) => c.raw).join('') !== rev.raw) return false;
+      row.touched = true; // the copy has single spaces in it, see plainText
+      // only spaces are added (T67.23): nothing is said about the letters, which stay as they are (`only_spaces` of the program)
+      const added = second ? null : addedSpaces(rev.raw, rev.ctx);
+      if (added) {
+        for (const at of added.reverse()) {
+          // no row begins with a space
+          if (at === 0 && first === 0) continue;
+          const space = { span: document.createElement('span'), time: old[Math.max(at - 1, 0)]?.time ?? rev.t_start, raw: ' ', conf: 1, sup: null, rcs: [] };
+          this.showConfidence(space);
+          const i = first + at - (dropped ? 1 : 0);
+          row.body.insertBefore(space.span, row.chars[i]?.span ?? null);
+          row.chars.splice(i, 0, space);
+        }
+        row.text = row.chars.map((c) => c.shown).join('');
+        if (row.gaps) this.placeBorders(row);
+        this.placeSigns(row);
+        this.placeZoneMarks(row);
+        this.applyHighlights();
+        if (this.settledLimit(rev.channel) !== undefined) this.restyle(rev.channel, row);
+        this.placeLines(row);
+        this.revisedAt = { row, first, dropped: dropped || (first === 0 && rev.ctx.startsWith(' ')) ? 1 : 0 };
+        return true;
+      }
       const replacement = [];
       let sign = 0; // of the new text
       let from = 0; // of the old characters
@@ -513,7 +685,7 @@ export class Transcript {
           const at = part.was === null ? from : gone > 0 ? from + Math.min(n, gone - 1) : Math.max(from - 1, 0);
           const kept = part.was === null ? old[from].conf : 1;
           const was = second ? marks[sign] : part.was; // what stood there, null for a character that is drawn as it is
-          const entry = { span: document.createElement('span'), time: old[at].time, raw, conf: second ? 1 : kept, revised: true, was: was ?? undefined, second: second && was !== null, sup: null, rcs: part.was === null ? old[from].rcs ?? [] : n === 0 ? own : [] };
+          const entry = { span: document.createElement('span'), time: old[at]?.time ?? rev.t_start, raw, conf: second ? 1 : kept, revised: true, was: was ?? undefined, second: second && was !== null, sup: null, rcs: part.was === null ? old[from].rcs ?? [] : n === 0 ? own : [], told: (part.was === null || n < gone) && old[at]?.told === true };
           if (part.was === null) from++;
           n++;
           sign++;
@@ -553,6 +725,7 @@ export class Transcript {
       if (second) this.refreshDim(row);
       // a revised character later than the "settled up to" time stays dimmed: the revision does not settle it (T48.5)
       if (this.settledLimit(rev.channel) !== undefined) this.restyle(rev.channel, row);
+      this.placeLines(row);
       this.revisedAt = { row, first, dropped: dropped ? 1 : 0 };
       return true;
     }
@@ -560,7 +733,48 @@ export class Transcript {
   }
 
   /**
-   * Where a revision took a whole text away between two letters (`row.gaps`, its times), a word ends: a space stands there, so that what was sent before
+   * A transmission of the channel is over and its text judged up to `t` (the `wordend` event, T67.41): what comes after it is another word, also when the
+   * decoder read no space there (the program's `AppliedRevision::word_end`; the list, the cards and the spots have that space from the final text).
+   */
+  wordEnd(channel, t) {
+    const row = this.rows.findLast((r) => r.session === this.session && r.channel === channel && r.chars.length > 0 && r.chars[0].time <= t);
+    if (!row) return;
+    row.gaps = [...(row.gaps ?? []), t];
+    this.placeBorders(row);
+    this.placeLines(row);
+  }
+
+  /** Another station begins to send with the letter stamped at `t` (the `turn` event, T67.45). */
+  turnAt(channel, t) {
+    const row = this.rows.findLast((r) => r.session === this.session && r.channel === channel && r.chars.length > 0 && r.chars[0].time <= t + 1e-6);
+    if (!row) return;
+    row.turns = [...(row.turns ?? []), t];
+    this.placeLines(row);
+  }
+
+  /**
+   * Where the picture of a contest text begins a new line ([lineStarts], T67.45): the space before that word gets the class `nl`, which breaks the line
+   * in the Contest area alone (style.css). The text of the row is not touched, so the copy, the file and what is sent have nothing of it.
+   */
+  placeLines(row) {
+    const chars = row.chars.map((c) => [c.time, c.raw]);
+    const before = new Set(lineStarts(chars, row.turns ?? [], !row.closed).map((i) => i - 1));
+    row.chars.forEach((c, i) => {
+      if (before.has(i) !== c.span.classList.contains('nl')) c.span.classList.toggle('nl', before.has(i));
+    });
+    this.placePairs(row);
+  }
+
+  /** The space between a report and its number gets the class `pair`, at which a phone breaks no line ([reportSpaces], style.css); the text is not touched. */
+  placePairs(row) {
+    const pairs = new Set(reportSpaces(row.chars.map((c) => [c.raw, c.kind])));
+    row.chars.forEach((c, i) => {
+      if (pairs.has(i) !== c.span.classList.contains('pair')) c.span.classList.toggle('pair', pairs.has(i));
+    });
+  }
+
+  /**
+   * Where a revision took a whole text away between two letters or a transmission ended (`row.gaps`, their times), a word ends: a space stands there, so that what was sent before
    * and after it is not one word for a click, the copy and the colours (as the program's `display_chars_timed` and the words of `cw-web`).
    */
   placeBorders(row) {
@@ -605,7 +819,7 @@ export class Transcript {
   }
 
   /**
-   * A sign inside a line has the room of one space on each side: a space of the text, of which only the nearest one is drawn (the copy has them all),
+   * A sign inside a line has the room of one space on each side: a space of the text, of which only the nearest one is drawn,
    * or a margin where the text has none (as the program).
    */
   giveRoom(row) {
@@ -900,12 +1114,14 @@ export class Transcript {
       row.text = row.chars.map((c) => c.shown).join('');
       this.refreshNoise(row);
     }
+    this.keepEnd();
   }
 
   /** Switches the runner-up readings (`off`, `hover`, `inline`) for all text. */
   setAltMode(mode) {
     this.altMode = ['off', 'hover', 'inline'].includes(mode) ? mode : 'inline';
     for (const row of this.rows) for (const c of row.chars) this.decorate(c);
+    this.keepEnd();
   }
 
   /**
@@ -933,6 +1149,7 @@ export class Transcript {
         }
         if (hit.length === 0) continue;
         this.markWord(hit, w, callTip);
+        if (w.kind === 'report' || w.kind === 'number') this.placePairs(row);
         break;
       }
     }
@@ -977,6 +1194,7 @@ export class Transcript {
       if (hit.length !== w.n || hit.map((c) => c.raw).join('') !== w.text) continue;
       this.markWord(hit, w, callTip);
     }
+    this.placePairs(row);
   }
 
   /**
@@ -1055,12 +1273,15 @@ export class Transcript {
     this.last.clear();
     this.cut.clear(); // the channels of the new session are other ones
     this.freq.clear();
+    this.closed.clear();
     this.clearSettled(); // the text of the ended session is final, and the channels of the new session are other ones
     this.filterChannel(null);
   }
 
   filterChannel(channel) {
     this.focus = channel;
+    if (this.onFilter) this.onFilter(channel);
+    this.container.classList.toggle('one-channel', channel !== null);
     for (const row of this.rows) {
       row.el.hidden = channel !== null && (row.session !== this.session || row.channel !== channel);
     }
@@ -1073,15 +1294,65 @@ export class Transcript {
     if (row) this.closeRow(row);
     this.last.delete(channel);
     this.cut.delete(channel);
+    this.closed.delete(channel);
+    this.closed.set(channel, this.now);
+    this.forgetClosed();
   }
 
+  /**
+   * While all of the text is longer than `max` characters, forgets the oldest rows of earlier sessions, then the channels that closed first, with their
+   * rows; and the channels that closed `KEEP_CLOSED_S` ago and have no text. A channel that is open or chosen (`focus`) stays.
+   * Somebody who has scrolled up to read keeps the text: it waits for a later closing with the view at the bottom, but not beyond twice the limit.
+   */
+  forgetClosed(max = ALL_CHARS_MAX) {
+    const letters = new Map();
+    let total = 0;
+    for (const row of this.rows) {
+      total += row.text.length;
+      if (row.session === this.session) letters.set(row.channel, (letters.get(row.channel) ?? 0) + row.text.length);
+    }
+    if (total > max && !this.atBottom()) max *= 2;
+    // a channel that was forgotten while its text was cleared, and the text came back ("Undo"): it closed before all the others
+    const back = [...letters.keys()].filter((channel) => !this.closed.has(channel) && !this.last.has(channel) && !this.cut.has(channel));
+    if (back.length > 0) this.closed = new Map([...back.map((channel) => [channel, -Infinity]), ...this.closed]);
+    const old = new Set();
+    for (const row of this.rows) {
+      if (total <= max) break;
+      if (row.session === this.session) continue;
+      total -= row.text.length;
+      old.add(row);
+    }
+    const gone = new Set();
+    for (const [channel, at] of this.closed) {
+      if (channel === this.focus || !(letters.has(channel) ? total > max : this.now - at > KEEP_CLOSED_S)) continue;
+      total -= letters.get(channel) ?? 0;
+      gone.add(channel);
+    }
+    if (gone.size === 0 && old.size === 0) return;
+    const goes = (row) => old.has(row) || (row.session === this.session && gone.has(row.channel));
+    for (const row of this.rows) if (goes(row)) row.el.remove();
+    this.rows = this.rows.filter((row) => !goes(row));
+    this.detachedUpTo = 0;
+    for (const channel of gone) for (const map of [this.closed, this.freq, this.settled, this.boundary]) map.delete(channel);
+    this.joinEmptied();
+    if (this.onForget && gone.size > 0) this.onForget([...gone]);
+  }
+
+  /** Whether the view goes with the newest text now (a hidden one: when it is shown again). */
   atBottom() {
-    const c = this.container;
-    return c.scrollHeight - c.scrollTop - c.clientHeight < 40;
+    this.noteScroll();
+    return this.following;
   }
 
+  /** To the newest text, and on with it. */
   scrollToEnd() {
+    this.follow(true);
+    if (this.container.clientHeight === 0) {
+      this.wasHidden = true;
+      return;
+    }
     this.container.scrollTop = this.container.scrollHeight;
+    this.ownTop = this.container.scrollTop;
   }
 
   /** Marks closer than this (stream seconds, one session) are one line with a count (T59.5). */
@@ -1131,7 +1402,8 @@ export class Transcript {
       const where = hz ? ` ${hz}` : '';
       // a row that has no clock (nothing to continue from) starts with its text, not with a space
       const head = `${r.clock}${where}`.trim();
-      const text = r.text.trim();
+      // a text that a revision took away left the space before it and the one after it: one of them in the copy (B19; a text as it was sent keeps its spaces)
+      const text = (r.touched ? r.text.replace(/ {2,}/g, ' ') : r.text).trim();
       return { s: r.session, t: r.time, row: r, skip: r.emptied === true, line: clock && head ? `${head}  ${text}` : text };
     });
     // a mark goes after the last paragraph that started before it; the order is (session, stream time), because the stream time of
@@ -1165,6 +1437,7 @@ export class Transcript {
   clear() {
     const taken = { nodes: [...this.container.childNodes], rows: this.rows, highlights: this.highlights, marks: this.marks, texts: this.texts };
     this.container.replaceChildren();
+    this.noteScroll(); // an empty field stands at its end
     // the row that was open is closed with the text (no letter will come to it), so it is judged when it comes back with `restore`
     this.cut.clear();
     for (const [channel, row] of this.last) {
@@ -1191,12 +1464,21 @@ export class Transcript {
         this.refreshDim(row);
       }
     }
+    // a frequency that changed in the meantime (a centre of an IQ file that was typed) is that of the old rows too
+    for (const row of taken.rows) {
+      const hz = this.freq.get(row.channel);
+      if (row.session !== this.session || row.hz === undefined || hz === undefined || row.hz === hz) continue;
+      row.hz = hz;
+      row.label.textContent = this.freqText(hz);
+      this.markListened(row);
+    }
     this.container.prepend(...taken.nodes);
     this.rows = [...taken.rows, ...this.rows];
     this.detachedUpTo = 0;
     this.highlights = [...taken.highlights, ...this.highlights];
     this.marks = [...taken.marks, ...this.marks];
     this.joinEmptied();
+    this.keepEnd();
     if (this.onContent) this.onContent();
   }
 
@@ -1273,6 +1555,22 @@ export function secondMarks(raw, ctx) {
     return a.slice(from, to).join('');
   };
   return out.map((range) => (range === null ? null : whole(range)));
+}
+
+/**
+ * The spaces that a revision adds to `raw`, when it does nothing else (`kept_letters` of `cw_lang::revised`): for each one the number of the
+ * characters of `raw` before it; `null` for any other revision, and for one that changes nothing.
+ */
+export function addedSpaces(raw, ctx) {
+  const letters = signsOf(raw);
+  const added = [];
+  let next = 0;
+  for (const c of signsOf(ctx)) {
+    if (next < letters.length && c === letters[next]) next++;
+    else if (c === ' ') added.push(next);
+    else return null;
+  }
+  return next === letters.length && next > 0 && added.length > 0 ? added : null;
 }
 
 /**

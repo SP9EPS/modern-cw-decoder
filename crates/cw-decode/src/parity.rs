@@ -155,7 +155,7 @@ mod tests {
     fn missing_or_damaged_parity_data_is_an_error() {
         let model = Arc::new(Model::load(&tiny()).unwrap());
         assert!(parity_check(Path::new("no/such"), Arc::clone(&model)).is_err());
-        let d = std::env::temp_dir().join(format!("cw-parity-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-parity-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         for f in ["parity_feats.f32", "parity_logits.f32", "parity_key.f32"] {
             std::fs::copy(tiny().join(f), d.join(f)).unwrap();

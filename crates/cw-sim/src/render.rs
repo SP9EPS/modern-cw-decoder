@@ -252,7 +252,7 @@ mod tests {
     }
 
     fn white_file(name: &str, sigma: f64) -> String {
-        let path = std::env::temp_dir().join(format!("cw-render-{}-{name}", std::process::id()));
+        let path = cw_testkit::temp_dir().join(format!("cw-render-{}-{name}", std::process::id()));
         let mut x = vec![0.0f32; 8000 * 30];
         add_awgn(&mut x, sigma, &mut Rng::from_seed(77));
         crate::wav::write_wav_i16(&path, &x, 8000).unwrap();

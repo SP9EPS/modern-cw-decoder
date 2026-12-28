@@ -146,6 +146,46 @@ async function tight(langs, check) {
       check(`T66.10 ${lang} 900x768 ${what}: the compact exchange with a wrong zone stays inside its areas, one line each, callsign, report and zone line up`,
         m.length === 2 && m.every((a) => a.past.length === 0 && a.h <= 40 && a.cols.length === (two ? 4 : 3)) && m[0].cols.slice(0, 3).join() === m[1].cols.slice(0, 3).join(), JSON.stringify(m));
     }
+    // T67.50: a long callsign has smaller letters, so up to ten are whole at the default width of the panel, read or taken from the list; nothing moves for it
+    const long = await page.evaluate(([d, calls]) => calls.flatMap((call) => [null, 'SP9ABD'].map((read) => {
+      window.__cw.sideCards.update({ ...d, exchange: { ...d.exchange, run: { ...d.exchange.run, call, read } } });
+      const a = document.querySelector('#card-exchange .xarea');
+      const b = a.querySelector('.xf:first-child button.big');
+      return { call, read, text: b.textContent, whole: b.scrollWidth <= b.clientWidth, pt: parseFloat(getComputedStyle(b).fontSize), h: Math.round(a.getBoundingClientRect().height), next: Math.round(a.querySelector('.xf:nth-child(2)').getBoundingClientRect().left) };
+    })), [{ workspace: 'contest', calls: [], dx: null, notes: null, exchange: { caption: 'zone', call: 'OK1XYZ', report: '5NN', field: '14', field_display: '14', times: 1, alts: [],
+      zone_ok: null, zone_note: null, sender: true, run: tightArea('DL1ABC', '14'), caller: tightArea('OK1XYZ', '14'), previous: [] } }, ['DL1ABC', 'LZ1ABC/P', 'DL/SP9ABC', 'SP9ABC/QRP']]);
+    check(`T67.50 ${lang}: a callsign of up to ten characters is whole in the compact exchange, and nothing moves for it`,
+      long.every((m) => m.text === m.call && m.whole && m.pt >= 9.5 && m.h === long[0].h && m.next === long[0].next) && long[0].pt >= 14, JSON.stringify(long));
+    // T67.38a: a panel dragged narrow: the number is whole inside its area, whatever the callsign, and the numbers stand under each other
+    for (const px of [200, 243, 300]) {
+      const m = await page.evaluate(([d, w]) => {
+        document.documentElement.style.setProperty('--side-w', `${w}px`);
+        window.__cw.sideCards.update(d);
+        return [...document.querySelectorAll('#card-exchange .xarea')].map((a) => {
+          const b = a.querySelector('.xf:nth-child(3) button.big');
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent, whole: b.scrollWidth <= b.clientWidth + 1, left: Math.round(r.left), inside: r.right <= a.getBoundingClientRect().right + 0.5 };
+        });
+      }, [{ workspace: 'contest', calls: [], dx: null, notes: null, exchange: { caption: 'nr', call: 'OK1XYZ', report: '5NN', field: '1015', field_display: '1015', times: 1, alts: [],
+        zone_ok: null, zone_note: null, sender: true, run: tightArea('SP4/DL1AB', '1034'), caller: tightArea('OK1XYZ', '7'), previous: [] } }, px]);
+      check(`T67.38a ${lang} a panel of ${px} px: the number is whole in both areas`, m.length === 2 && m[0].text === '1034' && m.every((a) => a.whole && a.inside) && m[0].left === m[1].left, JSON.stringify(m));
+    }
+    // ... nor does the sign of a wrong zone pass the frame at a width between the steps, where the words of the role are long
+    const past = await page.evaluate((d) => {
+      const out = [];
+      for (let w = 200; w <= 320; w += 4) {
+        document.documentElement.style.setProperty('--side-w', `${w}px`);
+        window.__cw.sideCards.update(d);
+        const a = document.querySelector('#card-exchange .xarea');
+        const edge = a.getBoundingClientRect().right + 0.5;
+        const over = [...a.querySelectorAll('.xf .warn-mark, .xf button.big')].filter((e) => e.getBoundingClientRect().right > edge);
+        if (over.length || !a.querySelector('.warn-mark')) out.push(w);
+      }
+      return out;
+    }, { workspace: 'contest', calls: [], dx: null, notes: null, exchange: { caption: 'zone', call: 'OK1XYZ', report: '5NN', field: '14', field_display: '14', times: 1, alts: [],
+      zone_ok: null, zone_note: null, sender: true, run: tightArea('SP4/DL1AB', 'A5', { field_display: 'A5 (15)', ...wrongZone }), caller: tightArea('OK1XYZ', '14'), previous: [] } });
+    check(`T67.38a ${lang} panels of 200 to 320 px: the sign of a wrong zone stays inside the frame`, past.length === 0, past.join(' '));
+    await page.evaluate(() => document.documentElement.style.removeProperty('--side-w'));
   }
   await page.close();
 }

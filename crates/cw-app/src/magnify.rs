@@ -530,7 +530,8 @@ impl CwApp {
                     }
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
+                // (in one line the keys made the panel wider than its width, in some languages wider than a small window, T67.51)
+                ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(txt().mg_keys).small().color(dim));
                     if ui.button(txt().mg_close).clicked() {
                         close = true;
@@ -767,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_stop_forgets_the_selection() {
-        let dir = std::env::temp_dir().join(format!("cw-app-mg-stop-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-mg-stop-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),

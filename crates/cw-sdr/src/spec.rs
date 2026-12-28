@@ -353,7 +353,7 @@ mod tests {
         assert!(rel.is_absolute() && rel.ends_with("target/release/x"));
         assert_eq!(absolute_program(Path::new("x")), PathBuf::from("x"));
         // an absolute path stays as it is (the temporary folder is absolute on every system; "/a/b" has no drive on Windows)
-        let abs = std::env::temp_dir().join("a").join("b");
+        let abs = cw_testkit::temp_dir().join("a").join("b");
         assert_eq!(absolute_program(&abs), abs);
         assert!(spawn_program(Path::new("/nonexistent/cw-sdr-none"), &[], Stdio::null()).is_err());
     }

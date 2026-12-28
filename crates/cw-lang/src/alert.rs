@@ -54,8 +54,8 @@ pub struct Alert {
     pub t_start: f64,
     /// Stream time of the last matching character.
     pub t_end: f64,
-    /// Stream time of the start of the transmission the match is in: the time the text shows for its paragraph, and the
-    /// one the lists show (L7-B4).
+    /// Stream time of the start of the transmission the match is in: the time the text shows for its paragraph.
+    /// The lists show that of the word ([`Alert::t_start`], T67.46a).
     pub t_para: f64,
     /// The word as decoded.
     pub heard: String,
@@ -72,6 +72,13 @@ pub struct Alert {
     pub quiet: bool,
     /// Only the second opinion has the callsign there (T67.16).
     pub second: bool,
+}
+
+impl Alert {
+    /// UTC of the first character of the match (Unix seconds) when the clock anchor is known: the time that the banner and the lists show.
+    pub fn utc_word_unix_s(&self) -> Option<f64> {
+        self.utc_unix_s.map(|end| end - (self.t_end - self.t_start))
+    }
 }
 
 /// A part of the transcript to highlight.
@@ -286,8 +293,19 @@ fn note_exact(seen: &mut VecDeque<Exact>, hit: Option<&OwnCallHit>, watched: Opt
 impl Ear {
     /// A decoded character of a channel.
     fn on_char(&mut self, channel: u32, ch: &DecodedChar, freq_hz: f64) {
+        if ch.is_word_cut() {
+            let own = self.matcher.as_mut().map(|m| m.push(channel, ch));
+            debug_assert!(own.flatten().is_none());
+            for m in &mut self.watch {
+                let _ = m.push(channel, ch);
+            }
+            if let Some(w) = self.words.iter_mut().find(|w| w.0 == channel) {
+                w.1.current.clear();
+            }
+            return;
+        }
         // the paragraph of the text: only letters count, a space stays with the earlier paragraph and an RTTY line break
-        // starts the next one at its next letter (L8-a8, as `cw_engine::paragraph` and the page's text do)
+        // starts the next one at its next letter (L8-a8); the rows of the text do the same, but do not cut a slow word (`RowTracker`)
         let is_space = ch.token == cw_core::token::SPACE;
         if self.para.iter().all(|p| p.0 != channel) {
             self.para.push((channel, OverTracker::new()));
@@ -939,6 +957,9 @@ mod tests {
         let a = c.history().next().expect("an alarm");
         assert!((a.t_para - 10.0).abs() < 1e-9);
         assert!((a.utc_para_unix_s.expect("utc") - 1010.0).abs() < 1e-9);
+        // the lists show the time of the word itself, which comes later in the transmission
+        assert!(a.t_start > a.t_para + 1.0);
+        assert!((a.utc_word_unix_s().expect("utc") - 1000.0 - a.t_start).abs() < 1e-9);
         // a pause longer than the gap starts another transmission
         let mut c = center();
         type_word(&mut c, "CQ", 10.0);

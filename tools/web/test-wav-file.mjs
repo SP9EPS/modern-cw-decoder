@@ -136,6 +136,26 @@ try {
     await page.evaluate(() => window.__cwTest.closeFile());
     return r;
   };
+  // T67.51: a file dropped while a session starts or ends was lost without a word; now it waits for its turn, and the last one plays
+  const drop = (...names) => page.evaluate((list) => {
+    for (const [name, b64] of list) {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type: 'audio/wav' }));
+      document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }
+  }, names.map((n) => [n, tone({ channels: 1, seconds: 5 }).toString('base64')]));
+  const playing = async (name) => {
+    await page.waitForFunction((n) => window.__cw.state === 'running' && window.__cw.wavFile?.name === n, name, { timeout: 20000 }).catch(() => {});
+    return page.evaluate(() => [window.__cw.state, window.__cw.wavFile?.name]);
+  };
+  await page.evaluate(() => { window.__cwTest.stop(); });
+  await wait(() => window.__cw.state === 'idle', null, 30000);
+  await drop('first.wav', 'second.wav'); // one after another: the second comes while the first one starts
+  const last = await playing('second.wav');
+  check('T67.51: a file dropped while another one starts is played', last.join() === 'running,second.wav', JSON.stringify(last));
+  await page.evaluate(() => window.__cwTest.stop());
+  await wait(() => window.__cw.state === 'idle', null, 30000);
+  await page.evaluate(() => window.__cwTest.closeFile());
   let r = await plays('mono24.wav', tone({ bits: 24, channels: 1, seconds: 3 }));
   check('T55.2: a 24-bit mono file plays', r.state === 'running' && r.error === null && r.max === 24000, JSON.stringify(r));
   r = await plays('open.wav', tone({ channels: 1, seconds: 3, riff: 0xffffffff, data: 0xffffffff }));

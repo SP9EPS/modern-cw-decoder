@@ -15,6 +15,7 @@ use cw_lang::revised::place;
 use cw_lang::{CallTracker, TrackerConfig};
 use cw_web::{parse_config, Assets, Second, Session};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Seconds per character.
@@ -152,6 +153,7 @@ fn scene(reads: Reads, overs: &[Over], closes: &[(u32, f64)]) -> Vec<(f64, Engin
                     ctx_tokens: encode(o.own).unwrap(),
                     ctx_times: vec![],
                     second: true,
+                    apart: false,
                 },
             ));
         }
@@ -1000,8 +1002,102 @@ fn real_assets() -> Assets {
     }
 }
 
+/// T67.32: several channels at one desk. With answers that come in time each has the same revisions as with readings made in place. When nobody answers, the
+/// session makes none itself while the stations send: the readings are left out, and every character still gets its final text.
+#[test]
+fn many_channels_share_the_other_worker_and_none_of_them_waits_for_it() {
+    let text = "CQ TEST SP9ABC SP9ABC TEST = CQ TEST SP9ABC SP9ABC TEST";
+    let mut audio = vec![0.0f32; 0];
+    for (i, hz) in [500.0, 1200.0, 1900.0].into_iter().enumerate() {
+        let own = sent(text, 11 + i as u64, hz, -4.2, vec![]);
+        audio.resize(audio.len().max(own.len()), 0.0);
+        audio.iter_mut().zip(own).for_each(|(a, x)| *a += x / 3.0);
+    }
+    let json =
+        r#"{"mode":"multi","sample_rate":8000,"context":{"second":true,"profile":"General"}}"#;
+    let config = parse_config(json).unwrap();
+    // the answer to an order comes `late` blocks after it (`None`: the desk is closed)
+    let run = |late: Option<usize>| {
+        let assets = real_assets();
+        let there = Second::new(&config, &real_assets()).unwrap();
+        assets.desk.set_open(late.is_some());
+        let mut s = Session::new(&config, &assets).unwrap();
+        let mut got: Vec<Value> = Vec::new();
+        let mut take = |json: String| {
+            got.extend(serde_json::from_str::<Vec<Value>>(&json).unwrap());
+        };
+        let mut open: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (i, block) in audio.chunks(341).enumerate() {
+            take(s.push_audio(block));
+            open.extend(assets.desk.take().map(|order| (i, order)));
+            let late = late.unwrap_or_default();
+            while open.first().is_some_and(|x| i >= x.0 + late) {
+                assets.desk.answer(there.read(&open.remove(0).1));
+            }
+        }
+        let left_out = assets.desk.left_out();
+        take(s.finish());
+        assert_eq!(assets.desk.waiting(), 0);
+        // the characters and the revisions of each channel
+        let mut own: BTreeMap<u64, [Vec<String>; 2]> = BTreeMap::new();
+        let mut seconds = 0;
+        for e in &got {
+            let kind = ["char", "revision"].iter().position(|k| e["type"] == *k);
+            if let (Some(kind), Some(channel)) = (kind, e["channel"].as_u64()) {
+                own.entry(channel).or_default()[kind].push(e.to_string());
+                seconds += usize::from(e["second"] == true);
+            }
+        }
+        (own, seconds, left_out)
+    };
+    let (here, all, _) = run(None);
+    assert!(here.len() == 3 && all >= 6, "{} {all}", here.len());
+    for late in [0, 20] {
+        let (there, _, left_out) = run(Some(late));
+        assert!(there == here && left_out == 0, "{late}: {left_out}");
+    }
+    let (silent, seconds, left_out) = run(Some(usize::MAX / 2));
+    assert!(left_out >= 3 && seconds < all, "{left_out} {seconds} {all}");
+    for (channel, [chars, _]) in &here {
+        assert_eq!(&silent[channel][0], chars, "channel {channel}");
+    }
+}
+
+/// T74.1b: "wait longer, correct better" reaches the engine: a long conversation is cut at other places, and the first reading stays the same. In the mode for
+/// many signals it changes nothing.
+#[test]
+fn a_conversation_waits_for_later_sound_only_when_the_page_says_so() {
+    let text = "GM DR OM TNX FER CALL UR RST 579 579 NAME IS PIOTR PIOTR QTH KRAKOW KRAKOW WX RAIN TEMP 8 C RIG 100 W ANT DIPOLE HW CPY";
+    let audio = weak(text, 3);
+    let run = |mode: &str, later: bool| {
+        let json = format!(
+            r#"{{"mode":"{mode}","sample_rate":8000,"context":{{"second":true,"rolling":true,"rolling_preset":true,"later_sound":{later},"profile":"General"}}}}"#
+        );
+        let config = parse_config(&json).unwrap();
+        let mut s = Session::new(&config, &real_assets()).unwrap();
+        let mut events: Vec<Value> = Vec::new();
+        for block in audio.chunks(341) {
+            events.extend(serde_json::from_str::<Vec<Value>>(&s.push_audio(block)).unwrap());
+        }
+        events.extend(serde_json::from_str::<Vec<Value>>(&s.finish()).unwrap());
+        let of = |kind: &str| -> Vec<Value> {
+            events
+                .iter()
+                .filter(|e| e["type"] == kind)
+                .cloned()
+                .collect()
+        };
+        (of("char"), of("revision"))
+    };
+    let (off, on) = (run("fixed", false), run("fixed", true));
+    assert!(!off.0.is_empty() && off.0 == on.0);
+    assert!(off.1.len() >= 2);
+    assert_ne!(off.1, on.1);
+    assert_eq!(run("multi", false), run("multi", true));
+}
+
 /// T67.27: with the readings made by the reader of another worker, whenever the answers come, the page gets the same revisions bit for bit, and the text of
-/// none is lost when that worker answers no more.
+/// none is lost when that worker answers no more. An answer that comes too late for its text is left out.
 #[test]
 fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
     let text = "CQ TEST SP9ABC SP9ABC TEST";
@@ -1053,7 +1149,28 @@ fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
             assert!(made >= 2, "{made}");
         }
         // it stops answering
-        assert_eq!(run(Some(400), audio.len() / 341 / 2).0, here);
+        let half = audio.len() / 341 / 2;
+        assert_eq!(run(Some(30), half).0, here);
+        // ... and never answered in time before (T67.33e): the first reading stays where it was too late, and everything after the stop is the same
+        let (there, made) = run(Some(400), half);
+        assert!(made <= 1, "{made}");
+        let value = |r: &String| serde_json::from_str::<Value>(r).unwrap();
+        let (there_v, here_v): (Vec<Value>, Vec<Value>) = (
+            there.iter().map(value).collect(),
+            here.iter().map(value).collect(),
+        );
+        let left: Vec<&Value> = here_v.iter().filter(|h| !there_v.contains(h)).collect();
+        let shut_s = (half * 341) as f64 / 8000.0;
+        assert!(!left.is_empty());
+        for h in &left {
+            assert!(h["t_end"].as_f64().unwrap() < shut_s - 1.0, "{h}");
+        }
+        // what comes in their place is the same part with the text of the context
+        for t in there_v.iter().filter(|t| !here_v.contains(t)) {
+            assert!(t["second"].is_null(), "{t}");
+            let same = |h: &&&Value| ["t_start", "t_end", "raw"].iter().all(|k| h[k] == t[k]);
+            assert_eq!(left.iter().filter(same).count(), 1, "{t}");
+        }
     }
 }
 
@@ -1145,8 +1262,46 @@ fn the_list_and_the_card_have_the_text_that_the_page_shows_in_the_end() {
     assert_eq!(listed, ["SP9ABC", "SP9ATBC"]);
 }
 
+/// T67.40: the page listens to one station, so the first reading stays where another one sends 20 Hz beside it.
+#[test]
+fn the_first_reading_stays_where_another_station_sends_beside_ours() {
+    use cw_sim::scenario::{QrmStation, Station};
+    use cw_sim::{fading::Fading, keying::Fist, tx::TxParams};
+    let text = "CQ TEST SP9ABC SP9ABC TEST";
+    let other = QrmStation {
+        start_s: 0.0,
+        rel_db: 0.0,
+        station: Station {
+            text: "UR RST 5NN QTH LONDON NAME JOHN JOHN".into(),
+            fist: Fist::machine(25.0),
+            tx: TxParams::clean(620.0),
+            fading: Fading::None,
+        },
+    };
+    let json = r#"{"mode":"fixed","sample_rate":8000,"context":{"second":true,"rolling":true,"rolling_preset":true,"profile":"General"}}"#;
+    let read = |snr_db: f64, qrm: Vec<QrmStation>| {
+        let mut s = Session::new(&parse_config(json).unwrap(), &real_assets()).unwrap();
+        let mut out = s.push_audio(&sent(text, 2, 600.0, snr_db, qrm));
+        out.push_str(&s.finish());
+        out.matches(r#""second":true"#).count()
+    };
+    assert!(read(-11.0, vec![]) > 0);
+    assert_eq!(read(6.0, vec![other]), 0);
+}
+
 /// `text` at 20 WPM, 11 dB under the noise of 2500 Hz.
 fn weak(text: &str, seed: u64) -> Vec<f32> {
+    sent(text, seed, 600.0, -11.0, vec![])
+}
+
+/// `text` at 20 WPM at the tone `hz`, with other stations.
+fn sent(
+    text: &str,
+    seed: u64,
+    hz: f64,
+    snr_db: f64,
+    qrm: Vec<cw_sim::scenario::QrmStation>,
+) -> Vec<f32> {
     use cw_sim::scenario::{Scenario, Station};
     use cw_sim::{fading::Fading, keying::Fist, render::render, rx::RxParams, tx::TxParams};
     let (audio, _) = render(&Scenario {
@@ -1157,12 +1312,12 @@ fn weak(text: &str, seed: u64) -> Vec<f32> {
         primary: Station {
             text: text.into(),
             fist: Fist::machine(20.0),
-            tx: TxParams::clean(600.0),
+            tx: TxParams::clean(hz),
             fading: Fading::None,
         },
         callsigns: vec![],
-        snr_db: -11.0,
-        qrm: vec![],
+        snr_db,
+        qrm,
         qrn: vec![],
         carriers: vec![],
         rx: RxParams::default(),

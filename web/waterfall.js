@@ -168,6 +168,7 @@ export function amberRgba(rgba, amber = NIGHT_AMBER) {
 
 /** The scanlines and the vignette of the CRT looks over the rectangle `dst` (canvas pixels) of a picture; the wide-band view of an IQ file draws them too. */
 export function crtOverlay(ctx, dst, dpr) {
+  if (!(dst.w > 0 && dst.h > 0)) return; // a hidden picture has no room left beside its axis: a gradient of a negative size is an error (T67.51)
   ctx.save();
   ctx.fillStyle = 'rgba(0,0,0,0.2)';
   for (let y = dst.y; y < dst.y + dst.h; y += 3 * dpr) ctx.fillRect(dst.x, Math.round(y), dst.w, Math.max(1, Math.round(dpr)));
@@ -266,6 +267,8 @@ export class Waterfall {
     this.onLettersAsk = () => {}; // ({columns_per_s, picture, lines}) => void: what the decoder is told
     this.lettersOn = { picture: null, lines: null }; // what they stand on: the horizontal picture (`letterAsk`) or the vertical one (`lineAsk`)
     this.lettersAsked = ''; // what the decoder was told last
+    this.lettersNumber = 0; // the number of the picture that the last question was about
+    this.lettersAt = ''; // the picture that it was asked for
     this.words = []; // its answer: `PictureWord`s of the horizontal picture, `PictureLine`s of the vertical one
     this.wordSpots = []; // where the words stand, as they were last drawn (`letterSpots`, `lineSpots`), and the pixels of the canvas a CSS pixel then
     this.spotsDpr = 1;
@@ -479,6 +482,11 @@ export class Waterfall {
   edges() {
     const s = SPANS[this.shownSpan()];
     return s ? [this.fracOfHz(s[0]), this.fracOfHz(s[1])] : [0, 1];
+  }
+
+  /** The edges of the visible part, Hz `[from, to]`. */
+  edgesHz() {
+    return this.edges().map((f) => this.g.hz_at_left + f * this.g.hz_span);
   }
 
   /** The position inside the visible part (0..1) as a fraction of the whole picture. */
@@ -788,7 +796,15 @@ export class Waterfall {
     const json = JSON.stringify(ask);
     if (json === this.lettersAsked) return;
     this.lettersAsked = json;
-    this.onLettersAsk(ask);
+    // the heights and the places across of the words are those of the picture they were asked for: in another one they would stand beside their stations
+    // until the answer comes (T67.46b), so they go at once
+    const at = JSON.stringify([on.picture, on.lines].map((a) => a && [a.height, a.width, a.lo_hz, a.hi_hz]));
+    if (at !== this.lettersAt) {
+      this.words = this.wordSpots = [];
+      this.lettersNumber++; // an answer to a question about the same picture still stands right
+    }
+    this.lettersAt = at;
+    this.onLettersAsk(ask, this.lettersNumber);
   }
 
   /** A new decoder worker counts its time from 0 again and was told nothing yet: the picture stays, without the letters of the old one. */
@@ -802,9 +818,10 @@ export class Waterfall {
 
   /**
    * The words of the decoder (`PictureWord`s or `PictureLine`s of `cw_lang::wf_letters`); an answer that comes after they were turned off or for the other
-   * direction of the picture is dropped.
+   * direction of the picture is dropped, and so is an answer for a picture of another size or other tones (`number`).
    */
-  setLetters(words) {
+  setLetters(words, number = this.lettersNumber) {
+    if (number !== this.lettersNumber) return;
     const { picture, lines } = this.lettersOn;
     const on = words.length === 0 ? picture ?? lines : 'words' in words[0] ? lines : picture;
     if (!on) return;

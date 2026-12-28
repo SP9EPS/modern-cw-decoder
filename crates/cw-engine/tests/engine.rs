@@ -534,6 +534,33 @@ fn neural_engine_reports_speed_from_classic_meter() {
     assert!((wpm - 20.0).abs() < 4.0, "wpm {wpm}");
 }
 
+/// T67.33f: the speed for the screens comes from the letters of the network and their key-downs, so a weak signal does not raise it; the
+/// decoder's own value, which the rules of decoding use, stays the one of the classic meter.
+#[test]
+fn a_weak_signal_does_not_raise_the_shown_speed() {
+    let text = "CQ CQ DE SP9ABC SP9ABC PSE K R UR RST 599 NAME ADAM QTH KRAKOW";
+    let (audio, _) = render(&scenario(text, 28.0, 600.0, -8.0));
+    let mut e = Engine::new(EngineConfig {
+        decoder: DecoderKind::Neural {
+            model_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/cw-v1-s-v7").into(),
+        },
+        ..neural_cfg(Mode::Fixed { freq_hz: 600.0 })
+    })
+    .unwrap();
+    let (mut ev, mut shown, mut own) = (Vec::new(), Vec::new(), 0.0f32);
+    for b in audio.chunks(2000) {
+        e.push_audio(b, &mut ev);
+        shown.extend(e.channels_shown()[0].wpm);
+        own = own.max(e.channels()[0].wpm.unwrap());
+    }
+    assert!(shown.len() > 20, "shown {} times", shown.len());
+    assert!(
+        shown.iter().all(|w| (w / 28.0 - 1.0).abs() < 0.1),
+        "{shown:?}"
+    );
+    assert!(own > 28.0 * 1.2, "the classic meter: {own}");
+}
+
 /// PL-2: the starting value of the speed estimate (20 WPM) is not reported as a speed while nothing was decoded: a signal outside
 /// the window of a fixed channel leaves the readout empty, a signal in it gives the speed after a few characters.
 #[test]
@@ -887,7 +914,7 @@ fn without_context_the_engine_behaves_as_before() {
 fn context_keeps_the_raw_characters_and_reports_revisions_consistently() {
     let (audio, _) = render(&scenario(TEXT, 20.0, 600.0, 20.0));
     let mode = || Mode::Fixed { freq_hz: 600.0 };
-    let scp = std::env::temp_dir().join(format!("cw-engine-scp-{}.txt", std::process::id()));
+    let scp = cw_testkit::temp_dir().join(format!("cw-engine-scp-{}.txt", std::process::id()));
     std::fs::write(&scp, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
     let plain = run(neural_cfg(mode()), &audio, &[]);
     let with = run(
@@ -914,10 +941,11 @@ fn context_keeps_the_raw_characters_and_reports_revisions_consistently() {
             ctx_times,
             alternatives,
             second,
+            apart,
         } = e
         {
             assert_eq!(*channel, 0);
-            assert!(!second, "no second opinion was asked for");
+            assert!(!second && !apart, "no second opinion was asked for");
             assert!(ctx_times.is_empty(), "only a second opinion has them");
             assert!(t_end >= t_start && *t_start >= 0.0);
             assert_ne!(raw, ctx, "an event is sent only when the text differs");
@@ -1272,7 +1300,7 @@ fn the_general_profile_gives_the_revisions_of_the_context_without_profiles() {
     // exactly what it was before profiles existed (a snapshot taken with the commit that added
     // them, after M8 and its book, the language model and the safeguard were in place).
     let (audio, _) = render(&scenario(TEXT, 20.0, 600.0, 20.0));
-    let scp = std::env::temp_dir().join(format!("cw-engine-scp-g-{}.txt", std::process::id()));
+    let scp = cw_testkit::temp_dir().join(format!("cw-engine-scp-g-{}.txt", std::process::id()));
     std::fs::write(&scp, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
     let ev = run(
         EngineConfig {
@@ -1549,7 +1577,7 @@ fn with_parts_equals_new() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let model_dir = root.join("models/cw-v1-s-v6");
     let lm_path = root.join("models/lm-v1.json");
-    let dir = std::env::temp_dir().join(format!("cw-with-parts-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-with-parts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let scp_path = dir.join("MASTER.SCP");
     std::fs::write(&scp_path, "# test\nSP9ABC\nDL1XYZ\nW1AW\n").unwrap();
@@ -1812,7 +1840,7 @@ fn the_context_memory_comes_in_with_the_parts_and_goes_out_after_finish() {
     use cw_core::decoder::ChannelMemory;
     use cw_engine::{scorer_from_parts, EngineParts};
     use std::sync::Arc;
-    let dir = std::env::temp_dir().join(format!("cw-engine-memory-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-engine-memory-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let scp = dir.join("MASTER.SCP");
     std::fs::write(&scp, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
@@ -1948,7 +1976,7 @@ fn settling_the_context_changes_no_character_and_no_revision() {
         audio.extend_from_slice(&one);
         audio.extend_from_slice(&gap);
     }
-    let scp = std::env::temp_dir().join(format!("cw-engine-scp-s-{}.txt", std::process::id()));
+    let scp = cw_testkit::temp_dir().join(format!("cw-engine-scp-s-{}.txt", std::process::id()));
     std::fs::write(&scp, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
     let cfg = || EngineConfig {
         rtty: None,

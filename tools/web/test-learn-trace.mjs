@@ -54,6 +54,21 @@ try {
   await page.evaluate(() => window.__cwTest.workerMessage({ type: 'trace', json: 'null' }));
   check('null takes the trace away', await page.isHidden('#learn-trace'));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
+  // T67.38p: the lines stay under the legend: in the strip over the plot there is nothing but its words, which start at the left
+  const quiet = await t.open({ width: 1366, height: 768, lang: 'en' });
+  const ink = await quiet.evaluate(async () => {
+    document.getElementById('ws-learn-btn').click();
+    const points = Array.from({ length: 120 }, (_, i) => [i, 18 + 6 * Math.sin(i / 9), 14 + 9 * Math.sin(i / 5)]);
+    window.__cwTest.workerMessage({ type: 'trace', json: JSON.stringify({ channel: 0, t0: 0, t1: 119, points }) });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const c = document.getElementById('learn-trace');
+    const g = c.getContext('2d');
+    const count = (x, y, w, h) => { const d = g.getImageData(x, y, w, h).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i] > 0; return n; };
+    const half = Math.round(c.width / 2);
+    return { words: count(0, 0, half, 14), strip: count(half, 0, half, 14), plot: count(half, 14, half, c.height - 14) };
+  });
+  await quiet.close();
+  check('the lines do not cross the legend (T67.38p)', ink.words > 0 && ink.strip === 0 && ink.plot > 0, JSON.stringify(ink));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));
 }

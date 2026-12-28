@@ -154,9 +154,14 @@ try {
     window.__cw.wide.cursor = 0;
   });
   await page.selectOption('#iq-run-speed', '1000000');
+  await page.click('#clear-btn');
+  check('a Clear in the run can be taken back', await page.isVisible('#undo-clear-btn'));
   await page.click('#iq-run-from-cursor');
   await page.waitForFunction(() => /DL1ABC/.test(window.__cwTest.text()), null, { timeout: 120000 });
   check('a jump back plays the text again from the start', true);
+  // the text can still be the end of the playback before the jump; the undo would go by itself after ten seconds
+  const undoEnded = await page.waitForSelector('#undo-clear-btn', { state: 'hidden', timeout: 5000 }).then(() => true, () => false);
+  check('and the Clear before it cannot be taken back any more: the text would stand twice', undoEnded);
 
   // a row that is no track of the run (every row of a file without a centre frequency is one): the line under the picture says so
   await q(() => {
@@ -191,6 +196,55 @@ try {
   await page.click('#wide-info-btn');
   await page.click('#iq-close');
   check('closing the file brings the view back and the footer follows', await q(() => document.getElementById('mode-select').value === 'single' && /Jeden/.test(document.getElementById('status-mode').textContent)), await q(() => `${document.getElementById('mode-select').value} ${document.getElementById('status-mode').textContent}`));
+  // T67.50a: a centre frequency typed for a file that has none is in the rows, the copy, the file and the picture, whenever it is typed
+  await page.setInputFiles('#open-wav-input', { name: 'plain.wav', mimeType: 'audio/wav', buffer: iqWav(20, [['CQ CQ DE DL1ABC DL1ABC K', -20000, 1]]) });
+  await page.waitForFunction(() => window.__cw.wide && window.__cw.wide.state === 'ready' && window.__cw.wide.grid && !document.getElementById('iq-run-decode').disabled, null, { timeout: 60000 });
+  const labels = () => q(() => [...window.__cw.transcript.freq.values()].map((f) => Math.round(f)));
+  const near = (list, hz) => list.length > 0 && list.every((f) => Math.abs(f - hz) < 60);
+  await page.click('#iq-run-decode');
+  await page.waitForFunction(() => window.__cw.iqRun && window.__cw.iqRun.pos && window.__cw.iqRun.pos.start !== null, null, { timeout: 120000 });
+  await page.click('#iq-run-play');
+  await page.waitForFunction(() => /DL1ABC/.test(window.__cwTest.text()), null, { timeout: 120000 });
+  check('without a centre frequency the rows have the offset', near(await labels(), -20000), JSON.stringify(await labels()));
+  await page.waitForFunction(() => window.__cw.iqRun.state.phase === 'done' && window.__cw.iqRun.pos.finished, null, { timeout: 240000 });
+  if (!(await page.isVisible('#iq-center-input'))) await page.click('#wide-info-btn');
+  await page.fill('#iq-center-input', '7030');
+  await page.press('#iq-center-input', 'Enter');
+  const moved = await page.waitForFunction(() => { const f = [...window.__cw.transcript.freq.values()]; return f.length > 0 && f.every((x) => Math.abs(x - 7010000) < 60) && /DL1ABC/.test(window.__cwTest.text()); }, null, { timeout: 20000 }).then(() => true, () => false);
+  const at = await q(() => ({ row: document.querySelector('#decoded-text .row .label, #decoded-text .row .freq')?.textContent ?? '', plain: window.__cw.transcript.plainText(), tracks: window.__cw.wide.tracks.map((x) => Math.round(x.rf_hz)), select: [...document.getElementById('channel-select').options].map((o) => o.textContent).join('|') }));
+  check('a typed centre frequency moves the rows at once, and the text is there again', moved, JSON.stringify([await labels(), at]));
+  check('the text that is copied and saved has it', /70(10|09)[.,]\d/.test(at.plain) && !/-?20[.,]0/.test(at.plain), at.plain);
+  check('the tracks of the picture have it', near(at.tracks, 7010000), JSON.stringify(at.tracks));
+  check('the list of signals has it as the rows', !/\d{7} Hz/.test(at.select), at.select);
+  await page.click('#run-btn');
+  await page.waitForFunction(() => window.__cw.state === 'idle' && !window.__cw.iqRun, null, { timeout: 30000 });
+  const shown = () => q(() => window.__cw.transcript.plainText());
+  const says = (khz) => page.waitForFunction((k) => { const s = window.__cw.transcript.plainText(); return s.includes(k) && /DL1ABC/.test(s) && s.trim().split('\n').every((l) => l.includes(`${k},`)); }, khz, { timeout: 5000 }).then(() => true, () => false);
+  await page.fill('#iq-center-input', '7040');
+  check('also after Stop', (await says('7020')) && near(await labels(), 7020000), await shown());
+  await page.click('#clear-btn');
+  await page.fill('#iq-center-input', '7050');
+  await page.press('#iq-center-input', 'Enter');
+  await page.click('#undo-clear-btn');
+  check('and in the rows that an Undo brings back', await says('7030'), await shown());
+  await page.fill('#iq-center-input', '');
+  const none = await page.waitForFunction(() => window.__cw.transcript.plainText().includes('-20000 Hz'), null, { timeout: 5000 }).then(() => true, () => false);
+  check('a centre that is taken away gives the offset back', none, await shown());
+  // typed during the decoding, and while Stop ends the run
+  await page.click('#iq-run-decode');
+  await page.waitForFunction(() => window.__cw.iqRun && window.__cw.iqRun.state, null, { timeout: 30000 });
+  await page.fill('#iq-center-input', '7030');
+  await page.press('#iq-center-input', 'Enter');
+  await page.waitForFunction(() => window.__cw.iqRun.pos && window.__cw.iqRun.pos.start !== null, null, { timeout: 120000 });
+  if (await q(() => !window.__cw.iqRun.playing)) await page.click('#iq-run-play');
+  await page.waitForFunction(() => /DL1ABC/.test(window.__cwTest.text()), null, { timeout: 120000 });
+  check('typed during the decoding it is in the first rows', await says('7010'), await shown());
+  await page.fill('#iq-center-input', '7040');
+  await page.click('#run-btn');
+  await page.waitForFunction(() => window.__cw.state === 'idle' && !window.__cw.iqRun, null, { timeout: 30000 });
+  check('typed just before Stop it is not lost', await says('7020'), await shown());
+  await page.shot('iq-run-typed-centre.png');
+  await page.click('#iq-close');
   check('no error and no page error', (await q(() => document.getElementById('error-banner').hidden)) && page.errors.length === 0, page.errors.join(' | '));
 } catch (err) {
   check('the test ran to the end', false, String(err && err.stack ? err.stack : err));

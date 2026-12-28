@@ -327,7 +327,7 @@ pub(crate) mod tests {
             noise_dbfs: -50.0,
             stations,
         };
-        let d = std::env::temp_dir().join(format!("cw-app-iqrun-{}-{tag}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-iqrun-{}-{tag}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("s.wav");

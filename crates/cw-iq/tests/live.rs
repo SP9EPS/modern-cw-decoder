@@ -44,7 +44,7 @@ fn three() -> IqScene {
 
 /// Writes the scene as a 32-bit float file and returns the frames as the file path reads them.
 fn write_file(sc: &IqScene, name: &str) -> (PathBuf, Vec<(f32, f32)>) {
-    let d = std::env::temp_dir().join(format!("cw-iq-live-{}-{name}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-live-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let frames = render_iq(sc);

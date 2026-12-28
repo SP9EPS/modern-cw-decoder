@@ -13,7 +13,8 @@
 //!   no conclusion);
 //! - nothing here knows which stations were worked or which multipliers they give (T50.6 is struck out of M50).
 
-use crate::radar::{Freshness, PhaseKind, RadarMode, RadarRow};
+use crate::radar::{Freshness, PhaseKind, RadarCall, RadarMode, RadarRow};
+use crate::sender::without_portable_suffix;
 use crate::station_grade::{S10_DB, S5_DB};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,6 +230,8 @@ pub struct Reason {
 pub enum Outside {
     /// Worked already on this band in this mode (N1MM, FUNC2.4).
     Worked,
+    /// It is the operator's own callsign (T67.46a).
+    Own,
     /// The channel closed.
     Closed,
     /// The newest reading is older than [`PREPARE_S`].
@@ -373,7 +376,7 @@ pub fn score_row(row: &RadarRow, profile: &Profile) -> Score {
         score.parts.push(Part {
             component: Component::Tempo,
             weight: w[1],
-            value: row.wpm.map(|r| tempo_value(r, profile.own_wpm)),
+            value: speed_of(row).map(|r| tempo_value(r, profile.own_wpm)),
         });
     }
     // the quality: the level (CW) times how clean the text is
@@ -477,7 +480,7 @@ fn reason_of(c: Component, row: &RadarRow, group: Group) -> Option<Reason> {
             }),
             _ => None,
         },
-        Component::Tempo => fact(ReasonKind::TempoOk, row.wpm),
+        Component::Tempo => fact(ReasonKind::TempoOk, speed_of(row)),
         Component::Quality => match row.snr_db {
             Some(s) if row.mode == RadarMode::Cw => fact(ReasonKind::Strong, Some(s)),
             _ => fact(ReasonKind::TextClean, None),
@@ -487,6 +490,12 @@ fn reason_of(c: Component, row: &RadarRow, group: Group) -> Option<Reason> {
         Component::Call if row.first_call => None,
         Component::Call => fact(ReasonKind::CallSure, None),
     }
+}
+
+/// The speed the points count: the one there is, or the last one there was, so that a station does not leave the queue for the moment in which its
+/// letters do not fit its keying (T67.33f).
+fn speed_of(row: &RadarRow) -> Option<f32> {
+    row.wpm.or(row.last_wpm)
 }
 
 /// What speaks against the station or leaves it open.
@@ -505,7 +514,7 @@ fn caveats_of(row: &RadarRow, score: &Score, profile: &Profile) -> Vec<Reason> {
         _ => {}
     }
     if row.mode == RadarMode::Cw {
-        if let Some(r) = row.wpm {
+        if let Some(r) = speed_of(row) {
             let x = r / profile.own_wpm.max(1.0);
             if x > 1.25 {
                 push(ReasonKind::TempoFast, Some(r));
@@ -1143,6 +1152,39 @@ impl NextQueue {
         self.here = None;
     }
 
+    /// Takes back the queue from before a new epoch, with that epoch: its places, its choice and who was left out. What the operator chose or pinned since
+    /// then stays, and so does where the radio is.
+    fn take_back(&mut self, old: NextQueue) {
+        let since = std::mem::replace(self, old);
+        self.now_s = self.now_s.max(since.now_s);
+        self.freeze_until = self.freeze_until.max(since.freeze_until);
+        self.selected = since.selected.or(self.selected);
+        if since.pinned.is_some() {
+            (self.pinned, self.pin_call) = (since.pinned, since.pin_call);
+        }
+        let same = |a: &Here, b: &Here| a.tone_hz == b.tone_hz && a.call == b.call;
+        let stays = since.here.as_ref().zip(self.here.as_ref());
+        if !stays.is_some_and(|(a, b)| same(a, b)) {
+            self.here = since.here;
+        }
+        for a in since.away {
+            if !self
+                .away
+                .iter()
+                .any(|b| a.back == b.back && a.call == b.call)
+            {
+                self.away.push(a);
+            }
+        }
+        let here = self.here_channel();
+        for x in [&mut self.pinned, &mut self.selected, &mut self.previous] {
+            x.take_if(|c| here == Some(*c));
+        }
+        let pinned = self.pinned;
+        self.slots
+            .retain(|c| Some(*c) != here && Some(*c) != pinned);
+    }
+
     fn in_queue(&self, c: u32) -> bool {
         self.pinned == Some(c) || self.slots.contains(&c)
     }
@@ -1337,6 +1379,8 @@ pub struct SapView {
 pub struct SapBoard {
     profile: Profile,
     queue: NextQueue,
+    /// The callsign of the operator without a portable suffix, empty when it is not known.
+    own: String,
 }
 
 impl SapBoard {
@@ -1348,6 +1392,21 @@ impl SapBoard {
     /// Sets the preferences of the operator.
     pub fn set_profile(&mut self, profile: Profile) {
         self.profile = profile.sanitized();
+    }
+
+    /// Sets the callsign of the operator, who is never a station of the queue (`""`: not known).
+    pub fn set_own_call(&mut self, call: &str) {
+        self.own = without_portable_suffix(&call.trim().to_uppercase()).to_string();
+    }
+
+    /// Whether the row has the callsign of the operator, a `?` for any letter of it. A callsign with another letter is another station.
+    fn is_own(&self, row: &RadarRow) -> bool {
+        let same = |c: &RadarCall| {
+            let heard = without_portable_suffix(&c.text);
+            let mut letters = heard.bytes().zip(self.own.bytes());
+            heard.len() == self.own.len() && letters.all(|(a, b)| a == b || a == b'?')
+        };
+        !self.own.is_empty() && row.call.as_ref().is_some_and(same)
     }
 
     /// The preferences.
@@ -1370,8 +1429,11 @@ impl SapBoard {
     ) -> SapView {
         let mut scores = score_rows(rows, &self.profile);
         for (s, r) in scores.iter_mut().zip(rows) {
-            if s.outside.is_none() && worked(r) {
-                s.outside = Some(Outside::Worked);
+            if s.outside.is_none() && (self.is_own(r) || worked(r)) {
+                s.outside = Some(match self.is_own(r) {
+                    true => Outside::Own,
+                    false => Outside::Worked,
+                });
                 s.group = Group::Watch;
             }
         }
@@ -1404,6 +1466,11 @@ impl SapBoard {
         self.queue.forget_here();
     }
 
+    /// Takes back the queue `old` from before a Clear, with the rows of its epoch ([`crate::radar::RadarBoard::take_back`]); the preferences are those of now.
+    pub fn take_back(&mut self, old: SapBoard) {
+        self.queue.take_back(old.queue);
+    }
+
     /// The queue (for the measurement).
     pub fn queue(&self) -> &NextQueue {
         &self.queue
@@ -1413,7 +1480,7 @@ impl SapBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::radar::{Doubt, PhaseSource, RadarCall, RadarPhase};
+    use crate::radar::{Doubt, PhaseSource, RadarPhase};
 
     fn item(channel: u32, points: u32, wake: f64) -> QueueItem {
         QueueItem {
@@ -1770,6 +1837,7 @@ mod tests {
             freshness: Freshness::Live,
             closed_for_s: None,
             wpm: Some(22.0),
+            last_wpm: None,
             baud: None,
             shift_hz: None,
             snr_db: Some(14.0),
@@ -2072,6 +2140,24 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_that_is_lost_for_a_moment_does_not_change_the_points() {
+        // T67.33f
+        let known = with_phase(base(), PhaseKind::Cq, false);
+        let mut lost = known.clone();
+        (lost.wpm, lost.last_wpm) = (None, known.wpm);
+        let (a, b) = (
+            score_row(&known, &profile22()),
+            score_row(&lost, &profile22()),
+        );
+        assert!(a.points.is_some());
+        assert_eq!((a.points, &a.reasons), (b.points, &b.reasons));
+        // never measured: no speed part, as before
+        lost.last_wpm = None;
+        let c = score_row(&lost, &profile22());
+        assert!(c.coverage < a.coverage);
+    }
+
+    #[test]
     fn the_repeated_cq_counts_up_to_four_and_the_quiet_strategy_prefers_it() {
         let p = Profile {
             own_wpm: 22.0,
@@ -2302,6 +2388,72 @@ mod tests {
         );
     }
 
+    /// The undo of a Clear brings the queue from before back, and what the operator did since then stays.
+    #[test]
+    fn a_queue_taken_back_after_a_clear_keeps_what_was_done_since() {
+        let rows: Vec<RadarRow> = (1..=6).map(|c| cq_row(c, 22.0, c)).collect();
+        let mut before = NextQueue::new();
+        step(&mut before, 100.0, &rows);
+        let order = before.view().slots.clone();
+        act(&mut before, ActionKind::TogglePin, Some(order[0]), 100.1);
+        act(&mut before, ActionKind::Skip, Some(order[1]), 100.2);
+        step(&mut before, 100.3, &rows);
+        assert_eq!(before.view().pinned, Some(order[0]));
+        // the Clear: the board of the Radar has a new epoch
+        let cleared = || {
+            let mut q = before.clone();
+            q.update(101.0, 1, &rows, &score_rows(&rows, &profile22()));
+            assert_eq!((q.view().pinned, q.view().away.len()), (None, 0));
+            q
+        };
+        let since = |q: &mut NextQueue, kind, channel| {
+            let channel = Some(channel);
+            let a = Action {
+                kind,
+                epoch: 1,
+                channel,
+            };
+            assert_eq!(q.act(a, 101.1), Outcome::Applied);
+        };
+        let left_out = |q: &NextQueue, c: u32| q.away.iter().any(|a| a.channel == Some(c));
+        // nothing was done: the pin and who was left out are those from before, in their epoch
+        let mut q = cleared();
+        q.take_back(before.clone());
+        assert_eq!((q.epoch, q.view().pinned), (0, Some(order[0])));
+        assert!(left_out(&q, order[1]) && q.away.len() == 1);
+        assert_eq!(q.slots, before.slots);
+        assert!((q.now_s - 101.0).abs() < 1e-9, "the clock does not go back");
+        // a pin, a choice and a skip since then
+        let mut q = cleared();
+        let now = q.view().slots.clone();
+        since(&mut q, ActionKind::TogglePin, now[0]);
+        since(&mut q, ActionKind::Skip, now[1]);
+        since(&mut q, ActionKind::Select, now[2]);
+        q.take_back(before.clone());
+        assert_eq!(q.view().pinned, Some(now[0]));
+        assert_eq!(q.view().selected, Some(now[2]));
+        assert!(left_out(&q, now[1]) && left_out(&q, order[1]));
+        assert!(!q.slots.contains(&now[0]), "the pinned one has no place");
+        // the radio went to a station: it is no proposal
+        let mut q = cleared();
+        let here = before.slots[0];
+        q.set_here(1, here, 520.0, "F5IN");
+        q.take_back(before.clone());
+        assert_eq!(q.here_channel(), Some(here));
+        assert!(!q.slots.contains(&here));
+        // and through the board, whose preferences are those of now
+        let old = SapBoard {
+            queue: before.clone(),
+            ..SapBoard::default()
+        };
+        let mut board = SapBoard {
+            queue: cleared(),
+            ..SapBoard::default()
+        };
+        board.take_back(old);
+        assert_eq!(board.queue().view().pinned, Some(order[0]));
+    }
+
     #[test]
     fn back_undoes_a_skip_first_and_then_the_choice_before_it() {
         let rows = vec![cq_row(1, 22.0, 1), cq_row(2, 22.0, 2), cq_row(3, 22.0, 3)];
@@ -2453,6 +2605,33 @@ mod tests {
             ),
             Outcome::Cancelled
         );
+    }
+
+    /// The run station that answers the operator sends the callsign of the operator, which is then that of its channel (T67.46a).
+    #[test]
+    fn the_operator_is_never_a_station_of_the_queue() {
+        let mut rows = [
+            calling(1, 600.0, "SP9XYZ"),
+            calling(2, 900.0, "SP9XYA"),
+            calling(3, 1200.0, "SP9XYZ/P"),
+            calling(4, 1500.0, "SP9X?Z"),
+        ];
+        rows[0].cq_count = 3;
+        for own in ["SP9XYZ", " sp9xyz/p "] {
+            let mut b = SapBoard::new();
+            b.set_own_call(own);
+            for t in [99.0, 120.0] {
+                let v = b.update(t, 0, &rows);
+                // a similar callsign is another station
+                assert_eq!(v.queue.slots, [2], "{own}");
+                assert_eq!(v.queue.next_station(), Some(2));
+                let out: Vec<_> = v.scores.iter().map(|s| s.outside).collect();
+                let own = Some(Outside::Own);
+                assert_eq!(out, [own, None, own, own]);
+            }
+        }
+        // without a callsign nobody is left out
+        assert_eq!(SapBoard::new().update(99.0, 0, &rows).queue.slots.len(), 3);
     }
 
     #[test]

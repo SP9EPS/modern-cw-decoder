@@ -17,7 +17,6 @@ use cw_sim::scenario::{Scenario, Station};
 use cw_sim::tx::TxParams;
 use cw_testkit::blocks;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const TEXT: &str = "CQ TEST DE SP9ABC SP9ABC TEST";
 
@@ -25,15 +24,11 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A callsign book with the station of [`TEXT`] in it, written once for all the tests.
+/// A callsign book with the station of [`TEXT`] in it, in the folder of the test.
 fn book() -> PathBuf {
-    static BOOK: OnceLock<PathBuf> = OnceLock::new();
-    let write = || {
-        let path = std::env::temp_dir().join(format!("cw-second-scp-{}.txt", std::process::id()));
-        std::fs::write(&path, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
-        path
-    };
-    BOOK.get_or_init(write).clone()
+    let path = cw_testkit::temp_dir().join("cw-second-scp.txt");
+    std::fs::write(&path, "# test\nSP9ABC\nDL1XYZ\n").unwrap();
+    path
 }
 
 fn sound(text: &str, wpm: f64, snr_db: f64, seed: u64) -> Vec<f32> {
@@ -44,8 +39,17 @@ fn keyed_by(fist: Fist, text: &str, snr_db: f64, seed: u64) -> Vec<f32> {
     clip(fist, text, snr_db, seed).0
 }
 
+/// The sound of `text` by a machine at the tone `hz`.
+fn tone(text: &str, wpm: f64, snr_db: f64, seed: u64, hz: f64) -> Vec<f32> {
+    clip_at(Fist::machine(wpm), text, snr_db, seed, hz).0
+}
+
 /// The sound of `text`, 2 s of noise before it and 3 s after it, and when the key was down.
 fn clip(fist: Fist, text: &str, snr_db: f64, seed: u64) -> (Vec<f32>, Vec<Mark>) {
+    clip_at(fist, text, snr_db, seed, 600.0)
+}
+
+fn clip_at(fist: Fist, text: &str, snr_db: f64, seed: u64, hz: f64) -> (Vec<f32>, Vec<Mark>) {
     let sc = Scenario {
         seed,
         lead_in_s: 2.0,
@@ -54,7 +58,7 @@ fn clip(fist: Fist, text: &str, snr_db: f64, seed: u64) -> (Vec<f32>, Vec<Mark>)
         primary: Station {
             text: text.into(),
             fist,
-            tx: TxParams::clean(600.0),
+            tx: TxParams::clean(hz),
             fading: Fading::None,
         },
         callsigns: vec![],
@@ -109,6 +113,9 @@ fn opinion(at_once: usize) -> Option<SecondOpinion> {
         at_once,
         talk: false,
         in_parts: false,
+        later_sound: false,
+        one_station: false,
+        foreign: None,
     })
 }
 
@@ -369,10 +376,11 @@ fn a_slow_station_sends_whole_words() {
     }
 }
 
-/// The second opinion of a program that listens to one station.
+/// The second opinion of a live program.
 fn in_parts() -> Option<SecondOpinion> {
     opinion(0).map(|s| SecondOpinion {
         in_parts: true,
+        later_sound: true,
         ..s
     })
 }
@@ -419,17 +427,280 @@ fn a_transmission_in_parts_is_corrected_while_it_goes_on() {
     assert!(!ev.iter().any(settled));
 }
 
+/// T74.1b: a conversation hears two seconds more after a segment; the text is whole, nothing comes too late, and the switch turns it off.
 #[test]
-fn several_channels_read_whole_transmissions() {
-    let audio = sound(TEXT, 22.0, -9.0, 7);
-    let run = |second| {
-        let mut cfg = config("models/cw-v1-s-v7", second);
-        cfg.mode = Mode::Multi { max_channels: 2 };
+fn a_conversation_hears_more_of_the_sound_after_a_segment() {
+    let reference = [TEXT; 4].join(" = ");
+    let audio = sound(&reference, 22.0, 0.0, 7);
+    let run = |later_sound| {
+        let second = in_parts().map(|s| SecondOpinion { later_sound, ..s });
+        let mut cfg = many(second, true);
+        cfg.mode = config("models/cw-v1-s-v7", None).mode;
         waits(cfg, &audio).1
     };
-    let (whole, parts) = (run(opinion(0)), run(in_parts()));
-    assert!(!revisions(&whole).is_empty());
-    assert_eq!(format!("{parts:?}"), format!("{whole:?}"));
+    let (rule, today) = (run(true), run(false));
+    assert_eq!(chars(&rule), chars(&today));
+    for ev in [&rule, &today] {
+        assert_eq!(shown(ev).trim(), reference);
+        let (text, _) = final_text(ev);
+        assert_eq!(cw_core::decoder::chars_to_string(&text).trim(), reference);
+        let late = |e: &EngineEvent| matches!(e, EngineEvent::Settled { late, .. } if *late > 0);
+        assert!(!ev.iter().any(late));
+    }
+    // other borders
+    let ends = |ev: &[EngineEvent]| -> Vec<f64> {
+        let end = |e: &EngineEvent| match e {
+            EngineEvent::Settled { t, .. } => Some(*t),
+            _ => None,
+        };
+        ev.iter().filter_map(end).collect()
+    };
+    assert!(ends(&rule).len() >= 3 && ends(&rule) != ends(&today));
+}
+
+/// The events of one channel.
+fn of_channel(ev: &[EngineEvent], id: u32) -> Vec<EngineEvent> {
+    let own = |e: &&EngineEvent| match e {
+        EngineEvent::ChannelOpened { channel, .. }
+        | EngineEvent::ChannelClosed { channel, .. }
+        | EngineEvent::Char { channel, .. }
+        | EngineEvent::Revision { channel, .. }
+        | EngineEvent::FinalText { channel, .. } => *channel == id,
+        _ => false,
+    };
+    ev.iter().filter(own).cloned().collect()
+}
+
+/// T67.32: three stations at once, each with a channel of its own.
+#[test]
+fn several_channels_are_corrected_while_their_stations_send() {
+    let reference = [TEXT; 2].join(" = ");
+    let hz = [500.0, 1100.0, 1900.0];
+    // the noises of the three add up: 4.8 dB more than that of one, so -9 dB each
+    let mut audio: Vec<f32> = Vec::new();
+    for (i, hz) in hz.into_iter().enumerate() {
+        let own = tone(&reference, 22.0 + 4.0 * i as f64, -4.2, 7 + i as u64, hz);
+        audio.resize(audio.len().max(own.len()), 0.0);
+        audio.iter_mut().zip(own).for_each(|(a, x)| *a += x / 3.0);
+    }
+    let run = |second| {
+        let mut cfg = config("models/cw-v1-s-v7", second);
+        cfg.mode = Mode::Multi { max_channels: 4 };
+        waits(cfg, &audio)
+    };
+    let ((late, whole), (soon, parts)) = (run(opinion(0)), run(in_parts()));
+    let longest = |w: &[f64]| w.iter().copied().fold(0.0, f64::max);
+    assert!(longest(&late) > 15.0, "{}", longest(&late));
+    assert!(longest(&soon) < 12.0, "{}", longest(&soon));
+    let opened = |e: &EngineEvent| match e {
+        EngineEvent::ChannelOpened {
+            channel,
+            freq_hz,
+            time_s,
+        } => Some((*channel, *freq_hz, *time_s)),
+        _ => None,
+    };
+    let channels: Vec<_> = parts.iter().filter_map(opened).collect();
+    assert_eq!(channels.len(), 3);
+    // the parts change neither the channels nor the first reading
+    let of_whole: Vec<_> = whole.iter().filter_map(opened).collect();
+    assert_eq!(format!("{channels:?}"), format!("{of_whole:?}"));
+    for (id, freq_hz, _) in channels {
+        let (own, old) = (of_channel(&parts, id), of_channel(&whole, id));
+        assert_eq!(chars(&own), chars(&old), "{freq_hz} Hz");
+        let count = |ev: &[EngineEvent]| revisions(ev).len();
+        assert!(count(&own) > count(&old), "{freq_hz} Hz");
+        // nothing comes twice, out of order or not at all ([`final_text`] looks at the order)
+        assert_eq!(shown(&own).trim(), shown(&old).trim(), "{freq_hz} Hz");
+        let (text, _) = final_text(&own);
+        let text = cw_core::decoder::chars_to_string(&text);
+        assert_eq!(text.trim(), shown(&own).trim(), "{freq_hz} Hz");
+        let mut last = f64::NEG_INFINITY;
+        for e in &own {
+            if let EngineEvent::Revision { t_start, t_end, .. } = e {
+                assert!(*t_start > last, "{freq_hz} Hz: {t_start} after {last}");
+                last = *t_end;
+            }
+        }
+    }
+}
+
+/// The sound of [`TEXT`] twice, and another station 25 Hz above it that sends all the time.
+fn sound_of_two() -> Vec<f32> {
+    let ours = sound(&[TEXT; 2].join(" = "), 22.0, 3.0, 7);
+    let mut theirs = sound(
+        &["UR RST 5NN QTH LONDON NAME JOHN"; 3].join(" "),
+        26.0,
+        60.0,
+        8,
+    );
+    // the second one is moved up by 25 Hz: 600 Hz sampled a little more slowly
+    let at = |n: usize| {
+        let x = n as f64 * 625.0 / 600.0;
+        let (i, part) = (x as usize, x.fract() as f32);
+        let [a, b] = [i, i + 1].map(|i| theirs.get(i).copied().unwrap_or(0.0));
+        a + part * (b - a)
+    };
+    let moved: Vec<f32> = (0..ours.len()).map(at).collect();
+    theirs.clear();
+    ours.iter().zip(moved).map(|(x, y)| x + 0.7 * y).collect()
+}
+
+/// Every event with all it says, kind by kind and in order within a kind: whether a callsign comes just before or just after a final text of the
+/// same block depends on which call finds the search ready, so on the load of the machine.
+fn by_kind(ev: &[EngineEvent]) -> Vec<String> {
+    let mut all: Vec<String> = ev.iter().map(|e| format!("{e:?}")).collect();
+    let kind = |s: &str| s.split([' ', '(']).next().unwrap_or_default().to_string();
+    all.sort_by_key(|s| kind(s));
+    all
+}
+
+#[test]
+fn where_another_station_sends_close_to_ours_the_first_reading_stays() {
+    let audio = sound_of_two();
+    let one = |on| {
+        in_parts().map(|s| SecondOpinion {
+            one_station: on,
+            ..s
+        })
+    };
+    let v7 = "models/cw-v1-s-v7";
+    let seconds = |cfg| {
+        let ev = waits(cfg, &audio).1;
+        let n = revisions(&ev).iter().filter(|r| r.2).count();
+        (n, ev)
+    };
+    let (before, with) = seconds(config(v7, one(false)));
+    let (now, ev) = seconds(config(v7, one(true)));
+    assert!(before >= 2, "{before}");
+    assert_eq!(now, 0);
+    // what the network was not sure of is as unsure in the final text as it was; the second opinion would make it certain
+    let raw = chars(&ev);
+    let unsure = |ev: &[EngineEvent]| {
+        let is_unsure = |c: &&DecodedChar| c.token != SPACE && c.confidence < 0.7;
+        final_text(ev).0.iter().filter(is_unsure).count()
+    };
+    assert!(unsure(&ev) >= 3, "{}", unsure(&ev));
+    assert!(unsure(&ev) > unsure(&with), "{}", unsure(&with));
+    let mut same = 0;
+    for c in &final_text(&ev).0 {
+        let is_it = |r: &&DecodedChar| (r.time_s - c.time_s).abs() < 1e-6 && r.token == c.token;
+        if let Some(r) = raw.iter().find(is_it) {
+            assert!((r.confidence - c.confidence).abs() < 1e-6, "{r:?} {c:?}");
+            same += 1;
+        }
+    }
+    assert!(2 * same > raw.len(), "{same} of {}", raw.len());
+    // a station alone is read as before
+    let alone = sound(TEXT, 22.0, -9.0, 7);
+    let [on, off] = [true, false].map(|on| waits(config(v7, one(on)), &alone).1);
+    assert_eq!(by_kind(&on), by_kind(&off));
+    // with several stations the switch does nothing
+    let [on, off] = [true, false].map(|on| {
+        let mut cfg = config(v7, one(on));
+        cfg.mode = Mode::Multi { max_channels: 2 };
+        waits(cfg, &audio).1
+    });
+    assert_eq!(by_kind(&on), by_kind(&off));
+}
+
+/// Two stations that send at the same time, at 500 and 1100 Hz.
+fn two_stations(texts: [&str; 2], wpm: f64, snr_db: f64) -> Vec<f32> {
+    let mut audio: Vec<f32> = Vec::new();
+    for (i, text) in texts.into_iter().enumerate() {
+        let own = tone(text, wpm, snr_db, 7 + i as u64, 500.0 + 600.0 * i as f64);
+        audio.resize(audio.len().max(own.len()), 0.0);
+        audio.iter_mut().zip(own).for_each(|(a, x)| *a += x / 2.0);
+    }
+    audio
+}
+
+fn many(second: Option<SecondOpinion>, talk: bool) -> EngineConfig {
+    let mut cfg = config("models/cw-v1-s-v7", second);
+    cfg.mode = Mode::Multi { max_channels: 4 };
+    if let Some(c) = cfg.context.as_mut().filter(|_| talk) {
+        c.rolling = true;
+        c.lm_path = root().join("models/lm-ragchew-open-v2.json");
+        c.words_path = Some(root().join("databases/scowl-60.txt"));
+        c.abbrev_path = Some(root().join("databases/cw-abbrev.txt"));
+        if let Some(s) = &mut c.second {
+            s.talk = true;
+        }
+    }
+    cfg
+}
+
+/// T67.32: how many readings may run at once does not change what the channels get (SPEC §35), in a contest and in a conversation; the final text of
+/// each is the one that is shown.
+#[test]
+fn the_text_of_several_channels_does_not_depend_on_the_turns() {
+    let contest = [TEXT; 2].join(" = ");
+    let contest = two_stations([&contest, &contest], 22.0, -6.0);
+    const TALK: &str = "R R TNX FER CALL = UR RST 579 579 = NAME IS ADAM ADAM = QTH WARSAW = HW CPY ? DL1XYZ DE SP9ABC K";
+    let talk = two_stations([TALK, TALK], 20.0, -5.0);
+    for (audio, is_talk) in [(contest, false), (talk, true)] {
+        let of = |at_once: usize| {
+            let second = in_parts().map(|s| SecondOpinion { at_once, ..s });
+            let (_, ev) = waits(many(second, is_talk), &audio);
+            let opened = |e: &EngineEvent| match e {
+                EngineEvent::ChannelOpened { channel, .. } => Some(*channel),
+                _ => None,
+            };
+            let ids: Vec<u32> = ev.iter().filter_map(opened).collect();
+            let own = ids.iter().map(|id| of_channel(&ev, *id));
+            let texts = own.map(|ev| (chars(&ev), revisions(&ev), final_text(&ev), shown(&ev)));
+            texts.collect::<Vec<_>>()
+        };
+        let all = of(0);
+        assert_eq!(all.len(), 2, "conversation: {is_talk}");
+        for (_, revs, (text, _), shown) in &all {
+            assert!(revs.iter().any(|r| r.2), "{revs:?}");
+            assert_eq!(cw_core::decoder::chars_to_string(text).trim(), shown.trim());
+        }
+        for at_once in [1, 2, 4] {
+            assert_eq!(of(at_once), all, "{at_once}, conversation: {is_talk}");
+        }
+    }
+}
+
+/// T67.32: Stop, another mode and a turn of the dial come in the middle of a part: every channel ends with the final text of all that it has shown, and
+/// the next mode begins anew.
+#[test]
+fn what_ends_in_the_middle_of_a_part_has_its_final_text() {
+    let reference = [TEXT; 2].join(" = ");
+    let audio = two_stations([&reference, &reference], 22.0, -6.0);
+    let single = Mode::Fixed { freq_hz: 500.0 };
+    for what in ["stop", "mode", "dial"] {
+        let mut e = Engine::new(many(in_parts(), false)).unwrap();
+        let mut ev = Vec::new();
+        // 10.0 s: the first parts are over, the next ones are not
+        for (i, b) in audio.chunks(800).enumerate() {
+            if i == 100 {
+                match what {
+                    "stop" => break,
+                    "mode" => e.set_mode(single.clone(), &mut ev),
+                    _ => {
+                        e.turn_dial(1.0, &mut ev);
+                    }
+                }
+            }
+            e.push_audio(b, &mut ev);
+        }
+        e.finish(&mut ev);
+        let opened = |e: &EngineEvent| match e {
+            EngineEvent::ChannelOpened { channel, .. } => Some(*channel),
+            _ => None,
+        };
+        let ids: Vec<u32> = ev.iter().filter_map(opened).collect();
+        assert_eq!(ids.len(), if what == "mode" { 3 } else { 2 }, "{what}");
+        for id in ids {
+            let own = of_channel(&ev, id);
+            let (text, _) = final_text(&own);
+            let text = cw_core::decoder::chars_to_string(&text);
+            assert!(text.contains("CQ TEST DE SP9"), "{what}: {text}");
+            assert_eq!(text.trim(), shown(&own).trim(), "{what}");
+        }
+    }
 }
 
 #[test]
@@ -663,6 +934,9 @@ fn a_missing_character_model_is_named_and_the_classic_decoder_needs_none() {
         at_once: 0,
         talk: false,
         in_parts: false,
+        later_sound: false,
+        one_station: false,
+        foreign: None,
     });
     match Engine::new(config("testdata/model-tiny", missing.clone())).err() {
         Some(EngineError::Context(m)) => assert!(m.contains("no/such/lm.json"), "{m}"),
@@ -672,4 +946,103 @@ fn a_missing_character_model_is_named_and_the_classic_decoder_needs_none() {
     cfg.decoder = DecoderKind::Classic;
     let audio = sound(TEXT, 22.0, 15.0, 9);
     assert!(revisions(&run(cfg, &[&audio])).is_empty());
+}
+
+/// How the reading ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Sound,
+    Here,
+    Mode,
+}
+
+fn read_until(cfg: &EngineConfig, audio: &[f32], ends: Ends) -> Vec<EngineEvent> {
+    let mut e = Engine::new(cfg.clone()).unwrap();
+    let mut ev = Vec::new();
+    for b in blocks(audio) {
+        e.push_audio(b, &mut ev);
+    }
+    match ends {
+        Ends::Sound => {}
+        Ends::Here => e.end_here(),
+        Ends::Mode => {
+            e.end_here();
+            e.set_mode(Mode::Fixed { freq_hz: 900.0 }, &mut ev);
+        }
+    }
+    e.finish(&mut ev);
+    ev
+}
+
+/// T67.50 nr 3: `SP9ABC` that the program cut stood on the list as `SP9AB`.
+#[test]
+fn a_word_that_the_program_cuts_is_no_callsign_and_its_text_stays() {
+    let (audio, marks) = clip(Fist::machine(22.0), "CQ TEST DE SP9ABC", 25.0, 3);
+    let end = marks.last().unwrap().t_off;
+    let calls = |ev: &[EngineEvent]| -> Vec<String> {
+        let mut out = Vec::new();
+        for e in ev {
+            match e {
+                EngineEvent::CallCandidate(c) => out.push(c.text.clone()),
+                EngineEvent::FinalText { calls, .. } => {
+                    out.extend(calls.iter().map(|c| c.text.clone()));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let mut wrong_before = 0;
+    // a change of the mode gives no last letter for about half a second after its last element: what is there is `SP9AB`
+    for wpm in [22.0, 28.0, 35.0] {
+        let (audio, marks) = clip(Fist::machine(wpm), "CQ TEST DE SP9ABC", 25.0, 3);
+        let end = marks.last().unwrap().t_off;
+        for second in [None, opinion(4)] {
+            let cfg = config("models/cw-v1-s-v7", second);
+            for after in 0..=15 {
+                let upto = ((end + 0.04 * f64::from(after)) * 8000.0) as usize;
+                for ends in [Ends::Mode, Ends::Here] {
+                    let calls = calls(&read_until(&cfg, &audio[..upto], ends));
+                    let whole = calls.iter().all(|c| c == "SP9ABC");
+                    assert!(whole, "{wpm} WPM, {after}, {ends:?}: {calls:?}");
+                    // from a word gap on the end of the program's reading loses nothing
+                    if ends == Ends::Here && 0.04 * f64::from(after) > 8.5 * 1.2 / wpm {
+                        assert!(
+                            !calls.is_empty(),
+                            "{wpm} WPM, {after}: the callsign is lost"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for second in [None, opinion(4)] {
+        let cfg = config("models/cw-v1-s-v7", second);
+        for back in (0..22).step_by(3) {
+            // from the end of the last element back through the callsign
+            let upto = ((end - 0.1 * f64::from(back)) * 8000.0) as usize;
+            let sound = read_until(&cfg, &audio[..upto], Ends::Sound);
+            let here = read_until(&cfg, &audio[..upto], Ends::Here);
+            assert_eq!(chars(&sound), chars(&here), "the text stays, {back}");
+            assert_eq!(revisions(&sound), revisions(&here), "{back}");
+            wrong_before += usize::from(!calls(&sound).is_empty());
+            for ends in [Ends::Here, Ends::Mode] {
+                let ev = read_until(&cfg, &audio[..upto], ends);
+                assert_eq!(calls(&ev), Vec::<String>::new(), "{ends:?} {back}");
+            }
+            assert!(!sound
+                .iter()
+                .any(|e| matches!(e, EngineEvent::WordCut { .. })));
+        }
+        // the station has ended its word: it counts, whoever ends the reading
+        let upto = ((end + 1.0) * 8000.0) as usize;
+        for ends in [Ends::Sound, Ends::Here, Ends::Mode] {
+            let ev = read_until(&cfg, &audio[..upto], ends);
+            assert!(calls(&ev).contains(&"SP9ABC".to_string()), "{ends:?}");
+        }
+    }
+    assert!(
+        wrong_before >= 10,
+        "the test must hear cut callsigns: {wrong_before}"
+    );
 }

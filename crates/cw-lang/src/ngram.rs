@@ -434,7 +434,7 @@ mod tests {
                 assert_eq!(m.score(&h, tok).to_bits(), back.score(&h, tok).to_bits());
             }
         }
-        let path = std::env::temp_dir().join(format!("cw-lm-{}.json", std::process::id()));
+        let path = cw_testkit::temp_dir().join(format!("cw-lm-{}.json", std::process::id()));
         m.save(&path).unwrap();
         assert_eq!(NgramModel::load(&path).unwrap(), m);
         std::fs::remove_file(&path).ok();

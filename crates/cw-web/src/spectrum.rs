@@ -88,6 +88,11 @@ impl SpectrumRows {
         self.finder.heard_hz()
     }
 
+    /// A clear keyed signal somewhere else than at the tone of the decoder ([`TrackFinder::elsewhere`]): its tone, Hz.
+    pub fn elsewhere(&mut self, tone_hz: f64, reach_hz: f64, shown: (f64, f64)) -> Option<f64> {
+        self.finder.elsewhere(tone_hz, reach_hz, shown)
+    }
+
     /// Frequencies (Hz) of the confirmed tracks seen in the rows so far, ascending (T39.67): the page snaps a click to one.
     pub fn track_freqs(&self) -> Vec<f64> {
         self.finder.tracks_hz()

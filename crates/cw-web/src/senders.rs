@@ -2,6 +2,7 @@
 //! rule is `cw_lang::qsonotes::paragraph_sender` (the callsign after `DE`, else the one before
 //! the closing `K` / `KN`); nothing is guessed.
 
+use crate::words::ParagraphText;
 use cw_lang::qsonotes::{has_two_senders, paragraph_sender};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -15,7 +16,7 @@ pub struct Sender {
     pub t_start: f64,
     /// The callsign.
     pub label: String,
-    /// It is the operator's own callsign (the page writes "JA").
+    /// It is the operator's own callsign (the page writes its word for "mine").
     pub mine: bool,
 }
 
@@ -30,6 +31,8 @@ pub const MAX_PARA_WORDS: usize = 1024;
 struct Para {
     t_start: f64,
     words: Vec<String>,
+    /// Stream time of the first letter of the last of them.
+    last_start: f64,
     label: Option<String>,
     /// Sent while the radio's PTT was on (T40.9): the sender is the operator whatever the text says.
     own: bool,
@@ -122,17 +125,13 @@ impl SenderTracker {
         })
     }
 
-    /// A revision changed the text of the paragraph that began at `para_t_start`: `words` are its finished words as the page shows them now.
+    /// A revision changed the text of the paragraph that began at `para.t_start`: `para.words` are its finished words as the page shows them now.
     /// The label is made from them again (the own transmission stays the operator's). Returns the sender when the label changed; an
     /// empty label when the corrected text takes it away. Only the newest paragraph keeps its words; an older one is judged by the
     /// words given.
-    pub fn on_revision(
-        &mut self,
-        channel: u32,
-        para_t_start: f64,
-        words: &[String],
-    ) -> Option<Sender> {
-        let mut kept: Vec<String> = words.to_vec();
+    pub fn on_revision(&mut self, channel: u32, para: &ParagraphText) -> Option<Sender> {
+        let para_t_start = para.t_start;
+        let mut kept: Vec<String> = para.words.clone();
         if kept.len() > MAX_PARA_WORDS {
             kept.drain(..kept.len() - MAX_PARA_WORDS);
         }
@@ -147,6 +146,7 @@ impl SenderTracker {
         {
             let old = p.label.clone();
             p.words = kept;
+            p.last_start = para.last_start;
             (old, p.own, true)
         } else {
             let o = self
@@ -179,21 +179,32 @@ impl SenderTracker {
         })
     }
 
-    /// A word of the paragraph is finished. Returns the sender when it is now known or changed.
-    pub fn on_word(&mut self, channel: u32, word: &str) -> Option<Sender> {
+    /// A word of the paragraph that began at `t_start` is finished. Returns the sender when it is now known or changed. At slow keying a pause
+    /// can end a word that goes on: it comes again whole, with the same beginning, and takes the place of its first piece.
+    pub fn on_word(&mut self, channel: u32, t_start: f64, word: &str) -> Option<Sender> {
         let p = self.paras.get_mut(&channel)?;
         if p.own {
             return None;
         }
+        let again = !p.words.is_empty() && (p.last_start - t_start).abs() < 1e-6;
+        // (the sender by the piece: it goes when the whole word names nobody)
+        let by_piece = again && {
+            let refs: Vec<&str> = p.words.iter().map(String::as_str).collect();
+            paragraph_sender(&refs).is_some()
+        };
+        if again {
+            p.words.pop();
+        }
         p.words.push(word.to_string());
+        p.last_start = t_start;
         if p.words.len() > MAX_PARA_WORDS {
             p.words.remove(0);
         }
         let refs: Vec<&str> = p.words.iter().map(String::as_str).collect();
         let Some(label) = paragraph_sender(&refs) else {
             // a label that was announced and the paragraph turned out to have two senders: an empty
-            // label takes it back (a label whose `DE` only dropped out of the kept words stays)
-            if has_two_senders(&refs) {
+            // label takes it back, as one by the first piece of a word (a label whose `DE` only dropped out of the kept words stays)
+            if by_piece || has_two_senders(&refs) {
                 return p.label.take().map(|_| Sender {
                     channel,
                     t_start: p.t_start,
@@ -256,10 +267,20 @@ mod tests {
     use super::*;
 
     fn feed(t: &mut SenderTracker, words: &str) -> Vec<Sender> {
-        words
-            .split(' ')
-            .filter_map(|w| t.on_word(0, w))
+        // (each word has a beginning of its own)
+        let n = t.retained().1 as f64;
+        (words.split(' ').enumerate())
+            .filter_map(|(k, w)| t.on_word(0, 1e3 + n + k as f64, w))
             .collect::<Vec<_>>()
+    }
+
+    /// The text of the paragraph that began at `t_start` after a revision.
+    fn text(t_start: f64, words: &str) -> ParagraphText {
+        ParagraphText {
+            t_start,
+            words: words.split_whitespace().map(String::from).collect(),
+            last_start: 0.5,
+        }
     }
 
     #[test]
@@ -295,7 +316,7 @@ mod tests {
         let got = feed(&mut t, "DL1ABC K");
         assert_eq!(got[0].label, "DL1ABC");
         // a word before a paragraph starts, or on another channel, names nobody
-        assert!(t.on_word(7, "DE").is_none());
+        assert!(t.on_word(7, 1.0, "DE").is_none());
     }
 
     #[test]
@@ -304,13 +325,13 @@ mod tests {
         t.on_paragraph(0, 1.0);
         let got = feed(&mut t, "G3XYZ DE G3XYZ");
         assert_eq!(got.len(), 1);
-        for _ in 0..(3 * MAX_PARA_WORDS) {
-            assert!(t.on_word(0, "BLAH").is_none());
+        for k in 0..(3 * MAX_PARA_WORDS) {
+            assert!(t.on_word(0, 5e3 + k as f64, "BLAH").is_none());
         }
         assert_eq!(t.retained(), (1, MAX_PARA_WORDS));
         // a sender announced in the newest words still counts
-        assert!(t.on_word(0, "DE").is_none());
-        assert_eq!(t.on_word(0, "DL1ABC").unwrap().label, "DL1ABC");
+        assert!(t.on_word(0, 1e4, "DE").is_none());
+        assert_eq!(t.on_word(0, 1e4 + 1.0, "DL1ABC").unwrap().label, "DL1ABC");
         assert_eq!(t.retained(), (1, MAX_PARA_WORDS));
         t.forget(0);
         assert_eq!(t.retained(), (0, 0));
@@ -331,57 +352,77 @@ mod tests {
 
     #[test]
     fn a_revision_corrects_the_label_and_takes_it_away() {
-        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         let mut t = SenderTracker::new("sp9xyz");
         t.on_paragraph(0, 4.0);
         // the network read a wrong callsign after DE
         let got = feed(&mut t, "CQ DE DL1A8C K");
         assert_eq!(got[0].label, "DL1A8C");
         // the revised text shows the right one
-        let s = t.on_revision(0, 4.0, &words("CQ DE DL1ABC K")).unwrap();
+        let s = t.on_revision(0, &text(4.0, "CQ DE DL1ABC K")).unwrap();
         assert_eq!(
             (s.label.as_str(), s.t_start, s.mine),
             ("DL1ABC", 4.0, false)
         );
-        assert!(t.on_revision(0, 4.0, &words("CQ DE DL1ABC K")).is_none());
+        assert!(t.on_revision(0, &text(4.0, "CQ DE DL1ABC K")).is_none());
         // it is the operator's callsign
-        let s = t.on_revision(0, 4.0, &words("CQ DE SP9XYZ K")).unwrap();
+        let s = t.on_revision(0, &text(4.0, "CQ DE SP9XYZ K")).unwrap();
         assert!(s.mine && s.label == "SP9XYZ");
         // the text that names nobody takes the label away: the empty label
-        let s = t.on_revision(0, 4.0, &words("CQ TEST")).unwrap();
+        let s = t.on_revision(0, &text(4.0, "CQ TEST")).unwrap();
         assert_eq!((s.label.as_str(), s.mine), ("", false));
-        assert!(t.on_revision(0, 4.0, &[]).is_none(), "nothing to take away");
+        assert!(
+            t.on_revision(0, &text(4.0, "")).is_none(),
+            "nothing to take away"
+        );
         // the words after it go on from the corrected text
         assert!(feed(&mut t, "DE G3XYZ").iter().any(|s| s.label == "G3XYZ"));
         // no such paragraph, no such channel
-        assert!(t.on_revision(0, 99.0, &words("DE G3XYZ")).is_none());
-        assert!(t.on_revision(3, 4.0, &words("DE G3XYZ")).is_none());
+        assert!(t.on_revision(0, &text(99.0, "DE G3XYZ")).is_none());
+        assert!(t.on_revision(3, &text(4.0, "DE G3XYZ")).is_none());
     }
 
     #[test]
     fn a_revision_of_an_older_paragraph_and_of_an_own_one() {
-        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         let mut t = SenderTracker::new("");
         t.on_paragraph(0, 1.0);
         feed(&mut t, "DE G3XYZ K");
         t.on_paragraph(0, 20.0);
         assert_eq!(feed(&mut t, "DE DL1ABC")[0].label, "DL1ABC");
         // the revision of the first one comes after the second began
-        let s = t.on_revision(0, 1.0, &words("DE G3XYY K")).unwrap();
+        let s = t.on_revision(0, &text(1.0, "DE G3XYY K")).unwrap();
         assert_eq!((s.label.as_str(), s.t_start), ("G3XYY", 1.0));
-        let s = t.on_revision(0, 1.0, &words("CQ")).unwrap();
+        let s = t.on_revision(0, &text(1.0, "CQ")).unwrap();
         assert_eq!(s.label, "");
         // the newest one is untouched
-        assert!(t.on_revision(0, 20.0, &words("DE DL1ABC")).is_none());
+        assert!(t.on_revision(0, &text(20.0, "DE DL1ABC")).is_none());
         // an own transmission stays the operator's
         let mut t = SenderTracker::new("sp9xyz");
         t.on_paragraph(0, 1.0);
         t.mark_own(0);
-        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ K")).is_none());
+        assert!(t.on_revision(0, &text(1.0, "DE G3XYZ K")).is_none());
         t.on_paragraph(0, 9.0);
-        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ K")).is_none());
+        assert!(t.on_revision(0, &text(1.0, "DE G3XYZ K")).is_none());
         assert_eq!(t.retained().0, 1);
         t.forget(0);
-        assert!(t.on_revision(0, 1.0, &words("DE G3XYZ")).is_none());
+        assert!(t.on_revision(0, &text(1.0, "DE G3XYZ")).is_none());
+    }
+
+    #[test]
+    fn a_word_told_again_whole_takes_the_place_of_its_first_piece() {
+        let mut t = SenderTracker::new("");
+        t.on_paragraph(0, 1.0);
+        assert!(t.on_word(0, 1.0, "DE").is_none());
+        // 6 WPM: a pause of the key ended the word, then it went on
+        assert_eq!(t.on_word(0, 2.0, "SP5X").unwrap().label, "SP5X");
+        assert_eq!(t.on_word(0, 2.0, "SP5XYZ").unwrap().label, "SP5XYZ");
+        assert_eq!(t.retained(), (1, 2));
+        // the same after a revision that has the first piece
+        let mut piece = text(1.0, "DE SP5X");
+        piece.last_start = 2.0;
+        assert_eq!(t.on_revision(0, &piece).unwrap().label, "SP5X");
+        assert_eq!(t.on_word(0, 2.0, "SP5XYZ").unwrap().label, "SP5XYZ");
+        // the whole word is no callsign: the sender by the piece goes
+        assert_eq!(t.on_word(0, 2.0, "SP5XYZABCDEFGHIJ").unwrap().label, "");
+        assert_eq!(t.retained(), (1, 2));
     }
 }

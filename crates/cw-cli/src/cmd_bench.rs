@@ -38,6 +38,7 @@ impl BenchArgs {
             min_conf: self.tracker.tracker_min_conf,
             max_freq_diff_hz: self.tracker.tracker_freq_hz,
             max_gap_s: self.tracker.tracker_gap_s,
+            report_numbers: false,
         }
     }
 
@@ -136,6 +137,11 @@ pub struct BenchArgs {
     /// `lead_in_rotate: true`; other suites refuse the option.
     #[arg(long)]
     pub lead_in_rotate: bool,
+    /// Only `--suite ragchew-open-v1-draft` with `--context`, not with `--tune` (T74.5): the clips with other texts, for a language that the suite does
+    /// not have. A few sentences a line, joined by `=`, with the slots of the suite (`{name}`, `{myqth}`, `{rst}`, ...); lines with `#` are left out.
+    /// The speeds, the SNRs and the seeds of the clips stay.
+    #[arg(long, value_name = "FILE")]
+    pub open_texts: Option<PathBuf>,
     /// Write the result JSON here.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -243,6 +249,14 @@ pub struct BenchArgs {
     /// Not with `--tune`.
     #[arg(long, value_name = "FILE")]
     pub second_lm: Option<PathBuf>,
+    /// With `--rolling --second-lm`: a segment is read again when two seconds of the sound after it have come, not as soon as it is over (T74.1b; SPEC §35,
+    /// "Dźwięk za granicą"). For the general profile. Off by default, as in the programs.
+    #[arg(long)]
+    pub later_sound: bool,
+    /// Conversations that are not in English, for `--second-lm` with `--rolling` (T74.5), as in `cw-cli decode`. The clip records get `foreign`: how many of the
+    /// second readings of the clip were made with this model.
+    #[arg(long, value_name = "FILE")]
+    pub second_foreign: Option<PathBuf>,
     /// The word scorer (T48.7), with `--context` and the general profile (see `cw-cli decode
     /// --words`); not with `--tune`. `--out` gets a `words` object only when it is on.
     #[command(flatten)]
@@ -683,6 +697,15 @@ pub fn run(a: &BenchArgs) -> Result<()> {
     }
     if a.second_lm.is_some() && (!a.context || a.tune) {
         bail!("--second-lm needs --context and does not apply to --tune");
+    }
+    if a.later_sound && !(a.rolling && a.second_lm.is_some()) {
+        bail!("--later-sound needs --rolling and --second-lm");
+    }
+    if a.second_foreign.is_some() && a.second_lm.is_none() {
+        bail!("--second-foreign needs --second-lm");
+    }
+    if a.open_texts.is_some() && (a.suite != cw_sim::ragchew_open::OPEN_SUITE || a.tune) {
+        bail!("--open-texts applies to --suite ragchew-open-v1-draft only, without --tune");
     }
     if a.words.is_set() {
         if a.tune {

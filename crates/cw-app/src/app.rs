@@ -3,7 +3,7 @@
 use crate::alert::{Sounder, SounderFactory};
 use crate::alert_ui::alert_history;
 use crate::callpanel::{show_calls, CallPanel, PanelCtx};
-use crate::cards::copied_note;
+use crate::cards::{copied_note, Origin};
 use crate::demo;
 use crate::settings::{
     exe_dir, find_file, find_model, load_catalogue, settings_path, DecoderChoice, ModeChoice,
@@ -23,6 +23,7 @@ use cw_engine::{Command, ContextProfile, DecoderKind, EngineEvent, FileSource, M
 use cw_lang::calls::CallBook;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the status bar says "copied".
@@ -55,6 +56,9 @@ pub struct CwApp {
     /// The worker of a test stands for a sound card, not for a file (tests only).
     #[cfg(test)]
     pub(crate) test_live: bool,
+    /// What Start hears in place of the sound card (tests only).
+    #[cfg(test)]
+    pub(crate) test_sound: Option<random_tests::Sound>,
     pub(crate) state: AppState,
     pub(crate) worker: Option<Worker>,
     pub(crate) events: Option<Receiver<EngineEvent>>,
@@ -112,6 +116,8 @@ pub struct CwApp {
     pub(crate) file_resume: Option<FileResume>,
     /// Where the slider of the file bar is dragged to, seconds, until it is let go.
     pub(crate) file_scrub: Option<f64>,
+    /// The room for the waterfall while it is less than the height of the setting (T67.51).
+    wf_low_room: Option<f32>,
     /// The IQ recording that is open (T43.2): its panel stands in the place of the audio waterfall.
     pub(crate) iq_file: Option<crate::iq_file::IqOpen>,
     /// The wide-band view of the open IQ file: the build of its index and the picture (T43.3c).
@@ -219,6 +225,8 @@ pub struct CwApp {
     pub(crate) check_told: Option<cw_lang::tunecheck::Verdict>,
     /// The next station as last drawn (epoch, channel, callsign) and since when it is that one; no time when the operator chose it.
     pub(crate) next_drawn: Option<(crate::rig::NextKey, Option<std::time::Instant>)>,
+    /// A station has stood in the card of the next stations in this session: the card stays open ([`crate::next_ui::has_stations`], T67.33a).
+    pub(crate) next_open: bool,
     /// The operator acted on the queue: the next change of the next station is theirs.
     pub(crate) next_by_hand: bool,
     /// The radio frequency each station of the Radar was first read on, by the epoch and the channel (FUNC2.7).
@@ -281,6 +289,8 @@ pub struct CwApp {
     /// The (channel, time) of an alarm clicked in the side panel; the text goes there.
     pub(crate) alert_goto: Option<(u32, f64)>,
     pub(crate) clear_undo: Option<(crate::state::TextSnapshot, Instant)>,
+    /// The table of the stopped band mode when it is what the last Clear took away: "Undo" gives it back, and not a text.
+    pub(crate) band_cleared: Option<crate::band_ui::BandUi>,
     /// The monitor of the sound of a live input: the listening, the replay and the pause of the Learn area (M49, T49.4).
     pub(crate) monitor: Option<crate::monitor::Monitor>,
     /// "Magic selection" (M50, T50.7): the rectangle of the waterfall, its sound and its re-reading, next to the main reading.
@@ -413,7 +423,7 @@ pub struct CwApp {
     /// Names of the output devices for the beep.
     pub(crate) output_devices: Vec<String>,
     /// The callsign book of the alarm and the context (read with the models).
-    pub(crate) scp_book: Option<CallBook>,
+    pub(crate) scp_book: Option<Arc<CallBook>>,
     /// What was found when the callsign book was looked for (T24.6).
     pub(crate) book_report: crate::bookinfo::BookReport,
     /// UI clock, seconds (egui time), set every frame.
@@ -430,7 +440,7 @@ pub struct CwApp {
     pub(crate) mark_window: Option<crate::session_ui::MarkWindow>,
     /// The control that gets the keyboard focus back after a modal window closed, and the frames to wait (T61.2).
     pub(crate) focus_restore: Option<(egui::Id, u8)>,
-    /// The callsign copied by a click and when (status bar, 1.5 s).
+    /// The callsign copied by a click and when (status bar, 1.5 s); an empty text says that there was none to copy.
     pub(crate) copied: Option<(String, Instant)>,
     /// The last note about the RTTY tuning (a rejected change, a mark moved to fit a shift) and when.
     pub(crate) rtty_note: Option<(RttyNote, Instant)>,
@@ -449,7 +459,7 @@ pub struct CwApp {
     /// True while a numeric field of the settings is dragged (nothing is saved meanwhile).
     pub(crate) settings_editing: bool,
     /// Name of the running input for the status bar.
-    pub(crate) input_name: String,
+    pub(crate) input_name: String, // (empty for the Demo of the SDR: `sdr_ui::shown_name`)
 }
 
 #[cfg(test)]
@@ -622,6 +632,7 @@ impl CwApp {
             check_note: None,
             check_told: None,
             next_drawn: None,
+            next_open: false,
             next_by_hand: false,
             rig_heard: std::collections::BTreeMap::new(),
             queue_shown: false,
@@ -632,6 +643,8 @@ impl CwApp {
             tune_before: (None, None),
             #[cfg(test)]
             test_live: false,
+            #[cfg(test)]
+            test_sound: None,
             sdr_follow_last: None,
             rig_note: None,
             rig_logged: None,
@@ -652,6 +665,7 @@ impl CwApp {
             quiet_applied: Vec::new(),
             alert_goto: None,
             clear_undo: None,
+            band_cleared: None,
             monitor: None,
             magnify: crate::magnify::MagnifyState::default(),
             learn_follow: true,
@@ -686,6 +700,7 @@ impl CwApp {
             file_ctl: None,
             file_resume: None,
             file_scrub: None,
+            wf_low_room: None,
             iq_file: None,
             wide: None,
             wide_preset: None,
@@ -1281,6 +1296,29 @@ impl CwApp {
         }
     }
 
+    /// The reason "wait longer, correct better" (T74.1b) is not in force, or `None` when it can work: that of "revise as it goes", every signal is
+    /// decoded, or one of the two switches that it needs is off. The Learn area is not the Ragchew area here. The page says the same.
+    pub(crate) fn later_sound_off_reason(&self) -> Option<&'static str> {
+        self.rolling_off_reason().or_else(|| {
+            if self.extra.workspace_kind() != crate::workspace::Workspace::Ragchew {
+                // (the Learn area has the same profile)
+                Some(txt().context_rolling_general_only)
+            } else if self.every_signal() {
+                Some(txt().later_sound_single)
+            } else if !(self.extra.context_rolling && self.extra.second_opinion) {
+                Some(txt().later_sound_needs)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether the band mode runs, or is what Start would run: the Context tab then speaks of it (T67.33b).
+    pub(crate) fn band_is_meant(&self) -> bool {
+        let nothing = self.worker.is_none() && self.sdr.is_none() && !self.wide_view_shown();
+        self.band.is_some() || (nothing && crate::sdr_ui::band_wanted(&self.extra.sdr))
+    }
+
     /// Whether the band mode runs without the second opinion that the settings now ask for, or with one they no longer do: its decoders
     /// keep what they were started with (T67.7).
     pub(crate) fn band_second_is_old(&self) -> bool {
@@ -1338,9 +1376,13 @@ impl CwApp {
             m.send(crate::monitor::Cmd::LoopEnd);
         }
         let context_before = self.extra.context;
+        let same = |s: &Settings| (s.profile, s.waits_for_later_sound());
+        let (profile, waits) = same(&self.extra);
         self.extra.switch_workspace(to);
         self.sync_context();
-        if self.extra.context != context_before && self.worker.is_some() {
+        // (a changed profile was sent just now; between Ragchew and Learn it is the same one)
+        let other_wait = same(&self.extra) == (profile, !waits);
+        if (self.extra.context != context_before || other_wait) && self.worker.is_some() {
             self.send_context();
         }
         self.profile_note = None;
@@ -1393,7 +1435,7 @@ impl CwApp {
         );
         self.state
             .alert
-            .configure(&call, near, partial, self.scp_book.as_ref());
+            .configure(&call, near, partial, self.scp_book.as_deref());
         self.alert_builds += 1;
         self.watch_applied = self.extra.watch_effective();
         self.quiet_applied = self.extra.watch_quiet();
@@ -1401,7 +1443,7 @@ impl CwApp {
         self.watch_invalid = self
             .state
             .alert
-            .configure_watch(&self.watch_applied, self.scp_book.as_ref());
+            .configure_watch(&self.watch_applied, self.scp_book.as_deref());
     }
 
     /// Re-arms the alarm when the watched callsigns changed since it was configured: the list,
@@ -1415,8 +1457,26 @@ impl CwApp {
         }
     }
 
+    /// What was cleared or picked in the session before is not of the one that starts: its channels have the same numbers.
+    pub(crate) fn forget_session_before(&mut self) {
+        self.clear_undo = None;
+        self.multi_selected = None;
+    }
+
+    /// Whether the signal picked in the multi-signal table still has its row and its text.
+    pub(crate) fn picked_signal_is_there(&self) -> bool {
+        let picked = self.multi_selected;
+        self.state.channels.iter().any(|c| Some(c.id) == picked)
+    }
+
     /// Clears the text, the chips and the cards; "Undo" takes it back for [`CLEAR_UNDO_S`] seconds.
     pub(crate) fn clear_text(&mut self) {
+        // the table of a stopped band mode is the text on the screen (T67.50a)
+        if self.band_shown() && self.band_ui.stopped {
+            self.band_cleared = Some(std::mem::take(&mut self.band_ui));
+            self.clear_undo = Some((self.state.snapshot_text(), Instant::now()));
+            return;
+        }
         // a clear of an empty text must not replace the snapshot of the clear before it (T51.1), nor move its ten seconds
         if self.state.text_is_empty()
             && self
@@ -1426,6 +1486,7 @@ impl CwApp {
         {
             return;
         }
+        self.band_cleared = None;
         let snap = self.state.snapshot_text();
         self.state.clear_text();
         // the zone check of the running engine forgets its CQ station too (L8-a15)
@@ -1433,10 +1494,31 @@ impl CwApp {
         self.clear_undo = Some((snap, Instant::now()));
     }
 
+    /// Another mode was chosen: the last table of the band mode makes room for its view, as after a Clear.
+    pub(crate) fn leave_stopped_band(&mut self) {
+        if self.band_shown() && self.band_ui.stopped {
+            self.clear_text();
+        }
+    }
+
+    /// Forgets a Clear that cannot be taken back any more: the playback began anew since.
+    pub(crate) fn drop_old_undo(&mut self) {
+        let state = &self.state;
+        self.clear_undo
+            .take_if(|(snap, _)| !state.can_restore(snap));
+    }
+
     /// Takes back the last [`CwApp::clear_text`] when its time has not run out.
     pub(crate) fn undo_clear_text(&mut self) {
+        self.drop_old_undo();
         if let Some((snap, at)) = self.clear_undo.take() {
-            if at.elapsed().as_secs_f32() <= CLEAR_UNDO_S {
+            let table = self.band_cleared.take();
+            if at.elapsed().as_secs_f32() > CLEAR_UNDO_S {
+                return;
+            }
+            if let Some(table) = table {
+                self.band_ui = table;
+            } else {
                 self.state.restore_text(snap);
             }
         }
@@ -1444,6 +1526,8 @@ impl CwApp {
 
     /// Per-frame look: palette, text-size shortcuts and the window rectangle.
     pub(crate) fn look_tick(&mut self, ctx: &egui::Context) {
+        self.drop_old_undo();
+        crate::shortcuts::no_key_quits(ctx);
         // the language takes effect in the same frame, without a restart (T15.23)
         let lang = crate::strings::Lang::parse(&self.extra.language);
         crate::strings::set_lang(lang);
@@ -1848,19 +1932,40 @@ impl CwApp {
     /// Ctrl+Shift+C (T39.45): the newest callsign goes to the clipboard and the status bar says so, as a click on a chip does. In a
     /// contest the station of the exchange card counts first.
     pub(crate) fn copy_newest_call(&mut self, ctx: &egui::Context) {
-        let (contest_call, first) = match self.extra.workspace_kind() {
-            crate::workspace::Workspace::Contest => self.caller_on_card(),
-            _ => (None, false),
+        let (contest_call, origin) = match self.extra.workspace_kind() {
+            // the band mode has no card
+            crate::workspace::Workspace::Contest if !self.band_shown() => self.caller_on_card(),
+            _ => (None, Origin::Read),
         };
-        if let Some(call) = crate::callpanel::newest_callable(
-            &self.state.calls,
-            contest_call.as_deref(),
-            &self.extra.my_call,
-        ) {
+        let call = match self.band_shown() {
+            true => self.band_newest_call(),
+            false => crate::callpanel::newest_callable(
+                &self.state.calls,
+                contest_call.as_deref(),
+                &self.extra.my_call,
+            ),
+        };
+        // an idle window draws nothing by itself: the words go away on time all the same
+        ctx.request_repaint_after(COPIED_SHOWN + Duration::from_millis(50));
+        if call.is_none() {
+            self.copied = Some((String::new(), Instant::now()));
+        }
+        if let Some(call) = call {
             ctx.copy_text(call.clone());
             // the list has only what the second opinion has judged (T67.16)
-            let first = first && contest_call.as_ref() == Some(&call);
-            self.copied = Some((copied_note(&call, first), Instant::now()));
+            let origin = match contest_call.as_ref() == Some(&call) {
+                true => origin,
+                false => Origin::Read,
+            };
+            self.copied = Some((copied_note(&call, &origin), Instant::now()));
+        }
+    }
+
+    /// Takes the words about the copied callsign off the status bar when their time is over.
+    pub(crate) fn end_copied_note(&mut self) {
+        let old = |(_, t): &(String, Instant)| t.elapsed() > COPIED_SHOWN;
+        if self.copied.as_ref().is_some_and(old) {
+            self.copied = None;
         }
     }
 
@@ -1870,14 +1975,20 @@ impl CwApp {
     pub(crate) fn set_mode(&mut self, mode: ModeChoice) {
         // a note about the tuning of the receiver that was left does not belong to the new one
         self.rtty_note = None;
+        self.leave_stopped_band();
         self.extra.rtty_enabled = false;
         if self.mode == mode {
             return;
         }
         self.mode = mode;
-        // text of earlier signals does not belong to the other view
-        self.state.channels.retain(|c| !c.closed);
+        self.leave_the_text();
         self.pending_mode_send = true;
+    }
+
+    /// The text of earlier signals does not belong to the other view, and the text of the other view begins at its newest row, wherever it was read last.
+    pub(crate) fn leave_the_text(&mut self) {
+        self.state.channels.retain(|c| !c.closed);
+        self.transcript.jump = true;
     }
 
     /// Whether the mode is "All" whatever is chosen: an open IQ file and the band mode of the SDR. The buttons One and RTTY and their keys
@@ -1889,7 +2000,8 @@ impl CwApp {
     /// One signal or every signal (Ctrl+M and the bar): the Assisted mode of the contest is not
     /// passed on the way to RTTY. From RTTY it goes back to one signal.
     pub(crate) fn toggle_one_many(&mut self) {
-        if self.extra.rtty_enabled || self.mode != ModeChoice::Single {
+        // (over the last table of the band mode the bar says "All", whatever was chosen for one signal)
+        if self.band_shown() || self.extra.rtty_enabled || self.mode != ModeChoice::Single {
             self.set_mode(ModeChoice::Single);
         } else {
             self.set_mode(ModeChoice::Multi);
@@ -1898,9 +2010,10 @@ impl CwApp {
 
     /// CW or RTTY (Ctrl+Y): RTTY off goes back to one signal.
     pub(crate) fn toggle_rtty(&mut self) {
-        if self.extra.rtty_enabled {
+        if self.extra.rtty_enabled && !self.band_shown() {
             self.set_mode(ModeChoice::Single);
         } else {
+            self.leave_stopped_band();
             self.set_rtty(true);
         }
     }
@@ -1911,13 +2024,15 @@ impl CwApp {
         if self.extra.rtty_enabled == on {
             return;
         }
+        self.leave_stopped_band();
         self.rtty_note = None;
         if on {
+            // the engine is told as well: without RTTY it goes on with the mode it had last
+            self.pending_mode_send |= self.mode == ModeChoice::Multi;
             self.mode = ModeChoice::Single;
         }
         self.extra.rtty_enabled = on;
-        // text of earlier signals does not belong to the other view
-        self.state.channels.retain(|c| !c.closed);
+        self.leave_the_text();
     }
 
     /// Takes a tuning change of the RTTY pair (`None` = the change would put a tone outside 100-3900 Hz): the
@@ -2051,6 +2166,23 @@ impl CwApp {
         self.sent_freq_hz += delta_hz;
     }
 
+    /// Tells the cards that the window was tuned to `hz` by `moved_hz`, `stepped_hz` of it with steps of the keys or of the wheel.
+    pub(crate) fn tune_cards(&mut self, hz: f64, moved_hz: f64, stepped_hz: f64) {
+        // the receive frequency moved: the automaton's cards are empty (CRB2-1, as the page's retune on a new frequency)
+        if moved_hz.abs() > f64::EPSILON {
+            self.state.retune();
+            // the callsign at the tone of the one signal goes, unless the operator only fine-tuned it (T39.36), and so does the exchange card of a station that
+            // is out of reach now (T67.33c)
+            if self.sent_one_signal {
+                // the capture range is one of the CW receiver
+                let cw = self.effective_rtty().is_none();
+                let follows_hz = if cw { self.extra.capture_hz } else { 0.0 };
+                self.state.exch.tune_to(hz, follows_hz);
+                self.state.exch.tune_signal(moved_hz, stepped_hz);
+            }
+        }
+    }
+
     /// Tells a running engine what the bars changed: the mode or tuning, and the decoder.
     pub(crate) fn sync_engine(&mut self, eff_before: DecoderKind) {
         if !self.freq_editing && !self.settings_editing {
@@ -2063,15 +2195,11 @@ impl CwApp {
         }
         if self.pending_mode_send {
             self.pending_mode_send = false;
-            // the receive frequency moved: the automaton's cards are empty (CRB2-1, as the page's retune on a new frequency)
-            let moved_hz = self.freq_hz - self.sent_freq_hz;
-            if moved_hz.abs() > f64::EPSILON {
-                self.state.retune();
-                // the callsign at the tone of the one signal goes, unless the operator only fine-tuned it (T39.36)
-                if self.sent_one_signal {
-                    self.state.exch.tune_signal(moved_hz, self.stepped_hz);
-                }
-            }
+            self.tune_cards(
+                self.freq_hz,
+                self.freq_hz - self.sent_freq_hz,
+                self.stepped_hz,
+            );
             self.note_sent_mode();
             self.send(Command::SetMode(self.engine_mode()));
         }
@@ -2082,12 +2210,20 @@ impl CwApp {
             self.state.decoder_failed = None;
             self.send(Command::SetDecoder(eff_after));
         }
-        // the key-down stretches for the bar of the Learn area (T49.6): only while that bar is in view
-        let key_runs = self.extra.workspace_kind() == crate::workspace::Workspace::Learn
-            && (self.extra.learn_keybar
-                || self.extra.learn_auto
-                || self.extra.learn_hand
-                || self.extra.learn_farns > 1.001);
+        // the key-down stretches for the bar of the Learn area (T49.6), only while that bar is in view, and for the DX card, which tells by them whether the
+        // station is through with sending (T67.46d)
+        let key_runs = match self.extra.workspace_kind() {
+            crate::workspace::Workspace::Dx => true,
+            crate::workspace::Workspace::Learn => {
+                self.extra.learn_keybar
+                    || self.extra.learn_auto
+                    || self.extra.learn_hand
+                    || self.extra.learn_farns > 1.001
+            }
+            _ => false,
+        };
+        // (only Learn draws the bar)
+        self.state.keybar_on = self.extra.workspace_kind() == crate::workspace::Workspace::Learn;
         if key_runs != self.keyruns_sent {
             self.keyruns_sent = key_runs;
             self.send(Command::SetKeyRuns(key_runs));
@@ -2107,6 +2243,12 @@ impl CwApp {
         if rtty != self.rtty_sent {
             if rtty.is_some() != self.rtty_sent.is_some() {
                 self.note_receiver_change(rtty.is_some());
+                // what the one receiver heard is not a station of the other, at whatever tone (the page starts a new session with empty cards)
+                self.state.exch.leave_card();
+            }
+            // the pair of RTTY was tuned
+            if let (Some(before), Some(now)) = (&self.rtty_sent, &rtty) {
+                self.tune_cards(now.center_hz, now.center_hz - before.center_hz, 0.0);
             }
             self.state.last_error = None;
             self.state.decoder_failed = None;
@@ -2196,9 +2338,11 @@ impl CwApp {
             .extra
             .cty_file(self.exe_dir.as_deref(), &self.cwd)
             .and_then(|p| cw_lang::cty::CtyTable::load(&p).ok())
-            .map(std::sync::Arc::new);
-        (self.book_report, self.scp_book) =
+            .map(Arc::new);
+        let (report, book) =
             crate::bookinfo::probe(&self.extra.scp_path, self.exe_dir.as_deref(), &self.cwd);
+        (self.book_report, self.scp_book) = (report, book.map(Arc::new));
+        self.state.exch.set_book(self.scp_book.clone());
         self.model = DecoderChoice::NeuralSmall.model_name().and_then(|n| {
             find_model(
                 &self.extra.models_dir,
@@ -2342,10 +2486,11 @@ impl CwApp {
     }
 
     /// An empty state for a new session or file. The picture keeps the speed of the setting (T38.16): a state made by
-    /// `AppState::default()` alone would fall back to the old speed of one column per decoder row.
+    /// `AppState::default()` alone would fall back to the old speed of one column per decoder row. The cards keep the known callsigns (T67.20).
     pub(crate) fn fresh_state(&self) -> AppState {
         let mut state = AppState::default();
         state.waterfall.set_rows_per_s(self.extra.wf_speed_now());
+        state.exch.set_book(self.scp_book.clone());
         state
     }
 
@@ -2365,6 +2510,10 @@ impl CwApp {
         }
         if crate::sdr_ui::sdr_wanted(&self.extra.sdr) {
             self.start_sdr();
+            return;
+        }
+        #[cfg(test)]
+        if self.start_test_sound() {
             return;
         }
         let (capture, consumer) = match Capture::start_with(
@@ -2395,6 +2544,7 @@ impl CwApp {
             Ok((worker, events)) => {
                 self.wide_detach();
                 self.state = self.fresh_state();
+                self.forget_session_before();
                 self.replay.new_times();
                 self.configure_alerts();
                 self.utc_anchor = system_unix_s();
@@ -2672,6 +2822,7 @@ impl CwApp {
                         .zip(system_unix_s())
                         .map_or(0.0, |(anchor, now)| now - anchor);
                     let at = self.state.begin_session_not_before(wall_pos);
+                    self.clear_undo = None;
                     let name = Path::new(&path)
                         .file_name()
                         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
@@ -2684,6 +2835,7 @@ impl CwApp {
                     }
                 } else {
                     self.state = self.fresh_state();
+                    self.forget_session_before();
                     self.replay.new_times();
                 }
                 self.film_begin();
@@ -2806,6 +2958,7 @@ impl CwApp {
         // the SDR and the band mode in every state of the window: hidden, the small bar and the full one (FUNC7.6)
         self.sdr_tick(ctx);
         self.band_tick(ctx);
+        self.end_stopped_band();
         if self.worker.is_some() {
             self.drain_events();
             self.follow_n1mm();
@@ -2867,6 +3020,8 @@ impl CwApp {
         }
         if self.band.is_some() {
             egui::Panel::top("band-strip").show(ui, |ui| self.band_strip(ui));
+        } else if self.band_shown() {
+            egui::Panel::top("band-strip").show(ui, |ui| self.band_stopped_strip(ui));
         }
         // the bar of the audio file: pause, jumps, the place in it (T55.6)
         if self.file_bar_shown() && self.iq_file.is_none() {
@@ -2888,7 +3043,7 @@ impl CwApp {
         self.cq_step();
         self.cq_panel(&ctx);
         self.sync_engine(eff_before);
-        if self.band.is_some() {
+        if self.band_shown() {
             self.band_view(ui);
             return;
         }
@@ -3002,10 +3157,11 @@ impl CwApp {
             )
         };
         // the wide-band view of an IQ file needs more room than the audio waterfall (axes, map, bar): it starts taller
-        // with no audio there is no transcript worth the room under it: the picture takes the larger part of the window
+        // under it stay a few lines of the table also in a window of a laptop, so that the decoded text is seen at once (B2)
         let window_h = ui.ctx().content_rect().height();
         let default_h = if wide_open {
-            (window_h * 0.58).max(220.0)
+            // (a window of 700 points keeps three rows too: they, the callsigns and the bars take 370 points)
+            (window_h * 0.52).min(window_h - 370.0).max(220.0)
         } else {
             default_h
         };
@@ -3022,10 +3178,21 @@ impl CwApp {
             ),
             _ => default_h,
         };
+        // a window too low for the height of the setting shows less of it, and the setting stays for the next larger window (T67.51)
+        let room = ui.available_height();
+        let shown_h = default_h.min(room);
+        // (`egui` keeps the height it has drawn: with other room the panel takes its height anew)
+        let anew = (self.wf_low_room).is_some_and(|before| (before - room).abs() > 0.5);
+        self.wf_low_room = (default_h > room).then_some(room);
+        let heights = if anew {
+            shown_h..=shown_h
+        } else {
+            60.0..=max_h
+        };
         let wf = egui::Panel::top(panel_id)
             .resizable(true)
             .default_size(default_h)
-            .size_range(60.0..=max_h)
+            .size_range(heights)
             .show(ui, |ui| {
                 self.waterfall_panel(ui);
             });
@@ -3035,7 +3202,7 @@ impl CwApp {
         // the data of the open IQ file (T43.3c): a window over the view, shown with the file and put away by its cross
         self.wide_info_window(&ctx);
         let height = wf.response.rect.height();
-        if !iq_open && (height - default_h).abs() > 0.5 {
+        if !iq_open && (height - shown_h).abs() > 0.5 {
             let h = height.clamp(60.0, 400.0);
             if self.extra.wf_orient == "horizontal" {
                 self.extra.waterfall_px_h = Some(h);
@@ -3049,6 +3216,11 @@ impl CwApp {
         let narrow_warning = narrow_line
             .as_ref()
             .and_then(|_| crate::cards::bar_line_warning(&self.exchange_areas()));
+        let narrow_once = narrow_line.as_ref().and_then(|_| self.once_of(None));
+        let narrow_listed = match narrow_line {
+            Some(_) => self.listed_of(None),
+            None => Default::default(),
+        };
         let narrow_dx = self.narrow_dx_line(ui.ctx().content_rect().width());
         let mut accept_dx: Option<String> = None;
         // what the receiver is now is noted by stream time: a paragraph is dimmed by the receiver it came from (B2)
@@ -3064,6 +3236,8 @@ impl CwApp {
             .filter_map(|c| Some((c.text.clone(), self.worked_at(&c.text, kind)?)))
             .collect();
         let revised = self.revised_shown();
+        let empty_line = self.empty_text_line();
+        let empty_warns = self.empty_text_warns();
         let tcx = TranscriptCtx {
             policy: &policy,
             revised,
@@ -3086,6 +3260,7 @@ impl CwApp {
                 dim_applicable,
             ),
             dim_scope: &self.state.dim_scope,
+            lines: self.extra.side_card == "exchange" && !self.extra.rtty_enabled,
         };
         let mut clicked_call: Option<String> = None;
         let mut goto: Option<(u32, f64)> = self.alert_goto.take();
@@ -3125,10 +3300,16 @@ impl CwApp {
             .map(|w| crate::textpanel::IqTable {
                 listened_rf_hz: w.listened_rf_hz(),
             });
+        let picked_is_there = self.picked_signal_is_there();
         egui::CentralPanel::default()
             .frame(crate::theme::central_frame(central_ui.style()))
             .show(&mut central_ui, |ui| {
-                ui.horizontal(|ui| {
+                // where the row is short (a narrow window, a wide side panel) what does not fit goes to a second one, not under the panel or out
+                // of the window (T67.51)
+                let narrow = ui.available_width() < crate::cards::SIDE_MIN_WINDOW;
+                let row = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(narrow);
+                let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(size, row, |ui| {
                     crate::theme::Theme::quiet_actions(ui);
                     if ui.button(txt().clear).clicked() {
                         clear = true;
@@ -3196,10 +3377,11 @@ impl CwApp {
                             self.theme.text,
                             self.theme.zone_warn,
                         );
-                        let r = ui.label(job);
-                        if let Some(tip) = &narrow_warning {
-                            r.on_hover_text(tip);
-                        }
+                        let job =
+                            crate::cards::with_once(job, narrow_once.as_ref(), self.theme.by_ear());
+                        let by_ear = narrow_once.as_ref().map(|_| txt().card_by_ear);
+                        let warning = narrow_warning.as_deref().or(by_ear);
+                        crate::listed::line_label(ui, job, &narrow_listed, warning, &self.theme);
                     }
                     // the DX card of the same window as one line, with the offer of a DX callsign
                     if let Some(dx) = &narrow_dx {
@@ -3208,9 +3390,11 @@ impl CwApp {
                                 .monospace()
                                 .color(self.theme.text),
                         );
+                        if dx.has_words() {
+                            crate::cards::show_call_now(ui, dx.free, dx.no_call, &self.theme);
+                        }
                         if let Some(c) = &dx.suggest {
-                            ui.label(crate::strings::fill(txt().card_dx_suggest, &[c]));
-                            if ui.button(txt().card_dx_suggest_btn).clicked() {
+                            if crate::cards::suggest_button(ui, c, &self.theme) {
                                 accept_dx = Some(c.clone());
                             }
                         }
@@ -3325,6 +3509,15 @@ impl CwApp {
                         ));
                     }
                     ModeChoice::Single => {
+                        if let Some(line) = &empty_line {
+                            ui.add_space(4.0);
+                            let color = match empty_warns {
+                                true => self.theme.warn,
+                                false => self.theme.text,
+                            };
+                            ui.label(egui::RichText::new(line).color(color));
+                            ui.add_space(4.0);
+                        }
                         clicked_call = show_transcript(
                             ui,
                             &mut self.transcript,
@@ -3347,35 +3540,35 @@ impl CwApp {
                                 self.extra.learn_stations_collapsed,
                             );
                         } else {
-                            egui::Panel::top("table")
-                                .resizable(true)
-                                .default_size(180.0)
-                                .show(ui, |ui| {
-                                    if let Some(id) = show_table(
-                                        ui,
-                                        &self.state.channels,
-                                        self.state.stream_time_s,
-                                        &policy,
-                                        revised,
-                                        &self.theme,
-                                        self.extra.text_size_pt,
-                                        self.multi_selected,
-                                        iq_table,
-                                    ) {
-                                        self.multi_selected = Some(id);
-                                        self.transcript_multi = TranscriptView::default();
-                                        // over an IQ file the same click picks the track to listen to (T43.8)
-                                        let freq = self
-                                            .state
-                                            .channels
-                                            .iter()
-                                            .find(|c| c.id == id)
-                                            .map(|c| c.freq_hz);
-                                        if let (Some(f), Some(w)) = (freq, self.wide.as_mut()) {
-                                            w.pick_listen_at_rf(f);
-                                        }
+                            // with no signal picked, or one that a Clear or a new start took away, there is no text below, and the table has the whole place
+                            let alone = !picked_is_there;
+                            crate::textpanel::table_place(ui, alone, |ui| {
+                                if let Some(id) = show_table(
+                                    ui,
+                                    &self.state.channels,
+                                    self.state.stream_time_s,
+                                    &policy,
+                                    revised,
+                                    &self.theme,
+                                    self.extra.text_size_pt,
+                                    self.multi_selected,
+                                    iq_table,
+                                    &self.extra.my_call,
+                                ) {
+                                    self.multi_selected = Some(id);
+                                    self.transcript_multi = TranscriptView::default();
+                                    // over an IQ file the same click picks the track to listen to (T43.8)
+                                    let freq = self
+                                        .state
+                                        .channels
+                                        .iter()
+                                        .find(|c| c.id == id)
+                                        .map(|c| c.freq_hz);
+                                    if let (Some(f), Some(w)) = (freq, self.wide.as_mut()) {
+                                        w.pick_listen_at_rf(f);
                                     }
-                                });
+                                }
+                            });
                         }
                         if learn {
                             learn_acts.extend(crate::learn_ui::show_learn(
@@ -3397,7 +3590,7 @@ impl CwApp {
                                     side: learn_side,
                                 },
                             ));
-                        } else if self.multi_selected.is_some() {
+                        } else if picked_is_there {
                             clicked_call = show_transcript(
                                 ui,
                                 &mut self.transcript_multi,
@@ -3448,14 +3641,10 @@ impl CwApp {
         if let Some(call) = clicked_call {
             ui.ctx().copy_text(call.clone());
             self.copied = Some((call, Instant::now()));
+            ui.ctx()
+                .request_repaint_after(COPIED_SHOWN + Duration::from_millis(50));
         }
-        if self
-            .copied
-            .as_ref()
-            .is_some_and(|(_, t)| t.elapsed() > COPIED_SHOWN)
-        {
-            self.copied = None;
-        }
+        self.end_copied_note();
         self.save_if_changed();
         if self.worker.is_some() {
             ui.ctx().request_repaint_after(REPAINT);
@@ -3599,5 +3788,9 @@ pub(crate) fn pressed_keys(ctx: &egui::Context) -> Vec<(egui::Key, egui::Modifie
     })
 }
 
+#[cfg(test)]
+mod random_tests;
+#[cfg(test)]
+mod soak_tests;
 #[cfg(test)]
 mod tests;

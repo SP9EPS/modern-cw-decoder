@@ -26,6 +26,8 @@ pub(super) struct Order<'a> {
     pub whole: [bool; 2],
     /// Whether the network is sure of the text.
     pub sure: bool,
+    /// The sound is not read when another station sends close to ours at the same time in these rows of it, the part whose text is wanted.
+    pub one_station: Option<[usize; 2]>,
     /// The chances of the callsigns.
     pub chances: Option<Cow<'a, Chances>>,
     /// What the part before it has told about the station.
@@ -45,6 +47,7 @@ struct Orders {
     new: VecDeque<(u64, Vec<u8>)>,
     /// The orders that somebody waits for, with the answer when it is there.
     asked: BTreeMap<u64, Option<Vec<u8>>>,
+    left_out: usize,
 }
 
 /// An order that somebody waits for; it is given up with the value.
@@ -102,6 +105,11 @@ impl Desk {
         self.orders().asked.values().filter(|x| x.is_none()).count()
     }
 
+    /// How many orders were given up because their answers had not come in time: the text of the network stayed.
+    pub fn left_out(&self) -> usize {
+        self.orders().left_out
+    }
+
     /// Orders a reading of `reader`; `None` when the desk is closed.
     pub(super) fn ask(desk: &Arc<Desk>, reader: &SecondReader, order: &Order) -> Option<Asked> {
         if !desk.orders().open {
@@ -134,6 +142,13 @@ impl Asked {
     }
 }
 
+impl Asked {
+    /// The order is given up and nobody makes its reading ([`Desk::left_out`]).
+    pub fn left_out(&self) {
+        self.desk.orders().left_out += 1;
+    }
+}
+
 impl Drop for Asked {
     fn drop(&mut self) {
         let mut orders = self.desk.orders();
@@ -155,8 +170,12 @@ impl SecondReader {
         let mut bytes = In(order);
         let id = bytes.u64().unwrap_or(u64::MAX);
         let mut out = Out(id.to_le_bytes().to_vec());
-        match Order::from_bytes(bytes, self) {
-            Some(order) => out.reading(self.make(&order).as_ref()),
+        // the order says by its mark which of the two languages of a conversation it is for
+        let readers = [Some(self), self.for_foreign()];
+        let made = (readers.into_iter().flatten())
+            .find_map(|r| Order::from_bytes(In(bytes.0), r).map(|order| r.make(&order)));
+        match made {
+            Some(reading) => out.reading(reading.as_ref()),
             None => out.0.push(REFUSED),
         }
         out.0
@@ -208,6 +227,10 @@ impl Order<'_> {
         for x in [self.whole[0], self.whole[1], self.sure] {
             out.flag(x);
         }
+        out.flag(self.one_station.is_some());
+        for x in self.one_station.unwrap_or_default() {
+            out.u32(x);
+        }
         out.flag(self.chances.is_some());
         let more = self.chances.as_ref().map_or(&[][..], |c| c.more());
         out.u32(more.len());
@@ -233,6 +256,7 @@ impl Order<'_> {
         let tone_hz = x.f64()?;
         let (has_other, other) = (x.flag()?, x.f64()?);
         let [begins, ends, sure] = [x.flag()?, x.flag()?, x.flag()?];
+        let (is_one, part) = (x.flag()?, [x.u32()?, x.u32()?]);
         let has_chances = x.flag()?;
         let n = x.u32()?;
         let more = (0..n)
@@ -251,6 +275,7 @@ impl Order<'_> {
             other_hz: has_other.then_some(other),
             whole: [begins, ends],
             sure,
+            one_station: is_one.then_some(part),
             chances: has_chances.then(|| Cow::Owned(reader.calls.chances(more))),
             station: has_station.then_some(Station { wpm, class }),
         })
@@ -409,6 +434,7 @@ mod tests {
             other_hz,
             whole: [true, false],
             sure: false,
+            one_station: Some([0, 90]),
             chances: Some(Cow::Owned(
                 reader.calls.chances([(node, 7.25), (node, 0.1)]),
             )),
@@ -529,6 +555,48 @@ mod tests {
         let mut answer = r.answer(&bytes);
         answer[8] = 77;
         assert!(refused(answer, asked));
+    }
+
+    #[test]
+    fn a_reader_that_knows_foreign_conversations_answers_for_both() {
+        let model = |text: &str| {
+            let mut counts = cw_lang::NgramModel::new();
+            for _ in 0..50 {
+                counts.train(&encode(text).unwrap());
+            }
+            Arc::new(CharTable::witten_bell(&counts, 0.05).unwrap())
+        };
+        let talk = || {
+            let r = reader(SecondConfig::default(), &["K1ABC"]);
+            r.with_talk(model("THE WEATHER IS NICE"), Arc::default())
+        };
+        let (here, there) = (talk(), talk());
+        assert!(here.learn_foreign(model("DZIEN DOBRY")).unwrap());
+        let desk = Arc::new(Desk::default());
+        desk.set_open(true);
+        let sound = audio("K1ABC", 0.05);
+        let foreign = here.for_foreign().unwrap();
+        let orders = [&here, foreign].map(|r| order(r, &sound, "K1ABC", None));
+        let ask = |i: usize| {
+            let asked = Desk::ask(&desk, [&here, foreign][i], &orders[i]).unwrap();
+            (asked, desk.take().unwrap())
+        };
+        // the other one has not learnt them yet: it reads English, and what is foreign is made here
+        let (asked, bytes) = ask(0);
+        assert!(desk.answer(there.answer(&bytes)) && made(asked.answer()) == here.make(&orders[0]));
+        let (asked, bytes) = ask(1);
+        assert!(!desk.answer(there.answer(&bytes)) && matches!(asked.answer(), Answer::Refused));
+        // now it has
+        assert!(there.learn_foreign(model("DZIEN DOBRY")).unwrap());
+        for (i, r) in [&here, foreign].into_iter().enumerate() {
+            let (asked, bytes) = ask(i);
+            assert!(desk.answer(there.answer(&bytes)));
+            assert_eq!(made(asked.answer()), r.make(&orders[i]));
+        }
+        assert!(
+            here.make(&orders[0]) != foreign.make(&orders[1]),
+            "two models"
+        );
     }
 
     #[test]

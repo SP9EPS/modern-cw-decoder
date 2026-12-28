@@ -173,6 +173,9 @@ pub struct Snapshot {
 /// The program's cache of the indexes: `%LOCALAPPDATA%\ModernCwDecoder\wfcache` on Windows, `$XDG_CACHE_HOME` or `~/.cache`
 /// elsewhere (`modern-cw-decoder/wfcache`), the temp folder when neither is there. Never next to the recording.
 pub fn cache_root() -> PathBuf {
+    #[cfg(test)]
+    return cw_testkit::temp_dir().join("wfcache"); // the home folder of who runs the tests stays as it is
+    #[cfg(not(test))]
     cache_root_from(
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
         std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
@@ -484,7 +487,7 @@ impl WideWf {
     /// A job that is "building" for ever (no thread): for the tests of what the window does while the index is built.
     #[cfg(test)]
     pub(crate) fn building_forever(path: PathBuf) -> Self {
-        let mut w = Self::start(path.clone(), std::env::temp_dir().join("cw-none"), 1);
+        let mut w = Self::start(path.clone(), cw_testkit::temp_dir().join("cw-none"), 1);
         // the real thread is stopped and joined; the state stays as it is made here
         w.cancel.store(true, Ordering::Relaxed);
         if let Some(h) = w.handle.take() {
@@ -1058,7 +1061,7 @@ mod tests {
 
     #[test]
     fn an_index_that_another_window_builds_is_kept_in_memory_and_says_so() {
-        let d = std::env::temp_dir().join(format!("cw-app-busy-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-busy-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         let iq = d.join("n.wav");
@@ -1089,7 +1092,7 @@ mod tests {
 
     #[test]
     fn the_detail_of_a_short_view_waits_for_the_view_to_rest_and_a_frame_is_due_then() {
-        let d = std::env::temp_dir().join(format!("cw-app-wait-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-wait-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         let iq = d.join("n.wav");

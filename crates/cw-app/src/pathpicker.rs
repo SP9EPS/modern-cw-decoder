@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn folder_fields_open_in_their_own_folder() {
-        let dir = std::env::temp_dir();
+        let dir = cw_testkit::temp_dir();
         assert_eq!(start_dir(PathField::ModelsDir, &dir), Some(dir.clone()));
         assert_eq!(
             start_dir(PathField::SessionDir, Path::new("/no/such/folder/x")),
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn file_fields_open_in_the_folder_of_their_file() {
-        let dir = std::env::temp_dir();
+        let dir = cw_testkit::temp_dir();
         let file = dir.join("lm-v1.json");
         assert_eq!(start_dir(PathField::Model, &file), Some(dir.clone()));
         assert_eq!(

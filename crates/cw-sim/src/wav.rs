@@ -26,7 +26,7 @@ mod tests {
     use cw_testkit::tone;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cw-sim-{}-{name}", std::process::id()))
+        cw_testkit::temp_dir().join(format!("cw-sim-{}-{name}", std::process::id()))
     }
 
     #[test]

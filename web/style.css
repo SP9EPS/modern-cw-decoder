@@ -5,7 +5,7 @@
   --bg-window: #0e131a; --bg-panel: #161e28; --bg-widget: #222e3c; --line: #304052;
   --text: #e8eff6; --text-dim: #9cacc0; --text-faint: #9cacc0; --text-dimmed: #9cacc0;
   --call: #60caff; --call-bg: #1b3446; --ok: #3fb950; --warn: #f0883e; --error: #f85149; --alt: #d2a8ff;
-  --mycall-fg: #ffd479; --mycall-bg: #4a3305; --proc: #79a8d8; --rec: #da3633; --focus: #89d8ff; --edge: #5a6e85;
+  --mycall-fg: #ffd479; --mycall-bg: #4a3305; --proc: #ab84e4; --rec: #da3633; --focus: #89d8ff; --edge: #5a6e85;
   --cap: 12px; --small: 12px;
   --group-window: #3fb950; --group-prepare: #f0883e; --group-watch: var(--text-dim); --group-outside: var(--text-faint);
   --touch: 44px;
@@ -23,14 +23,14 @@
   --text: #162332; --text-dim: #526579; --text-faint: #526579; --text-dimmed: #526579;
   --call: #005a95; --call-bg: #e3eef8; --ok: #1a7f37; --warn: #bc4c00; --error: #cf222e; --alt: #8250df;
   --group-window: #17712f; --group-prepare: #a84300;
-  --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #57606a; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
+  --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #7b20de; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
   color-scheme: light;
 }
 :root[data-theme="contrast"] {
   --bg-window: #000000; --bg-panel: #000000; --bg-widget: #1c1c1c; --line: #a0a0a0;
   --text: #ffffff; --text-dim: #f2f2f2; --text-faint: #e6e6e6; --text-dimmed: #999999; --cap: 13px; --small: 14px;
   --call: #5ce1ff; --call-bg: #08293a; --ok: #5cff7a; --warn: #ffb020; --error: #ff6b63; --alt: #e9b8ff; --group-window: #5cff7a; --group-prepare: #ffb020;
-  --mycall-fg: #ffff4d; --mycall-bg: #3d3300; --proc: #a9d1ff; --rec: #ff3b30; --focus: #5ce1ff; --edge: #a0a0a0;
+  --mycall-fg: #ffff4d; --mycall-bg: #3d3300; --proc: #c08cff; --rec: #ff3b30; --focus: #5ce1ff; --edge: #a0a0a0;
   color-scheme: dark;
 }
 /* the night: warm and dim, all the text and the chrome together (the program's Theme::night); the waterfall picture is drawn in amber by the page itself (waterfall.js), lines and labels after it; the level meter is amber */
@@ -38,8 +38,8 @@
 :root[data-theme="night"] {
   --bg-window: #090705; --bg-panel: #120d09; --bg-widget: #1e1610; --line: #3a2c20;
   --text: #cc9560; --text-dim: #aa7d4e; --text-faint: #a47848; --text-dimmed: #9c724a;
-  --call: #dca250; --call-bg: #241a0c; --ok: #8dae5a; --warn: #d98a3a; --error: #f08c6a; --alt: #c28fa8; --zone-warn: #ff6b4a; --group-window: #8dae5a; --group-prepare: #c4682a;
-  --mycall-fg: #f0c060; --mycall-bg: #3a2806; --proc: #9c7a55; --rec: #d0604a; --focus: #dca250; --edge: #7a5f44;
+  --call: #dca250; --call-bg: #241a0c; --ok: #8dae5a; --warn: #d98a3a; --error: #f08c6a; --alt: #c28fa8; --zone-warn: #ff6b4a; --by-ear: #da5518; --group-window: #8dae5a; --group-prepare: #c4682a;
+  --mycall-fg: #f0c060; --mycall-bg: #3a2806; --proc: #9f7b89; --rec: #d0604a; --focus: #dca250; --edge: #7a5f44;
   color-scheme: dark;
 }
 /* the pressed fill is weaker at night: the dim text on it must reach 4.5:1 (as the program's weaker selection fill, theme.rs selection_alpha) */
@@ -58,7 +58,7 @@
     --text: #162332; --text-dim: #526579; --text-faint: #526579; --text-dimmed: #526579;
     --call: #005a95; --call-bg: #e3eef8; --ok: #1a7f37; --warn: #bc4c00; --error: #cf222e; --alt: #8250df;
     --group-window: #17712f; --group-prepare: #a84300;
-    --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #57606a; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
+    --mycall-fg: #794600; --mycall-bg: #ffe7a8; --proc: #7b20de; --rec: #cf222e; --focus: #0056b3; --edge: #74869c;
     color-scheme: light;
   }
 }
@@ -133,7 +133,7 @@ body.level-narrow .level-db { display: none; }
 /* the folder icon: the size and the width of the program's, a line before it, and its name for the keyboard as for the mouse */
 #open-wav-btn { position: relative; }
 #open-wav-btn[data-form="icon"] { min-width: 28px; }
-#open-wav-btn:focus-visible::after { content: attr(title); position: absolute; top: 100%; left: 0; margin-top: 4px; z-index: 30; white-space: nowrap; font-size: 12px; padding: 2px 6px; background: var(--bg-panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); pointer-events: none; }
+#open-wav-btn:focus-visible::after { content: attr(title); position: absolute; top: 100%; right: 0; margin-top: 4px; z-index: 30; width: max-content; max-width: 340px; white-space: normal; text-align: left; line-height: 1.35; font-size: 12px; padding: 2px 6px; background: var(--bg-panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); pointer-events: none; }
 #open-wav-btn:not([title]):focus-visible::after { content: none; }
 @media (max-width: 759px) { #open-wav-sep { display: none; } }
 
@@ -238,7 +238,10 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
   /* the text pane starts under the border of the chips card: nothing of it shows above, no fade */
   border-top: 1px solid var(--line); margin-top: 2px;
 }
-.transcript:empty::before { content: attr(data-placeholder); color: var(--text-faint); font-family: system-ui, sans-serif; font-size: 14px; }
+.tone-elsewhere { margin: 0; padding: 6px 6px 2px; font-size: 14px; }
+.tone-elsewhere:not([hidden]) + .transcript:empty::before { content: none; }
+.transcript:empty::before { content: attr(data-placeholder); color: var(--text-faint); font-family: system-ui, sans-serif; font-size: 14px; display: block; line-height: 1.45; }
+.transcript[data-warn]:empty::before { color: var(--warn); } /* a fault of the input, as in the status bar */
 .row { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; padding: 2px 0; }
 .row .time { color: var(--text-faint); font-size: var(--small); min-width: 5ch; font-variant-numeric: tabular-nums; }
 .row .chan { display: none; color: var(--call); font-size: 13px; min-width: 7ch; }
@@ -249,6 +252,8 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .row .chan:focus-visible { outline: 2px solid var(--accent, var(--call)); outline-offset: 1px; }
 /* the text column is at most 60 characters wide, as the program's READ_COLUMN_CHARS (T23.14) */
 .row .txt { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1 1 20ch; max-width: 60ch; }
+/* T67.45: in the Contest area a CQ, a TU and another station begin a new line (`placeLines`), except in the list of many channels, whose rows are short */
+body[data-ws="contest"] .transcript.cw-lines:is(:not(.with-freq), .one-channel) .txt .nl::after { content: '\a'; }
 /* the marks of uncertain readings look the same in both editions (T39.10): grey characters in the text-dim and italic (T23.2: the
    second carrier beside the colour, as the program's italics), "?" in the text-dim, the change of the context as a solid orange
    underline (1.5 px, as the program), the runner-up as a solid purple one (1 px) */
@@ -274,6 +279,10 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .dim-mark { position: absolute; left: 0; top: 50%; width: min(max(8px, 0.4em), 10px); height: min(max(8px, 0.4em), 10px); transform: translateY(-50%); box-sizing: border-box; border: 1.3px solid var(--text-dim); border-radius: 50%; background: linear-gradient(90deg, var(--text-dim) 50%, transparent 50%); cursor: help; user-select: none; -webkit-user-select: none; }
 :root[data-theme="contrast"] .dim-mark, :root[data-theme="night"] .dim-mark { border-color: var(--text); background: linear-gradient(90deg, var(--text) 50%, transparent 50%); }
 .txt .rev, .xarea button.big.rev { text-decoration: underline; text-decoration-color: var(--warn); text-decoration-thickness: 1.5px; text-underline-offset: 3px; text-decoration-skip-ink: none; /* also under the tail of a Q */ }
+/* a callsign of the list, where the card has read one that nobody knows (T67.20): dots, for a line is of the second opinion; in the palettes where the dim
+   colour is hard to see they have that of the text, as `.dim-mark` */
+.listed, .xarea button.big.listed { text-decoration: underline dotted; text-decoration-color: var(--text-dim); text-decoration-thickness: 1.5px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+:root[data-theme="contrast"] .listed.listed, :root[data-theme="night"] .listed.listed { text-decoration-color: var(--text); }
 .new-btn { position: absolute; right: 18px; bottom: 12px; background: color-mix(in srgb, var(--call) 30%, var(--bg-widget)); border-color: var(--call); }
 /* the width of the side panel: dragged with the splitter between it and the text, kept per work area (T39.4; 300 px as the program) */
 .side { width: var(--side-w, 300px); flex: none; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
@@ -350,7 +359,7 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
   .waterfall { height: min(var(--wf-h, 124px), 26vh); }
   .transcript { min-height: 92px; }
   /* the list of callsigns is cut to a strip that holds the heading, the sort button and one whole row of chips (U16: 40 px cut the row in half), as the program's (its callsign panel has a height limit and a minimum of one row) */
-  .calls-card { max-height: 88px; overflow: hidden; }
+  .calls-card { max-height: 104px; overflow: hidden; }
 }
 /* the status bar */
 .statusbar {
@@ -470,16 +479,17 @@ a, a:visited { color: var(--call); }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .card-head h2 { margin: 0; }
 button.small { min-height: 24px; padding: 0 8px; font-size: 12px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 0 6px; }
 .chips:empty::before { content: attr(data-empty); color: var(--text-faint); font-size: 13px; }
-.chip-wrap { display: flex; flex-direction: column; gap: 2px; }
+.chip-wrap { display: flex; flex-direction: column; }
 .chip { font-family: var(--mono); padding: 2px 8px; min-height: 26px; }
 .chip .chip-call { color: var(--call); font-size: 16px; }
 .chip .chip-rest { color: var(--text-dim); font-size: 13px; }
 .chip.own .chip-call { color: var(--mycall-fg); }
 .chip.own { background: var(--mycall-bg); }
-.chip-alts { display: flex; gap: 4px; }
-.chip-alt { font-family: var(--mono); font-size: 12px; color: var(--alt); background: none; border: 0; padding: 0 2px; min-height: 0; }
+/* the room of a second reading is there from the start and takes no width of its own, so a list in which one appears does not move (T67.46b) */
+.chip-alts { display: flex; gap: 4px; height: 14px; width: 0; min-width: 100%; overflow: hidden; }
+.chip-alt { font-family: var(--mono); font-size: 12px; line-height: 14px; color: var(--alt); background: none; border: 0; padding: 0 2px; min-height: 0; }
 .notes-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 6px; align-items: center; margin-bottom: 8px; }
 .note-label { background: none; border: 0; color: var(--text-dim); font-size: var(--small); text-align: left; min-height: 0; padding: 0; }
 .note-input { font-family: var(--mono); font-size: 14px; color: var(--text-dim); background: var(--bg-widget); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; min-width: 0; }
@@ -506,6 +516,7 @@ button.big.warn { color: var(--zone-warn, var(--warn)); text-decoration: underli
 .card h3 { margin: 8px 0 2px; font-size: var(--small); color: var(--text-dim); }
 /* the "call now" pill (T23.7): the ground is the ok colour, the text the colour of the panel, as the program's pill */
 .dx-free { font-size: 16px; }
+.dx-now:not(.free) .dx-free:not(.dx-enter) { visibility: hidden; } /* it keeps its room: the card does not grow for the seconds it shows (T67.46a) */
 .dx-free span { display: inline-block; background: var(--ok); color: var(--bg-panel); font-weight: 600; border-radius: 999px; padding: 2px 12px; }
 /* the listening value: caption, the station at 36 px, its age beside it at 14 px; dimmed after two minutes (T23.7) */
 #card-dx .dx-cap { font-size: var(--cap); color: var(--text-dim); margin-top: 4px; }
@@ -519,6 +530,14 @@ button.big.warn { color: var(--zone-warn, var(--warn)); text-decoration: underli
 #dx-measured-val .dx-none { font-size: 14px; color: var(--text-dim); }
 #dx-measured-line, #dx-read-off { font-size: var(--cap); color: var(--text-dim); }
 #card-dx .dx-read { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+/* T67.50: a place for the finger, at least 24 px high, 44 px where that costs no height. The room comes from what stands around (as much margin back as there is
+   padding), so nothing moves: the frequency of a row of the text, the switch of the DX card, and "a card for every channel", which is as high as its line of the bar (on a
+   line of its own that is 4 px higher than it was) */
+@media (pointer: coarse) {
+  .transcript.with-freq .row .chan { padding: 5px 0; margin: -5px 0; }
+  #card-dx .dx-read { padding: 12px 0 13px; margin: -12px 0 -13px; }
+  .toolbar #per-channel-field:not([hidden]) { display: flex; align-items: center; gap: 4px; align-self: stretch; min-height: 29px; padding-bottom: 4px; margin-bottom: -4px; }
+}
 #dx-listens .dx-none { font-size: 14px; color: var(--text-dim); }
 .mono { font-family: var(--mono); }
 .rule-block { border-left: 3px solid var(--line); padding-left: 8px; margin-bottom: 8px; font-size: var(--small); }
@@ -574,6 +593,8 @@ button.big.warn { color: var(--zone-warn, var(--warn)); text-decoration: underli
 #status-rx[data-state="receiving"] .rx-sym::before { content: ""; position: absolute; left: 50%; top: 50%; width: 0.68em; height: 0.68em; transform: translate(-50%, -50%); box-sizing: border-box; border-radius: 50%; background: var(--ok); }
 #status-rec { color: var(--error); }
 #status-rec[hidden] { display: none; }
+#status-level[data-first] { order: -1; }
+.statusbar:has(#status-level[data-first]) #status-rx { order: -2; }
 #status-level.lv-quiet, .cb-level.lv-quiet { color: var(--warn); }
 #status-level.lv-loud, .cb-level.lv-loud { color: var(--error); }
 .cb-level { font-size: 14px; white-space: nowrap; }
@@ -643,7 +664,7 @@ button.big { font-size: 26px; }
 .zone-note.passive { color: var(--text-dim, var(--muted)); }
 .range-value { min-width: 6ch; font-variant-numeric: tabular-nums; color: var(--text-dim); }
 .exchange-seen { font-size: var(--cap); color: var(--text-dim); }
-#card-exchange .exchange-call-hint { display: block; font-size: var(--cap); color: var(--text-dim); margin: 0 0 6px; background: none; border: 0; padding: 0; min-height: 0; text-align: left; cursor: pointer; text-decoration: underline dotted; }
+#card-exchange .exchange-call-hint { display: block; font-size: var(--cap); color: var(--text-dim); margin: 0 0 6px; background: none; border: 0; padding: 0; min-height: 0; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; }
 #card-exchange .exchange-call-hint[hidden] { display: none; }
 /* the note of the swap sits in the heading row, beside the button: the card keeps its height (UX38b-7); it is cut, not wrapped */
 #card-dx .card-head .exchange-first { margin-right: auto; } /* beside the title, the button at the right end */
@@ -731,6 +752,7 @@ button.big { font-size: 26px; }
 .txt .gone.room-before { margin-left: 1ch; }
 .txt .gone.room-after { margin-right: 1ch; }
 .txt .spare { display: none; }
+.txt .spare.nl { display: inline; font-size: 0; } /* the space before a new line of a contest text carries its break */
 /* ... and the word that stands for the whole text of a paragraph is as small as its time, so that the row takes little room */
 .row.quiet .txt { font-size: 12px; line-height: 16px; }
 .transcript.dim-on .row.quiet .dim-slot { height: 0; }
@@ -803,21 +825,43 @@ button.big { font-size: 26px; }
 :root[data-theme="night"] .field.wf-anim > .field-name:first-child { color: var(--call); } /* night: the text and the labels are too close (1.4 : 1); the accent tells the heading apart */
 .field.wf-anim > .row-inline { display: contents; }
 
+/* the text takes the room that is left and no more: with a least height of its own it ran over the status bar when the lists above it were long
+   ("Several" at 800x600, T67.38p). Two rows of text always have room: the list of callsigns gives way first and scrolls, in a window up to 640 px high
+   it has two rows at most and the waterfall leaves room too */
+/* the 4 px inside, taken back outside, are the room of the ring of the focus, which a list that scrolls would cut off */
+@media (min-width: 761px) {
+  .calls-card { padding: 4px; margin: -4px; overflow-y: auto; scrollbar-width: thin; scroll-padding: 4px; }
+}
+@media (min-width: 761px) and (min-height: 521px) {
+  .transcript { min-height: 0; }
+  .transcript-wrap { min-height: calc(2 * (1.45 * var(--text-size, 20px) + 4px) + 2 * var(--calm-2) + 3px); }
+  .calls-card { flex: 0 1 auto; min-height: 36px; }
+}
+@media (min-width: 761px) and (min-height: 521px) and (max-height: 599px) { .transcript-wrap { min-height: 64px; } } /* one row where two have no room beside an IQ file */
+@media (min-width: 761px) and (max-height: 640px) {
+  .calls-card { max-height: 126px; } /* the heading and two rows of callsigns; `fitCalls` ends the list on a whole row */
+}
+@media (min-width: 761px) and (min-height: 521px) and (max-height: 640px) {
+  :root.wf-own #waterfall { height: min(var(--wf-h), 50vh, calc(100vh - 350px)); }
+}
+
 /* the wide-band view of an IQ file (T43.3d) */
 .wide-panel { position: relative; flex: none; background: #000; border-bottom: 1px solid var(--line); }
 .wide-panel[hidden] { display: none; }
 .wide-canvas { height: var(--wide-h, clamp(260px, 52vh, 700px)); cursor: crosshair; touch-action: none; }
+/* `wide-open` and `iq-open` on the body say which panel is shown (`syncPanelClasses` in app.js; the `:not(#…)` only gives the rules the weight of an id).
+   Never `body:has(…)`: with it every letter of the text makes the browser look at the style of the whole text again (T67.35, tools/web/test-long-band.mjs) */
 /* a short window (1024x600): the picture gives room to the text, which keeps a few rows and never runs over the status bar */
 @media (max-height: 700px) {
-  body:has(#wide-panel:not([hidden])) .wide-canvas { height: var(--wide-h, clamp(150px, 34vh, 700px)); }
-  body:has(#wide-panel:not([hidden])) .transcript { min-height: 64px; }
-  body:has(#wide-panel:not([hidden])) .transcript-wrap { overflow: hidden; }
+  body.wide-open:not(#wide-open) .wide-canvas { height: var(--wide-h, clamp(150px, 34vh, 700px)); }
+  body.wide-open:not(#wide-open) .transcript { min-height: 64px; }
+  body.wide-open:not(#wide-open) .transcript-wrap { overflow: hidden; }
 }
 /* U7: with the list of the file's data open under the picture, the picture gives it its room: the text and the buttons below keep
    their rows (the data panel is a fixed share of the window, the picture takes what is left of a smaller share) */
-body:has(#wide-panel:not([hidden])):has(#iq-panel:not([hidden])) .wide-canvas { height: var(--wide-h, clamp(120px, 22vh, 700px)); }
+body.wide-open.iq-open:not(#wide-open):not(#iq-open) .wide-canvas { height: var(--wide-h, clamp(120px, 22vh, 700px)); }
 @media (max-height: 700px) {
-  body:has(#wide-panel:not([hidden])):has(#iq-panel:not([hidden])) .wide-canvas { height: var(--wide-h, clamp(90px, 18vh, 700px)); }
+  body.wide-open.iq-open:not(#wide-open):not(#iq-open) .wide-canvas { height: var(--wide-h, clamp(90px, 18vh, 700px)); }
 }
 .wide-bar { justify-content: space-between; flex-wrap: wrap; }
 /* U19: the two buttons at the end of the bar wrap together, so that one of them never stands alone in a second row */
@@ -828,6 +872,7 @@ body:has(#wide-panel:not([hidden])):has(#iq-panel:not([hidden])) .wide-canvas { 
 .wide-bar [aria-pressed="true"] { background: color-mix(in srgb, var(--call) 40%, var(--bg-widget)); }
 .wide-bar button[hidden] { display: none; }
 .iq-panel.under-wide { min-height: 0; max-height: 26vh; padding-bottom: 6px; } /* U7: the list of the file's data does not take the bottom of the window; the last row is not cut by the status bar */
+@media (min-width: 761px) and (max-height: 700px) { .iq-panel.under-wide { max-height: min(24vh, max(40px, calc(100vh - 532px))); } } /* two rows of text stay over the status bar (T67.38p) */
 .wide-run { flex-wrap: wrap; justify-content: space-between; }
 .wide-run button { font-size: 12px; min-height: 22px; padding: 1px 8px; }
 .wide-run button[hidden] { display: none; }
@@ -856,14 +901,14 @@ body:has(#wide-panel:not([hidden])):has(#iq-panel:not([hidden])) .wide-canvas { 
    learner has not had time to copy are dots. The transcript is kept (copy, file) but not drawn, and so are the chips. */
 .learn-panel { display: none; flex: 1; min-height: 0; flex-direction: column; border-top: 1px solid var(--line); margin-top: 2px; }
 body[data-ws="learn"] .learn-panel { display: flex; }
-body[data-ws="learn"] #decoded-text, body[data-ws="learn"] #new-btn, body[data-ws="learn"] #calls-card { display: none; }
+body[data-ws="learn"] #decoded-text, body[data-ws="learn"] #tone-elsewhere, body[data-ws="learn"] #new-btn, body[data-ws="learn"] #calls-card { display: none; }
 .learn-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 4px; font-size: 13px; }
 .learn-bar .learn-lag { display: inline-flex; align-items: center; gap: 6px; }
 .learn-bar input[type="range"] { width: 140px; }
 .learn-bar .learn-tone { display: inline-flex; align-items: center; gap: 6px; }
 .learn-bar .learn-tone input[type="number"] { width: 5em; }
 .learn-monitor .learn-behind { font-variant-numeric: tabular-nums; font-weight: 600; }
-.learn-speed { display: inline-flex; align-items: center; gap: 4px; }
+.learn-speed { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .learn-speed .learn-speed-btn[aria-pressed="true"], .learn-speed .learn-farns-btn[aria-pressed="true"] { color: var(--text); font-weight: 600; background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
 .learn-bar #learn-loop-btn[aria-pressed="true"] { color: var(--text); font-weight: 600; background: color-mix(in srgb, var(--call) var(--press-mix, 28%), var(--bg-widget)); border-color: color-mix(in srgb, var(--call) 55%, var(--line)); }
 .learn-hidden { color: var(--text-dim); font-family: system-ui, sans-serif; font-size: 14px; }
@@ -897,7 +942,7 @@ body[data-ws="learn"] #decoded-text, body[data-ws="learn"] #new-btn, body[data-w
 .learn-stations.folded .stations-summary.st-sum { color: var(--text); }
 .learn-stations.folded .stations-controls, .learn-stations.folded .stations-body { display: none; }
 .learn-stations.folded .stations-summary { cursor: pointer; } /* T56.7 review: a click on the bar opens the card, as the title does */
-.stations-list { margin: 0 0 4px; }
+.stations-list { margin: 4px 0; }
 .stations-list li { height: auto; white-space: normal; cursor: default; padding: 0; margin: 0 0 2px; }
 .stations-list .st-row { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: baseline; width: 100%; min-width: 0; text-align: left; font-family: var(--mono); font-size: 13px; line-height: 1.3; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--text); cursor: pointer; }
 .stations-list .st-row.selected { border-color: var(--accent, var(--text-dim)); background: var(--bg-widget, transparent); }
@@ -907,6 +952,17 @@ body[data-ws="learn"] #decoded-text, body[data-ws="learn"] #new-btn, body[data-w
 .stations-list .st-borderline .st-mark { color: var(--warn); }
 .stations-list .st-hard .st-mark { color: var(--error); }
 .stations-list .st-unknown .st-mark { color: var(--text-faint); }
+/* B10: no word of a row breaks; in a narrow card a row is two lines, what the station is and its numbers (the program's `station_job`) */
+.st-row > span, .stations-summary > span { white-space: nowrap; }
+.learn-stations { container-type: inline-size; }
+@container (max-width: 600px) {
+  .learn-stations.folded .stations-summary.st-sum { display: flex; flex-wrap: wrap; flex: 1 1 0; min-width: 0; }
+  .stations-list .st-row, .stations-summary { column-gap: 1ch; }
+  .stations-list .st-mark, .stations-summary .st-mark { min-width: 0; margin-right: 0; }
+  .st-row > .st-reach, .stations-summary > .st-reach { order: 1; }
+  .st-row::after, .stations-summary.st-sum::after { content: ''; order: 2; flex: 0 0 100%; height: 0; }
+  .st-row > :is(.st-freq, .st-wpm, .st-snr), .stations-summary > :is(.st-freq, .st-wpm, .st-snr) { order: 3; }
+}
 .stations-none { margin: 2px 6px 6px; color: var(--text-dim); font-size: 13px; }
 .stations-none[hidden] { display: none; }
 .learn-keybar { display: none; width: 100%; height: 22px; box-sizing: border-box; color: var(--text); background: var(--bg-widget); border: 1px solid var(--line); border-radius: 3px; margin: 0 0 4px; }
@@ -1055,7 +1111,7 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 /* the sort button stands at the heading, at the right edge, not in a row of its own */
 @media (min-width: 761px) {
   :root:root .calls-card { position: relative; }
-  :root:root #calls-sort { position: absolute; top: 0; right: 0; min-height: 24px; padding: 0 var(--calm-2); background: none; border-color: transparent; color: var(--text-dim); font-size: 12px; }
+  :root:root #calls-sort { position: absolute; top: 4px; right: 4px; min-height: 24px; padding: 0 var(--calm-2); background: none; border-color: transparent; color: var(--text-dim); font-size: 12px; }
   :root:root #calls-sort:hover { background: var(--bg-widget); color: var(--text); }
 }
 :root:root .chip { min-height: 28px; background: var(--bg-widget); border-color: transparent; }
@@ -1096,6 +1152,8 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
   #settings-dialog .field:not(.check):not(.wf-anim) > select { justify-self: start; }
   /* T51.8: a checkbox carries its own text: it spans both columns like the `.check` fields (in the label column a long text wrapped to a narrow strip and was cut) */
   #settings-dialog .field:not(.check):not(.wf-anim) > label.check-inline { grid-column: 1 / -1; }
+  /* a sentence without a label takes the whole row (T67.33a) */
+  #settings-dialog #area-field.field > small { grid-column: 1 / -1; }
   /* the animation rows stand on the same axis as the other fields (they had an axis of their own, as wide as the longest of their labels) */
   #settings-dialog .field.wf-anim { grid-template-columns: 11rem minmax(0, 1fr); }
 }
@@ -1145,12 +1203,57 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
   :root:root #calls-sort { position: absolute; top: 0; right: 0; min-height: var(--touch); min-width: var(--touch); padding: 0 var(--calm-2); background: none; border-color: transparent; color: var(--text-dim); font-size: 12px; }
   :root:root #calls-sort:hover { background: var(--bg-widget); color: var(--text); }
   :root:root .calls-body { padding-top: 0; }
-  :root:root .chips { gap: var(--calm-1) var(--calm-2); }
+  :root:root .chips { gap: 0 var(--calm-2); }
   :root:root .chip { min-height: var(--touch); min-width: var(--touch); }
   :root:root #exchange-line-swap:not([hidden]), :root:root #card-exchange .exchange-swap { min-width: var(--touch); min-height: var(--touch); }
   /* the text: the time column is narrow, the text takes the rest; a longer place for it */
   :root:root .transcript { padding-left: 0; padding-right: 0; min-height: max(240px, 45dvh); max-height: 70dvh; }
   :root:root .row { gap: 0 var(--calm-2); }
+  /* a report and its number stay on one line (T67.50): no line ends at the space between them; a pair wider than the line still breaks */
+  .txt .pair { white-space: pre; }
+  /* the cards folded: the text takes what is left of the screen, so its newest row is seen without scrolling the page (T67.46d "many signals", T67.50 "one signal"). With one signal it
+     has at least the 45% of T51.6; with many on a low screen four rows of it always have room */
+  :root:root body:not(.iq-open) .work:has(.side[data-collapsed="1"]) .transcript { flex-basis: 0px; }
+  /* the DX line has a row of its own: there the newest row on the screen goes before the 45% */
+  :root:root body[data-ws="dx"]:not(.iq-open) .work:has(.side[data-collapsed="1"]) .transcript { min-height: max(240px, 45dvh - clamp(0px, 844px - 100dvh, 40px)); }
+  :root:root body:not(.iq-open) .work:has(.side[data-collapsed="1"]) .transcript.with-freq { min-height: calc(4 * 1.45 * var(--text-size, 20px)); }
+  /* on a screen lower than 664 px the gaps and the waterfall (60 px at least, as where its height is dragged) give way before the text does (T67.50) */
+  :root:root body:not(.iq-open) .work:has(.side[data-collapsed="1"]) { padding-top: var(--calm-1); gap: var(--calm-1); }
+  :root:root body.side-folded:not(.iq-open) #waterfall { height: min(var(--wf-h, 124px), 14dvh, max(60px, 100dvh - 580px)); }
+  /* one signal, the cards folded: what is not needed while receiving (Clear, Copy, Download, Wrong reading) stands under the text (T67.50). With many signals the row also has the
+     choice of the channel, which is needed there, and stays over the text */
+  :root:root body:not([data-ws="learn"]) .work:has(.side[data-collapsed="1"]):has(.transcript:not(.with-freq)) main > .toolbar { order: 1; }
+  /* the switch of the cards and the exchange as a line share one row (T67.50); the line has two rows of text beside it */
+  :root:root .work:has(.side[data-collapsed="1"]):has(.exchange-line:not(#dx-line):not([hidden])) .side-head { position: relative; z-index: 1; width: 72px; margin-bottom: calc(-1 * (var(--touch) + var(--calm-1))); }
+  /* the line comes first whatever the mode: with many signals the row of Clear stays over the text and would lie under the switch (UX look at v0.0.6) */
+  :root:root .work:has(.side[data-collapsed="1"]) .exchange-line-row { order: -1; }
+  :root:root .side-toggle { width: 72px; }
+  :root:root .work:has(.side[data-collapsed="1"]) .side-toggle { padding: 0 2px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+  :root:root .work:has(.side[data-collapsed="1"]) .exchange-line-row { min-height: var(--touch); padding-left: calc(72px + var(--calm-2)); }
+  :root:root .exchange-line-row .exchange-line { padding: 0; font-size: 14px; line-height: 20px; }
+  /* each station has its row, so a report and its number are not parted at the end of one */
+  .exchange-line-row .line-bar { display: block; height: 0; overflow: hidden; }
+  :root:root #exchange-line-swap:not([hidden]) { margin: 0; }
+  /* the callsigns are one row that scrolls sideways, in every mode, beside the sign that folds them (T67.50): with 12 stations they took 392 px over the text.
+     The words of the heading and of the order are for a screen reader and the tooltip; folded, the heading has its words */
+  :root:root .calls-card { flex: none; }
+  :root:root .calls-card[open] > summary { position: relative; z-index: 1; width: var(--touch); padding: 0; } /* (over the box of the list, which begins at its height) */
+  :root:root .calls-card[open] > summary::before { font-size: 18px; }
+  :root:root .calls-card[open] #calls-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :root:root .calls-body { position: relative; margin: calc(-1 * var(--touch)) 0 0 var(--touch); padding: 0 var(--touch) 0 0; }
+  :root:root .calls-body #calls-sort { font-size: 0; padding: 0; }
+  /* a clock: the newest first; a star: the surest first. Drawn, because a phone's font may not have the signs */
+  :root:root .calls-body #calls-sort { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9' r='7'/%3E%3Cpath d='M9 5v4l3 2'/%3E%3C/svg%3E"); }
+  :root:root .calls-body #calls-sort[data-sort="surest"] { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M9 1l2.4 5.2 5.6.7-4.1 3.9 1 5.6L9 13.7l-4.9 2.7 1-5.6L1 6.9l5.6-.7z'/%3E%3C/svg%3E"); }
+  :root:root .calls-body #calls-sort::before { content: ''; display: inline-block; width: 18px; height: 18px; vertical-align: middle; background: currentColor; -webkit-mask: var(--sign) center / 18px no-repeat; mask: var(--sign) center / 18px no-repeat; }
+  :root:root #calls-list { flex-wrap: nowrap; align-self: stretch; align-items: center; min-height: var(--touch); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } /* (a scrollbar of a mouse would take 10 px from the text) */
+  :root:root #calls-list :is(.chip, .chip-alt):focus-visible { outline-offset: -2px; } /* the list cuts what is outside a chip */
+  :root:root #calls-list > * { flex: none; }
+  /* a second spelling stands in the lower part of its chip, so the row has the height of a chip; it is only shown: a tap anywhere copies the callsign itself */
+  :root:root .chip-alts, :root:root .chip-alts .chip-alt { pointer-events: none; }
+  :root:root .chip-alts { margin-top: -14px; padding-left: 6px; }
+  :root:root .chip-wrap:has(.chip-alt) .chip { padding-bottom: 13px; }
+  #dx-line { flex: none; font-size: 13px; } /* the room goes to the text; the line with "call now" is one row also with an age of two digits, so nothing jumps */
   /* the settings, full screen: the tabs, the close button and the choice lists are 44 px; the margin is the same */
   :root:root .dialog-box, :root:root #settings-dialog .dialog-box { padding: 8px var(--phone-m) 12px; }
   :root:root .tabs { gap: 0 var(--calm-1); }
@@ -1165,6 +1268,8 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 @media (max-width: 860px) { .learn-bar { column-gap: 6px; } .learn-bar input[type="range"] { width: 64px; } }
 @media (max-height: 719.98px) { .learn-quiz { padding: 3px 8px; gap: 4px 8px; } .learn-quiz-options { flex-basis: auto; } .learn-quiz-opt { padding-top: 1px; padding-bottom: 1px; } }
 /* T56.1: below 640 px of height a question of the quiz takes 36 px of the field of the rows (two rows stay: the newest one is in view, the field follows it) */
+/* a low window has one line for the note: its second sentence is in the tooltip and for a screen reader (T67.50a) */
+@media (min-width: 761px) and (max-height: 639.98px) { #learn-nosound-more { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 @media (max-height: 639.98px) { .learn-rows-wrap { min-height: 64px; } .learn-rows { min-height: 64px; } .learn-panel { overflow-y: auto; } } /* T57.1 D2: two rows; what still does not fit scrolls inside the panel, never over the status bar */
 
 /* the note under a numeric field that had to be clamped or refused (T56.4, T56.6) */
@@ -1300,6 +1405,9 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 /* the card of the next stations (FUNC2.9, the program's `next_ui.rs`): its height does not change with what it says */
 :root:root #card-queue { padding: 6px 3px; }
 :root:root .nx-title { color: var(--text); margin: 0 3px 4px; height: 20px; line-height: 20px; font-size: 14px; font-weight: 400; overflow: hidden; }
+/* until the first station of a session the card is one line (T67.33a) */
+:root:root .nx-title.nx-one { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 0; white-space: nowrap; }
+.nx-empty { font-size: 12px; color: var(--text-dim); }
 /* a narrow bar keeps the next station before the word of the level (the program's `bar_left`) */
 @media (max-width: 600px) { .cb-row2:has(.cb-next:not([hidden])) .cb-level { display: none; } }
 .nx-list { display: grid; grid-auto-rows: 44px; gap: 4px; align-content: start; height: 140px; }
@@ -1315,6 +1423,7 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 .nx-freq { font-size: 14px; justify-self: end; }
 .nx-heard, .nx-free { font-size: 12px; line-height: 16px; color: var(--text-dim); }
 .nx-heard { grid-column: 2; }
+.nx-heard.nx-listed { color: var(--text); }
 .nx-free { grid-column: 3; justify-self: end; }
 .nx-free.ok { color: var(--ok); }
 .nx-free.maybe { font-style: italic; }
@@ -1431,6 +1540,11 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 :root:root #card-exchange .xarea .xf:not(:first-child)::after { content: attr(data-note); font-size: 11px; line-height: 15px; height: 15px; color: var(--text-dim); }
 :root:root #card-exchange .xarea .xf:has(.subrow)::after { content: none; }
 :root:root #card-exchange .xarea .xf.st-unsure:not(:first-child)::after { color: var(--warn); }
+/* the number of the caller that was read in one transmission only: check it by ear (T67.45); its other sign is the `1×` under it */
+:root:root #card-exchange .xarea .xf.by-ear button.big:not(.warn), :root:root #card-exchange .xarea .xf.by-ear:not(:first-child)::after { color: var(--by-ear, var(--warn)); }
+:is(#exchange-line, .chan-caller) .by-ear { color: var(--by-ear, var(--warn)); }
+/* one line has no room under it: a raised sign as on paper, no digit looks like it */
+:is(#exchange-line, .chan-caller) .by-ear::after { content: '?'; font-size: max(11px, 0.7em); vertical-align: 0.3em; line-height: 0; }
 :root:root #card-exchange .xarea .xf .subrow { height: 15px; font-size: 11px; line-height: 15px; color: var(--warn); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 :root:root #card-exchange .xarea { position: relative; }
 /* the notes of the area (seen 2×, the zone check) stand at the right of the callsign line, as in the mock-up: two short lines at most, the rest in the tooltip */
@@ -1466,7 +1580,7 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
   :root:root #card-exchange .xarea .area-caprow, :root:root #card-exchange .xarea .xinfo { display: none; }
   :root:root #card-exchange .xarea .xrow { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 6px; }
   /* the callsign column has the width of seven characters, so the report and the zone stand at one place in both areas (RU-15, RU6-7); a longer
-     callsign ends with an ellipsis and its full text is in the tooltip */
+     callsign has smaller letters, so ten are whole (T67.50: `LZ1ABC…` hid a `/P`); what is longer still ends with an ellipsis and its full text is in the tooltip */
   :root:root #card-exchange .xarea .xf:first-child { flex: 0 0 calc(18px * 0.6 * 7 + 1px); min-width: 0; padding-right: 0; overflow: hidden; }
   :root:root #card-exchange .xarea .xf:first-child .bigrow { min-width: 0; } /* not wider than the column, so that the callsign is cut by its button, with the ellipsis */
   :root:root #card-exchange .xarea .xf:first-child button.big { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1475,8 +1589,27 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
   :root:root #card-exchange .xarea .xf:not(:first-child) { flex: none; min-height: 0; padding: 0; gap: 0; border: 0; background: none; }
   :root:root #card-exchange .xarea .xf:not(:first-child) :is(.cap, .subrow) { display: none; }
   :root:root #card-exchange .xarea .xf:not(:first-child)::after { content: none; }
+  /* (outside of the layout: nothing in the line moves for it) */
+  :root:root #card-exchange .xarea .xf.by-ear .bigrow { position: relative; }
+  :root:root #card-exchange .xarea .xf.by-ear .bigrow::after { content: '?'; position: absolute; left: calc(100% + 1px); top: 0; font: 11px/1.1 var(--mono); color: var(--by-ear, var(--warn)); }
   :root:root #card-exchange .xarea .xf:nth-child(n) button.big { font-size: 18px; line-height: 1.2; }
+  :root:root #card-exchange .xarea .xf:nth-child(n):first-child button.big { font-size: clamp(9.5px, calc(18px * 7 / var(--letters, 7)), 18px); }
+  :root:root #card-exchange .xarea .xf:nth-child(n):first-child .bigrow.has-read button.big { font-size: clamp(9.5px, calc(18px * 7 / var(--letters, 7)), 16px); }
   :root:root #card-exchange .xarea .xf.st-unsure:not(:first-child) { border: 0; }
+  /* a panel dragged narrow (T67.38a): the gaps, the report and the callsign give way, then the role; the number never (`cards::line_fit` of the program) */
+  :root:root #card-exchange .xarea { container-type: inline-size; }
+  @container (max-width: 240px) {
+    :root:root #card-exchange .xarea .xrow { gap: 3px; }
+    :root:root #card-exchange .xarea .xf:first-child { flex: 0 1 calc(14px * 0.6 * 7 + 1px); }
+    :root:root #card-exchange .xarea .xf:nth-child(n):first-child button.big { font-size: clamp(9.5px, calc(14px * 7 / var(--letters, 7)), 14px); }
+    :root:root #card-exchange .xarea .xf:nth-child(n):first-child .bigrow.has-read button.big { font-size: clamp(9.5px, calc(14px * 7 / var(--letters, 7)), 16px); }
+    :root:root #card-exchange .xarea .xf:nth-child(n):nth-child(2) button.big { font-size: 13px; }
+    /* the room that is won here is for the number, not for a first reading beside the one of the number: it would come here and be gone again in a wider panel */
+    :root:root #card-exchange .xarea .first-line > .first + .first { display: none; }
+  }
+  @container (max-width: 198px) {
+    :root:root #card-exchange .xarea::before { display: none; }
+  }
   :root:root #card-exchange .xarea .xf.st-unsure button.big { color: var(--warn); text-decoration: underline; text-underline-offset: 3px; }
 }
 /* T67.16: a value that the second opinion put there is underlined as a word of a revision in the text, and what the card showed there first stands after it on its
@@ -1510,6 +1643,18 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
   .xarea .first-line > .first:nth-child(2) { flex-grow: 1000; }
   .xarea .first-line > .first + .first { margin-left: 4px; }
 }
+/* T67.46d: under a callsign of the list what the card itself has read, small; the callsign gives up a few pixels for it, so the row is as high as without it */
+:root:root #card-exchange .xarea .xf:first-child .bigrow.has-read { align-self: flex-start; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; height: max(calc(var(--value) * var(--value-line)), 21.6px); min-width: 0; position: relative; }
+:root:root #card-exchange .xarea .xf:nth-child(n):first-child .has-read button.big { flex: none; margin-top: -1px; font-size: 16px; line-height: 16px; min-height: 0; color: var(--call); text-decoration: underline dotted 1px; text-decoration-color: var(--text-dim);
+  text-underline-offset: 1px; }
+/* the whole row is the callsign for the mouse and the finger: it copies as before */
+.has-read button.big::before { content: ''; position: absolute; inset: 0; }
+/* (the selectors of the two palettes, as for `.listed`) */
+:root[data-theme="contrast"]:root #card-exchange .xarea .xf:nth-child(n):first-child .has-read button.big, :root[data-theme="night"]:root #card-exchange .xarea .xf:nth-child(n):first-child .has-read button.big { text-decoration-color: var(--text); }
+/* (the small callsign ends under its row, and in a low window the field must not cut it; T67.50) */
+:root:root #card-exchange .xarea .xf:has(.has-read) { overflow: clip visible; }
+.read-as { font: 400 10px/8px var(--mono); color: var(--text-dim); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; margin-top: 1px; padding-top: 2px; }
+.read-after { font-size: 0.7em; color: var(--text-dim); }
 :root:root #exchange-previous h3 { margin: var(--calm-2) 0 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
 :root:root #exchange-previous li { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 6px; border-left: 3px solid var(--edge); font-size: 12px; color: var(--text); white-space: pre; }
 :root:root #exchange-previous li:has(.prev-state.partial) { border-left-color: var(--warn); }
@@ -1524,9 +1669,17 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 :root:root #dxcall-field input { min-height: var(--touch); padding: 0 12px; font: 700 20px var(--mono); color: var(--call); border-radius: 8px; border-color: var(--edge); }
 :root:root #card-dx .dx-now { display: flex; flex-direction: column; gap: 4px; margin: var(--calm-3) 0; padding: var(--calm-3);
   background: color-mix(in srgb, var(--bg-widget) 45%, var(--bg-panel)); border: 1px solid var(--edge); border-radius: 10px; }
-:root:root #card-dx .dx-now:has(#dx-free:not([hidden])) { border: 2px solid var(--ok); }
+:root:root #card-dx .dx-now.free { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 :root:root #card-dx .dx-free span { padding: 0; background: none; color: var(--ok); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 :root:root #card-dx .dx-free span::before { content: '● '; }
+:root:root #card-dx .dx-enter span { color: var(--warn); font-weight: 400; letter-spacing: 0; text-transform: none; }
+:root:root #card-dx .dx-enter span::before { content: none; }
+/* the same words at the end of the line of the folded cards; their place is kept, so nothing under the line moves (T67.46d) */
+.dx-line-free { visibility: hidden; display: inline-block; white-space: nowrap; color: var(--ok); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.dx-line-free::before { content: '● '; }
+.dx-line-free.on { visibility: visible; }
+.dx-line-free[hidden], .dx-line-enter[hidden] { display: none; }
+.dx-line-enter { white-space: nowrap; color: var(--warn); font-size: 12px; }
 :root:root #card-dx .dx-cap { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); }
 :root:root #dx-listens .dx-val { font-weight: 700; }
 :root:root #card-dx .dx-limits { display: none; } /* in the tooltip of ⓘ beside the caption (decision of 2026-12-21) */
@@ -1536,9 +1689,16 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 /* the rate alone takes the whole width, half of it beside the report */
 :root:root #card-dx .dx-tiles:has(#dx-rst[hidden]) #dx-rate { grid-column: 1 / -1; }
 :root:root #card-dx .dx-tile { display: flex; align-items: center; min-height: 64px; padding: 8px 10px; border-radius: 8px; font: 700 13px var(--mono); overflow-wrap: anywhere; }
-:root:root #dx-suggest { display: flex; align-items: center; gap: 8px; margin: 0 0 var(--calm-3); padding: 10px; border: 1px dashed var(--warn); border-radius: 8px; font-size: 13px; }
-:root:root #dx-suggest[hidden] { display: none; }
-:root:root #dx-suggest button { flex: none; min-height: var(--touch); padding: 0 12px; font-weight: 600; border-radius: 8px; }
+/* the row of "call now" has the height of the hint always, so nothing under it moves (T67.45) */
+:root:root #card-dx .dx-sign { display: flex; align-items: center; gap: 6px; min-height: 30px; }
+:root:root #card-dx .dx-sign > .dx-free { flex: none; font-size: 12px; white-space: nowrap; }
+:root:root #card-dx .dx-sign > .dx-enter { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root:root #card-dx .dx-sign:has(> .dx-suggest:not([hidden])) > .dx-free span { letter-spacing: 0; } /* the longest language fits */
+:root:root .dx-suggest { position: relative; min-height: 30px; padding: 0 7px; border: 1px dashed var(--warn); border-radius: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+:root:root .dx-suggest[hidden] { display: none; }
+:root:root #dx-suggest-btn { flex: none; max-width: 100%; }
+@media (max-width: 380px) { :root:root #dx-line-btn { padding: 0 3px; } } /* beside the longest line (Dutch) still in one row of a small phone */
+.dx-suggest::before { content: ''; position: absolute; inset: -7px 0; } /* 44 px for a finger */
 :root:root #dx-worked-title { margin: var(--calm-2) 0 6px; font-size: 13px; font-weight: 700; color: var(--text); }
 :root:root #dx-worked { max-height: calc(var(--touch) * 15); } /* PD-7: up to 15 rows */
 /* a block, not a flex box: the ellipsis of a long country name works on the text of a block (UX review of M66) */
@@ -1579,6 +1739,34 @@ body[data-ws="learn"] #learn-monitor { display: contents; }
 /* the exchange card folds to its heading, as the Radar card */
 #card-exchange.folded > :not(.card-head) { display: none !important; }
 #card-exchange .card-head .exchange-fold { flex: 0 0 auto; }
+
+/* The forced colours of the browser (the high contrast of the system) take every background and colour of ours away, and with them what is chosen
+   (T67.38p). The chosen button, tab and row get a frame inside their own, so the focus ring outside stays apart; what else was told by a colour
+   alone gets a system colour or a line */
+@media (forced-colors: active) {
+  :root:root [aria-pressed="true"], :root:root [role="tab"][aria-selected="true"], :root:root [role="option"][aria-selected="true"], :root:root .chan.selected, :root:root .st-row.selected { border-color: Highlight; box-shadow: none; outline: 3px solid Highlight; outline-offset: -3px; }
+  :root:root [aria-pressed="true"]:disabled, :root:root [aria-disabled="true"][aria-pressed="true"] { border-color: GrayText; outline-color: GrayText; }
+  :root:root:root .rd-listline[aria-pressed="true"]:not(:focus-visible) { outline: 3px solid Highlight; }
+  /* a chosen one with the focus: the outline is the ring of the focus, the button is full */
+  :root:root:root:root [aria-pressed="true"]:focus-visible, :root:root:root:root [aria-selected="true"]:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 2px solid CanvasText; outline-offset: 1px; }
+  /* the level meter: a lit step is full */
+  :root:root:root .meter i.on { forced-color-adjust: none; background: CanvasText; border-color: CanvasText; }
+  /* the drawn symbols of "waiting" (half a circle) and "receiving" (a full one) */
+  #status-rx[data-state="waiting"] .rx-sym::before, #status-rx[data-state="receiving"] .rx-sym::before { forced-color-adjust: none; border: 0.09em solid CanvasText; }
+  #status-rx[data-state="waiting"] .rx-sym::before { background: linear-gradient(90deg, CanvasText 50%, Canvas 50%); }
+  #status-rx[data-state="receiving"] .rx-sym::before { background: CanvasText; }
+  #status-rx[data-state="waiting"] .rx-sym, #status-rx[data-state="receiving"] .rx-sym { forced-color-adjust: none; }
+  /* a text that may still change (a letter the decoder is not sure of is in italics) */
+  .txt span.unsettled:not(.mc-exact):not(.k-call) { color: GrayText; }
+  /* a callsign in the text is told by its ground and its colour, which are gone here: it is bold (B14 of the second UX review) */
+  :root:root:root .txt .k-call { font-weight: 700; }
+  /* the own callsign, in the text and in the list */
+  :root:root:root .txt .mc-exact, :root:root:root .chip.own, :root:root:root .chip.own .chip-call { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  /* what stands on `Highlight` inherits that our colours are kept: its words take the colour that belongs to it */
+  :root:root:root:root:root [aria-pressed="true"]:focus-visible *, :root:root:root:root:root [aria-selected="true"]:focus-visible *, :root:root:root:root:root .chip.own *, :root:root:root:root:root .txt .mc-exact * { background: none; color: HighlightText; }
+  /* the station and the caller of the exchange: a callsign that is not certain has a broken frame */
+  :root:root #card-exchange .xarea.call-unsure { border-style: dashed; }
+}
 
 /* "Replay of the DX" (FUNC5.4): the film on the left as high as the window lets it, the controls beside it; one under the other on a phone */
 .replay-box { width: min(720px, 100%); }

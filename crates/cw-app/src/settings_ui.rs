@@ -170,6 +170,8 @@ pub enum Setting {
     RttyContext(bool),
     /// The second opinion (T67.7).
     SecondOpinion(bool),
+    /// "Wait longer, correct better" (T74.1b).
+    LaterSound(bool),
     /// Language model path.
     LmPath(String),
     /// Callsign book path.
@@ -320,6 +322,7 @@ pub fn apply_setting(settings: &mut Settings, change: Setting) -> bool {
         Setting::ContextRolling(v) => settings.context_rolling = v,
         Setting::RttyContext(v) => settings.rtty_context = v,
         Setting::SecondOpinion(v) => settings.second_opinion = v,
+        Setting::LaterSound(v) => settings.later_sound = v,
         Setting::LmPath(v) => settings.lm_path = v,
         Setting::ScpPath(v) => settings.scp_path = v,
         Setting::CtyPath(v) => settings.cty_path = v,
@@ -512,6 +515,10 @@ fn label_col_settled(ctx: &egui::Context) {
     }
 }
 
+/// Width of the settings dialog, points; a tab with a wider row gets a wider dialog.
+const SETTINGS_W: f32 = 520.0;
+/// Room kept beside the dialog inside the window, points (the frame and its margin).
+const SETTINGS_MARGIN_W: f32 = 40.0;
 /// Largest height of the settings dialog, points.
 const SETTINGS_MAX_H: f32 = 620.0;
 /// Smallest height of the settings dialog, points (the heading, the tabs and a few rows of the tab).
@@ -544,8 +551,18 @@ impl CwApp {
         // (a 1024x600 screen too); the tab body scrolls, the heading, the tabs and the close button stay in view.
         let height = settings_height(ctx.content_rect().height());
         roll_label_col(ctx);
+        // a row of a tab can be wider than the dialog in some languages (a theme too many, a path with its button): the title and the
+        // lines are drawn before it, so they take the width the tab had in the last frame (B9 of the second UX review)
+        let width_id = egui::Id::unique("settings-width")
+            .with((self.settings_tab as u8, crate::strings::lang().code()));
+        let width = ctx
+            .data(|d| d.get_temp::<f32>(width_id))
+            .filter(|_| !just_opened)
+            .unwrap_or(SETTINGS_W)
+            // the close button stays inside a window that is narrower than the tab
+            .min((ctx.content_rect().width() - SETTINGS_MARGIN_W).max(SETTINGS_W));
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width(width);
             ui.set_height(height);
             // T38.15: the close button is in the top right corner of the dialog (top-aligned, not centred on the heading);
             // the heading row is outside the scrolling body, so the button stays in view while a tab scrolls
@@ -596,7 +613,12 @@ impl CwApp {
             if self.settings_tab != SettingsTab::N1mm {
                 self.tnc_ports.invalidate();
             }
+            ui.min_rect().width()
         });
+        ctx.data_mut(|d| d.insert_temp(width_id, modal.inner));
+        if modal.inner > width + 0.5 {
+            ctx.request_repaint();
+        }
         label_col_settled(ctx);
         ctx.data_mut(|d| d.insert_temp(modal_rect_id, modal.response.rect));
         self.settings_open = !close;
@@ -616,6 +638,7 @@ impl CwApp {
                 | Setting::ContextRolling(_)
                 | Setting::RttyContext(_)
                 | Setting::SecondOpinion(_)
+                | Setting::LaterSound(_)
                 | Setting::LmPath(_)
                 | Setting::ScpPath(_)
                 | Setting::CtyPath(_)
@@ -795,14 +818,15 @@ impl CwApp {
             ui.weak(txt().input_locked_hint);
         }
         ui.separator();
-        if self.extra.rtty_enabled {
-            return;
+        // the AFC and the capture range are of the CW receiver
+        let cw = !self.extra.rtty_enabled;
+        if cw {
+            let mut afc = self.extra.afc;
+            if ui.checkbox(&mut afc, txt().afc).changed() {
+                self.change(Setting::Afc(afc));
+            }
+            ui.separator();
         }
-        let mut afc = self.extra.afc;
-        if ui.checkbox(&mut afc, txt().afc).changed() {
-            self.change(Setting::Afc(afc));
-        }
-        ui.separator();
         // the sound of a track of an IQ recording has its own device (T43.8): the system's default output is often the USB codec of
         // the radio, and the sound must not go to the transmitter by VOX
         ui.horizontal(|ui| {
@@ -833,6 +857,9 @@ impl CwApp {
             }
         });
         ui.weak(txt().listen_device_help);
+        if !cw {
+            return;
+        }
         self.advanced_section(ui, "adv-audio", |app, ui| {
             ui.horizontal(|ui| {
                 field_label(ui, txt().capture_range);
@@ -840,6 +867,7 @@ impl CwApp {
                 let r = ui.add(
                     egui::DragValue::new(&mut hz)
                         .range(20.0..=300.0)
+                        .prefix("± ")
                         .suffix(" Hz"),
                 );
                 app.settings_editing |= r.dragged();
@@ -1059,7 +1087,8 @@ impl CwApp {
     }
 
     fn tab_context(&mut self, ui: &mut egui::Ui) {
-        // RTTY has a switch of its own in the Decoder tab: the three switches of this one are for CW (T67.19)
+        // RTTY has a switch of its own in the Decoder tab: the switches of this one are for CW (T67.19). One line under them says it for
+        // all of them (T67.33a), and each says it under the pointer
         let rtty = self.rtty_receives();
         let neural = self.neural_shown();
         let usable = self.lm_available && neural && !rtty;
@@ -1068,7 +1097,7 @@ impl CwApp {
         let r = if usable {
             r.on_hover_text(txt().context_tip)
         } else if rtty {
-            r.on_disabled_hover_text(txt().second_opinion_cw)
+            r.on_disabled_hover_text(txt().context_rtty)
         } else if !neural {
             r.on_disabled_hover_text(txt().context_needs_neural)
         } else {
@@ -1080,6 +1109,7 @@ impl CwApp {
         // "revise as it goes" (M48): in force with the context active, in the Ragchew area, and not while an IQ file is decoded; else it
         // is greyed out with the reason under it (a tooltip is not seen from the keyboard or on a touch screen)
         let off_reason = self.rolling_off_reason();
+        let own_line = |why: &'static str| if rtty { txt().context_rtty } else { why };
         let mut rolling = self.extra.context_rolling;
         let r = ui.add_enabled(
             off_reason.is_none(),
@@ -1087,13 +1117,14 @@ impl CwApp {
         );
         let r = match off_reason {
             None => r.on_hover_text(txt().context_rolling_tip),
-            Some(why) => r.on_disabled_hover_text(why),
+            Some(why) => r.on_disabled_hover_text(own_line(why)),
         };
         if r.changed() {
             self.change(Setting::ContextRolling(rolling));
         }
         // while the option is in force the standing line says what the dimming means
         let note = match off_reason {
+            _ if rtty => None,
             Some(why) => Some(why),
             None if self.extra.context_rolling => Some(txt().context_rolling_hint),
             None => None,
@@ -1129,8 +1160,9 @@ impl CwApp {
             egui::Checkbox::new(&mut second, txt().second_opinion),
         );
         let r = match second_off {
+            None if self.band_is_meant() => r.on_hover_text(txt().second_opinion_band_hint),
             None => r.on_hover_text(txt().second_opinion_tip),
-            Some(why) => r.on_disabled_hover_text(why),
+            Some(why) => r.on_disabled_hover_text(own_line(why)),
         };
         if r.changed() {
             self.change(Setting::SecondOpinion(second));
@@ -1139,26 +1171,63 @@ impl CwApp {
         let later = self
             .band_second_is_old()
             .then(|| txt().second_opinion_band.to_string());
-        let second_note = later.or(second_off.map(str::to_string)).or_else(|| {
-            let missing = self
-                .extra
-                .second_lm_file(self.exe_dir.as_deref(), &self.cwd)
-                .is_none();
-            // while it is in force the standing line says what waits for it and what does not
-            self.extra.second_opinion.then(|| match missing {
-                true => fill(
-                    txt().second_opinion_no_lm,
-                    &[&format!("models/{}", cw_engine::SECOND_LM_FILE)],
-                ),
-                false => txt().second_opinion_hint.to_string(),
-            })
-        });
+        let second_note = later
+            .or(second_off.map(|why| own_line(why).to_string()))
+            .or_else(|| {
+                let missing = self
+                    .extra
+                    .second_lm_file(self.exe_dir.as_deref(), &self.cwd)
+                    .is_none();
+                // while it is in force the standing line says what waits for it and what does not
+                self.extra.second_opinion.then(|| match missing {
+                    true => fill(
+                        txt().second_opinion_no_lm,
+                        &[&format!("models/{}", cw_engine::SECOND_LM_FILE)],
+                    ),
+                    false if self.band_is_meant() => txt().second_opinion_band_hint.to_string(),
+                    false => txt().second_opinion_hint.to_string(),
+                })
+            });
         if let Some(note) = second_note {
+            ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
+        }
+        // "wait longer, correct better" (T74.1b): conversations with one station only, on top of the two switches above; else it is greyed out with
+        // the reason under it
+        let later_off = self.later_sound_off_reason();
+        let mut later = self.extra.later_sound;
+        // without the files of the two switches it does nothing: their lines say what is missing
+        let files = {
+            let (exe, cwd) = (self.exe_dir.as_deref(), &self.cwd);
+            self.extra.second_lm_file(exe, cwd).is_some()
+                && self.extra.rolling_setup(exe, cwd) != crate::settings::RollingSetup::NoModel
+        };
+        let r = ui.add_enabled(
+            later_off.is_none(),
+            egui::Checkbox::new(&mut later, txt().later_sound),
+        );
+        let r = match later_off {
+            None => r.on_hover_text(txt().later_sound_tip),
+            Some(why) => r.on_disabled_hover_text(own_line(why)),
+        };
+        if r.changed() {
+            self.change(Setting::LaterSound(later));
+        }
+        let note = match later_off {
+            // one line under all the switches says it for RTTY
+            _ if rtty => None,
+            Some(why) => Some(why),
+            // (also while it is off: who has nothing to hover with reads here what it costs and gains)
+            None => files.then_some(txt().later_sound_tip),
+        };
+        if let Some(note) = note {
             ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
         }
         // the profile follows the work area of the bar: only what depends on the area is here. It can always be chosen, as on the page: the
         // contest is also the one of the exchange card and of the rules, which need no context
         ui.horizontal_wrapped(|ui| self.profile_controls(ui));
+        for note in self.band_contest_notes() {
+            ui.colored_label(self.theme.warn, note);
+        }
         if let (Some(short), Some(full)) = (self.marks_note_short(), self.marks_note()) {
             ui.weak(short).on_hover_text(full);
         }
@@ -2137,7 +2206,8 @@ impl CwApp {
     fn tab_n1mm(&mut self, ui: &mut egui::Ui) {
         self.tnc_ports
             .refresh_if_stale(&crate::portlist::SystemPorts);
-        ui.horizontal(|ui| {
+        // (the reason why a port does not open wraps: in one line it made the dialog wider than a small window, T67.51)
+        ui.horizontal_wrapped(|ui| {
             field_label(ui, txt().tnc_port);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.tnc_edit)
@@ -2272,6 +2342,7 @@ impl CwApp {
                 // that is on (T52.8), and an entry already chosen of the other mode stays on it, marked with its mode
                 let cur = self.extra.contest_id.clone();
                 let mut chosen = None;
+                ui.label(txt().contest_label);
                 let r = egui::ComboBox::from_id_salt("contest")
                     .height(400.0)
                     .selected_text(self.contest_label(&cur))
@@ -2454,7 +2525,7 @@ mod tests {
         let cat = cw_lang::contest::Catalogue::from_json(j, std::path::Path::new(".")).unwrap();
         let mut app = crate::app::CwApp::with_settings(
             Settings::default(),
-            std::env::temp_dir().join(format!("cw-contest-list-{}.json", std::process::id())),
+            cw_testkit::temp_dir().join(format!("cw-contest-list-{}.json", std::process::id())),
         );
         app.contest_entries = cat.entries;
         let ids = |app: &crate::app::CwApp| -> Vec<String> {
@@ -2579,7 +2650,7 @@ mod tests {
     /// as it goes" is in force and its model is there, both are fixed, whatever the settings hold.
     #[test]
     fn the_context_tab_shows_the_weight_and_the_bonus_that_the_engine_gets() {
-        let d = std::env::temp_dir().join(format!("cw-app-weights-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-weights-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         app.exe_dir = None;
@@ -2636,7 +2707,7 @@ mod tests {
     /// model has its line under it; the change goes into the settings.
     #[test]
     fn the_context_tab_has_the_second_opinion_switch_with_its_reasons() {
-        let d = std::env::temp_dir().join(format!("cw-app-second-tab-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-second-tab-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         app.exe_dir = None;
@@ -2681,7 +2752,7 @@ mod tests {
         // RTTY: a reason of its own in place of the standing line
         app.extra.rtty_enabled = true;
         let texts = context_tab_texts(&mut app);
-        assert!(has(&texts, txt().second_opinion_cw), "{texts:?}");
+        assert!(has(&texts, txt().context_rtty), "{texts:?}");
         assert!(!has(&texts, txt().second_opinion_hint), "{texts:?}");
         app.extra.rtty_enabled = false;
         // the character model is missing: a weak line with the place of the file, the switch stays usable
@@ -2705,11 +2776,73 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
-    /// T67.19: in RTTY the three switches of the Context tab are greyed out with the reason (RTTY has a switch of its own in the Decoder tab), and
+    /// T74.1b: "wait longer, correct better" stands under the second opinion; where it cannot work it is greyed out with the reason under it.
+    #[test]
+    fn the_context_tab_has_the_switch_of_later_sound_with_its_reasons() {
+        let d = cw_testkit::temp_dir().join(format!("cw-app-later-tab-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.exe_dir = None;
+        app.cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+        app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
+        app.lm_available = true;
+        app.extra.profile = ProfileChoice::General;
+        app.mode = ModeChoice::Single;
+        let count = |app: &mut CwApp, line: &str| {
+            let texts = context_tab_texts(app);
+            texts.iter().filter(|t| *t == line).count()
+        };
+        let texts = context_tab_texts(&mut app);
+        let place = |t: &str| texts.iter().position(|x| x == t).unwrap();
+        assert!(place(txt().second_opinion) < place(txt().later_sound));
+        // off by default, and a click switches it on; the line under it says what it does before and after that (T67.50)
+        assert_eq!(app.later_sound_off_reason(), None);
+        assert!(!app.extra.later_sound);
+        assert_eq!(count(&mut app, txt().later_sound_tip), 1);
+        click_text(&mut app, txt().later_sound);
+        assert!(app.extra.later_sound);
+        assert_eq!(count(&mut app, txt().later_sound_tip), 1);
+        // what it needs is off, or more than one station: the reason, and a click does nothing
+        let refuses = |app: &mut CwApp, why: &'static str| {
+            assert_eq!(app.later_sound_off_reason(), Some(why));
+            assert!(count(app, why) >= 1, "{why}");
+            click_text(app, txt().later_sound);
+            assert!(app.extra.later_sound, "{why}");
+        };
+        app.extra.second_opinion = false;
+        refuses(&mut app, txt().later_sound_needs);
+        app.extra.second_opinion = true;
+        app.extra.context_rolling = false;
+        refuses(&mut app, txt().later_sound_needs);
+        app.extra.context_rolling = true;
+        app.mode = ModeChoice::Multi;
+        refuses(&mut app, txt().later_sound_single);
+        app.mode = ModeChoice::Single;
+        app.extra.profile = ProfileChoice::Contest;
+        refuses(&mut app, txt().context_rolling_general_only);
+        app.extra.profile = ProfileChoice::General;
+        app.extra.workspace = "learn".into();
+        refuses(&mut app, txt().context_rolling_general_only);
+        let live = |app: &CwApp| app.extra.context_config(None, &app.cwd).unwrap();
+        assert!(!live(&app).second.unwrap().later_sound);
+        app.extra.workspace = "ragchew".into();
+        assert!(live(&app).second.unwrap().later_sound);
+        app.extra.context = false;
+        refuses(&mut app, txt().context_rolling_needs_context);
+        // a missing model: no line that says what it does
+        app.extra.context = true;
+        assert_eq!(count(&mut app, txt().later_sound_tip), 1);
+        app.cwd = d.clone();
+        assert_eq!(count(&mut app, txt().later_sound_tip), 0);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// T67.19: in RTTY the switches of the Context tab are greyed out with the reason (RTTY has a switch of its own in the Decoder tab), and
     /// the contest of the exchange card can be chosen whatever the context of CW is.
     #[test]
     fn in_rtty_the_context_tab_keeps_the_contest_and_greys_out_the_switches_of_cw() {
-        let d = std::env::temp_dir().join(format!("cw-app-rtty-tab-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-rtty-tab-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         app.exe_dir = None;
@@ -2722,9 +2855,15 @@ mod tests {
                 app.extra.context,
                 app.extra.context_rolling,
                 app.extra.second_opinion,
+                app.extra.later_sound,
             )
         };
-        let labels = [txt().context, txt().context_rolling, txt().second_opinion];
+        let labels = [
+            txt().context,
+            txt().context_rolling,
+            txt().second_opinion,
+            txt().later_sound,
+        ];
         // the Ragchew area: every click works in CW and none in RTTY
         app.extra.profile = ProfileChoice::General;
         for (rtty, works) in [(false, true), (true, false)] {
@@ -2733,9 +2872,10 @@ mod tests {
                 app.extra.context = true;
                 app.extra.context_rolling = true;
                 app.extra.second_opinion = true;
+                app.extra.later_sound = true;
                 click_text(&mut app, label);
-                let want: [bool; 3] = std::array::from_fn(|k| !(works && k == i));
-                assert_eq!(<[bool; 3]>::from(switches(&app)), want, "{rtty} {label}");
+                let want: [bool; 4] = std::array::from_fn(|k| !(works && k == i));
+                assert_eq!(<[bool; 4]>::from(switches(&app)), want, "{rtty} {label}");
             }
         }
         // the reason stands under the switches, in every area and whatever the context of CW is
@@ -2748,9 +2888,13 @@ mod tests {
                 app.extra.profile = profile;
                 app.extra.context = context;
                 let texts = context_tab_texts(&mut app);
-                // (under the two switches, and under the weights of the context, which RTTY does not use)
-                let said = texts.iter().filter(|t| *t == txt().second_opinion_cw);
-                assert_eq!(said.count(), 3, "{texts:?}");
+                // (one line for the switches, T67.33a; the weights of the context, which RTTY does not use, have the reason of theirs)
+                let count = |line: &str| texts.iter().filter(|t| *t == line).count();
+                assert_eq!(count(txt().context_rtty), 1, "{texts:?}");
+                assert_eq!(count(txt().second_opinion_cw), 1, "{texts:?}");
+                // the Ragchew area says where the contest is chosen, the others do not need it
+                let general = profile == ProfileChoice::General;
+                assert_eq!(count(txt().ctx_area_general), usize::from(general));
                 assert!(!texts
                     .iter()
                     .any(|t| t == txt().context_rolling_general_only));
@@ -2847,7 +2991,7 @@ mod tests {
     /// T67.16: while the second opinion is in force the N1MM tab says that N1MM gets the first reading.
     #[test]
     fn the_n1mm_tab_says_which_reading_n1mm_gets() {
-        let d = std::env::temp_dir().join(format!("cw-app-n1mm-second-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-n1mm-second-{}", std::process::id()));
         let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
         app.model = Some(std::path::PathBuf::from("models/cw-v1-s-v7"));
@@ -2898,7 +3042,7 @@ mod tests {
     /// T62.3: a path row (label, field and "Browse") is two lines high, not the whole height that was left of the window.
     #[test]
     fn a_path_row_takes_the_height_of_its_lines_only() {
-        let dir = std::env::temp_dir().join(format!("cw-app-pathrow-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-pathrow-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(Settings::default(), dir.join("settings.json"));
         let ctx = egui::Context::default();
@@ -2936,8 +3080,8 @@ mod tests {
         // T38.15: on 1024x600 and on a larger window the close button sits at the top right of the dialog, not on the
         // middle of the heading row
         for (w, h) in [(1024.0_f32, 600.0_f32), (1280.0, 800.0)] {
-            let dir =
-                std::env::temp_dir().join(format!("cw-app-settings-close-{}", std::process::id()));
+            let dir = cw_testkit::temp_dir()
+                .join(format!("cw-app-settings-close-{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let mut app = CwApp::with_settings(Settings::default(), dir.join("settings.json"));
             app.settings_open = true;
@@ -2993,7 +3137,7 @@ mod tests {
         ] {
             for (w, h) in [(1024.0_f32, 600.0_f32), (760.0, 560.0)] {
                 crate::strings::with_lang(lang, || {
-                    let dir = std::env::temp_dir()
+                    let dir = cw_testkit::temp_dir()
                         .join(format!("cw-app-settings-corner-{}-{w}", std::process::id()));
                     std::fs::remove_dir_all(&dir).ok();
                     let mut app =
@@ -3036,6 +3180,71 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// T67.46c, B9: on every tab, in every language, the title, the lines and the close button reach the right edge of the dialog: a row
+    /// of a tab that is wider than the dialog does not leave them behind.
+    #[test]
+    fn the_title_and_the_lines_of_the_settings_go_over_the_whole_width_on_every_tab() {
+        let mut left_behind = Vec::new();
+        for lang in crate::strings::Lang::ALL {
+            crate::strings::with_lang(lang, || {
+                let dir = cw_testkit::temp_dir().join(format!(
+                    "cw-app-settings-width-{}-{lang:?}",
+                    std::process::id()
+                ));
+                std::fs::remove_dir_all(&dir).ok();
+                let mut app = CwApp::with_settings(Settings::default(), dir.join("settings.json"));
+                app.settings_open = true;
+                let ctx = egui::Context::default();
+                crate::glyphs::install(&ctx);
+                for (i, tab) in SettingsTab::ALL.into_iter().enumerate() {
+                    app.settings_tab = tab;
+                    let mut before = 0.0_f32;
+                    for f in 0..4 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1100.0, 700.0),
+                            )),
+                            time: Some((i * 4 + f) as f64 * 0.1),
+                            ..Default::default()
+                        };
+                        let mut out = ctx.run_ui(input, |ui| {
+                            let c = ui.ctx().clone();
+                            app.settings_window(&c);
+                        });
+                        out.textures_delta.clear();
+                        if f == 2 {
+                            before = ctx
+                                .data(|d| {
+                                    d.get_temp::<egui::Rect>(egui::Id::unique(
+                                        "settings-modal-rect",
+                                    ))
+                                })
+                                .map_or(0.0, |r| r.width());
+                        }
+                    }
+                    let rect = |id: &'static str| {
+                        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(id)))
+                            .expect("drawn")
+                    };
+                    let (close, modal) = (rect("settings-close-rect"), rect("settings-modal-rect"));
+                    assert!(
+                        (modal.width() - before).abs() < 0.5,
+                        "{lang:?} {tab:?}: the dialog grows with every frame"
+                    );
+                    let gap = modal.right() - close.right();
+                    if gap > 16.0 {
+                        left_behind.push(format!(
+                            "{lang:?} {tab:?}: {gap:.0} of {:.0}",
+                            modal.width()
+                        ));
+                    }
+                }
+            });
+        }
+        assert!(left_behind.is_empty(), "{left_behind:#?}");
     }
 
     #[test]
@@ -3346,5 +3555,130 @@ mod tests {
         let wild = wild.sanitized();
         assert_eq!(wild.wf_look, "classic");
         assert_eq!(wild.wf_fade_pct, 100);
+    }
+
+    /// T67.33b: the device that plays the SDR (and the track of an IQ file) can be chosen in RTTY too; the settings of the CW receiver are not there.
+    #[test]
+    fn the_audio_tab_has_the_listening_device_in_rtty_too() {
+        let d = std::env::temp_dir().join(format!("cw-app-listen-rtty-{}", std::process::id()));
+        let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
+        app.advanced_open = true;
+        for rtty in [false, true] {
+            app.extra.rtty_enabled = rtty;
+            let texts = tab_texts(&mut app, |app, ui| app.tab_audio(ui));
+            let has = |t: &str| texts.iter().any(|x| x == t);
+            assert!(has(txt().listen_device_label), "rtty {rtty}: {texts:?}");
+            assert!(has(txt().listen_device_help), "rtty {rtty}: {texts:?}");
+            assert_eq!(has(txt().afc), !rtty, "{texts:?}");
+            assert_eq!(has(txt().capture_range), !rtty, "{texts:?}");
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// An app of the mode "Band" with the Demo, the context and the second opinion on, in the contest area.
+    fn band_app(dir: &str) -> CwApp {
+        let d = std::env::temp_dir().join(format!("cw-app-band-{dir}-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        let mut s = Settings::default();
+        s.sdr.use_sdr = true;
+        s.sdr.mode = crate::sdr::MODE_BAND.into();
+        s.sdr.dial_hz = 7_048_000.0;
+        s.second_opinion = true;
+        s.switch_workspace(crate::workspace::Workspace::Contest);
+        let mut app = CwApp::with_settings(s, d.join("settings.json"));
+        app.exe_dir = None;
+        app.cwd = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.model = Some(app.cwd.join(cw_iq::trackdec::DEFAULT_MODEL_DIR));
+        app.lm_available = true;
+        app.extra.context = true;
+        app
+    }
+
+    /// T67.33b: under the switch of the second opinion stands what it does in the mode "Band", which has no callsign list, no notes and no N1MM.
+    #[test]
+    fn the_second_opinion_is_described_for_the_band_in_the_band_mode() {
+        let mut app = band_app("second-hint");
+        let said = |app: &mut CwApp| {
+            let texts = context_tab_texts(app);
+            [txt().second_opinion_hint, txt().second_opinion_band_hint]
+                .map(|note| texts.iter().any(|t| t == note))
+        };
+        assert_eq!(said(&mut app), [false, true], "Start would run the band");
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        assert_eq!(said(&mut app), [false, true]);
+        app.stop_band();
+        app.extra.sdr.mode = crate::sdr::MODE_RECEIVER.into();
+        assert_eq!(said(&mut app), [true, false]);
+        app.extra.sdr.mode = crate::sdr::MODE_BAND.into();
+        app.extra.sdr.use_sdr = false;
+        assert_eq!(said(&mut app), [true, false]);
+    }
+
+    /// T67.33b: the band keeps the contest and the area of its start; the tab and the strip say so while others are chosen.
+    #[test]
+    fn a_contest_changed_while_the_band_runs_is_said_to_wait_for_the_next_start() {
+        let j = r#"{"version":1,"contests":[
+          {"id":"a","name":"Alpha","exchange":{"zone":true},"source":"t","verified":"2026-12-01"},
+          {"id":"b","name":"Bravo","exchange":{"zone":true},"source":"t","verified":"2026-12-01"},
+          {"id":"r","name":"Romeo","mode":"rtty","exchange":{"zone":true},"source":"t","verified":"2026-12-01"}]}"#;
+        let cat = cw_lang::contest::Catalogue::from_json(j, std::path::Path::new(".")).unwrap();
+        let mut app = band_app("contest");
+        app.contest_entries = cat.entries;
+        app.extra.contest_id = "a".into();
+        // (whether the tab says it, whether the strip does)
+        let said = |app: &mut CwApp, note: &str| {
+            let tab = context_tab_texts(app);
+            assert!(
+                app.extra.profile != ProfileChoice::Contest
+                    || tab.iter().any(|t| t == txt().contest_label),
+                "{tab:?}"
+            );
+            let strip = crate::band_ui::texts_of(1600.0, |ui| app.band_strip(ui));
+            [tab, strip].map(|texts| texts.iter().any(|t| t == note))
+        };
+        let (old, rtty) = (txt().band_profile_old, txt().band_rtty_contest);
+        assert_eq!(said(&mut app, old), [false; 2], "nothing runs");
+        app.start_band_with(true);
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        assert_eq!(said(&mut app, old), [false; 2]);
+        app.extra.contest_id = "b".into();
+        assert_eq!(said(&mut app, old), [true; 2]);
+        // the exchange of a contest of one's own says nothing about one of the list
+        app.extra.contest_id = "a".into();
+        app.extra.exchange = ExchangeChoice::List;
+        assert_eq!(said(&mut app, old), [false; 2]);
+        app.extra.profile = ProfileChoice::General;
+        assert_eq!(said(&mut app, old), [true; 2], "another area");
+        app.extra.profile = ProfileChoice::Contest;
+        // an RTTY contest: the band reads CW only, until the start with the switch of RTTY on
+        assert_eq!(said(&mut app, rtty), [false; 2]);
+        app.extra.contest_id = "r".into();
+        assert_eq!(said(&mut app, rtty), [true; 2]);
+        assert_eq!(
+            said(&mut app, old),
+            [true, false],
+            "one at a time in the strip"
+        );
+        app.stop_band();
+        assert_eq!(said(&mut app, old), [false; 2]);
+        assert_eq!(
+            said(&mut app, rtty),
+            [true, false],
+            "Start would run the band"
+        );
+        app.extra.sdr.rtty = true;
+        assert_eq!(said(&mut app, rtty), [false; 2]);
+        app.extra.sdr.rtty = false;
+        app.extra.sdr.mode = crate::sdr::MODE_RECEIVER.into();
+        assert_eq!(said(&mut app, rtty), [false; 2], "another mode");
+        // without the context nothing of the contest reaches the decoders, so nothing waits
+        app.extra.sdr.mode = crate::sdr::MODE_BAND.into();
+        app.extra.second_opinion = false;
+        app.extra.contest_id = "a".into();
+        app.start_band_with(true);
+        app.extra.contest_id = "b".into();
+        assert_eq!(said(&mut app, old), [false; 2]);
+        app.stop_band();
     }
 }

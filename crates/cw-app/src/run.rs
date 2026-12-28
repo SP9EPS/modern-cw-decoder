@@ -179,6 +179,8 @@ impl CwApp {
         }
         // so is the country table, which tells whose a zone is (T67.18; the page: `Cards::new`)
         self.state.exch.set_zones(self.cty.as_ref());
+        // and when the letters are stamped, by which the silence between two words is measured (T67.46d; the page: `Session::new`)
+        self.state.exch.set_stamp(self.state.letter_stamp);
         // the same for the notes and the DX watch: they know whose callsign it is whatever card is drawn, and Clear keeps the DX
         // callsign (L8-b11, as the page's settings do)
         let my = self.extra.my_call.trim().to_uppercase();

@@ -16,6 +16,7 @@ mod cmd_sdr;
 mod cmd_selftest;
 mod cmd_skim;
 mod cmd_vocab;
+mod perf_soak;
 
 use clap::{Parser, Subcommand};
 use cw_cli::{cmd_bench, cmd_contests, cmd_decode, cmd_log_check};

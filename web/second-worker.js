@@ -2,6 +2,7 @@
 // on with the sound, so the text and the waterfall do not wait for them. It holds the same reader as the session, built from the same files. Messages:
 //   {type:'load', dir}                 load the wasm of that directory (the variant the decoder worker uses)
 //   {type:'reader', config, files}     make the reader of a session with this configuration (JSON) and these files; answered by {type:'ready'}
+//   {type:'foreign', json}             give the reader the language model of the conversations that are not in English; answered by {type:'foreign'}
 //   {type:'order', order}              make a reading (ArrayBuffer); answered by {type:'answer', answer} (ArrayBuffer)
 // Anything that goes wrong is told by {type:'error', message}: the decoder worker then ends this one and makes the readings itself.
 
@@ -28,10 +29,20 @@ function read({ order }) {
   self.postMessage({ type: 'answer', answer: answer.buffer }, [answer.buffer]);
 }
 
+function learnForeign({ json }) {
+  try {
+    reader.learn_foreign(json);
+  } catch {
+    // a damaged file: the reader is as it was, and the session refuses the file too
+  }
+  self.postMessage({ type: 'foreign' });
+}
+
 async function handle(m) {
   try {
     if (m.type === 'load') await load(m);
     else if (m.type === 'reader') makeReader(m);
+    else if (m.type === 'foreign') learnForeign(m);
     else if (m.type === 'order') read(m);
   } catch (err) {
     self.postMessage({ type: 'error', message: String(err && err.message ? err.message : err) });

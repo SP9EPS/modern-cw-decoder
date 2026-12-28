@@ -18,7 +18,7 @@ use cw_decode::context::MEMORY_WINDOW_S;
 use cw_decode::Model;
 use cw_engine::annotation::transmissions_of;
 use cw_engine::{ContextConfig, ContextProfile};
-use cw_lang::revised::{takes_all, WordBorders};
+use cw_lang::revised::{kept_letters, takes_all, WordBorders};
 use cw_lang::words::{mask_low_confidence, masked_call_ok, CALL_MIN_CONF};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek};
@@ -540,16 +540,33 @@ pub fn shared_out(
 /// inside the time span of a revision are replaced by the tokens of its text with context. The
 /// new characters take the mean confidence of the characters they replace (0 when there is none),
 /// so a callsign of the revised text is masked like one of the raw text. Those of the second opinion take 1: that
-/// decoder has a threshold of its own (SPEC §35), and the network's doubt was the reason to ask it. A space stands where a revision took a
+/// decoder has a threshold of its own (SPEC §35), and the network's doubt was the reason to ask it. A revision that only adds spaces
+/// leaves its characters as they are ([`kept_letters`]). A space stands where a revision took a
 /// whole text away between two letters ([`WordBorders`]). `chars` and `revs` are in the same time base.
 pub fn apply_revisions(chars: &[DecodedChar], revs: &[&TrackRevision]) -> Vec<DecodedChar> {
     let inside = |r: &TrackRevision, t: f64| t >= r.t_start - REV_EPS && t <= r.t_end + REV_EPS;
     // (time, order, whether a whole text is gone here, characters): a revision comes before the characters of the same instant
     let mut items: Vec<(f64, u8, bool, Vec<DecodedChar>)> = Vec::new();
     for r in revs {
-        let conf: Vec<f32> = chars
+        let own: Vec<&DecodedChar> = chars.iter().filter(|c| inside(r, c.time_s)).collect();
+        let raw: Vec<u8> = own.iter().map(|c| c.token).collect();
+        if let Some(kept) = kept_letters(&raw, &r.ctx_tokens).filter(|_| !r.second) {
+            // an added space has the time of the character before it
+            let mut time_s = r.t_start;
+            let of = |k: &Option<usize>| match k {
+                Some(i) => {
+                    time_s = own[*i].time_s;
+                    own[*i].clone()
+                }
+                None => DecodedChar::new(SPACE, time_s, 1.0),
+            };
+            let new = kept.iter().map(of).collect();
+            items.push((r.t_start, 0, false, new));
+            continue;
+        }
+        let conf: Vec<f32> = own
             .iter()
-            .filter(|c| c.token != SPACE && inside(r, c.time_s))
+            .filter(|c| c.token != SPACE)
             .map(|c| c.confidence)
             .collect();
         let mean = if r.second {
@@ -1364,7 +1381,9 @@ pub struct TrackEvent {
 pub fn event_time(ev: &cw_engine::EngineEvent) -> f64 {
     use cw_engine::EngineEvent as E;
     match ev {
-        E::ChannelOpened { time_s, .. } | E::ChannelClosed { time_s, .. } => *time_s,
+        E::ChannelOpened { time_s, .. }
+        | E::WordCut { time_s, .. }
+        | E::ChannelClosed { time_s, .. } => *time_s,
         E::Char { ch, .. } => ch.time_s,
         E::Revision { t_end, .. } | E::ZoneWarnings { t_end, .. } => *t_end,
         E::CallCandidate(c) => c.t_last,
@@ -1390,6 +1409,7 @@ fn file_event(ev: cw_engine::EngineEvent, shift: f64, track: u32) -> Option<Trac
         E::ChannelOpened {
             channel, time_s, ..
         }
+        | E::WordCut { channel, time_s }
         | E::ChannelClosed { channel, time_s } => {
             *channel = track;
             *time_s += shift;
@@ -2185,6 +2205,7 @@ mod tests {
             ctx_tokens: vec![14],
             ctx_times: vec![1.5],
             second: true,
+            apart: false,
         };
         let e = file_event(ev, 100.0, 7).unwrap();
         let cw_engine::EngineEvent::Revision {
@@ -2286,6 +2307,23 @@ mod tests {
         // the new characters take the mean confidence of the ones they replace
         let t = out.iter().find(|c| c.time_s == 2.9).unwrap();
         assert!((t.confidence - 0.5).abs() < 1e-6, "{}", t.confidence);
+        // added spaces say nothing about the letters, which stay as they are
+        let (x, y) = (chars[3].token, chars[4].token);
+        for (ctx, spaces) in [(vec![SPACE, x, y], vec![0]), (vec![x, SPACE, y], vec![1])] {
+            let r = TrackRevision {
+                ctx_tokens: ctx,
+                ..rev(2.9, 3.5, "TX")
+            };
+            let mut out = apply_revisions(&chars[3..5], &[&r]);
+            for i in spaces {
+                assert_eq!(out.remove(i).token, SPACE);
+            }
+            assert_eq!(out, chars[3..5]);
+            // the second opinion judges them
+            let judged = TrackRevision { second: true, ..r };
+            let out = apply_revisions(&chars[3..5], &[&judged]);
+            assert!(out.iter().all(|c| c.confidence > 0.999));
+        }
         // no revision: the characters as they were
         assert_eq!(apply_revisions(&chars, &[]).len(), chars.len());
         // a part that nobody sent leaves two words

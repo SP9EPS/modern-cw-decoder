@@ -5,7 +5,7 @@
 
 use cw_core::decoder::DecodedChar;
 use cw_core::token::{decode, token_str, SPACE};
-use cw_lang::revised::{match_map, place, stretch, WordBorders};
+use cw_lang::revised::{kept_letters, match_map, place, stretch, WordBorders};
 use std::ops::Range;
 
 /// A revision as reported by the engine, with its raw version for the tooltip.
@@ -57,7 +57,7 @@ pub fn shows_a_letter(chars: &[DecodedChar], revs: &[AppliedRevision], revised: 
     }
     let mut hidden = vec![false; chars.len()];
     for r in revs {
-        hidden[stretch(chars, r.t_start, r.t_end)].fill(true);
+        hidden[r.covers(chars)].fill(true);
     }
     let mut left = chars.iter().zip(&hidden);
     left.any(|(c, hidden)| !hidden && c.token != SPACE)
@@ -154,10 +154,39 @@ fn clip(text: &str) -> String {
 }
 
 impl AppliedRevision {
+    /// The end of a transmission at `t`, as the final text tells it (T67.41): it changes no character, but what comes after it is another word.
+    pub fn word_end(t: f64) -> Self {
+        AppliedRevision {
+            t_start: t,
+            t_end: t,
+            ..Default::default()
+        }
+    }
+
+    /// Whether it stands for nothing but the end of a word ([`AppliedRevision::word_end`]).
+    fn only_ends_word(&self) -> bool {
+        self.raw_tokens.is_empty() && self.ctx_tokens.is_empty()
+    }
+
+    /// The characters it stands for (their numbers). The end of a word stands for none, also when a letter has its very time: the final text of a
+    /// channel that closes ends at the time of its last letter.
+    fn covers(&self, chars: &[DecodedChar]) -> Range<usize> {
+        let at = stretch(chars, self.t_start, self.t_end);
+        if self.only_ends_word() {
+            at.end..at.end
+        } else {
+            at
+        }
+    }
+
     /// Finds the raw text of the revision among the characters of its channel and gives every character of the revised text what is known
     /// from there ([`OwnChar`]; [`cw_lang::revised::place`]). Returns false when the raw text is not there (it was cleared or trimmed away, whole or
-    /// in part): a text that is gone does not come back with its revision.
+    /// in part): a text that is gone does not come back with its revision. The characters of a raw text without a letter were all dropped, as the
+    /// end of a run of `T` (T67.33e): it is there as long as something before it is.
     pub fn place(&mut self, chars: &[DecodedChar]) -> bool {
+        if self.raw_tokens.is_empty() && !chars.iter().any(|c| c.time_s < self.t_start) {
+            return false;
+        }
         let Some(places) = place(
             chars,
             self.t_start,
@@ -191,6 +220,25 @@ impl AppliedRevision {
     /// say it of a stray letter.
     pub fn took_all(&self) -> bool {
         has_letter(&self.raw_tokens) && !has_letter(&self.ctx_tokens)
+    }
+
+    /// The characters of a revision that only adds spaces (T67.23), out of `raw`, those of its stretch: `None` stands for an added space. Nothing
+    /// is said about the letters, which are drawn as if there was no revision. `None` for any other revision. The page has the same rule
+    /// (`addedSpaces` of `web/transcript.js`).
+    fn only_spaces<'a>(&self, raw: &'a [DecodedChar]) -> Option<Vec<Option<&'a DecodedChar>>> {
+        let kept = kept_letters(&self.raw_tokens, &self.ctx_tokens).filter(|_| !self.second)?;
+        // the space of a long pause may have the time of the first letter: it is no part of the text, and there are not two
+        let spaced = |tokens: &[u8]| tokens.first() == Some(&SPACE);
+        let pause = raw
+            .first()
+            .filter(|c| c.token == SPACE && !spaced(&self.raw_tokens));
+        let letters = &raw[usize::from(pause.is_some())..];
+        if letters.len() != self.raw_tokens.len() {
+            return None;
+        }
+        let twice = usize::from(pause.is_some() && spaced(&self.ctx_tokens));
+        let kept = kept.into_iter().skip(twice).map(|k| k.map(|i| &letters[i]));
+        Some(pause.map(Some).into_iter().chain(kept).collect())
     }
 
     /// Tooltip text of a revision of the context: the raw version and the alternatives, in the language of the window; each line is
@@ -285,6 +333,8 @@ pub struct DChar {
     pub unsettled: bool,
     /// Heard around a fast turn of the dial (T39.36): a word with it has not the look of a callsign; set when the paragraph is built.
     pub turned: bool,
+    /// The picture of a contest text begins a new line with it (T67.45); set when the paragraph is built for the screen, no copy or file reads it.
+    pub begins: bool,
     /// The runner-up reading of the decoder: its text and probability (T15.14); never set for
     /// characters the context changed or added.
     pub alt: Option<(String, f32)>,
@@ -294,7 +344,7 @@ pub struct DChar {
 
 impl DChar {
     /// A character with nothing special about it.
-    fn plain(text: String, confidence: f32) -> Self {
+    pub(crate) fn plain(text: String, confidence: f32) -> Self {
         DChar {
             text,
             confidence,
@@ -304,6 +354,7 @@ impl DChar {
             alarm: None,
             unsettled: false,
             turned: false,
+            begins: false,
             alt: None,
             second: None,
         }
@@ -353,7 +404,65 @@ pub fn display_chars_settled(
     marks: &[(f64, String)],
     settled_t: Option<f64>,
 ) -> Vec<(f64, DChar)> {
-    let mut out = display_chars_timed(chars, revs, revised, marks);
+    let all = f64::NEG_INFINITY;
+    display_chars_from(chars, revs, revised, marks, settled_t, all)
+}
+
+/// A border must be this far from the ends of a revision, seconds: more than the slack of its times and the time that a character added before
+/// its first one has ([`cw_lang::revised::stretch`], [`cw_lang::revised::place`]).
+const BORDER_GAP_S: f64 = 2e-5;
+/// The places that [`end_from`] tries before it gives up.
+const BORDER_TRIES: usize = 32;
+
+/// A place where the end of a text can be drawn alone: at least the last `letters` of the raw `chars`, the number of the first one and a time just
+/// before it. Everything of the text is on one side of that time: each character, and each revision with all of its characters. `None` when there
+/// is no such place near, or the whole text is not longer.
+pub fn end_from(
+    chars: &[DecodedChar],
+    revs: &[AppliedRevision],
+    revised: bool,
+    letters: usize,
+) -> Option<(usize, f64)> {
+    let revs = if revised { revs } else { &[] };
+    if !chars.is_sorted_by(|a, b| a.time_s <= b.time_s) {
+        return None;
+    }
+    let mut at = chars.len().checked_sub(letters)?;
+    for _ in 0..BORDER_TRIES {
+        let before = chars.get(at.checked_sub(1)?)?;
+        let border = chars.get(at)?.time_s - 5.0 * BORDER_GAP_S;
+        if before.time_s >= border {
+            at -= 1;
+            continue;
+        }
+        // where the revisions that reach over the border begin
+        let over = |r: &&AppliedRevision| {
+            let (from, to) = (border - BORDER_GAP_S, border + BORDER_GAP_S);
+            let left = r.t_start < from && r.t_end < from;
+            let right = r.t_start > to && r.t_end > to;
+            !(left && r.own.iter().all(|o| o.time_s < border)
+                || right && r.own.iter().all(|o| o.time_s >= border))
+        };
+        let begin = revs.iter().filter(over).map(|r| r.t_start);
+        let Some(begin) = begin.min_by(f64::total_cmp) else {
+            return Some((at, border));
+        };
+        at = chars.partition_point(|c| c.time_s < begin).min(at - 1);
+    }
+    None
+}
+
+/// [`display_chars_settled`] of the end of a text: `chars` are those after `from_t`, a time of [`end_from`]; what the revisions and the zone warnings
+/// before it say is left out. The numbers of the revisions stay those of `revs`. A space that is missing before the first character is not known.
+pub fn display_chars_from(
+    chars: &[DecodedChar],
+    revs: &[AppliedRevision],
+    revised: bool,
+    marks: &[(f64, String)],
+    settled_t: Option<f64>,
+    from_t: f64,
+) -> Vec<(f64, DChar)> {
+    let mut out = drawn_from(chars, revs, revised, marks, from_t);
     if let Some(t0) = settled_t {
         let sign = |c: &DChar| c.mark.is_some() || c.gone().is_some();
         for (t, c) in &mut out {
@@ -387,39 +496,74 @@ const WORD_GAP_MAX_S: f64 = 2.0;
 
 /// Like [`display_chars_marked`], each character with its time: a character of a revised transmission has that of the raw character it
 /// stands for ([`OwnChar::time_s`]), a zone marker the warning's time.
+#[cfg(test)]
 pub fn display_chars_timed(
     chars: &[DecodedChar],
     revs: &[AppliedRevision],
     revised: bool,
     marks: &[(f64, String)],
 ) -> Vec<(f64, DChar)> {
+    drawn_from(chars, revs, revised, marks, f64::NEG_INFINITY)
+}
+
+/// The text of [`display_chars_timed`] after `from_t` ([`display_chars_from`]).
+fn drawn_from(
+    chars: &[DecodedChar],
+    revs: &[AppliedRevision],
+    revised: bool,
+    marks: &[(f64, String)],
+    from_t: f64,
+) -> Vec<(f64, DChar)> {
     enum Item<'a> {
         Revision(usize, &'a AppliedRevision),
+        /// A space that a revision puts between raw characters.
+        Space,
         Plain(&'a DecodedChar),
         Mark(&'a str),
     }
     let revs = if revised { revs } else { &[] };
     let mut hidden = vec![false; chars.len()];
-    // (time, order, what): a revision comes before the plain characters of its instant
+    // (time, order, what): a revision comes before the plain characters of its instant, the end of a word after them
     let mut items = Vec::with_capacity(chars.len() + marks.len() + revs.len());
     for (i, r) in revs.iter().enumerate() {
-        hidden[stretch(chars, r.t_start, r.t_end)].fill(true);
-        items.push((r.t_start, 0u8, Item::Revision(i, r)));
+        if r.t_start < from_t {
+            continue;
+        }
+        let at = r.covers(chars);
+        hidden[at.clone()].fill(true);
+        if let Some(text) = r.only_spaces(&chars[at]) {
+            // (the order of the characters stays: the sort is stable, and a space has the time of the one before it)
+            let mut last = text.iter().flatten().next().map_or(r.t_start, |c| c.time_s);
+            items.extend(text.into_iter().map(|c| match c {
+                Some(c) => {
+                    last = c.time_s;
+                    (last, 1u8, Item::Plain(c))
+                }
+                None => (last, 1, Item::Space),
+            }));
+            continue;
+        }
+        let order = if r.only_ends_word() { 3 } else { 0u8 };
+        items.push((r.t_start, order, Item::Revision(i, r)));
     }
     let shown = chars.iter().zip(&hidden).filter(|(_, hidden)| !**hidden);
     items.extend(shown.map(|(c, _)| (c.time_s, 1, Item::Plain(c))));
-    items.extend(marks.iter().map(|(t, m)| (*t, 2, Item::Mark(m))));
+    let marks = marks.iter().filter(|(t, _)| *t >= from_t);
+    items.extend(marks.map(|(t, m)| (*t, 2, Item::Mark(m))));
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut drawn = Drawn {
-        out: Vec::with_capacity(chars.len() + marks.len()),
+        out: Vec::with_capacity(chars.len()),
         borders: WordBorders::default(),
-        gone: (0.0, 0),
+        gone: (0.0, None),
     };
     for (t, _, item) in items {
         match item {
             Item::Revision(i, r) => {
                 if r.took_all() {
-                    drawn.gone = (t, i);
+                    drawn.gone = (t, Some(i));
+                    drawn.borders.gone();
+                } else if r.only_ends_word() {
+                    drawn.gone = (t, None);
                     drawn.borders.gone();
                 }
                 // the sign of a gone text stands where its letters stood, after the space before them, which stays
@@ -449,6 +593,7 @@ pub fn display_chars_timed(
                 }
                 drawn.out.extend(sign);
             }
+            Item::Space => drawn.push(t, DChar::plain(text_of(SPACE), 1.0)),
             Item::Plain(c) => {
                 let alt = c.alt_token != cw_core::token::BLANK && c.alt_prob > 0.0;
                 let c = DChar {
@@ -474,8 +619,8 @@ struct Drawn {
     /// The characters with their times; signs and markers go straight in.
     out: Vec<(f64, DChar)>,
     borders: WordBorders,
-    /// The time and the number of the last revision that took a whole text away.
-    gone: (f64, usize),
+    /// The time of the last border between two words that has no character, and the number of the revision that took the text there away, if one did.
+    gone: (f64, Option<usize>),
 }
 
 impl Drawn {
@@ -483,7 +628,7 @@ impl Drawn {
     fn push(&mut self, t: f64, c: DChar) {
         if self.borders.missing_before(c.text == " ") {
             let space = DChar {
-                rev: Some(self.gone.1),
+                rev: self.gone.1,
                 ..DChar::plain(" ".into(), 1.0)
             };
             self.out.push((self.gone.0, space));
@@ -815,6 +960,52 @@ mod tests {
         assert_eq!(changed, vec![false, false, false, false, true, false]);
     }
 
+    /// T67.23: a revision that only adds spaces changes nothing on the letters: how sure they are, the other reading, no tooltip of a revision.
+    #[test]
+    fn a_revision_that_only_adds_spaces_leaves_the_letters_as_they_are() {
+        let mut chars: Vec<DecodedChar> = t("ABFUN=TNX")
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| ch(x, i as f64 * 0.2 + if i < 2 { 1.0 } else { 3.2 }, 0.6))
+            .collect();
+        for c in &mut chars {
+            (c.alt_token, c.alt_prob) = (t("X")[0], 0.35);
+        }
+        let plain = display_chars_marked(&chars, &[], true, &[]);
+        let look = |chars: &[DecodedChar], r: &AppliedRevision, revised: bool| {
+            display_chars_marked(chars, std::slice::from_ref(r), revised, &[])
+        };
+        let text = |c: &[DChar]| c.iter().map(|c| c.text.as_str()).collect::<String>();
+        for (ctx, all) in [
+            (" FUN=TNX", "AB FUN=TNX"),
+            ("FUN = TNX", "ABFUN = TNX"),
+            (" FUN = TNX", "AB FUN = TNX"),
+        ] {
+            let mut r = rev(3.6, 5.0, "FUN=TNX", "");
+            let space = ctx.starts_with(' ').then_some(SPACE);
+            r.ctx_tokens = space.into_iter().chain(t(ctx.trim())).collect();
+            let r = placed(r, &chars);
+            let shown = look(&chars, &r, true);
+            assert_eq!(text(&shown), all);
+            let (spaces, letters): (Vec<_>, Vec<_>) =
+                shown.into_iter().partition(|c| c.text == " ");
+            assert!(spaces.iter().all(|c| *c == DChar::plain(" ".into(), 1.0)));
+            assert_eq!(letters, plain);
+            assert!(letters.iter().all(|c| c.alt.is_some() && c.rev.is_none()));
+            // the raw text has no such space
+            assert_eq!(look(&chars, &r, false), plain);
+            // the network wrote one before the text after all: there are not two
+            let mut spaced = chars.clone();
+            spaced.insert(2, ch(SPACE, 3.6, 0.9));
+            assert_eq!(text(&look(&spaced, &r, true)), format!("AB {}", ctx.trim()));
+            // letters that a second reading has judged are those of the revision
+            let r = placed(AppliedRevision { second: true, ..r }, &chars);
+            let shown = look(&chars, &r, true);
+            let last = shown.last().unwrap();
+            assert!(last.rev == Some(0) && last.alt.is_none());
+        }
+    }
+
     /// T67.7: an empty second opinion takes the characters away and leaves one sign in their place, no character: it has no text, and it knows
     /// what stood there.
     #[test]
@@ -940,6 +1131,62 @@ mod tests {
         };
         assert_eq!(look(13.3), "......#.uu");
         assert_eq!(look(0.0), "uuuuuu#uuu");
+    }
+
+    /// T67.33e: the corrections of parts that begin inside of a run of `T`, as the engine reports them, on the cases of the engine and of the page.
+    #[test]
+    fn a_correction_that_begins_in_a_run_of_t_is_shown() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../../testdata/ui/run-of-t.json")).unwrap();
+        for case in v["cases"].as_array().unwrap() {
+            let token = |s: &str| if s == " " { SPACE } else { t(s)[0] };
+            let tokens = |s: &str| {
+                s.chars()
+                    .map(|c| token(&c.to_string()))
+                    .collect::<Vec<u8>>()
+            };
+            let time = |v: &serde_json::Value| v.as_f64().unwrap() / 1000.0;
+            let chars = case["chars"].as_array().unwrap().iter();
+            let chars: Vec<DecodedChar> = chars
+                .map(|c| ch(token(c[0].as_str().unwrap()), time(&c[1]), 0.6))
+                .collect();
+            let first = display_chars_marked(&chars, &[], true, &[]);
+            assert_eq!(text(&first), case["first"].as_str().unwrap());
+            let mut revs = Vec::new();
+            for r in case["revisions"].as_array().unwrap() {
+                let of = |key: &str| r[key].as_str().unwrap();
+                let end = time(&r["t_end"]);
+                let mut one = AppliedRevision {
+                    second: true,
+                    raw_tokens: tokens(of("raw")),
+                    ctx_tokens: tokens(of("ctx")),
+                    ..rev(time(&r["t_start"]), end, of("raw").trim(), of("ctx").trim())
+                };
+                // when the part is over, and when all is there
+                let now = chars.partition_point(|c| c.time_s <= end + 1e-9);
+                assert!(
+                    one.place(&chars[..now]) && one.place(&chars),
+                    "{} {r}",
+                    case["raw"]
+                );
+                revs.push(one);
+            }
+            let last = display_chars_marked(&chars, &revs, true, &[]);
+            assert_eq!(
+                text(&last),
+                case["last"].as_str().unwrap(),
+                "{}",
+                case["raw"]
+            );
+        }
+    }
+
+    /// T67.33e: a cleared text does not come back with a revision that has no raw text. The page has the same case.
+    #[test]
+    fn a_revision_without_a_raw_text_needs_the_text_before_it() {
+        let mut r = rev(2.0, 2.6, "", "K1ABC");
+        assert!(!r.place(&[]) && !r.place(&typed("CQ", 3.0)));
+        assert!(r.place(&typed("TTTTT", 1.0)));
     }
 
     /// T67.7: what is underlined in the text of a second opinion and what its tooltip tells, on the vectors that the page is tested with too.

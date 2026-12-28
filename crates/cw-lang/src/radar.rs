@@ -20,14 +20,16 @@
 //!   strongly). Anything weaker gives no phase.
 
 use crate::card::{AreaCall, AreaView, CardState};
-use crate::exchange::ExchangeFormat;
+use crate::exchange::{is_report, ExchangeFormat};
 use crate::exchtracker::ExchangeTracker;
 use crate::over::{OverTracker, OVER_GAP_S, PARAGRAPH_GAP_S};
 use crate::qso::{AtTone, ToldCall, ToneCall, REOPEN_HZ};
 use crate::qsofsm::{QsoFsm, TextSource};
 use crate::reread::{Reader, Reread, Step};
+use crate::sender::without_portable_suffix;
 use crate::turns::FastTurns;
 use crate::wordfeed::KEY_SILENCE_S;
+use crate::words::{classify, WordKind};
 use crate::CallCandidate;
 use cw_core::decoder::DecodedChar;
 use cw_core::token::{token_str, SPACE};
@@ -259,6 +261,10 @@ pub struct RadarRow {
     pub closed_for_s: Option<f64>,
     /// The speed in WPM (CW only, and only when the engine has a reading).
     pub wpm: Option<f32>,
+    /// The last speed the engine had for the channel, for the points of the Smart S&P only: while there is none now, the station keeps its place in
+    /// the queue (T67.33f). The list shows [`RadarRow::wpm`].
+    #[serde(skip)]
+    pub last_wpm: Option<f32>,
     /// The baud rate (RTTY only).
     pub baud: Option<f32>,
     /// The shift in Hz (RTTY only).
@@ -339,6 +345,8 @@ struct Station {
     /// The dial of the radio was turned since it closed.
     turned: bool,
     wpm: Option<f32>,
+    /// The last speed there was ([`RadarRow::last_wpm`]).
+    last_wpm: Option<f32>,
     snr_db: Option<f32>,
     last_read_s: Option<f64>,
     opened_s: f64,
@@ -458,6 +466,7 @@ impl Station {
                 self.freq_hz = *freq_hz;
                 // an RTTY channel has no speed in WPM whatever the engine reports
                 self.wpm = if self.rtty { None } else { *wpm };
+                self.last_wpm = self.wpm.or(self.last_wpm);
                 self.snr_db = *snr_db;
                 self.key = silence_s.map(|x| (x, *at_s));
                 self.fsm.set_key_silence(*channel, *silence_s);
@@ -509,6 +518,10 @@ impl Station {
             }
             return;
         }
+        if ch.is_word_cut() {
+            st.over.open_word.clear();
+            return;
+        }
         let Some(text) = token_str(ch.token) else {
             return;
         };
@@ -519,7 +532,7 @@ impl Station {
         if b.new_paragraph || st.over.ended || fresh {
             // the transmission that ends here counts for the run of CQs, or breaks it
             if !fresh {
-                match RadarBoard::phase_of(st, st.over.t_end).map(|p| p.kind) {
+                match RadarBoard::newest_phase(st, st.over.t_end).map(|(p, _)| p.kind) {
                     Some(PhaseKind::Cq) => st.cq_run += 1,
                     Some(_) => st.cq_run = 0,
                     None => {}
@@ -665,6 +678,10 @@ pub struct RadarBoard {
     turns: FastTurns,
     now_s: f64,
     epoch: u32,
+    /// The newest epoch so far: the one of now is an older one after [`RadarBoard::take_back`].
+    last_epoch: u32,
+    /// How far the tones have moved, Hz.
+    moved_hz: f64,
     /// The forecast of the end of a QSO (T50.5) is worked out (a setting, off by default; never for RTTY).
     forecast_on: bool,
     forecast: crate::forecast::ForecastBoard,
@@ -744,6 +761,8 @@ impl RadarBoard {
             turns: FastTurns::default(),
             now_s: 0.0,
             epoch: 0,
+            last_epoch: 0,
+            moved_hz: 0.0,
             forecast_on: false,
             forecast: crate::forecast::ForecastBoard::new(),
             max_rows: MAX_ROWS,
@@ -792,7 +811,49 @@ impl RadarBoard {
         self.stations.clear();
         self.aside.clear();
         self.forecast.reset();
-        self.epoch = self.epoch.wrapping_add(1);
+        self.last_epoch = self.last_epoch.wrapping_add(1);
+        self.epoch = self.last_epoch;
+    }
+
+    /// Takes back the one [`RadarBoard::reset`] since `old` was the board (the undo of a Clear): its rows are there again in its epoch, at their tones of
+    /// now, and those of the channels that opened since stay. A row that has read another callsign since then stays as well. `late` is the final text that came
+    /// since then for what was sent before. The caller closes the
+    /// channels that closed in between ([`RadarBoard::on_closed`]). `false`, and nothing changes, when the board began anew in between for another reason (another tone, another
+    /// place, a stop): the rows from before are of stations that are not heard.
+    pub fn take_back(
+        &mut self,
+        old: RadarBoard,
+        late: &[crate::reread::FinalText],
+        band: std::ops::RangeInclusive<f64>,
+    ) -> bool {
+        if self.last_epoch != old.last_epoch.wrapping_add(1) || self.rtty != old.rtty {
+            return false;
+        }
+        let since = std::mem::replace(self, old);
+        for x in late {
+            self.final_text(x.channel, x.t, &x.chars, &x.calls);
+        }
+        self.last_epoch = since.last_epoch;
+        self.configure(since.format, &since.own_call);
+        self.set_forecast(since.forecast_on);
+        self.max_rows = since.max_rows;
+        self.rows = self.rows.max(since.rows);
+        self.turns = since.turns;
+        self.now_s = self.now_s.max(since.now_s);
+        let moved_hz = since.moved_hz - self.moved_hz;
+        if moved_hz != 0.0 {
+            self.shift_freqs(moved_hz, band);
+        }
+        for (channel, s) in since.stations {
+            let of = |s: &Station| Self::leading_call(s).map(|c| c.text);
+            let before = self.stations.get(&channel).map(|b| of(b));
+            // another callsign than before is another station; the same one, or none yet, is the row from before
+            if before.is_none_or(|b| of(&s).is_some_and(|n| b.as_deref() != Some(n.as_str()))) {
+                self.stations.insert(channel, s);
+            }
+        }
+        self.prune();
+        true
     }
 
     /// The dial of the radio brought another station to the one tone that is listened to (T39.36): the list begins anew as after
@@ -872,6 +933,7 @@ impl RadarBoard {
                 closed_at_s: None,
                 turned: false,
                 wpm: None,
+                last_wpm: None,
                 snr_db: None,
                 last_read_s: None,
                 opened_s: now,
@@ -944,6 +1006,7 @@ impl RadarBoard {
         if !delta_hz.is_finite() {
             return;
         }
+        self.moved_hz += delta_hz;
         self.tell_all(&RowTold::Moved(delta_hz));
         for (channel, s) in std::mem::take(&mut self.stations) {
             if s.closed_at_s.is_none() || band.contains(&s.freq_hz) {
@@ -1031,7 +1094,7 @@ impl RadarBoard {
         if self.forecast_on && self.rtty.is_none() {
             for (channel, s) in &self.stations {
                 self.forecast
-                    .observe(*channel, now, s.phase.as_ref(), s.wpm);
+                    .observe(*channel, now, Self::forecast_phase(s, now).as_ref(), s.wpm);
             }
         }
         self.prune();
@@ -1092,8 +1155,65 @@ impl RadarBoard {
         }
     }
 
-    /// The phase of the newest transmission of a station at `now_s`, or `None` when nothing is sure enough.
+    /// The phase of the newest transmission of a station at `now_s`, or `None` when nothing is sure enough. A probable end goes out with the first word of the
+    /// next contact ([`RadarBoard::next_begins`]): a caller answers within the pause that ends a transmission.
     fn phase_of(s: &Station, now_s: f64) -> Option<RadarPhase> {
+        RadarBoard::newest_phase(s, now_s)
+            .filter(|(p, at)| {
+                p.kind != PhaseKind::Closing || RadarBoard::next_begins(s, *at).is_none()
+            })
+            .map(|(p, _)| p)
+    }
+
+    /// The phase the forecast of the end of a contact reads: that of the row, and a closing cut short by the next contact as one that is over, with the end of its
+    /// own last word. (A closing that went because the text was read again is none.)
+    fn forecast_phase(s: &Station, now_s: f64) -> Option<RadarPhase> {
+        s.phase.clone().or_else(|| {
+            let (p, at) = RadarBoard::newest_phase(s, now_s)?;
+            let end = RadarBoard::next_begins(s, at).filter(|_| p.kind == PhaseKind::Closing)?;
+            Some(RadarPhase {
+                t_end: end,
+                ongoing: false,
+                ..p
+            })
+        })
+    }
+
+    /// The end of the closing in the newest transmission of `s`, when it goes on into another contact after the closing word that ended at `closed_s`: with a report, or with a callsign that
+    /// is neither that of the station nor one that was heard in the contact before it. (A `CQ` is a phase of its own.) A callsign counts when it is whole.
+    fn next_begins(s: &Station, closed_s: f64) -> Option<f64> {
+        let card: CardState = s.fsm.state();
+        // the contact that ends here; a caller one letter off a station of an earlier contact is another station
+        let ended = std::iter::once(&card.caller)
+            .chain(card.previous.iter())
+            .filter(|a| a.t_last > 0.0 && a.t_last <= closed_s)
+            .max_by(|a, b| a.t_last.total_cmp(&b.t_last));
+        let mut known: Vec<&str> = Vec::new();
+        for a in std::iter::once(&card.run).chain(ended) {
+            if let AreaCall::Known { call, .. } = &a.call {
+                known.push(call);
+            }
+            known.extend(a.to.as_deref());
+        }
+        let before = s.over.words.iter().filter(|(_, t)| *t <= closed_s);
+        let heard: Vec<&str> = before.map(|(w, _)| without_portable_suffix(w)).collect();
+        let other = |w: &str| {
+            let call = classify(w) == WordKind::Call;
+            let same = known.iter().any(|k| crate::sender::is_operator_call(k, w));
+            call && !same && !heard.contains(&without_portable_suffix(w))
+        };
+        let mut end = closed_s;
+        for (w, t) in s.over.words.iter().filter(|(_, t)| *t > closed_s) {
+            if is_report(w) || other(w) {
+                return Some(end);
+            }
+            end = *t;
+        }
+        is_report(&s.over.open_word).then_some(end)
+    }
+
+    /// What [`RadarBoard::phase_of`] reads: the newest marker of the transmission as a phase, and the time of that marker.
+    fn newest_phase(s: &Station, now_s: f64) -> Option<(RadarPhase, f64)> {
         let over = &s.over;
         let mut words: Vec<(String, f64)> = over.words.iter().cloned().collect();
         if !over.open_word.is_empty() {
@@ -1143,16 +1263,17 @@ impl RadarBoard {
                 put(a.t_last, PhaseKind::Exchange, PhaseSource::Automaton);
             }
         }
-        let (_, kind, source) = best?;
+        let (at, kind, source) = best?;
         let text: Vec<&str> = words.iter().map(|(w, _)| w.as_str()).collect();
         let ongoing = Self::transmitting(s, now_s);
-        Some(RadarPhase {
+        let phase = RadarPhase {
             kind,
             source,
             t_end: over.t_end,
             ongoing,
             quote: last_words(&text, TAIL_CHARS),
-        })
+        };
+        Some((phase, at))
     }
 
     /// Whether the newest transmission of `s` is still going on at `now_s`: its last character is not older than [`OVER_GAP_S`], or
@@ -1301,6 +1422,7 @@ impl RadarBoard {
                     freshness,
                     closed_for_s: closed_for,
                     wpm: if rtty.is_some() { None } else { s.wpm },
+                    last_wpm: if rtty.is_some() { None } else { s.last_wpm },
                     baud: rtty.map(|p| p.baud as f32),
                     shift_hz: rtty.map(|p| p.shift_hz as f32),
                     snr_db: if rtty.is_some() { None } else { s.snr_db },
@@ -1494,6 +1616,10 @@ mod tests {
             (r.mode, r.wpm, r.baud, r.snr_db),
             (RadarMode::Cw, Some(25.0), None, Some(12.0))
         );
+        // the speed is lost: the list says so, the points keep the last one (T67.33f)
+        status(&mut b, 3.0, &[(1, 700.0, None, Some(12.0))]);
+        let r = &b.rows(3.0, true)[0];
+        assert_eq!((r.wpm, r.last_wpm), (None, Some(25.0)));
         b.set_rtty(Some(RttyParams {
             baud: 45.45,
             shift_hz: 170.0,
@@ -1508,8 +1634,8 @@ mod tests {
         let r = &b.rows(6.0, true)[0];
         assert_eq!(r.mode, RadarMode::Rtty);
         assert_eq!(
-            (r.wpm, r.snr_db),
-            (None, None),
+            (r.wpm, r.last_wpm, r.snr_db),
+            (None, None, None),
             "the speed of the engine is not an RTTY speed"
         );
         assert_eq!((r.baud, r.shift_hz), (Some(45.45), Some(170.0)));
@@ -2016,6 +2142,91 @@ mod tests {
         );
     }
 
+    /// T67.50 b2: the texts come within the pause that ends a transmission (3 s), as in a contest.
+    #[test]
+    fn a_probable_end_goes_out_with_the_first_word_of_the_next_contact() {
+        let first = [
+            "CQ TEST DL1ABC DL1ABC TEST",
+            "SP9XYZ",
+            "SP9XYZ 5NN 14",
+            "5NN 15",
+        ];
+        let kind = |after: &[&str]| {
+            let mut b = RadarBoard::new();
+            b.configure(ExchangeFormat::RstZone, "");
+            b.on_opened(1, 700.0, 0.0);
+            let mut t = 1.0;
+            for text in first.iter().chain(after) {
+                t = say(&mut b, 1, text, t, 0.1) + 1.2;
+                b.tick(t);
+            }
+            b.rows(t, true)[0].phase.as_ref().map(|p| p.kind)
+        };
+        for closing in ["TU", "TU DL1ABC", "TU DL1ABC TEST", "TU SP9XYZ 73"] {
+            assert_eq!(kind(&[closing]), Some(PhaseKind::Closing), "{closing}");
+            // the same station again, and the one that was worked, begin nothing
+            for word in ["DL1ABC", "SP9XYZ", "TEST"] {
+                assert_eq!(kind(&[closing, word]), Some(PhaseKind::Closing), "{word}");
+            }
+            for next in ["CQ", "OK1QRV", "OK1QRV 5NN", "5NN"] {
+                let now = kind(&[closing, next]);
+                assert_ne!(now, Some(PhaseKind::Closing), "{closing}, {next}");
+            }
+        }
+        // a station that signs with its suffix once and without it the other time is the same one
+        for after in [["TU", "DL1ABC/P"], ["TU DL1ABC/P", "SP9XYZ/P"]] {
+            assert_eq!(kind(&after), Some(PhaseKind::Closing), "{after:?}");
+        }
+        // a new caller one letter off a station of an earlier contact is a new one
+        let near = kind(&[
+            "TU DL1ABC",
+            "OK1QRV",
+            "OK1QRV 5NN 14",
+            "5NN 15",
+            "TU DL1ABC",
+            "SP9XYW",
+        ]);
+        assert_ne!(near, Some(PhaseKind::Closing));
+        // in one transmission too, and the next end is one again
+        assert_ne!(kind(&["TU OK1QRV 5NN 15"]), Some(PhaseKind::Closing));
+        let again = kind(&["TU DL1ABC", "OK1QRV", "OK1QRV 5NN 14", "5NN 15", "TU"]);
+        assert_eq!(again, Some(PhaseKind::Closing));
+    }
+
+    /// The forecast counts a closing that the next contact cut short, up to the closing's own last word, and not one that was only withdrawn.
+    #[test]
+    fn the_forecast_reads_a_closing_cut_short_as_one_that_is_over() {
+        let mut b = RadarBoard::new();
+        b.configure(ExchangeFormat::RstZone, "");
+        b.on_opened(1, 700.0, 0.0);
+        let mut t = 1.0;
+        let mut ends = Vec::new();
+        for text in [
+            "CQ TEST DL1ABC DL1ABC TEST",
+            "SP9XYZ",
+            "SP9XYZ 5NN 14",
+            "5NN 15",
+            "TU DL1ABC",
+            "OK1QRV",
+        ] {
+            let end = say(&mut b, 1, text, t, 0.1);
+            ends.push(end);
+            t = end + 1.2;
+            b.tick(t);
+        }
+        let s = &b.stations[&1];
+        assert_eq!(s.phase, None);
+        let p = RadarBoard::forecast_phase(s, t).expect("the closing that is over");
+        assert_eq!((p.kind, p.ongoing), (PhaseKind::Closing, false));
+        assert!((p.t_end - ends[4]).abs() < 0.2, "{} {ends:?}", p.t_end);
+        // the second reading takes the closing word away: nothing ended
+        let mut s = Station::clone(s);
+        s.over.words.retain(|(w, _)| w != "TU");
+        s.phase = None;
+        let kind = RadarBoard::forecast_phase(&s, t).map(|p| p.kind);
+        assert_ne!(kind, Some(PhaseKind::Closing));
+    }
+
     /// The events of a row, oldest first, after the texts of `phase_after`.
     fn events_after(texts: &[&str]) -> (Vec<PhaseKind>, Option<PhaseKind>) {
         let mut b = RadarBoard::new();
@@ -2371,5 +2582,72 @@ mod tests {
             let rows = b.rows(14.0, true);
             assert_eq!(rows[0].call.as_ref().unwrap().text, named);
         }
+    }
+
+    /// The undo of a Clear: the rows are the ones from before, where they are now, unless the board began anew for another reason since.
+    #[test]
+    fn an_undo_of_a_clear_brings_the_rows_back() {
+        let band = || 200.0..=3500.0;
+        let mut b = RadarBoard::new();
+        for (channel, hz) in [(1, 500.0), (2, 700.0), (3, 900.0)] {
+            b.on_opened(channel, hz, 0.0);
+            let call = ["DL1ABC", "S52AB", "OK1QRV"][channel as usize - 1];
+            say(&mut b, channel, &format!("CQ TEST {call} TEST"), 1.0, 0.1);
+        }
+        status(&mut b, 4.0, &[]);
+        let calls = |b: &RadarBoard| -> Vec<(u32, f64, String, bool)> {
+            let rows = b.rows(9.0, true).into_iter();
+            let call = |r: &RadarRow| r.call.as_ref().map(|c| c.text.clone());
+            rows.map(|r| {
+                let call = call(&r).unwrap_or_default();
+                (r.channel, r.freq_hz, call, r.closed_for_s.is_some())
+            })
+            .collect()
+        };
+        let (before, epoch) = (b.clone(), b.epoch());
+        b.reset();
+        assert!(calls(&b).is_empty() && b.epoch() != epoch);
+        // since then the band moved a little, one station went, one calls with another callsign, and a new one came
+        b.shift_freqs(-10.0, band());
+        status(
+            &mut b,
+            5.0,
+            &[
+                (1, 490.0, None, None),
+                (2, 690.0, None, None),
+                (3, 890.0, None, None),
+            ],
+        );
+        b.on_closed(2, 6.0);
+        say(&mut b, 3, "CQ TEST OK2XYZ TEST", 6.0, 0.1);
+        b.on_opened(4, 1100.0, 7.0);
+        status(&mut b, 9.0, &[]);
+        let mut c = b.clone();
+        assert!(b.take_back(before.clone(), &[], band()));
+        b.on_closed(2, 9.0);
+        assert_eq!(
+            b.epoch(),
+            epoch,
+            "a key of the rows from before is good again"
+        );
+        let row = |ch, hz, call: &str, closed| (ch, hz, call.to_string(), closed);
+        assert_eq!(
+            calls(&b),
+            [
+                row(1, 490.0, "DL1ABC", false),
+                row(2, 690.0, "S52AB", true),
+                row(3, 890.0, "OK2XYZ", false),
+                row(4, 1100.0, "", false),
+            ]
+        );
+        // the next clear has a new number, not the one that was used already
+        let used = c.epoch();
+        b.reset();
+        assert!(b.epoch() != used && b.epoch() != epoch);
+        // another tone was chosen in between: the rows from before are of stations that are not heard
+        c.reset();
+        let now = c.epoch();
+        assert!(!c.take_back(before, &[], band()));
+        assert!(calls(&c).is_empty() && c.epoch() == now);
     }
 }

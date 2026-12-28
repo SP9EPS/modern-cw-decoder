@@ -7,7 +7,7 @@ use cw_testkit::hostile;
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-iq-hostile-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-iq-hostile-{}-{name}", std::process::id()))
 }
 
 fn valid_iq(format: SampleFormat, frames: usize) -> Vec<u8> {

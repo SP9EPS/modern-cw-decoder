@@ -68,6 +68,8 @@ build() { # name, rustflags, target dir
 MODEL=cw-v1-s-v7
 # the language model of the "revise as it goes" configuration, on by default (T48.10, T48.13); the page names the same file
 ROLLING_LM=lm-ragchew-open-v2.json
+# the one of the conversations that are not in English (T74.5); the page fetches it when it hears one, and works without it
+FOREIGN_LM=lm-ragchew-foreign-v2.json
 
 # the default model, next to the wasm (the page fetches it; nothing is embedded in the wasm)
 copy_models() {
@@ -89,6 +91,11 @@ copy_models() {
   cp "models/$MODEL/model.json" "models/$MODEL/model-stream.onnx" "web/dist/models/$MODEL/"
   cp models/lm-v1.json web/dist/models/
   cp "models/$ROLLING_LM" web/dist/models/
+  if [ -f "models/$FOREIGN_LM" ]; then
+    cp "models/$FOREIGN_LM" web/dist/models/
+  else
+    echo "note: models/$FOREIGN_LM is missing (a model zip from before T74.5 does not have it): every conversation is read as an English one" >&2
+  fi
   # context data for the local copy of the page (public lists kept in databases/; check their
   # licences before the page is published anywhere: databases/cty-LICENSE.txt)
   # the contest catalogue and the exchange lists it names (T18.6)
@@ -126,5 +133,9 @@ if [ "$scp_source" = site ]; then
   commit="${commit}-scp$(sha256sum web/dist/data/MASTER.SCP | cut -c1-8)"
 fi
 printf "self.CW_BUILD = '%s';\nself.CW_MODEL = '%s';\n" "$commit" "$MODEL" > web/dist/build-id.js
+# the hashes of the files of the context: the service worker of the next build copies those that did not change from the cache of this one (T67.39)
+(cd web && for f in dist/models/lm-v1.json "dist/models/$ROLLING_LM" dist/data/scowl-60.txt dist/data/cw-abbrev.txt dist/data/MASTER.SCP; do
+  if [ -f "$f" ]; then sha256sum "$f"; fi
+done) | awk 'BEGIN { printf "self.CW_FILES = {" } { printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : " "), $2, $1 } END { print " };" }' >> web/dist/build-id.js
 echo "build id: $commit, model: $MODEL, callsign book: $scp_source"
 echo "done: web/dist"

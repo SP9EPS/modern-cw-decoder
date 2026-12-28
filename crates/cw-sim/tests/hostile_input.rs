@@ -6,7 +6,7 @@ use cw_testkit::hostile;
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-sim-hostile-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-sim-hostile-{}-{name}", std::process::id()))
 }
 
 fn wav(channels: u16, rate: u32, bits: u16, data_len: u32, body: &[u8]) -> Vec<u8> {

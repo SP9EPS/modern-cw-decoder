@@ -265,9 +265,12 @@ impl crate::app::CwApp {
         };
         // the band mode of an SDR has the radio frequency of every track itself (the centre of the stream plus the offset)
         let band = self.band.is_some();
-        // spots are made only while a live capture of CW runs, and that is not the Demo
+        // spots are made only while a live capture of CW runs
         let live = self.live_source() && self.worker.is_some() && !self.extra.rtty_enabled;
-        if self.demo_receives() || !(band || live) {
+        if self.demo_receives() {
+            return Some(SpotsState::Demo);
+        }
+        if !(band || live) {
             return Some(SpotsState::NotLive);
         }
         if !band && !self.rig_reading().is_some_and(|r| !r.stale()) {
@@ -289,6 +292,7 @@ impl crate::app::CwApp {
             SpotsState::Failed(e) => fill(txt().spots_failed, &[&port, &e.text]),
             SpotsState::NoCall => fill(txt().spots_no_call, &[txt().tab_mycall]),
             SpotsState::NotLive => txt().spots_wait_live.to_string(),
+            SpotsState::Demo => txt().spots_demo.to_string(),
             SpotsState::NoQrg => txt().spots_no_qrg.to_string(),
             SpotsState::Running { clients, sent } => {
                 fill(txt().spots_bar, &[&clients.to_string(), &sent.to_string()])
@@ -307,6 +311,8 @@ impl crate::app::CwApp {
                 txt().spots_bar_short,
                 &[&clients.to_string(), &sent.to_string()],
             ),
+            // the stations of the demo never give a spot: nothing is waited for
+            SpotsState::Demo => txt().spots_bar_demo.to_string(),
             _ => txt().spots_bar_wait.to_string(),
         })
     }
@@ -330,6 +336,8 @@ pub(crate) enum SpotsState {
     NoCall,
     /// The server listens, but no live CW capture runs (stopped, a file, RTTY).
     NotLive,
+    /// The Demo of the SDR is received: its stations are not on the air.
+    Demo,
     /// A live capture runs, but the radio frequency is not fresh.
     NoQrg,
     /// Spots are made: loggers logged in and lines sent.
@@ -542,7 +550,7 @@ mod tests {
     }
 
     fn app_with(dir: &str, settings: Settings) -> crate::app::CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-spots-{}-{dir}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-spots-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         crate::app::CwApp::with_settings(settings, d.join("settings.json"))
     }
@@ -862,7 +870,12 @@ mod tests {
             settle(&mut app);
             let state = app.spots_state();
             if device.is_empty() {
-                assert_eq!(state, Some(SpotsState::NotLive), "{what}");
+                // a sentence of its own: "(Start)" would say that nothing is received (T67.33b)
+                let said = app.spots_status_text();
+                assert_eq!(said.as_deref(), Some(crate::strings::s().spots_demo));
+                let short = app.spots_bar_text();
+                assert_eq!(short.as_deref(), Some(crate::strings::s().spots_bar_demo));
+                assert_eq!(app.spots_colour(), Some(app.theme.warn));
             } else {
                 assert!(matches!(state, Some(SpotsState::Running { .. })), "{what}");
             }

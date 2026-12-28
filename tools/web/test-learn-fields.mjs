@@ -52,6 +52,28 @@ try {
     await page.setInputFiles('#open-wav-input', { name: 'scene.wav', mimeType: 'audio/wav', buffer: fs.readFileSync('testdata/web/scene-ragchew-8k.wav') });
     await page.waitForFunction(() => !document.getElementById('learn-nosound-note').hidden, null, { timeout: 15000 });
     check(`${lang}: a WAV file says it has no monitor sound`, (await page.textContent('#learn-nosound-note')).length > 30 && (await page.isDisabled('#learn-monitor-on')), await page.textContent('#learn-nosound-note'));
+    // T67.50a: "Repeats" hides text without the mask too, and the note says so while that aid is on
+    const more = () => page.textContent('#learn-nosound-more');
+    const name = (await page.textContent('[data-i18n="learn_repeats"]')).trim();
+    const withAid = await more();
+    const aid = (on) => page.$eval('#learn-repeats-on', (e, v) => { if (e.checked !== v) e.click(); }, on);
+    await aid(false);
+    const withoutAid = await more();
+    await aid(true);
+    check(`${lang}: the note names the aid that hides repeats, only while it is on`, withAid.includes(name) && withAid.length > 30 && withoutAid === '' && (await more()) === withAid, JSON.stringify([withAid, withoutAid]));
+    const more1 = () => page.$eval('#learn-nosound-more', (e) => e.getBoundingClientRect().width > 20);
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const high = await more1();
+    await page.setViewportSize({ width: 1024, height: 600 });
+    check(`${lang}: a low window has it in the tooltip, a usual one in sight`, high && !(await more1()) && (await page.getAttribute('#learn-nosound-note', 'title')) === withAid.trim());
+    await page.setViewportSize(size);
+    // B8 (T67.46c): the reason is that the mask hides text that cannot be heard, so without the mask there is no warning
+    await page.uncheck('#learn-mask');
+    const without = await page.waitForFunction(() => document.getElementById('learn-nosound-note').hidden, null, { timeout: 5000 }).then(() => true, () => false);
+    check(`${lang}: ... and not while the mask is off`, without && (await page.isDisabled('#learn-monitor-on')));
+    await page.check('#learn-mask');
+    check(`${lang}: ... with the mask it says so again`, await page.waitForFunction(() => !document.getElementById('learn-nosound-note').hidden, null, { timeout: 5000 }).then(() => true, () => false));
     check(`${lang}: no page errors`, (page.errors || []).length === 0, JSON.stringify(page.errors));
     await page.close?.();
   }

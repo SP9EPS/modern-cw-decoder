@@ -4,7 +4,7 @@
 
 use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
-use cw_lang::revised::{place, stretch, WordBorders};
+use cw_lang::revised::{kept_letters, place, stretch, WordBorders};
 use cw_lang::{CallBook, CallCandidate, CallTracker, TrackerConfig};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,6 +24,8 @@ pub(crate) struct Revised<'a> {
     pub(crate) ctx_tokens: &'a [u8],
     /// The text is the second opinion's: every character of it is certain.
     pub(crate) second: bool,
+    /// The text begins with a space only because of a long silence before it.
+    pub(crate) apart: bool,
 }
 
 /// The owned form of [`Revised`].
@@ -43,6 +45,15 @@ struct ChannelText {
     end: End,
     /// The time up to which the text was given out (the stream begins at 0).
     given_s: f64,
+    /// The program ends the reading here, in the middle of the last word.
+    cut: bool,
+    /// A space after what was given out, which may be one after that word.
+    held: Option<DecodedChar>,
+    /// When the last raw word began, and whether the raw text stands in a word now.
+    word_from_s: f64,
+    in_word: bool,
+    /// The time of the last letter that was given out.
+    letter_s: f64,
 }
 
 /// The end of the text of a channel.
@@ -100,6 +111,28 @@ impl End {
 }
 
 impl ChannelText {
+    /// `chars` of a channel that the program closes in the middle of a word, up to `t`. A space at their end may be one after that word: it waits for a
+    /// letter. When the channel `closes`, it is left out and the mark of the cut stands in its place: the letters stay, the word is none. Where the
+    /// second opinion took the cut word away, the word before it is whole and gets its space.
+    fn with_cut_word(&mut self, chars: Vec<DecodedChar>, t: f64, closes: bool) -> Vec<DecodedChar> {
+        let mut out = Vec::with_capacity(chars.len() + 1);
+        for c in chars {
+            if c.token != SPACE {
+                self.letter_s = c.time_s;
+                out.extend(self.held.take());
+                out.push(c);
+            } else if let Some(space) = self.held.replace(c) {
+                out.push(space);
+            }
+        }
+        if closes && self.letter_s + EPS >= self.word_from_s {
+            out.push(DecodedChar::word_cut(t));
+        } else if closes {
+            out.extend(self.held.take());
+        }
+        out
+    }
+
     /// The text up to `t`; words end at `ends`.
     fn give(&mut self, t: f64, ends: &[f64]) -> Vec<DecodedChar> {
         self.end.words.extend(ends);
@@ -125,13 +158,26 @@ impl ChannelText {
             from = at.end;
             // the space of a long pause has the time of the letter after it, but is no part of the revised text
             let spaced = r.raw_tokens.first() == Some(&SPACE);
-            if let Some(c) = raw[at].first().filter(|c| c.token == SPACE && !spaced) {
+            let mut letters = &raw[at];
+            if let Some(c) = letters.first().filter(|c| c.token == SPACE && !spaced) {
                 self.end.push(c.clone(), &mut out);
+                letters = &letters[1..];
             }
             let letter = |tokens: &[u8]| tokens.iter().any(|&t| t != SPACE);
             if letter(&r.raw_tokens) && !letter(&r.ctx_tokens) {
                 self.end.borders.gone();
                 self.end.gone_s = r.t_start;
+            }
+            // only spaces are added: the letters are the raw ones, with all that is known of them
+            let kept = kept_letters(&r.raw_tokens, &r.ctx_tokens);
+            let kept = kept.filter(|_| !r.second && letters.len() == r.raw_tokens.len());
+            for (k, p) in kept.iter().flatten().zip(&own) {
+                let c = k.map(|i| letters[i].clone());
+                let c = c.unwrap_or_else(|| DecodedChar::new(SPACE, p.time_s, 1.0));
+                self.end.push(c, &mut out);
+            }
+            if kept.is_some() {
+                continue;
             }
             for (&token, p) in r.ctx_tokens.iter().zip(&own) {
                 let confidence = p.confidence.filter(|_| !r.second).unwrap_or(1.0);
@@ -164,16 +210,30 @@ impl FinalTexts {
 
     /// A raw character of a channel.
     pub(crate) fn raw(&mut self, channel: u32, ch: &DecodedChar) {
-        self.channel(channel).raw.push(ch.clone());
+        let c = self.channel(channel);
+        let letter = ch.token != SPACE;
+        if letter && !c.in_word {
+            c.word_from_s = ch.time_s;
+        }
+        c.in_word = letter;
+        c.raw.push(ch.clone());
     }
 
-    /// A revision of a channel; it takes the place of its raw text when that is judged.
+    /// A revision of a channel; it takes the place of its raw text when that is judged. The space of a long silence is none here (T67.23): a
+    /// word ends in this text where it ended without that rule, so lists, cards, spots and alarms stay the same.
     pub(crate) fn revision(&mut self, channel: u32, r: Revised<'_>) {
+        let ctx_tokens = match r.ctx_tokens.split_first() {
+            Some((&SPACE, text)) if r.apart => text,
+            _ => r.ctx_tokens,
+        };
+        if r.apart && !r.second && ctx_tokens == r.raw_tokens {
+            return;
+        }
         self.channel(channel).revs.push(Waiting {
             t_start: r.t_start,
             t_end: r.t_end,
             raw_tokens: r.raw_tokens.to_vec(),
-            ctx_tokens: r.ctx_tokens.to_vec(),
+            ctx_tokens: ctx_tokens.to_vec(),
             second: r.second,
         });
     }
@@ -200,7 +260,10 @@ impl FinalTexts {
             t = ends.chain(c.revs.iter().map(|r| r.t_end)).fold(t, f64::max);
         }
         c.given_s = t;
-        let chars = c.give(t, ends);
+        let mut chars = c.give(t, ends);
+        if c.cut {
+            chars = c.with_cut_word(chars, t, closes);
+        }
         let mut calls: Vec<CallCandidate> = Vec::new();
         for ch in &chars {
             calls.extend(self.tracker.push(channel, freq_hz, ch));
@@ -209,6 +272,11 @@ impl FinalTexts {
             calls.extend(self.tracker.end_channel(channel));
         }
         (t, chars, calls)
+    }
+
+    /// The last word of `channel` was cut in the middle ([`crate::EngineEvent::WordCut`]); told before the last texts of the channel are judged.
+    pub(crate) fn cut(&mut self, channel: u32) {
+        self.channel(channel).cut = true;
     }
 
     /// The channel is closed: what is left of it (a channel that was silenced) goes with it.
@@ -276,6 +344,7 @@ mod tests {
             raw_tokens: &raw,
             ctx_tokens: &new,
             second: *second,
+            apart: false,
         };
         f.revision(0, r);
     }
@@ -376,6 +445,66 @@ mod tests {
         assert_eq!(text(&up_to(&mut f, 5.3)), "0ABC K");
     }
 
+    /// T67.23: the space of a long silence never comes into the final text, not even where no word has ended (a noise keeps the key busy), with
+    /// letters that a second reading has judged and with those of the network; the space between two glued words does.
+    #[test]
+    fn the_space_of_a_long_silence_does_not_come_into_the_final_text() {
+        let mut chars = typed("SP9XY", 1.0);
+        chars.extend(typed("Z5NN", 3.6));
+        for c in &mut chars {
+            (c.confidence, c.alt_token, c.alt_prob) = (0.6, 9, 0.3);
+        }
+        let raw = t("Z5NN");
+        let read = |new: &str, second: bool, apart: bool| {
+            let mut f = texts(&chars, &[]);
+            let ctx = match apart {
+                true => [vec![SPACE], t(new)].concat(),
+                false => t(new),
+            };
+            let r = Revised {
+                t_start: 3.6,
+                t_end: 3.9,
+                raw_tokens: &raw,
+                ctx_tokens: &ctx,
+                second,
+                apart,
+            };
+            f.revision(0, r);
+            // no transmission has ended between them
+            f.judged(0, 600.0, (5.6, &[5.6]), false)
+        };
+        let without = texts(&chars, &[]).judged(0, 600.0, (5.6, &[5.6]), false);
+        assert_eq!(text(&without.1), "SP9XYZ5NN ");
+        assert_eq!(read("Z5NN", false, true), without);
+        for (new, second) in [("Z5NN", true), ("Z 5NN", false), ("K5NN", true)] {
+            assert_eq!(read(new, second, true), read(new, second, false), "{new}");
+        }
+        // the space of another rule is one of the text
+        let mut f = texts(&chars, &[]);
+        let ctx = [vec![SPACE], t("Z5NN")].concat();
+        let r = Revised {
+            t_start: 3.6,
+            t_end: 3.9,
+            raw_tokens: &raw,
+            ctx_tokens: &ctx,
+            second: false,
+            apart: false,
+        };
+        f.revision(0, r);
+        let glued = f.judged(0, 600.0, (5.6, &[5.6]), false);
+        assert_eq!(text(&glued.1), "SP9XY Z5NN ");
+        // ... and its letters keep all that is known of them, as those of a text with an added space inside
+        let letters = |c: &[DecodedChar]| {
+            let letter = |c: &&DecodedChar| c.token != SPACE;
+            c.iter().filter(letter).cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(letters(&glued.1), letters(&without.1));
+        let inside = read("Z 5NN", false, false);
+        assert_eq!(text(&inside.1), "SP9XYZ 5NN ");
+        assert_eq!(letters(&inside.1), letters(&without.1));
+        assert!(letters(&read("Z 5NN", true, false).1) != letters(&without.1));
+    }
+
     #[test]
     fn a_text_that_nobody_sent_is_gone_and_leaves_a_word_border() {
         let mut chars = typed("AB", 1.0);
@@ -392,6 +521,18 @@ mod tests {
         // at the end of a text it is just gone
         let mut f = texts(&typed("E", 1.0), &[(1.0, 1.0, "E", "", true)]);
         assert!(over(&mut f, 3.0).is_empty());
+    }
+
+    #[test]
+    fn spaces_beside_a_break_leave_every_letter_its_confidence() {
+        let revs = [(1.0, 1.6, "FUN=TNX", "FUN = TNX", false)];
+        let out = over(&mut texts(&typed("FUN=TNX", 1.0), &revs), 3.2);
+        assert_eq!(text(&out), "FUN = TNX ");
+        let mut letters = out.iter().filter(|c| c.token != SPACE);
+        assert!(
+            letters.all(|c| (c.confidence - 0.6).abs() < 1e-6),
+            "{out:?}"
+        );
     }
 
     #[test]
@@ -441,6 +582,30 @@ mod tests {
         assert_eq!(f.buffer_bytes(), 0);
         f.raw(0, &DecodedChar::new(SPACE, 9.0, 1.0));
         assert!(f.judged(0, 600.0, (20.0, &[]), true).2.is_empty());
+    }
+
+    /// T67.50 nr 3: the program cut the word `E` after a whole callsign. The mark stands after a cut word that the second opinion left; when it took that
+    /// word away, the callsign before it is whole.
+    #[test]
+    fn the_cut_takes_no_whole_callsign_when_the_cut_word_is_gone() {
+        let calls = |raw: &str, new: Option<&str>| {
+            let revs: Vec<_> = new.map(|n| (5.0, 7.0, raw, n, true)).into_iter().collect();
+            let mut f = texts(&typed(raw, 5.0), &revs);
+            f.cut(0);
+            let calls = f.judged(0, 600.0, (8.0, &[]), true).2;
+            calls.into_iter().map(|c| c.text).collect::<Vec<_>>()
+        };
+        for new in [
+            None,
+            Some("DE SP9ABC"),
+            Some("DE SP9ABC "),
+            Some("DE SP9ABC T"),
+        ] {
+            assert_eq!(calls("DE SP9ABC E", new), ["SP9ABC"], "{new:?}");
+        }
+        for new in [None, Some("DE SP9AB"), Some("DE SP9AD")] {
+            assert!(calls("DE SP9AB", new).is_empty(), "{new:?}");
+        }
     }
 
     #[test]

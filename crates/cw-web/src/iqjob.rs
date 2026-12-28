@@ -31,6 +31,9 @@ pub struct IqJobRun {
     player: Option<Player>,
     planned: (usize, f64),
     stale: bool,
+    /// The centre frequency to use instead of the file's (the typed one), and whether the plan does not have it yet.
+    center: Option<Option<f64>>,
+    moved: bool,
 }
 
 impl IqJobRun {
@@ -70,6 +73,8 @@ impl IqJobRun {
             player: None,
             planned: (0, f64::NEG_INFINITY),
             stale: false,
+            center: None,
+            moved: false,
         })
     }
 
@@ -99,6 +104,7 @@ impl IqJobRun {
             self.frontier_s = job.decode_frontier_s();
             if self.tracks.is_empty() {
                 self.tracks = job.decoding_tracks().to_vec();
+                self.name_tracks();
             }
         }
         if self.phase == "finishing" {
@@ -122,6 +128,7 @@ impl IqJobRun {
             let tracks = job.decoding_tracks().to_vec();
             if !tracks.is_empty() {
                 self.tracks = tracks;
+                self.name_tracks();
             }
             self.result = Some(job.finish());
         }
@@ -129,6 +136,23 @@ impl IqJobRun {
             self.phase = "done";
             self.frontier_s = f64::INFINITY;
         }
+    }
+
+    fn name_tracks(&mut self) {
+        if let Some(center) = self.center {
+            cw_iq::scan::set_center(&mut self.tracks, center);
+        }
+    }
+
+    /// The centre frequency of the band, Hz (`None`: not known), typed for a file that does not say it: the tracks and the next plan have the radio
+    /// frequencies of it, also for what was played already ([`IqJobRun::take_stale`]).
+    pub fn set_center(&mut self, center_hz: Option<f64>) {
+        if self.center == Some(center_hz) {
+            return;
+        }
+        self.center = Some(center_hz);
+        self.name_tracks();
+        self.moved = true;
     }
 
     /// The state of the job as JSON (see [`IqJobRun::step`]).
@@ -162,7 +186,9 @@ impl IqJobRun {
     /// `true` when a plan was made.
     pub fn replan(&mut self, max_channels: usize) -> bool {
         let until = self.playable_until();
-        if (self.events.len(), until) == self.planned || (until <= 0.0 && self.phase != "done") {
+        if ((self.events.len(), until) == self.planned && !self.moved)
+            || (until <= 0.0 && self.phase != "done")
+        {
             return false;
         }
         let events: Vec<TrackEvent> = self
@@ -175,13 +201,14 @@ impl IqJobRun {
         let plan = Plan::build(&events, &self.tracks, tx, max_channels);
         match self.player.as_mut() {
             Some(p) => {
-                if p.replace_plan(plan) {
+                if p.replace_plan(plan) || self.moved {
                     self.stale = true;
                 }
             }
             None => self.player = Some(Player::new(plan)),
         }
         self.planned = (self.events.len(), until);
+        self.moved = false;
         true
     }
 

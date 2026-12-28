@@ -15,7 +15,7 @@ use cw_lang::words::WordKind;
 /// What a hidden letter is drawn as.
 pub const MASK: &str = "•";
 
-fn plain_span(text: String, low_confidence: bool) -> Span {
+pub(crate) fn plain_span(text: String, low_confidence: bool) -> Span {
     Span {
         text,
         low_confidence,
@@ -79,6 +79,7 @@ pub fn learn_spans(items: &[LearnItem], policy: &Policy, glossary: &str) -> Vec<
                 alarm: None,
                 unsettled: false,
                 turned: false,
+                begins: false,
                 alt: it.alt.clone(),
                 second: None,
             });
@@ -465,19 +466,13 @@ impl CwApp {
             self.state.quiz.update(g, &[], None, now);
             return;
         }
-        let mut exchanges = self
+        let exchanges = self
             .state
             .exch
-            .previous(cw_lang::quiz::SESSION_SCAN, self.zone_table());
-        exchanges.extend(
-            self.state
-                .exch
-                .view(self.zone_table())
-                .filter(|v| v.report.is_some()),
-        );
+            .exchanges_as_read(cw_lang::quiz::SESSION_SCAN, self.zone_table());
         self.state
             .quiz
-            .update(g, &exchanges, self.scp_book.as_ref(), now);
+            .update(g, &exchanges, self.scp_book.as_deref(), now);
     }
 
     /// The tone of the station the learner follows (the channel whose text is shown, else the only channel), Hz.
@@ -812,8 +807,17 @@ fn learn_transport(
     }
     replay_row(ui, controls, mon, acts);
     // a file has no sound to listen to: say so where the greyed row is, since the mask hides text the learner cannot hear (T56.5)
-    if mon.file_run {
-        ui.colored_label(theme.warn, format!("\u{26a0} {}", txt().learn_file_nosound));
+    if mon.file_run && controls.mask {
+        let mut text = format!("\u{26a0} {}", txt().learn_file_nosound);
+        // the mask is not all that hides text (T67.50a)
+        if controls.repeats {
+            text.push(' ');
+            text.push_str(&fill(
+                txt().learn_file_nosound_repeats,
+                &[txt().learn_repeats, txt().learn_show_all],
+            ));
+        }
+        ui.colored_label(theme.warn, text);
     } else if mon.available && !controls.monitor && mon.view.heard_s.is_some() {
         // a replay with the monitor off moves the text back but plays nothing (T56.6)
         ui.weak(txt().learn_replay_quiet);
@@ -1024,6 +1028,7 @@ pub fn show_learn(
     // the first row: how the text is revealed (T49.19: the aids are a row of their own, so that neither row wraps on a laptop); with the side
     // column of the new look (M66) these controls are its cards and the area starts with the bar of the keys
     if !extra.side {
+        ui.add_space(3.0);
         row_margin().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 // a narrow window (the page's `@media (max-width: 860px)`): tighter spacing and a shorter slider, so that the second panel button does not
@@ -1362,6 +1367,29 @@ pub fn hand_text(h: &cw_lang::hand::Hand) -> String {
     }
 }
 
+/// The lines of one measure of the trace, `(time, value)`: the line is broken where a reading is missing, as on the page (T67.33f). A reading alone is
+/// no line.
+fn trace_runs(
+    points: &[cw_lang::trace::TracePoint],
+    pick: &dyn Fn(&cw_lang::trace::TracePoint) -> Option<f32>,
+) -> Vec<Vec<(f64, f32)>> {
+    points
+        .split(|p| pick(p).is_none())
+        .map(|run| run.iter().filter_map(|p| Some((p.t, pick(p)?))).collect())
+        .filter(|run: &Vec<(f64, f32)>| run.len() > 1)
+        .collect()
+}
+
+/// The height in points that the legend of the trace takes at the top of the strip (T67.38p, the page's `LEGEND_H`).
+const TRACE_LEGEND_H: f32 = 14.0;
+
+/// How far under the top edge of the strip of the trace a point stands: `share` 0 is the lowest value of the range, 1 the highest one, whose line,
+/// `line` points thick, ends under the legend.
+fn trace_y(share: f32, height: f32, line: f32) -> f32 {
+    let bottom = height - 4.0;
+    bottom - share * (bottom - TRACE_LEGEND_H - line / 2.0)
+}
+
 /// The trace of speed (thick line) and strength (thin line) of the last over (T49.15), with a legend in words; a click returns the stream time
 /// of the point (the replay starts exactly there), the tooltip names the values at the pointer.
 fn trace_strip(ui: &mut egui::Ui, theme: &Theme, tr: &cw_lang::trace::Trace) -> Option<f64> {
@@ -1386,16 +1414,16 @@ fn trace_strip(ui: &mut egui::Ui, theme: &Theme, tr: &cw_lang::trace::Trace) -> 
                 range: Option<(f32, f32)>,
                 stroke: egui::Stroke| {
         let Some((lo, hi)) = range else { return };
-        let pts: Vec<egui::Pos2> = tr
-            .points
-            .iter()
-            .filter_map(|p| {
-                let v = pick(p)?;
-                let y = rect.bottom() - 4.0 - (v - lo) / (hi - lo) * (rect.height() - 8.0);
-                Some(egui::pos2(x_of(p.t), y))
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, stroke));
+        for run in trace_runs(&tr.points, pick) {
+            let pts: Vec<egui::Pos2> = run
+                .into_iter()
+                .map(|(t, v)| {
+                    let y = rect.top() + trace_y((v - lo) / (hi - lo), rect.height(), stroke.width);
+                    egui::pos2(x_of(t), y)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, stroke));
+        }
     };
     line(&|p| p.snr_db, snr, egui::Stroke::new(1.0, theme.text_faint));
     line(&|p| p.wpm, wpm, egui::Stroke::new(2.0, theme.text));
@@ -1544,7 +1572,8 @@ pub fn reach_word(v: &cw_lang::station_grade::Verdict) -> Option<&'static str> {
     })
 }
 
-/// The reason of a light as the tooltip says it, e.g. "42 WPM at a limit of 18" (`limits` give the numbers).
+/// The reason of a light as the tooltip says it, e.g. "42 WPM at a limit of 18" (`limits` give the numbers), of the reading that the light stands
+/// for: the numbers of the row can already be newer (T67.33a).
 pub fn grade_reason(
     st: &cw_lang::station_grade::Station,
     limits: &cw_lang::station_grade::Limits,
@@ -1557,7 +1586,7 @@ pub fn grade_reason(
     if st.verdict.tempo != Part::Ok {
         why.push(fill(
             txt().stations_why_tempo,
-            &[&whole(st.wpm.unwrap_or(0.0)), &whole(limits.max_wpm)],
+            &[&whole(st.read_wpm.unwrap_or(0.0)), &whole(limits.max_wpm)],
         ));
     }
     if st.verdict.strength != Part::Ok {
@@ -1569,7 +1598,7 @@ pub fn grade_reason(
         why.push(fill(
             txt().stations_why_strength,
             &[
-                &one_decimal(f64::from(st.snr_db.unwrap_or(0.0))),
+                &one_decimal(f64::from(st.read_snr_db.unwrap_or(0.0))),
                 &one_decimal(f64::from(limit)),
             ],
         ));
@@ -1595,6 +1624,8 @@ pub fn stations_panel(
     if collapsed {
         egui::Panel::top("stations-folded").show(ui, |ui| {
             out = show_stations_folded(ui, stations, &limits, selected, theme);
+            // the bar and the row under it stand off the line between them, as on the page
+            ui.add_space(3.0);
         });
         return out;
     }
@@ -1642,12 +1673,31 @@ pub fn fold_mark(collapsed: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// The text of one station on the card: the light (shape and word), the frequency, the speed and the strength. The same line is a row of the
-/// open card and the summary of the folded one.
+/// The label of a number field in a wrapping row: it goes to the next line together with its field, and does not break itself.
+fn label_with_field(ui: &mut egui::Ui, text: &str) {
+    /// The width of the field with its unit, points.
+    const FIELD_W: f32 = 72.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    let need = label + ui.spacing().item_spacing.x + FIELD_W;
+    if ui.available_size_before_wrap().x < need {
+        ui.end_row();
+    }
+    ui.label(text);
+}
+
+/// The text of one station on the card: the light (shape and word), the frequency, the speed, the strength and the class of the station in a
+/// word. The same line is a row of the open card and the summary of the folded one. Where it does not fit into `room` points it is two lines
+/// instead of a break anywhere (B10): what the station is on the first, its numbers on the second, as the page has them.
 fn station_job(
     ui: &egui::Ui,
     st: &cw_lang::station_grade::Station,
     theme: &Theme,
+    room: f32,
 ) -> egui::text::LayoutJob {
     use cw_lang::station_grade::Grade;
     let colour = match st.grade {
@@ -1658,41 +1708,48 @@ fn station_job(
     };
     let (shape, word) = grade_mark(st.grade);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::default();
     let fmt = |c: egui::Color32| egui::TextFormat {
         font_id: font.clone(),
         color: c,
         ..Default::default()
     };
-    job.append(&format!("{shape} {word:<10}"), 0.0, fmt(colour));
     let unit = if crate::textpanel::is_radio_freq(st.freq_hz) {
-        " kHz"
+        "kHz"
     } else {
-        " Hz"
+        "Hz"
     };
+    let freq = crate::textpanel::freq_cell(st.freq_hz);
     let wpm = st.wpm.map_or("--".to_string(), whole);
     // one decimal, as the threshold of the strength (T49.19): a whole number could read 12 dB under a threshold of 11.7
     let snr = st
         .snr_db
         .map_or("--".to_string(), |v| one_decimal(f64::from(v)));
-    job.append(
-        &format!(
-            "{:>9}{unit}  {wpm:>3} WPM  {snr:>5} dB",
-            crate::textpanel::freq_cell(st.freq_hz)
-        ),
+    // M66 (T66.8a): the class of the station in a word; it is whole on its line (`слишком быстрая` does not break in the middle, T66.10)
+    let reach = reach_word(&st.verdict).map(|r| format!("  {}", r.replace(' ', "\u{a0}")));
+    let mut line = egui::text::LayoutJob::default();
+    line.append(&format!("{shape} {word:<10}"), 0.0, fmt(colour));
+    line.append(
+        &format!("{freq:>9} {unit}  {wpm:>3} WPM  {snr:>5} dB"),
         0.0,
         fmt(theme.text),
     );
-    // M66 (T66.8a): the class of the station in a word, after the numbers
-    if let Some(r) = reach_word(&st.verdict) {
-        // the word is whole on its line (`слишком быстрая` does not break in the middle, T66.10)
-        job.append(
-            &format!("  {}", r.replace(' ', "\u{a0}")),
-            0.0,
-            fmt(theme.text_dim),
-        );
+    if let Some(r) = &reach {
+        line.append(r, 0.0, fmt(theme.text_dim));
     }
-    job
+    if ui.painter().layout_job(line.clone()).size().x <= room {
+        return line;
+    }
+    let mut two = egui::text::LayoutJob::default();
+    two.append(&format!("{shape} {word}"), 0.0, fmt(colour));
+    if let Some(r) = &reach {
+        two.append(r, 0.0, fmt(theme.text_dim));
+    }
+    two.append(
+        &format!("\n{} {unit}  {wpm} WPM  {snr} dB", freq.trim_start()),
+        0.0,
+        fmt(theme.text),
+    );
+    two
 }
 
 /// The folded "Stations" card (T49.22): one bar with the fold button, the title and the light of the station that is followed (shape, colour and
@@ -1705,15 +1762,16 @@ pub fn show_stations_folded(
     theme: &Theme,
 ) -> StationsOut {
     let mut out = StationsOut::default();
-    ui.horizontal_wrapped(|ui| {
+    // one row, not a wrapping one: a wrapping row puts the text below the middle of the button, on the line under the bar (B10)
+    ui.horizontal(|ui| {
         fold_button(ui, true, stations.len(), &mut out);
         ui.separator();
         match stations.iter().find(|st| Some(st.channel) == selected) {
             Some(st) => {
-                let job = station_job(ui, st, theme);
+                let job = station_job(ui, st, theme, ui.available_width());
                 // a click on the bar opens the card, as the title does
                 let r = ui
-                    .add(egui::Label::new(job).sense(egui::Sense::click()))
+                    .add(egui::Label::new(job).wrap().sense(egui::Sense::click()))
                     .on_hover_text(format!(
                         "{}\n{}",
                         grade_reason(st, limits),
@@ -1724,11 +1782,13 @@ pub fn show_stations_folded(
                     out.collapsed = Some(false);
                 }
             }
-            None if stations.is_empty() => {
-                ui.weak(txt().stations_none);
-            }
-            None => {
-                ui.weak(txt().stations_no_pick);
+            none => {
+                let text = match none {
+                    None if stations.is_empty() => txt().stations_none,
+                    _ => txt().stations_no_pick,
+                };
+                // in the side column a long translation takes two lines; one line made the column wider than the window (T67.51)
+                ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
             }
         }
     });
@@ -1766,7 +1826,7 @@ pub fn show_stations(
                 lim = cw_lang::station_grade::Limits::of_level(level);
             }
         }
-        ui.label(txt().stations_max_wpm);
+        label_with_field(ui, txt().stations_max_wpm);
         ui.add(
             egui::DragValue::new(&mut lim.max_wpm)
                 .range(
@@ -1778,7 +1838,7 @@ pub fn show_stations(
                 .suffix(" WPM"),
         )
         .on_hover_text(txt().stations_levels_tip);
-        ui.label(txt().stations_min_snr);
+        label_with_field(ui, txt().stations_min_snr);
         ui.add(
             egui::DragValue::new(&mut lim.min_snr_db)
                 .range(
@@ -1805,8 +1865,9 @@ pub fn show_stations(
         .id_salt("stations-rows")
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
             for st in stations {
-                let job = station_job(ui, st, theme);
+                let job = station_job(ui, st, theme, room);
                 let r = ui
                     .selectable_label(selected == Some(st.channel), job)
                     .on_hover_text(format!(
@@ -1932,6 +1993,7 @@ fn sound_panel(
             let shown = mon.device.as_deref().unwrap_or(txt().device_default);
             egui::ComboBox::from_id_salt("monitor-device")
                 .selected_text(shown)
+                .truncate()
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(mon.device.is_none(), txt().device_default)
@@ -2129,6 +2191,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_trace_is_broken_where_the_reading_is_missing() {
+        // T67.33f, as `web/trace.js`
+        let point = |t: f64, wpm: Option<f32>| cw_lang::trace::TracePoint {
+            t,
+            wpm,
+            snr_db: Some(20.0),
+        };
+        let points = [
+            point(0.0, Some(18.0)),
+            point(0.5, Some(18.0)),
+            point(1.0, None),
+            point(1.5, None),
+            point(2.0, Some(36.0)),
+            point(2.5, Some(35.0)),
+        ];
+        let first = vec![(0.0, 18.0), (0.5, 18.0)];
+        assert_eq!(
+            trace_runs(&points, &|p| p.wpm),
+            [first, vec![(2.0, 36.0), (2.5, 35.0)]]
+        );
+        assert_eq!(trace_runs(&points, &|p| p.snr_db).len(), 1);
+        // one reading alone draws no line, and no reading draws nothing
+        assert!(trace_runs(&points[1..3], &|p| p.wpm).is_empty());
+        assert!(trace_runs(&[], &|p| p.wpm).is_empty());
+    }
+
+    #[test]
+    fn the_lines_of_the_trace_stay_under_its_legend() {
+        // the legend: 10 points high, 2 points under the top edge
+        for line in [1.0_f32, 2.0] {
+            let top = trace_y(1.0, TRACE_H, line);
+            assert!(top - line / 2.0 >= 12.0, "{line}: {top}");
+            assert!((trace_y(0.0, TRACE_H, line) - (TRACE_H - 4.0)).abs() < 1e-4);
+            // a readable part of the strip is left for them
+            assert!(trace_y(0.0, TRACE_H, line) - top >= TRACE_H / 3.0);
+        }
+    }
+
+    #[test]
     fn a_mark_shows_in_the_rows_it_covers_and_in_no_other() {
         // T59.5: rows from 10, 40 and 80 s; a mark at 45 covers 30..45, so the row from 40 (and the one from 10 only if it lasts into
         // the 15 s: it ends at 40, which is after 30)
@@ -2160,6 +2261,8 @@ mod tests {
             snr_db: snr,
             grade: assess(&lim, wpm, snr).grade,
             verdict: assess(&lim, wpm, snr),
+            read_wpm: wpm,
+            read_snr_db: snr,
         };
         crate::strings::with_lang(crate::strings::Lang::En, || {
             assert_eq!(
@@ -2177,6 +2280,15 @@ mod tests {
             assert_eq!(
                 grade_reason(&st(None, Some(30.0)), &lim),
                 txt().stations_why_unknown
+            );
+            // the light and its reason wait for three statuses: the reason has the number of its own reading, not the newest one (T67.33a)
+            let waits = Station {
+                snr_db: Some(25.0),
+                ..st(Some(10.0), Some(9.5))
+            };
+            assert_eq!(
+                grade_reason(&waits, &lim),
+                "strength 9.5 dB at a threshold of 10.8 dB"
             );
         });
     }
@@ -2413,6 +2525,103 @@ mod tests {
         // no text at all
         assert!(learn_spans(&[], &Policy::default(), "").is_empty());
     }
+
+    /// T67.46c, B8: a file has no sound of the monitor, and the program warns of it only while the mask hides text that cannot be heard.
+    #[test]
+    fn a_file_is_warned_of_only_while_the_mask_hides_its_text() {
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-learn-mask-{}", std::process::id()));
+        let app = CwApp::with_settings(Default::default(), dir.join("settings.json"));
+        let mon = MonitorUi {
+            available: false,
+            file_run: true,
+            view: View::default(),
+            devices: Vec::new(),
+            device: None,
+            text_time: None,
+            hide_text: false,
+            speed: 1.0,
+            farns: 1.0,
+            quiz: None,
+            quiz_hold: None,
+            bar: Vec::new(),
+            trace: None,
+            hand: None,
+        };
+        for (mask, repeats) in [(true, true), (true, false), (false, true)] {
+            let mut controls = LearnControls {
+                mask,
+                repeats,
+                ..app.learn_controls()
+            };
+            let ctx = egui::Context::default();
+            crate::glyphs::install(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                learn_transport(ui, &mut controls, &mon, &Theme::dark(), &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            let said = |text: &str| {
+                out.shapes.iter().any(|c| match &c.shape {
+                    egui::Shape::Text(t) => t.galley.text().contains(text),
+                    _ => false,
+                })
+            };
+            assert_eq!(said(txt().learn_file_nosound), mask);
+            // the aid that hides repeats without the mask too is named while it is on (T67.50a)
+            let more = fill(
+                txt().learn_file_nosound_repeats,
+                &[txt().learn_repeats, txt().learn_show_all],
+            );
+            assert_eq!(said(&more), mask && repeats);
+        }
+    }
+
+    /// T67.46c, B10: a station that does not fit into one line of the card is two lines, what it is and its numbers, and nothing breaks
+    /// anywhere else; where there is room it is one line.
+    #[test]
+    fn a_station_in_a_narrow_card_is_two_even_lines() {
+        use cw_lang::station_grade::{assess, Limits, Station};
+        let lim = Limits::default();
+        for lang in crate::strings::Lang::ALL {
+            for (wpm, snr) in [
+                (15.0_f32, 25.0_f32),
+                (20.0, 32.0),
+                (42.0, 25.0),
+                (15.0, 9.5),
+            ] {
+                let verdict = assess(&lim, Some(wpm), Some(snr));
+                let st = Station {
+                    channel: 1,
+                    freq_hz: 600.0,
+                    wpm: Some(wpm),
+                    snr_db: Some(snr),
+                    grade: verdict.grade,
+                    verdict,
+                    read_wpm: Some(wpm),
+                    read_snr_db: Some(snr),
+                };
+                crate::strings::with_lang(lang, || {
+                    let ctx = egui::Context::default();
+                    crate::glyphs::install(&ctx);
+                    let rows = |room: f32| -> Vec<String> {
+                        let mut got = Vec::new();
+                        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                            let mut job = station_job(ui, &st, &Theme::dark(), room);
+                            job.wrap.max_width = room;
+                            let g = ui.painter().layout_job(job);
+                            got = g.rows.iter().map(|r| r.text()).collect();
+                        });
+                        out.textures_delta.clear();
+                        got
+                    };
+                    let narrow = rows(290.0);
+                    assert_eq!(narrow.len(), 2, "{lang:?} {wpm} WPM: {narrow:?}");
+                    assert!(narrow[1].starts_with("600 Hz"), "{lang:?}: {narrow:?}");
+                    assert_eq!(rows(900.0).len(), 1, "{lang:?}");
+                });
+            }
+        }
+    }
+
     /// T49.22: the fold button of the "Stations" card: a click on it asks to fold the open card and to unfold the folded one; the folded bar
     /// shows the station that is followed (its row is the same line); the mark and the tooltip say where a click goes.
     #[test]
@@ -2426,6 +2635,8 @@ mod tests {
             snr_db: Some(25.0),
             grade: assess(&lim, Some(15.0), Some(25.0)).grade,
             verdict: assess(&lim, Some(15.0), Some(25.0)),
+            read_wpm: Some(15.0),
+            read_snr_db: Some(25.0),
         }];
         crate::strings::with_lang(crate::strings::Lang::En, || {
             assert_eq!(fold_mark(false), ("\u{25be}", "Collapse the Stations card"));

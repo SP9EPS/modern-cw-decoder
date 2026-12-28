@@ -1,9 +1,14 @@
 //! Where a transmission (an "over") and a paragraph of the text begin: the one place that owns the gap constants and the rule
-//! that a pause or an RTTY line break starts a new one. The transcript of both editions, the alarms, the DX watch, the notes
-//! and the exchange tracker all ask an [`OverTracker`]; none of them keeps a pause constant or a "last end" of its own.
+//! that a pause or an RTTY line break starts a new one. The alarms, the DX watch, the notes and the exchange tracker all ask an
+//! [`OverTracker`], the rows of the text in both editions (also those of Learn and of the letters on the waterfall) a [`RowTracker`],
+//! which does not cut slow keying; none of them keeps a pause constant or a "last end" of its own.
 //!
 //! The tracker is fed the times of what arrives (a letter: `t_start == t_end`; a word: its first and last letter) and knows
 //! nothing of channels: a user that wants one tracker per channel keeps a tracker per channel.
+
+use crate::wf_letters::{length_dots, DotMeter, Stamp, DOT_LIMITS_S};
+use cw_core::decoder::DecodedChar;
+use cw_core::token::SPACE;
 
 /// A pause longer than this (stream seconds) between two letters or words starts a new paragraph of the text, a new transmission
 /// of the card and of the alarms, and the same pause ends a line of the TNC output (`cw_engine::text_sink::LINE_BREAK_PAUSE_S`
@@ -15,6 +20,14 @@ pub const PARAGRAPH_GAP_S: f64 = 3.0;
 /// `context.rs`; a test there keeps them equal), so the card and the zone check end an over at the same pause (L8-a7). The
 /// paragraph of the text still divides at [`PARAGRAPH_GAP_S`].
 pub const OVER_GAP_S: f64 = 1.5;
+
+/// Rows of slow keying ([`RowTracker`]): between two letters with no space between them the text goes on for so many dots of silence. The decoder
+/// writes a space at the end of a transmission, so a long silence without one is the hand of the sender.
+pub const ROW_INSIDE_DOTS: f64 = 18.0;
+
+/// Rows of slow keying ([`RowTracker`]): the silence between the first two letters of a station, whose dot is not known yet. It is taken for the
+/// longest one that is believed (5 WPM), and the pause for one that a hand has stretched to twice its length.
+pub const ROW_FIRST_DOTS: f64 = 6.0;
 
 /// What [`OverTracker::advance`] found at one letter or word.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +116,93 @@ impl OverTracker {
     /// Forgets everything: the next letter or word begins a paragraph (a channel closed, the text was cleared).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// Where the rows of the text begin, letter by letter, on one channel: the text of both editions, the Learn area and the words on the waterfall.
+///
+/// A pause over [`PARAGRAPH_GAP_S`] between the stamps of two letters begins a row, unless the keying is so slow that such a pause is an ordinary
+/// one (T67.38r). Between two stamps there is a whole letter, at 8 WPM up to 2.9 s of it, so what counts is the silence without the letter, in dots
+/// of the station: up to [`ROW_INSIDE_DOTS`]. This is asked only inside a word, where the decoder wrote no space. After a space the fixed pause
+/// decides alone: a long first letter of a fast caller looks like a word gap of the slow station before it, so a longer limit there would put two
+/// stations in one row. A row never begins where [`OverTracker`] has no paragraph. The overs of the cards, the alarms and the notes do not ask this
+/// tracker: they keep their fixed seconds.
+#[derive(Clone, Debug, Default)]
+pub struct RowTracker {
+    over: OverTracker,
+    /// When the decoder stamps a letter; `None`: RTTY, whose rows know nothing of dots.
+    stamp: Option<Stamp>,
+    dots: DotMeter,
+    /// The last letter and its stamp.
+    last: Option<(u8, f64)>,
+    /// A space came after it.
+    spaced: bool,
+    /// The dot by the last two letters of the word that is being sent.
+    word_dot_s: Option<f64>,
+}
+
+impl RowTracker {
+    /// A tracker of a decoder that stamps its letters so; `None` for RTTY.
+    pub fn new(stamp: Option<Stamp>) -> Self {
+        RowTracker {
+            stamp,
+            ..Self::default()
+        }
+    }
+
+    /// The decoder stamps its letters so from now on (`None`: RTTY).
+    pub fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        self.stamp = stamp;
+    }
+
+    /// Forgets everything: the next letter begins a row (a channel closed).
+    pub fn reset(&mut self) {
+        *self = Self::new(self.stamp);
+    }
+
+    /// Takes a decoded character and says whether it begins a row. A space never does; an RTTY line break makes the next letter begin one.
+    pub fn on_char(&mut self, ch: &DecodedChar) -> bool {
+        let t = ch.time_s;
+        if ch.token == SPACE {
+            if ch.line_break {
+                self.over.line_break(t);
+            }
+            self.spaced = true;
+            self.word_dot_s = None;
+            return false;
+        }
+        let at = self.over.advance(t, t);
+        let begins = at.new_paragraph && (at.by_line_break || !self.goes_on(ch.token, t));
+        if begins {
+            // the pause between two stations is no distance of two letters
+            self.word_dot_s = None;
+        } else if let (Some(stamp), Some(last), false) = (self.stamp, self.last, self.spaced) {
+            let dot_s = self.dots.measure(last, ch.token, t, stamp);
+            self.word_dot_s = dot_s.or(self.word_dot_s);
+        }
+        self.last = Some((ch.token, t));
+        self.spaced = false;
+        begins
+    }
+
+    /// Whether the letter `token` stamped at `t` still belongs to the row of the last one by the keying of the station.
+    fn goes_on(&self, token: u8, t: f64) -> bool {
+        let (Some(stamp), Some(last), false) = (self.stamp, self.last, self.spaced) else {
+            return false;
+        };
+        let letter = length_dots(match stamp {
+            Stamp::AfterEnd => token,
+            Stamp::Start => last.0,
+        });
+        let dot_s = self.dots.dot_s();
+        let most_s = if self.dots.is_empty() {
+            // the first two letters: the slowest station that is believed
+            (letter + ROW_FIRST_DOTS) * DOT_LIMITS_S.1
+        } else {
+            // a slow station after a fast one is known by the last two letters
+            (letter + ROW_INSIDE_DOTS) * self.word_dot_s.map_or(dot_s, |w| w.max(dot_s))
+        };
+        t - last.1 <= most_s
     }
 }
 
@@ -198,5 +298,251 @@ mod tests {
         t.reset();
         assert_eq!(t, OverTracker::new());
         assert!(t.advance(2.5, 3.0).new_paragraph);
+    }
+
+    /// The letters of `text` as a station sends them with dots of `dot_s` seconds after `t0`, with word gaps of `gap` dots: with the time of the
+    /// decoder's stamp, and a space after each word.
+    fn keyed(text: &str, t0: f64, dot_s: f64, gap: f64, stamp: Stamp) -> Vec<DecodedChar> {
+        let mut out = Vec::new();
+        let mut t = t0;
+        for word in text.split(' ') {
+            for token in cw_core::token::encode(word).unwrap() {
+                let end = t + length_dots(token) * dot_s;
+                let at = match stamp {
+                    Stamp::AfterEnd => end + 3.0 * dot_s,
+                    Stamp::Start => t,
+                };
+                out.push(DecodedChar::new(token, at, 1.0));
+                t = end + 3.0 * dot_s;
+            }
+            let after = out.last().map_or(t, |c| c.time_s);
+            out.push(DecodedChar::new(SPACE, after + 4.0 * dot_s, 1.0));
+            t += (gap - 3.0) * dot_s;
+        }
+        out
+    }
+
+    /// The rows of the characters by `begins`.
+    fn rows(chars: &[DecodedChar], mut begins: impl FnMut(&DecodedChar) -> bool) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in chars {
+            if begins(c) {
+                out.push(String::new());
+            }
+            if let Some(row) = out.last_mut() {
+                row.push_str(cw_core::token::token_str(c.token).unwrap());
+            }
+        }
+        out.iter().map(|r| r.trim().to_string()).collect()
+    }
+
+    fn new_rows(chars: &[DecodedChar], stamp: Option<Stamp>) -> Vec<String> {
+        let mut t = RowTracker::new(stamp);
+        rows(chars, |c| t.on_char(c))
+    }
+
+    /// The rows by the fixed seconds alone.
+    fn old_rows(chars: &[DecodedChar]) -> Vec<String> {
+        let mut t = OverTracker::new();
+        rows(chars, |c| {
+            if c.token == SPACE {
+                if c.line_break {
+                    t.line_break(c.time_s);
+                }
+                return false;
+            }
+            t.advance(c.time_s, c.time_s).new_paragraph
+        })
+    }
+
+    const CALL: &str = "CQ CQ DE SP9ABC SP9ABC K";
+
+    #[test]
+    fn a_slow_callsign_stands_in_one_row() {
+        // the example of the review: the fixed seconds alone cut the callsign before its digit
+        let chars = keyed(CALL, 1.0, 1.2 / 8.0, 7.0, Stamp::AfterEnd);
+        let old = old_rows(&chars);
+        assert!(old.iter().any(|r| r.starts_with("9ABC")), "{old:?}");
+        for stamp in [Stamp::AfterEnd, Stamp::Start] {
+            for (wpm, gap) in [(6.0, 7.0), (8.0, 7.0), (8.0, 9.5), (12.0, 9.5)] {
+                let chars = keyed(CALL, 1.0, 1.2 / wpm, gap, stamp);
+                let new = new_rows(&chars, Some(stamp));
+                // no word is cut (at 6 WPM and in a wide hand a row still begins between two words, as before)
+                assert_eq!(new.join(" "), CALL, "{wpm} WPM, {stamp:?}");
+                if wpm > 6.0 && gap < 8.0 {
+                    assert_eq!(new, [CALL]);
+                }
+            }
+        }
+    }
+
+    /// For every letter whether it begins a row: by the fixed seconds and by the rows, and whether a space stands before it.
+    fn begins(chars: &[DecodedChar], stamp: Stamp) -> Vec<(bool, bool, bool)> {
+        let (mut old, mut new) = (OverTracker::new(), RowTracker::new(Some(stamp)));
+        let mut out = Vec::new();
+        let mut spaced = false;
+        for c in chars {
+            let row = new.on_char(c);
+            if c.token != SPACE {
+                out.push((old.advance(c.time_s, c.time_s).new_paragraph, row, spaced));
+            }
+            spaced = c.token == SPACE;
+        }
+        out
+    }
+
+    #[test]
+    fn between_two_words_the_rows_begin_where_the_fixed_seconds_say_whoever_sends() {
+        // a caller of another speed after a slow station, with every first letter: the first one is a long one at 25 WPM, too, and looks like the
+        // word gap of the slow station
+        for stamp in [Stamp::AfterEnd, Stamp::Start] {
+            for (slow, fast) in [
+                (6.0, 25.0),
+                (8.0, 25.0),
+                (25.0, 6.0),
+                (25.0, 8.0),
+                (6.0, 6.0),
+            ] {
+                for first in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".chars() {
+                    for pause in [2.0, 2.5, 3.0, 3.5, 4.0, 5.0] {
+                        let mut chars = keyed(CALL, 1.0, 1.2 / slow, 7.0, stamp);
+                        let end = chars[chars.len() - 1].time_s;
+                        let answer = format!("{first}A1XYZ DE SP9ABC");
+                        chars.extend(keyed(&answer, end + pause, 1.2 / fast, 7.0, stamp));
+                        for (old, new, spaced) in begins(&chars, stamp) {
+                            assert!(old || !new, "a row is never added");
+                            assert!(!spaced || old == new, "{slow} -> {fast} {first} {pause}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn letters_of_noise_before_a_station_do_not_hold_its_row() {
+        // two `E` of the noise 0.8 s apart would be a dot of 0.2 s
+        let e = cw_core::token::encode("E").unwrap()[0];
+        let mut chars = vec![
+            DecodedChar::new(e, 10.0, 0.4),
+            DecodedChar::new(e, 10.8, 0.4),
+        ];
+        chars.push(DecodedChar::new(SPACE, 11.5, 0.9));
+        chars.extend(keyed(
+            "CQ DE SP9ABC",
+            14.2,
+            1.2 / 25.0,
+            7.0,
+            Stamp::AfterEnd,
+        ));
+        assert_eq!(
+            new_rows(&chars, Some(Stamp::AfterEnd)),
+            ["EE", "CQ DE SP9ABC"]
+        );
+    }
+
+    #[test]
+    fn the_pause_before_a_row_does_not_become_a_dot() {
+        // no space was written at the pause: `9` 4.3 s after the `K` would be a dot of 0.215 s
+        let mut chars = keyed("CQ K", 1.0, 1.2 / 25.0, 7.0, Stamp::AfterEnd);
+        chars.pop();
+        let last = chars[chars.len() - 1].time_s;
+        let of = |s: &str| cw_core::token::encode(s).unwrap()[0];
+        chars.push(DecodedChar::new(of("9"), last + 4.3, 1.0));
+        let mut t = RowTracker::new(Some(Stamp::AfterEnd));
+        chars.iter().for_each(|c| {
+            t.on_char(c);
+        });
+        assert!(t.word_dot_s.is_none() && t.dots.dot_s() < 0.06);
+        assert!(
+            t.on_char(&DecodedChar::new(of("A"), last + 7.5, 1.0)),
+            "3.2 s at 25 WPM"
+        );
+    }
+
+    #[test]
+    fn a_pause_between_two_stations_still_begins_a_row_at_every_speed() {
+        for stamp in [Stamp::AfterEnd, Stamp::Start] {
+            for wpm in [6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 30.0] {
+                let dot_s = 1.2 / wpm;
+                let mut chars = keyed(CALL, 1.0, dot_s, 7.0, stamp);
+                // the end of the last letter: `K` is nine dots
+                let last = chars[chars.len() - 2].time_s;
+                let end = match stamp {
+                    Stamp::AfterEnd => last - 3.0 * dot_s,
+                    Stamp::Start => last + 9.0 * dot_s,
+                };
+                let answer = "SP9ABC DE DL1XYZ K";
+                chars.extend(keyed(answer, end + 3.0, dot_s, 7.0, stamp));
+                let new = new_rows(&chars, Some(stamp));
+                assert_eq!(new.join(" "), format!("{CALL} {answer}"), "no word is cut");
+                assert!(
+                    new.contains(&answer.split(' ').next().unwrap().to_string())
+                        || new.iter().any(|r| r.starts_with("SP9ABC DE")),
+                    "{wpm} WPM, {stamp:?}: {new:?}"
+                );
+                if wpm > 6.0 {
+                    assert_eq!(new, [CALL, answer], "{wpm} WPM, {stamp:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_15_wpm_on_and_for_rtty_the_rows_begin_where_they_did() {
+        // pauses of 0.5 to 7 s, also inside a word, where no space is written
+        let mut rng = cw_core::rng::Rng::from_seed(6738);
+        for k in 0..400 {
+            let wpm = [15.0, 20.0, 30.0][k % 3];
+            let mut chars = keyed(CALL, 1.0, 1.2 / wpm, 7.0, Stamp::AfterEnd);
+            // one pause in each of the later words, before any of its letters: before the first word nothing is known of the speed
+            for (first, letters) in [(3, 2), (6, 2), (9, 6), (16, 6), (23, 1)] {
+                let at = first + (rng.f64() * letters as f64) as usize;
+                let pause = 0.5 + 6.5 * rng.f64();
+                chars[at..].iter_mut().for_each(|c| c.time_s += pause);
+            }
+            let old = old_rows(&chars);
+            assert_eq!(new_rows(&chars, Some(Stamp::AfterEnd)), old, "{wpm} WPM");
+            // RTTY: also slow, also with a line break
+            chars.insert(9, DecodedChar::line_break(chars[8].time_s, 1.0));
+            chars.iter_mut().for_each(|c| c.time_s *= 2.0);
+            assert_eq!(new_rows(&chars, None), old_rows(&chars));
+        }
+    }
+
+    #[test]
+    fn a_slow_station_after_a_fast_one_is_known_from_its_second_letter() {
+        let mut chars = keyed(
+            "CQ CQ DE SP9ABC SP9ABC K",
+            1.0,
+            1.2 / 25.0,
+            7.0,
+            Stamp::AfterEnd,
+        );
+        let end = chars[chars.len() - 1].time_s;
+        chars.extend(keyed(
+            "SP9ABC DE VK1XYZ",
+            end + 5.0,
+            1.2 / 7.0,
+            7.0,
+            Stamp::AfterEnd,
+        ));
+        assert!(old_rows(&chars).len() > 2, "the fixed seconds cut `VK1XYZ`");
+        let new = new_rows(&chars, Some(Stamp::AfterEnd));
+        assert_eq!(new, ["CQ CQ DE SP9ABC SP9ABC K", "SP9ABC DE VK1XYZ"]);
+    }
+
+    #[test]
+    fn a_line_break_and_a_reset_begin_a_row_at_slow_keying_too() {
+        let chars = keyed("SP9ABC", 1.0, 1.2 / 8.0, 7.0, Stamp::AfterEnd);
+        let mut t = RowTracker::new(None);
+        t.set_stamp(Some(Stamp::AfterEnd));
+        let begins: Vec<bool> = chars[..3].iter().map(|c| t.on_char(c)).collect();
+        assert_eq!(begins, [true, false, false]);
+        assert!(!t.on_char(&DecodedChar::line_break(chars[2].time_s, 1.0)));
+        assert!(t.on_char(&chars[3]));
+        assert!(!t.on_char(&chars[4]));
+        t.reset();
+        assert!(t.on_char(&chars[5]));
     }
 }

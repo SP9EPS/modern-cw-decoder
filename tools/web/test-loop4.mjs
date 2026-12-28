@@ -3,10 +3,10 @@
 // of the tone pair, the RTTY note segment, the amber night waterfall, numbers by language, the time of a file.
 // usage: node tools/web/test-loop4.mjs (after tools/web/build.sh)
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { start } from './harness.mjs';
+import { tempDir } from './tmp.mjs';
 
 const t = await start('loop4', { fakeAudio: true });
 const { check } = t;
@@ -24,7 +24,7 @@ try {
   check('L4-8: the decimal mark follows the language (comma in Polish and German, point in English and Japanese)', fit.pl === '45,45' && fit.en === '45.45' && fit.de === '2252,5' && fit.ja === '45.45', JSON.stringify(fit));
 
   // L4-5: a bad file does not stop the file that plays
-  const txt = path.join(os.tmpdir(), `cw-loop4-${process.pid}.txt`);
+  const txt = path.join(tempDir('cw-loop4-'), 'text.txt');
   fs.writeFileSync(txt, 'this is not a WAV file');
   await page.setInputFiles('#open-wav-input', wav('scene-ragchew-8k.wav'));
   await wait(() => window.__cw.state === 'running' && window.__cw.wavRun);

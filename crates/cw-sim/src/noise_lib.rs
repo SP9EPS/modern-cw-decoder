@@ -292,7 +292,7 @@ mod tests {
     use cw_core::rng::Rng;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cw-noiselib-{}-{name}", std::process::id()))
+        cw_testkit::temp_dir().join(format!("cw-noiselib-{}-{name}", std::process::id()))
     }
 
     #[test]

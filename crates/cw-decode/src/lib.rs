@@ -7,6 +7,7 @@ pub mod greedy;
 pub mod jobs;
 pub mod model;
 pub mod neural;
+pub mod pace;
 pub mod parity;
 pub mod second;
 pub mod stream;

@@ -38,3 +38,4 @@ __pycache__/
 /models/lm-ragchew-v1.json
 /models/lm-ragchew-open-v1.json
 /models/lm-ragchew-open-v2.json
+/models/lm-ragchew-foreign-v2.json

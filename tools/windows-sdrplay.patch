@@ -1,0 +1,123 @@
+--- a/Registration.cpp
++++ b/Registration.cpp
+@@ -27,6 +27,10 @@
+ #include "SoapySDRPlay.hpp"
+ #include <SoapySDR/Registry.hpp>
+
++#ifdef _MSC_VER
++bool installedSdrplayApiAvailable();
++#endif
++
+ #if !defined(_M_X64) && !defined(_M_IX86)
+ #define sprintf_s(buffer, buffer_size, stringbuffer, ...) (sprintf(buffer, stringbuffer, __VA_ARGS__))
+ #endif
+@@ -36,6 +40,9 @@
+ static std::vector<SoapySDR::Kwargs> findSDRPlay(const SoapySDR::Kwargs &args)
+ {
+    std::vector<SoapySDR::Kwargs> results;
++#ifdef _MSC_VER
++   if (!installedSdrplayApiAvailable()) return results;
++#endif
+    unsigned int nDevs = 0;
+    char lblstr[128];
+
+--- a/sdrplay_api.cpp
++++ b/sdrplay_api.cpp
+@@ -24,12 +24,70 @@
+
+ #include "SoapySDRPlay.hpp"
+
++#ifdef _MSC_VER
++#include <windows.h>
++#include <delayimp.h>
++
++namespace
++{
++HMODULE loadInstalledApi()
++{
++    // The vendor installer records its API directory in the machine registry.
++    // Resolve only a local absolute path and use a restricted dependency search.
++    for (const DWORD view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY})
++    {
++        wchar_t directory[MAX_PATH] = {};
++        DWORD bytes = sizeof(directory);
++        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\SDRplay\\Service\\API", L"Install_Dir",
++                        RRF_RT_REG_SZ | view, nullptr, directory, &bytes) != ERROR_SUCCESS)
++            continue;
++        const std::wstring path(directory);
++        if (path.size() < 3 || path[1] != L':' || (path[2] != L'\\' && path[2] != L'/') ||
++            GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED)
++            continue;
++        const auto library = path + L"\\x64\\sdrplay_api.dll";
++        HMODULE loaded = LoadLibraryExW(library.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
++                                      LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++        if (loaded != nullptr) return loaded;
++    }
++    return nullptr;
++}
++
++HMODULE installedApi()
++{
++    static const HMODULE module = loadInstalledApi();
++    return module;
++}
++
++FARPROC WINAPI loadApiImport(unsigned notification, PDelayLoadInfo info)
++{
++    if (notification != dliNotePreLoadLibrary || _stricmp(info->szDll, "sdrplay_api.dll") != 0)
++        return nullptr;
++    const HMODULE module = installedApi();
++    if (module == nullptr)
++        throw std::runtime_error("Install SDRplay API 3.15 or later from SDRplay, then restart the decoder");
++    return reinterpret_cast<FARPROC>(module);
++}
++}
++
++extern "C" const PfnDliHook __pfnDliNotifyHook2 = loadApiImport;
++
++bool installedSdrplayApiAvailable()
++{
++    return installedApi() != nullptr;
++}
++#endif
++
+ float SoapySDRPlay::sdrplay_api::ver = 0.0;
+
+ // Singleton class for SDRplay API (only one per process)
+ SoapySDRPlay::sdrplay_api::sdrplay_api()
+ {
+     sdrplay_api_ErrT err;
++#ifdef _MSC_VER
++    if (!installedSdrplayApiAvailable())
++        throw std::runtime_error("Install SDRplay API 3.15 or later from SDRplay, then restart the decoder");
++#endif
+     // Open API
+     err = sdrplay_api_Open();
+     if (err != sdrplay_api_Success) {
+@@ -45,6 +103,12 @@
+         sdrplay_api_Close();
+         throw std::runtime_error("ApiVersion() failed");
+     }
++#ifdef _MSC_VER
++    if (ver + 0.0001f < SDRPLAY_API_VERSION) {
++        sdrplay_api_Close();
++        throw std::runtime_error("The installed SDRplay API is too old for this module; install API 3.15 or later");
++    }
++#endif
+     if (ver != SDRPLAY_API_VERSION) {
+         ::SoapySDR_logf(SOAPY_SDR_WARNING, "sdrplay_api version: '%.3f' does not equal build version: '%.3f'", ver, SDRPLAY_API_VERSION);
+     }
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -63,6 +63,11 @@
+         ${LIBSDRPLAY_LIBRARIES}
+ )
+
++if (MSVC)
++    target_link_libraries(sdrPlaySupport PRIVATE delayimp advapi32)
++    target_link_options(sdrPlaySupport PRIVATE /DELAYLOAD:sdrplay_api.dll)
++endif ()
++
+ # gcc 10+ on Linux needs -pthread for pthread_cond_clockwait()
+ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 10)
+     target_link_options(sdrPlaySupport PRIVATE -pthread)

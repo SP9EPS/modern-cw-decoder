@@ -9,6 +9,8 @@ pub mod error;
 pub mod eventlog;
 pub mod file_source;
 pub mod final_text;
+pub mod foreign;
+pub mod keyed;
 pub mod lookback;
 pub mod paragraph;
 pub mod pileup;
@@ -46,6 +48,7 @@ pub use eventlog::{
     channel_text, AnchorSchedule, EventLog, EventLogError, LogHeader, LogRecord, EVENTLOG_VERSION,
 };
 pub use file_source::{FileControl, FileSource};
+pub use foreign::{learn_foreign, FOREIGN_LM_FILE};
 pub use pileup::{PileupReader, PileupWord};
 pub use qrn_guard::{
     QrnCond, QrnDecision, QrnFeature, QrnGuard, QrnGuardConfig, QrnMuted, QrnTrack,

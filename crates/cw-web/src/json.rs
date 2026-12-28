@@ -35,6 +35,9 @@ enum JsonEvent<'a> {
         /// `ctx` is the text of the second opinion (T67.7); written only when true.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         second: bool,
+        /// `ctx` begins with a space only because of a long silence (T67.23); written only when true.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        apart: bool,
     },
     Error {
         message: &'a str,
@@ -84,6 +87,19 @@ fn finite64(v: f64) -> f64 {
     }
 }
 
+/// Another station begins to send with the letter stamped at `t` (T67.45): the page may begin a new line of the picture there (`web/lines.js`). It is no
+/// character and no paragraph: `{"type":"turn","channel":0,"t":24.055}`.
+pub fn turn_json(channel: u32, t: f64) -> String {
+    let t = finite64(t);
+    format!(r#"{{"type":"turn","channel":{channel},"t":{t:?}}}"#)
+}
+
+/// The end of a word that has no space in the text of the page (T67.41): `{"type":"wordend","channel":0,"t":24.055}`.
+pub(crate) fn word_end_json(channel: u32, t: f64) -> String {
+    let t = finite64(t);
+    format!(r#"{{"type":"wordend","channel":{channel},"t":{t:?}}}"#)
+}
+
 fn convert(e: &EngineEvent) -> Option<JsonEvent<'_>> {
     Some(match e {
         EngineEvent::Char { channel, ch } => {
@@ -126,6 +142,7 @@ fn convert(e: &EngineEvent) -> Option<JsonEvent<'_>> {
             ctx,
             alternatives,
             second,
+            apart,
             ..
         } => JsonEvent::Revision {
             channel: *channel,
@@ -135,6 +152,7 @@ fn convert(e: &EngineEvent) -> Option<JsonEvent<'_>> {
             ctx,
             alternatives,
             second: *second,
+            apart: *apart,
         },
         EngineEvent::Error(message) => JsonEvent::Error { message },
         EngineEvent::DecoderStopped(message) => JsonEvent::DecoderStopped { message },
@@ -284,6 +302,15 @@ mod tests {
     }
 
     #[test]
+    fn the_turn_of_another_station_has_a_fixed_json_form() {
+        assert_eq!(
+            turn_json(2, 24.0),
+            r#"{"type":"turn","channel":2,"t":24.0}"#
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&turn_json(0, f64::NAN)).is_ok());
+    }
+
+    #[test]
     fn the_five_event_types_have_a_fixed_json_form() {
         let events = vec![
             EngineEvent::ChannelOpened {
@@ -314,6 +341,7 @@ mod tests {
                 ctx_tokens: vec![],
                 ctx_times: vec![],
                 second: false,
+                apart: false,
             },
             EngineEvent::Error("boom \"x\"".into()),
             EngineEvent::DecoderStopped("model".into()),
@@ -334,6 +362,28 @@ mod tests {
                 r#"{"type":"closed","channel":0,"time_s":4.0}]"#
             )
         );
+    }
+
+    /// The page leaves the letters after the space of a silence as they are, so it has to know that space (T67.23).
+    #[test]
+    fn a_revision_says_when_its_space_is_that_of_a_silence() {
+        let json = |apart: bool| {
+            events_to_json(&[EngineEvent::Revision {
+                channel: 0,
+                t_start: 1.0,
+                t_end: 2.0,
+                raw: "TU".into(),
+                ctx: " TU".into(),
+                alternatives: vec![],
+                raw_tokens: vec![],
+                ctx_tokens: vec![],
+                ctx_times: vec![],
+                second: false,
+                apart,
+            }])
+        };
+        assert!(json(true).ends_with(r#""alternatives":[],"apart":true}]"#));
+        assert!(!json(false).contains("apart"));
     }
 
     #[test]

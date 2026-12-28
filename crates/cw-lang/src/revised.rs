@@ -62,7 +62,8 @@ pub struct Placed {
 
 /// Finds the raw text of a revision (`raw_tokens`, sent from `t_start` to `t_end`) among the characters of its channel and says of every one of
 /// `ctx_tokens`, the revised text, what is known from there. `None` when the raw text is not there (it was cleared or trimmed away, whole or in
-/// part). The text of the program and the final text of the engine use it; the page has the same rule (`applyRevision` of `web/transcript.js`).
+/// part). The text of the program and the final text of the engine use it. The page (`applyRevision` of `web/transcript.js`) has the same rule but
+/// for a space at the beginning: a space that stands there and is not in the raw text is left alone here, and the page then refuses the revision.
 pub fn place(
     chars: &[DecodedChar],
     t_start: f64,
@@ -112,6 +113,23 @@ pub fn place(
 /// Whether a revision takes a whole text away: `raw` had a letter, and `ctx` in its place has none.
 pub fn takes_all(raw: &str, ctx: &str) -> bool {
     !raw.trim().is_empty() && ctx.trim().is_empty()
+}
+
+/// The letters of a revision that only adds spaces, wherever they stand (T67.23, T67.31): for each of `ctx_tokens` the raw one that it is, `None`
+/// for an added space; `None` for any other revision, and for one that changes nothing. Such a revision says nothing about the letters: they stay
+/// the raw characters, with all that is known of them. Not for a revision of the second opinion, which judges every letter. The page has the same
+/// rule (`addedSpaces` of `web/transcript.js`).
+pub fn kept_letters(raw_tokens: &[u8], ctx_tokens: &[u8]) -> Option<Vec<Option<usize>>> {
+    let mut next = 0;
+    let of = |t: &u8| {
+        if raw_tokens.get(next) == Some(t) {
+            next += 1;
+            return Some(Some(next - 1));
+        }
+        (*t == SPACE).then_some(None)
+    };
+    let all: Vec<Option<usize>> = ctx_tokens.iter().map(of).collect::<Option<_>>()?;
+    (next == raw_tokens.len() && next > 0 && next < all.len()).then_some(all)
 }
 
 /// Finds the places of a text where a revision took a whole text away ([`takes_all`]) between two letters. These are the end of one word and the
@@ -234,6 +252,41 @@ mod tests {
         assert_eq!(show("[AB[ [K["), "AB K");
         assert!(takes_all(" E", "") && takes_all("EE", " "));
         assert!(!takes_all(" ", "") && !takes_all("EE", " E") && !takes_all("", "K"));
+    }
+
+    #[test]
+    fn a_revision_that_only_adds_spaces_keeps_the_letters() {
+        let kept = |raw: &[u8], ctx: &[u8]| {
+            let all = kept_letters(raw, ctx)?;
+            assert_eq!(all.len(), ctx.len());
+            // the added spaces, and the letters in their order
+            let raw = (0..raw.len()).collect::<Vec<_>>();
+            assert_eq!(all.iter().filter_map(|k| *k).collect::<Vec<_>>(), raw);
+            let is_added = |x: &(usize, &Option<usize>)| x.1.is_none();
+            Some(
+                all.iter()
+                    .enumerate()
+                    .filter(is_added)
+                    .map(|x| x.0)
+                    .collect(),
+            )
+        };
+        let spaced = |s: &str| [vec![SPACE], t(s)].concat();
+        assert_eq!(kept(&t("K1ABC R"), &spaced("K1ABC R")), Some(vec![0usize]));
+        assert_eq!(kept(&t("FUN=TNX"), &t("FUN = TNX")), Some(vec![3, 5]));
+        assert_eq!(kept(&spaced("AB"), &spaced("A B")), Some(vec![2]));
+        assert_eq!(
+            kept(&t("AB"), &[t("AB"), vec![SPACE]].concat()),
+            Some(vec![2])
+        );
+        // another text, no space, one that was there, one that is gone, and no letter
+        assert_eq!(kept(&t("K1ABC R"), &spaced("K1ABD R")), None);
+        assert_eq!(kept(&t("K1ABC"), &t("K1ABC")), None);
+        assert_eq!(kept(&spaced("K1ABC"), &spaced("K1ABC")), None);
+        assert_eq!(kept(&t("A BC"), &t("AB C")), None);
+        assert_eq!(kept(&t("ABC"), &t("A B")), None);
+        assert_eq!(kept(&[], &[SPACE]), None);
+        assert_eq!(kept(&t("K"), &[]), None);
     }
 
     #[test]

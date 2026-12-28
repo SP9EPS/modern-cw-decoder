@@ -58,6 +58,37 @@ try {
   r = await info();
   check('inline again', r.marks.length === 2 && r.sups.join() === '6', JSON.stringify(r));
 
+  // the space of a long silence before a text (T67.23): its letters stay as they are, with their second reading, tip and sureness
+  await inject([ch(4.0, 'K', 0.97), ch(6.0, 'S', 0.5, 'H', 0.35), ch(6.1, 'U', 0.97)]);
+  const silence = await page.evaluate(() => {
+    const tr = window.__cw.transcript;
+    const row = tr.rows[0];
+    const look = () => row.chars.map((c) => [c.raw, c.conf, c.span.className, c.span.title, c.sup?.textContent ?? '']);
+    const before = look();
+    const n = before.length;
+    const ok = tr.applyRevision({ channel: 0, t_start: 5.9, t_end: 7, raw: 'SU', ctx: ' SU', alternatives: [], apart: true }, 'x');
+    const after = look();
+    const [space] = after.splice(n - 2, 1);
+    return { ok, same: JSON.stringify(after) === JSON.stringify(before), space: space[0], drawn: row.body.textContent.slice(-6), marked: before[n - 2][2].includes('alt-mark'), copied: tr.plainText().includes('K SU'), at: tr.revisedAt?.first === n - 2 };
+  });
+  check('a space of a silence leaves the letters after it as they are', silence.ok && silence.same && silence.space === ' ' && silence.marked, JSON.stringify(silence));
+  check('... and stands on the page and in the copy', silence.drawn.endsWith('K SHU') && silence.copied && silence.at, JSON.stringify(silence));
+
+  // spaces inside a text are added in the same way
+  await inject([ch(9.0, 'N', 0.97), ch(9.2, '=', 0.5, 'H', 0.35), ch(9.4, 'T', 0.5, 'A', 0.35)]);
+  const inside = await page.evaluate(() => {
+    const tr = window.__cw.transcript;
+    const row = tr.rows[0];
+    const look = () => row.chars.map((c) => [c.raw, c.conf, c.span.className, c.span.title, c.sup?.textContent ?? '']);
+    const before = look();
+    const n = before.length;
+    const ok = tr.applyRevision({ channel: 0, t_start: 9, t_end: 10, raw: 'N=T', ctx: 'N = T', alternatives: [] }, 'x');
+    const after = look();
+    const spaces = [after.splice(n, 1)[0], after.splice(n - 2, 1)[0]].map((c) => c[0]).join('');
+    return { ok, spaces, same: JSON.stringify(after) === JSON.stringify(before), marked: before[n - 2][2].includes('alt-mark'), copied: tr.plainText().includes('N = T'), at: tr.revisedAt?.first === n - 3 };
+  });
+  check('... and so do spaces inside a text', inside.ok && inside.spaces === '  ' && inside.same && inside.marked && inside.copied && inside.at, JSON.stringify(inside));
+
   // a revision by the context replaces the characters: they carry no alternatives
   const rev = await page.evaluate(() => {
     const tr = window.__cw.transcript;

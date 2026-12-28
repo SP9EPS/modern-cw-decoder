@@ -1,5 +1,5 @@
 # Rejestr wierszy `ok` (T38.20, krok 0a). Jeden id na linię, w kolejności plików. Wiersz `ok` musi tu być (test);
-# wiersz znika z rejestru tylko przy widocznej zmianie (cofnięcie naprawy jest zakazane decyzją właściciela, INVARIANTS.md).
+# wiersz znika z rejestru tylko przy widocznej zmianie (cofnięcie naprawy jest zakazane, INVARIANTS.md).
 a6-without-agn-the-bare-report-is-the-callers
 a6-agn-too-late-names-nobody
 agn-run-asks-and-the-caller-repeats
@@ -67,6 +67,7 @@ a1-bare-report-tu-after-de-sender
 a2-no-cq-three-callers-three-exchanges
 a4-trailing-cq-names-the-next-caller
 a10-caller-reading-of-the-cq-station-with-a-letter-missing
+a12-serial-number-with-cut-numbers-is-not-a-callsign
 a13-de-call-r-tu-keeps-its-sender
 a6-agn-then-bare-repeat-attributed-to-the-caller
 tu-call-in-two-overs-names-the-run-station

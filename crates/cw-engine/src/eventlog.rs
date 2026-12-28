@@ -174,6 +174,9 @@ pub enum LogRecord {
         /// `ctx` is the text of the second opinion (T67.7). Written only when true.
         #[serde(default, skip_serializing_if = "is_false")]
         second: bool,
+        /// `ctx` begins with a space only because of a long silence (T67.23). Written only when true.
+        #[serde(default, skip_serializing_if = "is_false")]
+        apart: bool,
     },
     /// The text of a channel before `t` is settled (T48.3; only with the rolling option of the
     /// context, see `EngineEvent::Settled`).
@@ -418,6 +421,7 @@ impl LogRecord {
                 ctx,
                 alternatives,
                 second,
+                apart,
                 ..
             } => LogRecord::Revision {
                 channel: *channel,
@@ -427,6 +431,7 @@ impl LogRecord {
                 ctx: ctx.clone(),
                 alternatives: alternatives.clone(),
                 second: *second,
+                apart: *apart,
             },
             EngineEvent::Settled { channel, t, late } => LogRecord::Settled {
                 channel: *channel,
@@ -664,6 +669,7 @@ mod tests {
                 ctx_tokens: vec![],
                 ctx_times: vec![],
                 second: false,
+                apart: false,
             },
             EngineEvent::ZoneWarnings {
                 channel: 1,
@@ -709,6 +715,21 @@ mod tests {
             ch.alt_prob = alt_prob;
         }
         EngineEvent::Char { channel: 1, ch }
+    }
+
+    /// T67.23: a revision whose space is that of a long silence says so, and only such a one.
+    #[test]
+    fn the_space_of_a_silence_is_written_only_when_it_is_there() {
+        let line = |now: bool| {
+            let mut e = events().remove(2);
+            if let EngineEvent::Revision { apart, .. } = &mut e {
+                *apart = now;
+            }
+            let mut log = EventLog::new(Vec::new(), &header()).unwrap();
+            log.write(&e).unwrap();
+            String::from_utf8(log.finish().unwrap()).unwrap()
+        };
+        assert!(line(true).contains(r#""apart":true"#) && !line(false).contains("apart"));
     }
 
     #[test]

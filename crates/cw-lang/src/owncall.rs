@@ -203,6 +203,11 @@ impl OwnCallMatcher {
             return self.finish(channel);
         }
         let st = self.channels.entry(channel).or_default();
+        if ch.is_word_cut() {
+            st.word.clear();
+            st.prev_stamp_s = None;
+            return None;
+        }
         st.touched = true;
         if let Some(p) = st.prev_stamp_s.replace(ch.time_s) {
             let gap = ch.time_s - p;

@@ -263,6 +263,9 @@ fn digits(s: &str) -> String {
 impl FirstWords {
     /// A character of the first reading, of a channel with a second opinion.
     pub fn push(&mut self, channel: u32, ch: &DecodedChar) {
+        if ch.is_word_cut() {
+            return;
+        }
         self.now_s = self.now_s.max(ch.time_s);
         let raw = &mut self.chans.entry(channel).or_default().raw;
         raw.push(ch);
@@ -280,7 +283,8 @@ impl FirstWords {
     pub fn final_text(&mut self, channel: u32, t: f64, chars: &[DecodedChar]) {
         self.looked.clear();
         let c = self.chans.entry(channel).or_default();
-        chars.iter().for_each(|ch| c.judged.push(ch));
+        let letters = chars.iter().filter(|ch| !ch.is_word_cut());
+        letters.for_each(|ch| c.judged.push(ch));
         c.upto = t;
         let old = self.now_s - KEEP_S;
         self.chans.retain(|_, c| {

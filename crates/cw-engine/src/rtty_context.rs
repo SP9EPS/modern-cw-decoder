@@ -226,6 +226,7 @@ fn revise(
                     ctx_tokens,
                     ctx_times: Vec::new(),
                     second: false,
+                    apart: false,
                 });
             }
         }

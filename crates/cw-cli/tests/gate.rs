@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-cli-gate-{}-{name}.json", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-cli-gate-{}-{name}.json", std::process::id()))
 }
 
 fn gate(args: &[&str]) -> Output {

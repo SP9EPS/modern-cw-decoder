@@ -43,7 +43,35 @@ Zobacz [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
 ## Co nowego
 
-Dodane w grudniu 2026. Większość tytułów prowadzi do opisu w podręczniku.
+Większość tytułów prowadzi do opisu w podręczniku.
+
+**Nowe w wersji 0.0.6**
+
+- **[Czystsze karty i notatki](guide/features.pl.md#obszary-pracy-ragchew-contest-i-dx).** Karta wymiany o połowę rzadziej pokazuje
+  znak, którego nie ma: na nagraniach zawodów CW z 620 nieznanych nazw stacji wołanej zostało **297**. Jeden zły odczyt
+  nie zastępuje już znaku stacji, która woła CQ, a notatki QSO nie mieszają danych obu stron łączności.
+- **[Szybsze poprawki w trybie Wiele](guide/features.pl.md#druga-opinia).** Druga opinia czyta teraz już w trakcie nadawania. Na
+  symulowanym paśmie znak stacji jest poprawiony po ok. **3 sekundach** zamiast 5,5–5,8.
+- **[Rozmowy w siedmiu dalszych językach](guide/how-it-reads.md#conversations-in-seven-more-languages).** Gdy stacja nadaje po
+  polsku, niemiecku, czesku, fińsku, hiszpańsku, włosku albo francusku, druga opinia to rozpoznaje i czyta z modelem tych
+  języków. W symulowanych rozmowach zniknęło od 27 do 52% błędnych znaków. Imiona, miejscowości i znaki stacji nic
+  na tym nie zyskują.
+- **[Druga stacja tuż obok](guide/how-it-reads.md#on-simulated-signals).** Gdy bliżej niż 50 Hz od Twojej stacji nadaje naraz druga,
+  druga opinia nie pogarsza już tekstu: 38,7 złych znaków na 100 zamiast 43,9 (symulacja).
+- **[Tekst zawodów w liniach](guide/features.pl.md#transkrypt).** W tekście jednej częstotliwości każde CQ, każde TU i każda zmiana stacji zaczyna nową
+  linię, a słowa rutynowe, takie jak `CQ` i `TU`, mają własny kolor. Numer wołającego odczytany tylko raz jest pomarańczowy:
+  sprawdź go ze słuchu.
+- **[Czekaj dłużej, popraw dokładniej](guide/features.pl.md#druga-opinia).** Nowy przełącznik do rozmów z jedną stacją, domyślnie
+  wyłączony: trochę mniej błędów, a każda poprawka o ok. sekundę później.
+- **[Strona działa w całości bez internetu](#wypróbuj-w-przeglądarce)** po pierwszej wizycie, z kontekstem i drugą
+  opinią. Na wolnym komputerze pomija część poprawek, a dźwięk nie ginie.
+- **[Paczka dla Windows z bibliotekami SDR w środku](#program-na-windows)** i mała, z samym mostem, który daje
+  stronie dźwięk z odbiornika SDR.
+
+Skrypt przez wiele godzin klikał też, pisał i otwierał pliki na chybił trafił w obu wydaniach. Ani razu nie doszło do awarii, ale
+wyszło 28 usterek i wszystkie są naprawione.
+
+Dodane wcześniej w grudniu 2026:
 
 **Czyta więcej, a zmyśla mniej**
 
@@ -208,7 +236,7 @@ minus oznacza poprawę.
 | **Alarm własnego znaku** dzwoni jeszcze raz, gdy znak ma dopiero druga opinia. | łączności, w których zadzwonił dokładnie na ten znak, z&nbsp;3779: 2194&nbsp;→&nbsp;**2560** | +17% | prawdziwe nagrania |
 
 Wiersze o liście, karcie, spotach i alarmie policzono na jednej czwartej sygnałów z dwóch półgodzinnych nagrań z
-zawodów (28 listopada 2026): 100 kHz pasma 40 m i 100 kHz pasma 20 m. *Potwierdzony* znaczy tam: znak jest na liście
+zawodów CW: 100 kHz pasma 40 m i 100 kHz pasma 20 m. *Potwierdzony* znaczy tam: znak jest na liście
 znanych znaków albo stacja była tego dnia na paśmie, co widać w publicznych logach zawodów. *Niepewna pozycja* to taka,
 którą lista pokazuje, a której nic nie potwierdza: cały znak albo znak z `?`. W pomiarze alarmu rolę operatora grały po
 kolei stacje z logów.
@@ -255,7 +283,7 @@ Więcej o trybach i o tym, do czego służy każda opcja (po angielsku): [Modes 
 
 Wersja w przeglądarce to ten sam dekoder (Rust skompilowany do WebAssembly) z takim
 samym interfejsem jak program na Windows. Nic się nie instaluje i nic nie jest wysyłane:
-dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez internetu.
+dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez internetu, z kontekstem i drugą opinią.
 
 <p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="Wersja w przeglądarce w obszarze Ragchew, jasny motyw" width="760"></p>
 
@@ -283,12 +311,22 @@ też dekodować pliki WAV: przeciągnij plik na okno.
 archiwum jest program, narzędzie wiersza poleceń `cw-cli.exe`, model i pliki z danymi.
 Możesz też [zbudować go samodzielnie](guide/building.md).
 
+**Nie masz SDR? Weź `ModernCwDecoder-windows-x64.zip`** i pomiń tabelę.
+
+| Masz SDR i chcesz | Plik |
+|---|---|
+| program, a odbiornik to RTL-SDR, Airspy, Airspy HF+, SDRplay albo RX888 | `ModernCwDecoder-With-SDR-Support-windows-x64.zip`: ten sam program z bibliotekami SDR w środku (do SDRplay instalujesz jeszcze API producenta) |
+| program, a odbiornik jest inny (na przykład HackRF) | `ModernCwDecoder-windows-x64.zip`; SoapySDR i sterownik instalujesz osobno |
+| wersję w przeglądarce, a odbiornik jest z pierwszego wiersza | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: sam most między SDR a stroną |
+
+Obie paczki SDR są nowe i nie były jeszcze sprawdzone z prawdziwym odbiornikiem. Kolejne kroki (po angielsku): [SDR](guide/sdr.md).
+
 Przy aktualizacji rozpakuj nowe archiwum i używaj całego nowego katalogu, nie samego `cw-app.exe`: nowa
 wersja może mieć nowe pliki modelu i danych. Ustawienia są osobno, w `%APPDATA%\ModernCwDecoder`.
 
 ### Szybki start
 
-1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest), rozpakuj i uruchom `cw-app.exe`.
+1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `ModernCwDecoder-windows-x64.zip`, rozpakuj i uruchom `cw-app.exe`.
    Windows może ostrzec, że nie zna wydawcy, bo program nie ma podpisu cyfrowego:
    [dlaczego i jak sprawdzić plik (po angielsku)](guide/faq.md#why-does-windows-warn-me-when-i-start-it).
 2. Samouczek przy pierwszym uruchomieniu pyta o Twój znak (do alarmu; możesz pominąć)
@@ -534,6 +572,16 @@ Ci zależy.
 ## FAQ
 
 <details>
+<summary><b>Nic się nie dekoduje. Co sprawdzić?</b></summary>
+
+1. **Czy jest dźwięk?** Gdy na dole okna stoi „brak dźwięku, sprawdź wejście”, wybierz inne wejście: Ustawienia, karta **Dźwięk**.
+   Przy „poziom: za cicho” zwiększ poziom wyjścia radia albo wejścia karty dźwiękowej.
+2. **Czy dekoder słucha tam, gdzie jest sygnał?** W trybie **Jeden** czyta jeden sygnał, ten pod kreską na waterfallu.
+   Kliknij jasny ślad na waterfallu. Tryb **Wiele** czyta wszystkie naraz.
+3. **Czy to CW?** RTTY ma własny tryb (Ctrl+Y). FT8 i mowy program nie czyta.
+</details>
+
+<details>
 <summary><b>Czy nadaje albo kluczuje moje radio?</b></summary>
 
 Nie. Program tylko odbiera i nigdy nie kluczuje radia. Może je przestroić, ale tylko gdy na to pozwolisz w ustawieniach i
@@ -544,8 +592,8 @@ tylko po naciśnięciu klawisza albo wyborze z menu.
 <summary><b>Jakie radia działają?</b></summary>
 
 Każde, z którego dźwięk dociera do komputera: przez wejście karty dźwiękowej, wbudowany kodek
-USB albo wirtualny kabel audio. Program odbiera też SDR wprost (przez SoapySDR), w trybach
-Odbiornik i Pasmo; opis po angielsku: [SDR](guide/sdr.md). Częstotliwość radia zna i przestraja je przez Hamlib
+USB albo wirtualny kabel audio. Program odbiera też SDR wprost, w trybach
+Odbiornik i Pasmo; który plik do tego pobrać, mówi opis po angielsku: [SDR](guide/sdr.md). Częstotliwość radia zna i przestraja je przez Hamlib
 (`rigctld`), flrig albo N1MM Logger+.
 </details>
 

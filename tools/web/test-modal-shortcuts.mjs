@@ -41,7 +41,7 @@ const snapshot = (page) =>
   }));
 const downloadJournal = async (page) => {
   await openSettings(page, 'session');
-  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.click('#journal-btn')]);
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('#journal-btn')]);
   await closeSettings(page);
   return fs
     .readFileSync(await dl.path(), 'utf8')
@@ -52,13 +52,15 @@ const downloadJournal = async (page) => {
 try {
   const page = await t.open({ width: 1200, height: 700 });
   await page.keyboard.press('Control+Shift+Enter');
-  await page.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 15000 });
+  await page.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 60000 });
   // the shortcuts must leave the text alone, so there has to be one, and the reception must not add to it meanwhile: the beeps of the fake microphone
   // give an `E` now and then, in some runs every second. After the first one the microphone is silent; the receiver runs on
   const text = () => page.evaluate(() => window.__cw.transcript.plainText());
-  await page.waitForFunction(() => window.__cw.transcript.plainText() !== '', null, { timeout: 15000 });
+  await page.waitForFunction(() => window.__cw.transcript.plainText() !== '', null, { timeout: 60000 });
   await page.evaluate(() => (window.__cw.stream.getAudioTracks()[0].enabled = false));
-  for (let last = null; last !== (last = await text()); ) await page.waitForTimeout(1500);
+  // (1.5 s of the sound that was decoded, not of the clock: on a busy computer the receiver is behind)
+  const heard = (s) => page.evaluate(() => window.__cw.stats.streamTime).then((t0) => page.waitForFunction(([t, s]) => window.__cw.stats.streamTime > t + s, [t0, s], { timeout: 60000 }));
+  for (let last = null; last !== (last = await text()); ) await heard(1.5);
   check('there is a text for the shortcuts to leave alone, and the receiver runs on', (await text()) !== '' && (await page.evaluate(() => window.__cw.state)) === 'running', await text());
 
   const modals = {
@@ -153,9 +155,14 @@ try {
   await page.keyboard.press('Escape');
 
   // T59.2: the mark has the time the window was opened; the typed text goes to the journal
-  const opened = await page.evaluate(() => window.__cw.stats.streamTime);
-  await press(page, 'B', { ctrlKey: true, shiftKey: true });
-  await page.waitForTimeout(3500);
+  // (the time is read in the same task as the key: on a busy computer seconds pass between two calls from here; and the mark is saved when the sound,
+  // not the clock of the test, is far enough past it)
+  const opened = await page.evaluate(() => {
+    const { streamTime } = window.__cw.stats;
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    return streamTime;
+  });
+  await heard(4.5);
   await page.fill('#mark-input', 'CQ DE SP9ABC');
   const marksBefore = await page.evaluate(() => window.__cw.transcript.marks.length);
   await page.keyboard.press('Enter');
@@ -174,7 +181,7 @@ try {
   await press(page, 'B', { ctrlKey: true, shiftKey: true });
   await page.fill('#mark-input', 'LEFT OPEN');
   await page.evaluate(() => document.getElementById('run-btn').click());
-  await page.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 15000 });
+  await page.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 60000 });
   check('T59.2: the window left open at the end of the run is closed and its mark saved', !(await page.isVisible('#mark-dialog')) && (await page.evaluate(() => window.__cw.transcript.marks.length)) === nMarks + 1);
   const after = await downloadJournal(page);
   check('T59.2: the journal of the ended run has the text typed in that window', after.some((l) => l.ev === 'mark' && l.text === 'LEFT OPEN'));

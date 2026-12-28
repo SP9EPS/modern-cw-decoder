@@ -180,3 +180,89 @@ fn an_rtty_session_makes_no_spots() {
     s.set_spots_radio(RADIO).unwrap();
     assert!(scene(&mut s).is_none());
 }
+
+/// The sound of overs `(text, wpm, tone, start)` at 8 kHz, with a little noise.
+fn sound(overs: &[(&str, f64, f64, f64)], seconds: f64) -> Vec<f32> {
+    use cw_core::rng::Rng;
+    let mut rng = Rng::from_seed(6742);
+    let mut out: Vec<f32> = (0..(seconds * 8000.0) as usize)
+        .map(|_| 0.003 * rng.normal() as f32)
+        .collect();
+    for &(text, wpm, tone, at_s) in overs {
+        let keyed = cw_sim::keying::key_text(
+            &encode(text).unwrap(),
+            &cw_sim::keying::Fist::machine(wpm),
+            &mut Rng::from_seed(0),
+        );
+        for m in &keyed.marks {
+            let from = ((at_s + m.t_on) * 8000.0) as usize;
+            let to = ((at_s + m.t_off) * 8000.0) as usize;
+            for (i, x) in out.iter_mut().enumerate().take(to).skip(from) {
+                let edge = ((i - from).min(to - i) as f64 / 40.0).min(1.0);
+                let phase = std::f64::consts::TAU * tone * i as f64 / 8000.0;
+                *x += (0.2 * edge * phase.sin()) as f32;
+            }
+        }
+    }
+    out
+}
+
+/// The spots a live session makes from `audio` in blocks of the page.
+fn live(config: &str, audio: &[f32]) -> Vec<serde_json::Value> {
+    let mut s = Session::new(&parse_config(config).unwrap(), &Assets::default()).unwrap();
+    s.set_spots(r#"{"node":"SP0XXX","start_unix":0}"#).unwrap();
+    s.set_spots_radio(RADIO).unwrap();
+    let mut out = Vec::new();
+    for b in audio.chunks(1024) {
+        s.push_audio(b);
+        if let Some(j) = s.take_spots() {
+            let v: Vec<serde_json::Value> = serde_json::from_str(&j).unwrap();
+            out.extend(v);
+        }
+    }
+    out
+}
+
+const CQ: &str = "CQ CQ DE SP9ABC SP9ABC K";
+const CQ2: &str = "CQ CQ DE DL1XYZ DL1XYZ K";
+
+/// T67.42: a live session has no status events of its own; without them a spot had neither the speed nor the strength.
+#[test]
+fn a_live_spot_has_the_speed_and_strength_of_its_own_station() {
+    let audio = sound(
+        &[
+            (CQ, 30.0, 700.0, 1.0),
+            (CQ, 30.0, 700.0, 21.0),
+            (CQ2, 22.0, 1100.0, 41.0),
+            (CQ2, 22.0, 1100.0, 71.0),
+        ],
+        110.0,
+    );
+    let spots = live(
+        r#"{"sample_rate":8000,"mode":"multi","decoder":"classic"}"#,
+        &audio,
+    );
+    for (call, wpm) in [("SP9ABC", 30.0), ("DL1XYZ", 22.0)] {
+        let v = spots
+            .iter()
+            .find(|v| v["call"] == call)
+            .unwrap_or_else(|| panic!("no spot of {call}: {spots:?}"));
+        let said = v["wpm"].as_f64().unwrap_or_else(|| panic!("no speed: {v}"));
+        assert!((said / wpm - 1.0).abs() < 0.1, "{v}");
+        assert!(v["snr_db"].as_f64().is_some_and(|x| x > 5.0), "{v}");
+    }
+}
+
+/// A channel at a fixed tone has no track of the detector, so no strength is known: the spot leaves it out and never says zero.
+#[test]
+fn a_live_spot_leaves_out_what_is_not_known() {
+    let audio = sound(&[(CQ, 25.0, 700.0, 1.0), (CQ, 25.0, 700.0, 21.0)], 40.0);
+    let spots = live(
+        r#"{"sample_rate":8000,"mode":"fixed","freq_hz":700,"decoder":"classic"}"#,
+        &audio,
+    );
+    assert!(!spots.is_empty());
+    for v in &spots {
+        assert!(v.get("snr_db").is_none() && v["wpm"].is_number(), "{v}");
+    }
+}

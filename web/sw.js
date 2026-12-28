@@ -1,15 +1,16 @@
 // Service worker: the page works offline after the first visit.
 //
 // The files of the page, the wasm of the variant this browser uses (SIMD or not) and the default
-// model are stored at install time in a cache named after the build (`cw-<commit>`); everything
-// else from the same origin (the language model, callsign data) is stored when it is first used.
+// model are stored at install time in a cache named after the build (`cw-<commit>`), and so are the
+// files of the context and the second opinion (T67.39); everything else from the same origin is
+// stored when it is first used.
 // Nothing is ever fetched from, or sent to, another origin. A new build installs next to the old
 // one and waits until the page asks it to take over (`skipWaiting`); then old caches are deleted.
 importScripts('./dist/build-id.js');
 
 const CACHE = `cw-${self.CW_BUILD}`;
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-looks.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
+  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'lines.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-looks.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
   'decoder-worker.js', 'second-worker.js',
   ...['de', 'es', 'fr', 'it', 'pt-BR', 'pt', 'ru', 'uk', 'cs', 'nl', 'sv', 'ja', 'zh', 'ko'].map((l) => `lang/${l}.js`),
   ...['ja', 'zh', 'ko'].map((l) => `fonts/NotoSansCJK-names-${l}.woff2`), 'capture-processor.js', 'monitor.js', 'tone-shift.js', 'monitor-processor.js', 'magnify.js', 'magnify-ui.js', 'learn.js', 'keybar.js', 'stations.js', 'radar.js', 'radar-map.js', 'wflabel.js', 'wf-letters.js', 'exchcard.js', 'film.js', 'film-save.js', 'replay-ui.js', 'cqplace.js', 'trace.js', 'autopace.js', 'hand.js', 'wav.js', 'iq-info.js', 'waterfall-wide.js', 'shortcuts.js', 'bar-plan.js', 'about.js', 'levelword.js', 'rxstate.js', 'rig.js', 'settings.js', 'sdr.js', 'sdr-pump.js', 'sdr-worker.js', 'spots.js', 'manifest.webmanifest',
@@ -41,13 +42,48 @@ async function precacheOptional(cache) {
   }
 }
 
+// The files of the context and of the second opinion. A decoding without the network needs them, so they are stored with the page; one that the browser
+// has from an older build is copied when it is the same: `tools/web/build.sh` writes the SHA-256 of each into build-id.js.
+const CONTEXT = ['dist/models/lm-v1.json', 'dist/models/lm-ragchew-open-v2.json', 'dist/data/scowl-60.txt', 'dist/data/cw-abbrev.txt', 'dist/data/MASTER.SCP'];
+
+/** The copy of a file in the cache of an older build, when it has the content of this build, else undefined. */
+async function sameInOlder(url) {
+  const wanted = self.CW_FILES?.[url];
+  if (!wanted) return undefined;
+  for (const name of await caches.keys()) {
+    const old = name.startsWith('cw-') && name !== CACHE && (await (await caches.open(name)).match(url));
+    if (!old) continue;
+    const digest = await crypto.subtle.digest('SHA-256', await old.clone().arrayBuffer());
+    if (Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('') === wanted) return old;
+  }
+  return undefined;
+}
+
+/** Stores the files of the context that are not there yet; true when none is missing (one that the server does not have is not missed). */
+async function storeContext() {
+  const cache = await caches.open(CACHE);
+  const stored = await Promise.all(
+    CONTEXT.map(async (url) => {
+      try {
+        if (await cache.match(url)) return true;
+        const response = (await sameInOlder(url)) ?? (await fetch(new Request(url, { cache: 'reload' })));
+        if (response.ok) await cache.put(url, response);
+        return response.ok || response.status === 404;
+      } catch {
+        return false; // no network, or no room: asked for again when the page asks (`offline`)
+      }
+    }),
+  );
+  return stored.every(Boolean);
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
       // `reload`: take the files from the network, not from the HTTP cache of an older build
       await Promise.all(precacheList().map((url) => cache.add(new Request(url, { cache: 'reload' }))));
-      await precacheOptional(cache);
+      await Promise.all([precacheOptional(cache), storeContext()]);
     })(),
   );
 });
@@ -88,6 +124,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data === 'skipWaiting') self.skipWaiting();
+  // the page asks whether it can work offline: what is missing is fetched first
+  if (event.data === 'offline') event.waitUntil(storeContext().then((ready) => event.ports[0].postMessage(ready)));
 });
 
 self.addEventListener('fetch', (event) => {

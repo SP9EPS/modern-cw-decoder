@@ -8,7 +8,7 @@
 //                                            `answerMs`: how long the worker of the second opinion may take for a reading (the tests shorten it)
 //   {type:'mode', config}                    change mode or frequency while running
 //   {type:'setcontext', config}              change the decoding context (the profile) of the running session; the session, its text and its cards go on
-//   {type:'stop', keepRecording?}            finish the session (a recording goes on when `keepRecording`: the receiver is being replaced; the commands for a running
+//   {type:'stop', keepRecording?, played?}            finish the session (a recording goes on when `keepRecording`: the receiver is being replaced; the commands for a running
 //                                            session that arrive until the next `start` are held and run on the new session)
 //   {type:'alert', call, near, partial}      change the own callsign of the alarm while running
 //   {type:'watch', calls, quiet}             change the watched callsigns of the alarm while running (`quiet`: the DX callsign, one alarm)
@@ -18,7 +18,7 @@
 //   {type:'view', view}                      the cards' work area, exchange and DX callsign
 //   {type:'note', field, text} / {type:'newqso'} / {type:'clearcards'} / {type:'undoclear'}   the notes card (the last clear can be taken back)
 //   {type:'learn', learn}                   the settings of the Learn area (M49): {on, unit, lag, channel, clear?}; `{type:'learnshow'}` reveals all text
-//   {type:'letters', ask}                   the speed of the picture and what the letters of the waterfall stand on (FUNC6.2: `Session::set_letters`: {columns_per_s, picture}, a `picture` of null for none); the words come as {type:'letters', json}
+//   {type:'letters', ask, number}                   the speed of the picture and what the letters of the waterfall stand on (FUNC6.2: `Session::set_letters`: {columns_per_s, picture}, a `picture` of null for none); the words come as {type:'letters', json, number}
 //   {type:'learnat', t} / {type:'learnword', upto}   the text at the stream time of a replay (null = live) / the start of the newest word (answer: {type:'learnword', start})
 //   {type:'forecast', on}                   the forecast of the end of a QSO on the Radar card (M50, T50.5; off by default)
 //   {type:'sap', sap}                       Smart S&P (M50): {own_wpm, strategy}; {type:'sapaction', action, id}: an action on the queue "Next Best Station" (answer: {type:'sapresult', id, result})
@@ -55,7 +55,7 @@ let stats = null;
 let contrastDb = 45;
 const RECORDING_LIMIT = 64 * 1024 * 1024;
 let recordingBytes = null;
-let lastJournal = null; // {bytes, full} of the last finished session
+let lastJournal = null; // {parts, full, size} of the last finished session
 // While the receiver is replaced (from `stop` with `keepRecording` until the next `start` ends) the commands for a
 // running session wait here and run on the new session: none of them is lost or answered with "no session".
 let holding = false;
@@ -136,6 +136,7 @@ async function init({ base, simd: allowSimd, place }) {
   assets = new glue.WebAssets();
   const cty = await fetchOptional(`${base}data/cty.dat`, 'text');
   if (cty) assets.set_cty(cty);
+  ctySet = Boolean(cty);
   post({ type: 'loaded', ms: Math.round(performance.now() - t0), simd, model, version: glue.version(), geometry: JSON.parse(glue.waterfall_geometry()) });
   // the model is read when the page starts (2 MB, the same file Start needs): a missing file is the state of the page
   // ("Loading failed", Start off; T39.44), not a surprise at Start. The page's Start waits for the same read.
@@ -170,10 +171,12 @@ async function fetchModel() {
 
 // The second opinion in a worker of its own (T67.27; docs/SPEC.md §35, "Osobny wątek roboczy strony"). A reading takes up to 0.6 s; made here it holds up the text and
 // the waterfall. The sessions leave the orders of the readings at the desk of `assets` while that is open, second-worker.js makes them, one after another, and the
-// answers go back to the desk. The desk is open while that worker has a reader and answers; without it every reading is made here, also one that was ordered.
-const ANSWER_MS = 20000;
+// answers go back to the desk. The desk is open from the start of that worker on, as long as it answers: on a slow computer it
+// takes seconds to load, and the orders wait. Without it every reading is made here, also one that was ordered.
+// A reading that comes late is left out and holds up nothing (T67.33e), so that worker may be slow: only a long silence ends it.
+const ANSWER_MS = 60000;
 let placeAllowed = true; // false: the page does not want it (the URL parameter `noplace`)
-let place = null; // {worker, key, ready, timer}: `key` = what its reader was made of, `timer` = runs while an order is out
+let place = null; // {worker, key, ready, timer}: `key` = what its reader was made of, `timer` = runs until it is ready and while an order is out
 let answerMs = ANSWER_MS;
 const readerFiles = {}; // what the reader is made of, as it is in the assets
 let readerFilesVersion = 0;
@@ -200,6 +203,7 @@ function placeFor(config, on = true) {
     if (!place) placeStart();
     place.key = key;
     // (an order of the new session comes after this message, so it finds the new reader)
+    place.taught = false;
     place.worker.postMessage({ type: 'reader', config: JSON.stringify(config), files: readerFiles });
   } catch (err) {
     placeEnd(String(err && err.message ? err.message : err)); // a browser without workers in a worker
@@ -215,9 +219,17 @@ function placeStart() {
     if (m.type === 'error') {
       placeEnd(m.message);
     } else if (m.type === 'ready') {
+      if (!mine.ready) {
+        clearTimeout(mine.timer);
+        mine.timer = null;
+      }
       mine.ready = true;
-      assets.read_elsewhere(true);
       post({ type: 'second', on: true, why: '' });
+      if (!mine.taught) foreignTeach(); // a model that came before this worker was ready
+    } else if (m.type === 'foreign') {
+      // the reader may be another one meanwhile (a new session, another context), without the model
+      if (mine.taught) foreignLearn();
+      else foreignTeach();
     } else if (m.type === 'answer') {
       clearTimeout(mine.timer);
       mine.timer = null;
@@ -229,7 +241,9 @@ function placeStart() {
     e.preventDefault(); // the page would take it for an error of this worker
     if (place === mine) placeEnd(e.message || 'second-worker.js');
   };
+  mine.timer = setTimeout(() => placeEnd('no start'), ANSWER_MS);
   worker.postMessage({ type: 'load', dir: wasmDir });
+  assets.read_elsewhere(true);
 }
 
 /** Sends the next order when none is out: one that is given up meanwhile is never sent. */
@@ -249,7 +263,53 @@ function placeEnd(why) {
     place.worker.terminate();
     place = null;
   }
+  foreignLearn(); // a model that waited for that worker
   post({ type: 'second', on: false, why });
+}
+
+// The language model of the conversations that are not in English (T74.5; docs/SPEC.md §35, "Język rozmowy"; about 2 MB compressed): it is fetched when a station
+// speaks such a language for the first time, never before. The text goes on meanwhile, read as an English one, and so it does when the file does not come;
+// it is asked for again after a minute, never while a request is out. The other worker gets the model first, because the session orders readings with it from
+// then on; while that worker starts, the model waits for it.
+const FOREIGN_AGAIN_MS = 60000;
+let foreignAgainMs = FOREIGN_AGAIN_MS;
+let foreignLm = null; // its text, until the next sessions get it from the assets
+let foreignAsked = -Infinity;
+let foreignComing = false; // a request is out
+async function foreignCheck() {
+  if (!session || !session.wants_foreign() || foreignComing || foreignLm !== null || performance.now() - foreignAsked < foreignAgainMs) return;
+  foreignAsked = performance.now();
+  foreignComing = true;
+  try {
+    foreignLm = await fetchOptional(`${assetBase}models/lm-ragchew-foreign-v2.json`, 'text');
+  } finally {
+    foreignComing = false;
+  }
+  foreignTeach();
+}
+
+function foreignTeach() {
+  if (foreignLm === null) return;
+  if (!place) {
+    foreignLearn();
+    return;
+  }
+  if (!place.ready) return;
+  place.taught = true;
+  place.worker.postMessage({ type: 'foreign', json: foreignLm });
+}
+
+function foreignLearn() {
+  if (foreignLm === null) return;
+  const t0 = performance.now();
+  try {
+    if (session) session.learn_foreign(foreignLm);
+    giveFile('foreign_lm', foreignLm);
+    post({ type: 'foreign', ms: Math.round(performance.now() - t0) });
+  } catch (err) {
+    console.warn('lm-ragchew-foreign-v2.json', err); // a damaged file: the page goes on without it
+  }
+  foreignLm = null;
 }
 
 let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean, second: boolean}
@@ -257,13 +317,20 @@ let lmTexts = { standard: null, ragchew: null }; // the language models once rea
 let bundledScp = false; // the callsign book in the assets is the bundled one (not a file of the person)
 let secondSet = false; // the character model of the second opinion is in the assets (T67.7)
 let wordsSet = false; // the word lists of the "revise as it goes" configuration are in the assets (T48.10)
+let abbrevSet = false; // the abbreviations too
+let ctySet = false; // the country file is in the assets
+let lmGiven = null; // the language model in the assets (one of `lmTexts`)
+let lost = new Set(); // the files the network did not give (offline and not stored, or the server failed): not the same as a file the page does not have
 // Fetches a file of the context data; a missing optional file gives null.
 async function fetchOptional(url, as) {
+  lost.delete(url);
   try {
     const r = await fetch(url);
+    if (r.status >= 500) lost.add(url);
     if (!r.ok) return null;
     return as === 'text' ? await r.text() : await r.arrayBuffer();
   } catch {
+    lost.add(url);
     return null; // not there (offline, not cached): the feature works without it
   }
 }
@@ -274,14 +341,16 @@ async function fetchOptional(url, as) {
 // With `second` the character model of the second opinion (`lm-v1.json`, T67.7) goes to the assets too, whatever model the context has; the answer says
 // whether it was there (`second`: true or false; absent when it was not asked for). Its text is read once (`lmTexts.standard`).
 async function loadContext({ scp, rolling, second }) {
+  const again = lost.size > 0; // T67.39: what the network did not give the last time is asked for once more
+  lost = new Set();
   if (!assets) throw new Error('the decoder is not loaded');
   const userScp = typeof scp === 'string' && scp.length > 0;
   const wantRolling = rolling === true;
   const wantSecond = second === true;
   // a file that was missing is tried again at the next start (as the word lists are): the cache answers only when everything asked for is there
   const complete = (!wantSecond || secondSet) && (!wantRolling || (contextLoaded?.files?.lm === true && contextLoaded.files.words === true));
-  if (contextLoaded && complete && contextLoaded.userScp === userScp && !userScp && contextLoaded.rolling === wantRolling && contextLoaded.second === wantSecond) {
-    post({ type: 'contextLoaded', ms: 0, lmBytes: 0, cached: true, rolling: contextLoaded.files, ...(wantSecond ? { second: secondSet } : {}) });
+  if (contextLoaded && complete && !again && contextLoaded.userScp === userScp && !userScp && contextLoaded.rolling === wantRolling && contextLoaded.second === wantSecond) {
+    post({ type: 'contextLoaded', ms: 0, lmBytes: 0, cached: true, lost: 0, rolling: contextLoaded.files, ...(wantSecond ? { second: secondSet } : {}) });
     return;
   }
   const t0 = performance.now();
@@ -293,23 +362,29 @@ async function loadContext({ scp, rolling, second }) {
     if (!wordsSet) {
       const words = await fetchOptional(`${assetBase}data/scowl-60.txt`, 'text');
       if (words) {
-        const abbrev = await fetchOptional(`${assetBase}data/cw-abbrev.txt`, 'text');
         giveFile('words', words);
-        if (abbrev) giveFile('abbrev', abbrev);
         wordsSet = true;
       }
+    }
+    if (wordsSet && !abbrevSet) {
+      const abbrev = await fetchOptional(`${assetBase}data/cw-abbrev.txt`, 'text');
+      if (abbrev) giveFile('abbrev', abbrev);
+      abbrevSet = Boolean(abbrev);
     }
     files = { lm: lmTexts.ragchew !== null, words: wordsSet };
   }
   if (!files || !files.lm) {
     if (lmTexts.standard === null) {
-      const lmResponse = await fetch(`${assetBase}models/lm-v1.json`);
-      if (!lmResponse.ok) throw new Error(`lm-v1.json: HTTP ${lmResponse.status}`);
+      const lmResponse = await fetch(`${assetBase}models/lm-v1.json`).catch((err) => {
+        throw new Error(`models/lm-v1.json: ${err.message}`);
+      });
+      if (!lmResponse.ok) throw new Error(`models/lm-v1.json: HTTP ${lmResponse.status}`);
       lmTexts.standard = await lmResponse.text();
     }
   }
   const lm = files && files.lm ? lmTexts.ragchew : lmTexts.standard;
-  giveFile('lm', lm);
+  if (lm !== lmGiven) giveFile('lm', lm);
+  lmGiven = lm;
   const tSecond = performance.now();
   if (wantSecond && !secondSet) {
     if (lmTexts.standard === null) lmTexts.standard = await fetchOptional(`${assetBase}models/lm-v1.json`, 'text');
@@ -324,6 +399,8 @@ async function loadContext({ scp, rolling, second }) {
     giveFile('scp', new TextEncoder().encode(scp));
     bundledScp = false;
     book = 'file';
+  } else if (bundledScp) {
+    book = 'bundled'; // read before and still in the assets
   } else {
     const bundled = await fetchOptional(`${assetBase}data/MASTER.SCP`, 'bytes');
     if (bundled) {
@@ -332,10 +409,13 @@ async function loadContext({ scp, rolling, second }) {
       book = 'bundled';
     }
   }
-  const cty = await fetchOptional(`${assetBase}data/cty.dat`, 'text');
-  if (cty) assets.set_cty(cty);
+  if (!ctySet) {
+    const cty = await fetchOptional(`${assetBase}data/cty.dat`, 'text');
+    if (cty) assets.set_cty(cty);
+    ctySet = Boolean(cty);
+  }
   contextLoaded = { userScp, rolling: wantRolling, second: wantSecond, files };
-  post({ type: 'contextLoaded', ms: Math.round(performance.now() - t0), lmBytes: lm.length, book, cty: !!cty, rolling: files, ...(wantSecond ? { second: secondSet, secondMs } : {}) });
+  post({ type: 'contextLoaded', ms: Math.round(performance.now() - t0), lmBytes: lm.length, book, cty: ctySet, lost: lost.size, rolling: files, ...(wantSecond ? { second: secondSet, secondMs } : {}) });
 }
 
 // RTTY without its context (T69.2) has no language model and no revisions, but the callsign book gives its callsign chips the marks √ ≈ (T52.4): the book alone
@@ -388,15 +468,17 @@ function spotsMessage(m) {
 // The letters on the waterfall (FUNC6.2). The picture stays on the screen when a session ends and goes on with the next one: between two sessions
 // its letters wait here, and a picture of another size still gets its own list.
 let lettersJson = 'null';
+let lettersNumber; // of the question, sent back with the words: an answer to an older one is dropped by the page (T67.46b)
 let oldLetters = null;
 let lettersAt = 0;
 function postLetters(from) {
   const json = from.take_letters();
   if (!json) return;
   lettersAt = performance.now();
-  post({ type: 'letters', json });
+  post({ type: 'letters', json, number: lettersNumber });
 }
-function lettersSettings({ ask }) {
+function lettersSettings({ ask, number }) {
+  lettersNumber = number;
   lettersJson = JSON.stringify(ask ?? null);
   const from = session || oldLetters;
   if (!from) return;
@@ -436,6 +518,9 @@ function quietSettings({ hz, reset }) {
   quietAt = 0;
   if (reset && session) session.quiet_reset();
 }
+
+let otherAsked = null; // where the decoder listens, while the page waits for a first letter: is there a signal somewhere else (T67.38a)
+let otherAt = 0;
 
 let lastTracks = ''; // the last list of tracks sent to the page (T39.67)
 
@@ -478,13 +563,14 @@ function emit(json, bytes, rows, times) {
   if (bytes && bytes.length > 0) post({ type: 'tnc', bytes }, [bytes.buffer]);
 }
 
-async function start({ config, port: p, place: elsewhere, answerMs: ms }) {
+async function start({ config, port: p, place: elsewhere, answerMs: ms, foreignAgainMs: again }) {
   if (!glue || !assets) throw new Error('the decoder is not loaded');
   if (session) throw new Error('a session is already running');
   try {
     if (!config.decoder || config.decoder === 'neural') await loadModel();
     session = new glue.WebSession(JSON.stringify(config), assets);
     answerMs = ms > 0 ? ms : ANSWER_MS;
+    foreignAgainMs = again > 0 ? again : FOREIGN_AGAIN_MS;
     sessionPlace = elsewhere !== false;
     placeFor(config, sessionPlace);
     stoppedReveal = null;
@@ -509,7 +595,7 @@ async function start({ config, port: p, place: elsewhere, answerMs: ms }) {
     post({ type: 'error', where: 'spots', message: String(err && err.message ? err.message : err) });
   }
   session.set_contrast_db(contrastDb);
-  stats = { elsewhere: 0, fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  stats = { elsewhere: 0, leftBefore: assets.orders_left_out(), fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
   port = p;
   port.onmessage = onAudio;
   post({ type: 'started' });
@@ -543,6 +629,7 @@ function onAudio(e) {
   stats.dropped = block[0];
   stats.level = Math.max(stats.level, session.level_dbfs());
   placeSend();
+  foreignCheck();
   emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
   postLevels(block[0]);
   // the buffer goes back to the pool of the worklet
@@ -564,14 +651,19 @@ function postLevels(dropped) {
       calls: stats.calls,
       maxCallMs: stats.maxCallMs,
       elsewhere: stats.elsewhere,
+      leftOut: assets.orders_left_out() - stats.leftBefore,
     });
     stats.level = -120;
     if (!stats.fullSent && session.journal_full()) {
       stats.fullSent = true;
-      post({ type: 'journalfull' });
+      post({ type: 'journalfull', size: session.journal_size() });
     }
   }
   if (now - stats.lastChannels >= CHANNELS_EVERY_MS) postChannels();
+  if (otherAsked && now - otherAt >= 1000) {
+    otherAt = now;
+    post({ type: 'othertone', ask: otherAsked, hz: session.elsewhere(otherAsked.hz, otherAsked.reach, ...otherAsked.shown) ?? null });
+  }
 }
 
 function postChannels() {
@@ -698,10 +790,30 @@ function learnWord({ upto }) {
   post({ type: 'learnword', start: Number.isFinite(start) ? start : null });
 }
 
+/**
+ * The journal of a session, in its parts of about 1 MB (up to 60 MB together). When the browser has no memory for all of them, the parts so far
+ * are the answer, marked as not whole: the rest of the page must go on.
+ */
+function readJournal(s) {
+  const parts = [];
+  let full = s.journal_full();
+  let size = s.journal_size();
+  try {
+    for (let i = 0; ; i++) {
+      const part = s.journal_part(i);
+      if (!part) break;
+      parts.push(part);
+    }
+  } catch {
+    full = true;
+    size = parts.reduce((n, p) => n + p.length, 0);
+  }
+  return { parts, full, size };
+}
+
 function journalRequest({ id }) {
-  if (session) post({ type: 'journal', id, bytes: session.journal_bytes(), full: session.journal_full() });
-  else if (lastJournal) post({ type: 'journal', id, bytes: lastJournal.bytes, full: lastJournal.full });
-  else post({ type: 'journal', id, bytes: null, full: false });
+  const j = session ? readJournal(session) : lastJournal;
+  post(j ? { type: 'journal', id, ...j } : { type: 'journal', id, parts: null, full: false });
 }
 
 function markSettings({ kind, text, t }) {
@@ -815,8 +927,11 @@ function tune(m) {
   post({ type: 'tuned', id: m.id, hz });
 }
 
-/** Ends the session; a recording goes on into the next session when `keepRecording` (a swap of the receiver). */
-function stop(keepRecording = false) {
+/**
+ * Ends the session; a recording goes on into the next session when `keepRecording` (a swap of the receiver). `played`: the sound came to its end by
+ * itself (a file); any other end can cut a word in the middle, which is then no callsign (`Session::stop`).
+ */
+function stop(keepRecording = false, played = false) {
   if (!keepRecording) {
     // a plain stop also ends the wait of a swap that failed: nothing is held for a session that will not come
     holding = false;
@@ -837,7 +952,7 @@ function stop(keepRecording = false) {
     port.close();
     port = null;
   }
-  emit(s.finish(), s.take_tnc_bytes(), s.take_spectrum_db(), s.take_spectrum_times());
+  emit(played ? s.finish() : s.stop(), s.take_tnc_bytes(), s.take_spectrum_db(), s.take_spectrum_times());
   if (heard) {
     oldLetters = s.release_letters();
     postLetters(oldLetters);
@@ -855,8 +970,9 @@ function stop(keepRecording = false) {
     calls: stats.calls,
     maxCallMs: stats.maxCallMs,
     elsewhere: stats.elsewhere,
+    leftOut: assets.orders_left_out() - stats.leftBefore,
   });
-  lastJournal = { bytes: s.journal_bytes(), full: s.journal_full() };
+  lastJournal = readJournal(s);
   const lastCards = s.take_cards();
   if (lastCards) post({ type: 'cards', json: lastCards });
   // the readings that `finish` closed (`emit` ran with no session, so it did not take their spots)
@@ -871,8 +987,9 @@ function stop(keepRecording = false) {
   stoppedReveal = s.take_learn() || null;
   const lastQuiz = s.take_quiz();
   if (lastQuiz) post({ type: 'quiz', json: lastQuiz });
+  const empty = s.emptied_cards(); // for a Clear after this: there is no session to ask then (T67.38a)
   s.free();
-  post({ type: 'stopped' });
+  post({ type: 'stopped', empty });
 }
 
 // The commands run one after another: `start` awaits the model, and a `stop` or `mode` that arrives
@@ -894,7 +1011,7 @@ async function handle(m) {
     else if (m.type === 'setcontext') contextSettings(m);
     else if (m.type === 'stop') {
       if (m.keepRecording === true) holding = true;
-      stop(m.keepRecording === true);
+      stop(m.keepRecording === true, m.played === true);
     }
     else if (m.type === 'record') {
       if (!m.enabled) endRecording();
@@ -908,6 +1025,7 @@ async function handle(m) {
     else if (m.type === 'dial') readDial(m);
     else if (m.type === 'tx') transmitting(m);
     else if (m.type === 'quiet') quietSettings(m);
+    else if (m.type === 'othertone') { otherAsked = m.ask; otherAt = 0; }
     else if (m.type === 'spots' || m.type === 'spotsradio') spotsMessage(m);
     else if (m.type === 'view') viewSettings(m);
     else if (m.type === 'mark') markSettings(m);
@@ -1084,7 +1202,7 @@ function wideRender(m) {
 // ---------- the decoding of an IQ file for the page (T43.5) ----------
 // The job (`WebIqJob`: scan, then decode of the tracks) works in slices on the index that `wideopen` built; its events go, in the order of
 // the file's time, through a session that has no audio of its own, as the program plays them (`cw-app/src/iqrun.rs`). Messages from
-// the page: `iqrunstart {config, from, to, bandLo, bandHi, at?, playing?}` (NaN = unlimited), `iqrunplay {on, speed}`, `iqrunseek {t}`, `iqrunstop`.
+// the page: `iqrunstart {config, from, to, bandLo, bandHi, at?, playing?}` (NaN = unlimited), `iqrunplay {on, speed}`, `iqrunseek {t}`, `iqruncenter {hz}` (NaN = not known), `iqrunstop`.
 // To the page: `started` (the session), `iqrunstate {state}` (the job's), `iqruntracks {tracks}`, `iqrunpos {t, start, end, until, playing,
 // finished}`, `iqrunreset` (the session was made anew: a jump back), then the usual `events`, `cards`, `level`, `channels`, `stopped`.
 const IQ_SLICE_MS = 30;
@@ -1136,6 +1254,7 @@ function iqRunMessage(m) {
     iqRunTick();
   }
   if (m.type === 'iqrunseek') iqRunSeek(m.t);
+  if (m.type === 'iqruncenter') iqRunCenter(m.hz);
   return undefined;
 }
 
@@ -1181,7 +1300,7 @@ async function magnifyJob(m) {
 function iqRunSession(config) {
   session = new glue.WebSession(JSON.stringify(config), assets);
   session.set_contrast_db(contrastDb);
-  stats = { elsewhere: 0, fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
+  stats = { elsewhere: 0, leftBefore: assets.orders_left_out(), fullSent: false, busyMs: 0, audioS: 0, calls: 0, maxCallMs: 0, lastLevel: 0, lastChannels: 0, level: -120, dropped: 0, rate: config.sample_rate };
   lastTracks = '';
 }
 
@@ -1192,6 +1311,7 @@ async function iqRunStart(m) {
   const config = m.config;
   if (!config.decoder || config.decoder === 'neural') await loadModel();
   const job = new glue.WebIqJob(wide.idx, assets, JSON.stringify(config), m.from, m.to, m.bandLo, m.bandHi);
+  job.set_center(m.center);
   iqRunSession(config);
   lastJournal = null;
   iqGen += 1;
@@ -1289,6 +1409,17 @@ function iqRunSeek(t) {
   if (r.span && Number.isFinite(r.t) && t < r.t) iqRunResetSession(r);
   r.t = t;
   r.last = performance.now();
+  iqRunTick();
+}
+
+/** The centre frequency was typed while the run is there: a new plan has it, and what was played is played again with the radio frequencies. */
+function iqRunCenter(hz) {
+  const r = iqrun;
+  if (!r) return;
+  r.job.set_center(hz);
+  r.planAt = -Infinity;
+  r.planned = false;
+  if (r.tracksSent) post({ type: 'iqruntracks', tracks: JSON.parse(r.job.tracks()) });
   iqRunTick();
 }
 

@@ -3,11 +3,11 @@
 // `a_click_near_a_track_snaps_and_a_far_station_is_reported`; P3 of the decision of 2026-12-09).
 // usage: node tools/web/test-snap.mjs
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { start } from './harness.mjs';
 import { setMode } from './ui.mjs';
 import { resolveClick, SNAP_HZ, FAR_CAPTURES } from '../../web/waterfall-levels.js';
+import { tempDir } from './tmp.mjs';
 
 let failed = 0;
 function eq(name, got, want) {
@@ -38,7 +38,7 @@ wav.write('data', 36); wav.writeUInt32LE(rate * 12 * 2, 40);
 let seed = 7;
 const noise = () => ((seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5) * 600;
 for (let i = 0; i < rate * 12; i++) wav.writeInt16LE(Math.round(noise() + ((i / rate) % 0.24 < 0.18 ? 4000 * Math.sin((2 * Math.PI * 1300 * i) / rate) : 0)), 44 + 2 * i);
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snap-'));
+const dir = tempDir('snap-');
 fs.writeFileSync(path.join(dir, 'tone.wav'), wav);
 const t = await start('snap-page', { fakeAudio: true, audioFile: path.join(dir, 'tone.wav') });
 try {
@@ -69,6 +69,5 @@ try {
 } catch (e) {
   t.check('no exception', false, String(e));
 }
-fs.rmSync(dir, { recursive: true, force: true });
 if (failed) t.check('the rule of the click', false, `${failed} cases`);
 await t.finish();

@@ -926,6 +926,7 @@ mod draw_tests {
             freshness: Freshness::Live,
             closed_for_s: None,
             wpm: (mode == RadarMode::Cw).then_some(24.0),
+            last_wpm: None,
             baud: (mode == RadarMode::Rtty).then_some(45.45),
             shift_hz: (mode == RadarMode::Rtty).then_some(170.0),
             snr_db: Some(12.0),

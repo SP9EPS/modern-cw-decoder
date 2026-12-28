@@ -38,7 +38,7 @@ try {
   await page.check('#sdr-use');
   await page.fill('#sdr-bridge', `http://127.0.0.1:${sdr.port}`);
   await page.dispatchEvent('#sdr-bridge', 'change');
-  await page.waitForFunction(() => /^SDR Demo/.test(document.getElementById('sdr-status').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /^SDR Pokaz/.test(document.getElementById('sdr-status').textContent), null, { timeout: 15000 });
   await closeSettings(page);
   // the first bridge has a head start of 20 s: without following the new count the page would be silent for longer than this test waits
   await page.waitForTimeout(15000);
@@ -57,7 +57,7 @@ try {
   check('the sound goes on after the bridge was started again', on, `${before} -> ${await rows()}`);
   const state = await fetch(`http://127.0.0.1:${sdr.port}/api/sdr/state`).then((r) => r.json());
   check('on the frequency that was listened to', Math.abs(state.dial_hz - 7017000) < 1 && (await page.textContent('#status-input')).includes('7017.000'), `${state.dial_hz} ${await page.textContent('#status-input')}`);
-  check('and the page still says that it receives', (await page.textContent('#status-input')).includes('SDR Demo') && (await page.isHidden('#error-banner')));
+  check('and the page still says that it receives', (await page.textContent('#status-input')).includes('SDR Pokaz') && (await page.isHidden('#error-banner')));
   // FUNC7.11: another decoder while it receives: the session is replaced, the worker of the sound takes the new port and nothing is lost
   for (const kind of ['classic', 'neural']) {
     const t0 = await page.evaluate((k) => {
@@ -81,7 +81,7 @@ try {
   await page.click('#run-btn');
   await page.waitForFunction(() => document.getElementById('status-input').textContent === '', null, { timeout: 10000 });
   await page.click('#run-btn');
-  await page.waitForFunction(() => document.getElementById('status-input').textContent.includes('SDR Demo'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.getElementById('status-input').textContent.includes('SDR Pokaz'), null, { timeout: 10000 });
   check('a new Start takes it away', !(await page.textContent('#status-state')).includes('awaria'), await page.textContent('#status-state'));
   // the worker of the decoder dies while the SDR is received: the run ends by itself, and Start works again
   await page.evaluate(() => { const w = window.__cw.worker; w.onerror({ message: 'gone' }); });

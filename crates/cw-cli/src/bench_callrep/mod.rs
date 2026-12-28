@@ -616,7 +616,8 @@ mod tests {
         // the second opinion (T67.7) says how often it was asked, also when it never was
         assert!(plain.second.is_none());
         let mut second = cfg(false);
-        second.second = crate::engine_args::second_opinion(Some(&second.lm_path), false);
+        second.second =
+            crate::engine_args::second_opinion(Some(&second.lm_path), false, None, false);
         let asked = run_engine(&audio, freq, &decoder, false, Some(&second)).unwrap();
         assert_eq!(chars(&asked), chars(&plain));
         assert!(asked.second.is_some_and(|n| n <= asked.revs.len() as u64));

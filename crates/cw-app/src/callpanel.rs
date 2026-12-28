@@ -404,6 +404,13 @@ pub fn show_calls(
             .map(|(j, _, _)| ui.painter().layout_job(j.clone()).size().x + CHIP_PAD)
             .collect();
         let rows = chip_rows(&widths, ui.available_width(), ui.spacing().item_spacing.x);
+        let alt_h = {
+            let small = egui::TextStyle::Small.resolve(ui.style()).size;
+            let font = egui::FontId::monospace(small);
+            ui.ctx().fonts_mut(|f| f.row_height(&font))
+        };
+        // the room of the second spellings divides the rows, so there is no other gap
+        ui.spacing_mut().item_spacing.y = 0.0;
         for row in rows {
             ui.horizontal_top(|ui| {
                 for i in row {
@@ -432,30 +439,31 @@ pub fn show_calls(
                             if r.clicked() {
                                 copy = Some(c.text.clone());
                             }
-                            // (an empty row would take its height too, and the third row of chips would be out of sight)
-                            let alts = chip_alternatives(c);
-                            if alts.is_empty() {
-                                return;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                for alt in alts {
-                                    let a = ui
-                                        .add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&alt)
-                                                    .small()
-                                                    .monospace()
-                                                    .color(faded(cx.theme.alt, *alpha)),
-                                            )
-                                            .sense(egui::Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    chip_focus |= a.has_focus();
-                                    if a.clicked() {
-                                        copy = Some(alt);
-                                    }
+                            // every chip keeps the room of a second spelling under it, as wide as the chip: when one comes, or goes, nothing
+                            // moves, neither the next chip nor the text below the list (T67.46b)
+                            let size = egui::vec2(r.rect.width() + 12.0, alt_h);
+                            let (_, strip) = ui.allocate_space(size);
+                            let mut strip_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(strip)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                            );
+                            strip_ui.set_clip_rect(strip.intersect(ui.clip_rect()));
+                            for alt in chip_alternatives(c) {
+                                let word = egui::RichText::new(&alt)
+                                    .small()
+                                    .monospace()
+                                    .color(faded(cx.theme.alt, *alpha));
+                                let label =
+                                    egui::Label::new(word).extend().sense(egui::Sense::click());
+                                let a = strip_ui
+                                    .add(label)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                chip_focus |= a.has_focus();
+                                if a.clicked() {
+                                    copy = Some(alt);
                                 }
-                            });
+                            }
                         })
                     });
                 }
@@ -539,6 +547,11 @@ pub fn chip_tooltip(c: &CallCandidate, cx: &PanelCtx) -> String {
     if let Some(t) = cx.worked.get(&c.text) {
         tip.push('\n');
         tip.push_str(&crate::app::CwApp::worked_tip(*t));
+    }
+    if !c.alts.is_empty() {
+        // under a short callsign not all of them may have room
+        tip.push('\n');
+        tip.push_str(&c.alts.join(", "));
     }
     if !c.matches.is_empty() {
         tip.push('\n');
@@ -1042,10 +1055,37 @@ mod tests {
         let nine = height(9, &[]);
         assert!(nine >= one + 40.0, "three rows: {one} {nine}");
         assert!(nine <= 130.0, "{one} {nine}");
+        // T67.46b: the room of a second spelling is kept from the start, so what stands below the list does not move when one comes
+        for n in [1, 9] {
+            let with = height(n, &["SP1QTE", "SP1QTI"]);
+            assert_eq!(with, height(n, &[]), "{n} chips");
+        }
+    }
+
+    /// T67.46b: the strip under a short callsign cuts two second spellings, so the tip names them all; without them it has no such line.
+    #[test]
+    fn t6746b_the_tip_of_a_short_callsign_names_all_its_spellings() {
+        let cx = PanelCtx {
+            worked: &Default::default(),
+            theme: &Theme::dark(),
+            cty: None,
+            now_s: 20.0,
+            my_call: "",
+            anchor_unix_s: None,
+            marks_note: None,
+            fade_end_s: 300.0,
+            chips_max: 0,
+            waits: false,
+        };
+        let mut c = cand("K1A", 1, CallStatus::Unknown, 10.0, 0.9);
+        let none = chip_tooltip(&c, &cx);
+        c.alts = vec!["SP9XYA".into(), "SP9XYB".into()];
+        let both = chip_tooltip(&c, &cx);
         assert!(
-            height(1, &["SP1QTE"]) > one + 10.0,
-            "the spellings have theirs"
+            both.lines().any(|l| l == "SP9XYA, SP9XYB") && !none.contains("SP9"),
+            "{both}"
         );
+        assert_eq!(both.lines().count(), none.lines().count() + 1);
     }
 
     #[test]

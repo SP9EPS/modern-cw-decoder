@@ -152,6 +152,11 @@ fn self_check(
 }
 
 fn main() {
+    #[cfg(all(windows, feature = "soapy"))]
+    if let Err(e) = configure_portable_runtime() {
+        let _ = writeln!(std::io::stderr(), "cw-sdr-soapy: {e}");
+        std::process::exit(2);
+    }
     match run() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
@@ -159,4 +164,18 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+#[cfg(all(windows, feature = "soapy"))]
+fn configure_portable_runtime() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or_else(|| anyhow!("no helper directory"))?;
+    let runtime = dir.join("sdr-runtime");
+    if runtime.is_dir() {
+        // Set these only in this helper process, before SoapySDR discovers modules.
+        std::env::set_var("SOAPY_SDR_ROOT", runtime);
+        std::env::remove_var("SOAPY_SDR_PLUGIN_PATH");
+        std::env::set_current_dir(dir)?;
+    }
+    Ok(())
 }

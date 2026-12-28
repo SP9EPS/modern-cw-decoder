@@ -12,7 +12,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cw-engine-hostile-{}-{name}", std::process::id()))
+    cw_testkit::temp_dir().join(format!("cw-engine-hostile-{}-{name}", std::process::id()))
 }
 
 /// A RIFF/WAVE file assembled by hand so that header fields can be set to anything.

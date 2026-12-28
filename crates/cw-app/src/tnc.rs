@@ -206,7 +206,7 @@ mod tests {
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-app-tnc-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-tnc-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d

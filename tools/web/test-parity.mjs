@@ -155,6 +155,16 @@ try {
   check('I2: no note about many signals while one signal is chosen', await p3.isHidden('#mode-multi-note'));
   await openAdvanced(p3, 'decoder');
   check('I3: the Decoder tab has the switch "Śledź sygnał" and no Tryb dropdown', (await p3.isVisible('#track-check')) && (await p3.isHidden('#mode-select')));
+  // T67.36: the switch has a label of its own, in every language (it showed "Jeden", the word of the bar)
+  const wrongLabel = [];
+  const langBefore = await p3.evaluate(() => window.__cw.lang);
+  for (const code of await p3.evaluate(() => [...document.getElementById('lang-select').options].map((o) => o.value))) {
+    await p3.setLang(code);
+    const [label, bar] = await p3.evaluate(() => ['#mode-field label span', '#mode-one-btn'].map((q) => document.querySelector(q).textContent.trim()));
+    if (!label || !bar || label === bar) wrongLabel.push(`${code}: ${label} | ${bar}`);
+  }
+  await p3.setLang(langBefore);
+  check('I3: the switch has a label of its own, not the word of the bar, in every language', wrongLabel.length === 0, wrongLabel.join(' ; '));
   await p3.check('#track-check');
   check('I3: the switch sets following the signal', (await p3.inputValue('#mode-select')) === 'single');
   await p3.uncheck('#track-check');
@@ -293,9 +303,9 @@ try {
   check('M3: the contrast theme is still there', (await inTheme('contrast', (pg) => pg.evaluate(() => document.documentElement.dataset.theme))) === 'contrast');
   await openSettings(nightPage, 'text');
   check('M3: "nocny" is a choice of the theme list', (await nightPage.locator('#theme-select option').allTextContents()).includes('nocny'));
-  // M4: the light theme's words of no interest are dark grey, not the blue of a callsign
+  // M4: the light theme's words of no interest are not the blue of a callsign: violet
   const procRgb = day.proc.match(/\d+/g).map(Number);
-  check('M4: light theme: the words of no interest are grey (not blue like a callsign)', Math.abs(procRgb[0] - procRgb[2]) <= 24 && Math.abs(procRgb[1] - procRgb[2]) <= 24, day.proc);
+  check('M4: light theme: the words of no interest are violet (not blue like a callsign)', procRgb[0] > procRgb[1] + 60 && procRgb[2] > procRgb[1] + 60, day.proc);
   // M5: the hints in the fields do not look like values
   const hints = await page.evaluate(() => ['my-call-input', 'dx-call-input', 'tut-call'].map((id) => document.getElementById(id).placeholder));
   check('M5: the hints say "np." or are a caption, as in the program', hints[0] === 'np. SP9XYZ' && hints[1] === 'znak DX' && hints[2] === 'np. SP9XYZ', JSON.stringify(hints));

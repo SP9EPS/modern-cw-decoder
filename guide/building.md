@@ -31,9 +31,9 @@ Python 3 with only its standard library is enough for both scripts.
 
 One-time set-up on Windows:
 
-1. **Build Tools for Visual Studio** with the "Desktop development with C++" workload (the MSVC compiler and linker).
+1. **Build Tools for Visual Studio 2022** with the "Desktop development with C++" workload (the MSVC compiler, linker and CMake).
 2. **Rust** from [rustup.rs](https://rustup.rs) with the default settings (`stable-x86_64-pc-windows-msvc`).
-3. **Git** and **Python 3**.
+3. **Git**, **Python 3** and **PowerShell 7**.
 
 Then, in the repository folder (PowerShell):
 
@@ -41,13 +41,16 @@ Then, in the repository folder (PowerShell):
 python tools\models\unpack.py
 cargo build --profile dist -p cw-app -p cw-cli --features cw-cli/audio
 .\target\dist\cw-cli.exe selftest --model models\cw-v1-s-v7
-powershell -ExecutionPolicy Bypass -File tools\package-windows.ps1
+pwsh -File tools\package-windows.ps1
 ```
 
 The `dist` profile is the one for programs you hand to people (with link-time optimization); `--release` builds
 faster and decodes the same, and is meant for day-to-day work. The package script collects `cw-app.exe`,
 `cw-cli.exe`, the model and the data files into `ModernCwDecoder\` and `ModernCwDecoder-windows-x64.zip`, then
 unpacks the zip into an empty folder and runs the self-tests from there (`SELFTEST.txt`).
+It also makes `ModernCwDecoder-With-SDR-Support-windows-x64.zip` (the same program with the SDR libraries) and
+`ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip` (only the bridge for the web page):
+[which file is for whom](sdr.md#which-windows-file), [what is inside](../tools/windows-sdr.md).
 
 Start `cw-app.exe` from the `ModernCwDecoder` folder.
 
@@ -104,14 +107,11 @@ Linux is not an official platform: live audio there has not been tested. The rep
 
 ## SDR receiver helper (`cw-sdr-soapy`)
 
-Reading a real SDR needs the helper `cw-sdr-soapy.exe`. `tools\package-windows.ps1` builds it itself
-(`cargo build --profile dist -p cw-sdr-soapy --features soapy`) and always puts it into the package, so the package build needs
-SoapySDR on the machine: its headers and `SoapySDR.lib` (Windows: PothosSDR, which has `include` and `lib`; Linux:
-`libsoapysdr-dev`), visible to the build (on Windows this may need the build variables of `soapysdr-sys`). The script stops
-with a message when the helper cannot be built. `-SkipSdr` builds the package without it:
+`tools\package-windows.ps1` builds the helper `cw-sdr-soapy.exe` against the pinned SoapySDR build from `tools\build-windows-sdr.ps1`.
+`-SkipSdr` builds only the standard package and omits the helper:
 
 ```
-powershell -ExecutionPolicy Bypass -File tools\package-windows.ps1 -SkipSdr
+pwsh -File tools\package-windows.ps1 -SkipSdr
 ```
 
 A plain `cargo build` of the workspace does not need SoapySDR: without the `soapy` feature the crate builds as a stub that
@@ -122,7 +122,8 @@ cargo build --profile dist -p cw-sdr-soapy --features soapy
 target\dist\cw-sdr-soapy.exe --version
 ```
 
-`--version` must say "with SoapySDR". Drivers for your receiver are installed separately; see [SDR](sdr.md).
+`--version` must say "with SoapySDR". A helper built by hand needs SoapySDR and the module of your receiver on the computer; the two SDR packages
+have them inside. See [SDR](sdr.md).
 
 ## Checks
 

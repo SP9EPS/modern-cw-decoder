@@ -1,5 +1,6 @@
 //! `cw-cli perf`: CPU cost of the whole decoding path (DSP + decoder) on one thread.
 
+use crate::perf_soak::{self, SoakKind};
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, ValueEnum};
 use cw_cli::engine_args::ContextArgs;
@@ -50,6 +51,58 @@ pub struct PerfArgs {
     /// `perf-compare` refuses to compare it with a result without the option.
     #[command(flatten)]
     ctx: ContextArgs,
+    /// A long run (T67.35): this many hours of changing sound in place of `--seconds`, faster than real time; a row with memory, threads, processor time and
+    /// the lateness of the corrections for every ten minutes of sound. All profiles of the context are allowed.
+    #[arg(long, value_name = "HOURS", conflicts_with = "json")]
+    soak_hours: Option<f64>,
+    /// The sound of `--soak-hours`.
+    #[arg(long, value_enum, default_value_t = SoakKind::Contest, requires = "soak_hours")]
+    soak: SoakKind,
+    /// With `--soak-hours`: only writes the sound, as WAV files of ten minutes, into this directory (for `tools/web/soak-page.mjs`).
+    #[arg(long, value_name = "DIR", requires = "soak_hours")]
+    soak_out: Option<PathBuf>,
+}
+
+/// `perf --soak-hours`: the engine of the other options over the sound of [`perf_soak`].
+fn run_soak(a: &PerfArgs, hours: f64) -> Result<()> {
+    let single = a.mode == Some(PerfMode::Single);
+    if a.channels == 0 || a.channels > 16 || (single && a.channels != 1) {
+        bail!("--soak-hours needs --channels in 1..=16, and 1 with --mode single");
+    }
+    let mut ctx = a.ctx.clone();
+    if ctx.context {
+        ctx.lm.get_or_insert_with(|| PathBuf::from(DEFAULT_LM));
+        ctx.scp.get_or_insert_with(|| PathBuf::from(DEFAULT_SCP));
+    }
+    let context = ctx.config()?;
+    let book = match &ctx.scp {
+        Some(p) => cw_lang::calls::CallBook::load(p).map_err(|e| anyhow!("{e}"))?,
+        None => cw_lang::calls::CallBook::from_calls([]),
+    };
+    let calls: Vec<String> = book.iter().map(str::to_string).collect();
+    if let Some(dir) = &a.soak_out {
+        return perf_soak::write_sound(dir, a.soak, a.channels, &calls, hours);
+    }
+    let cfg = EngineConfig {
+        rtty: None,
+        sample_rate: 8000,
+        mode: if single {
+            Mode::Single {
+                target_hz: 600.0,
+                capture_hz: 100.0,
+            }
+        } else {
+            Mode::Multi {
+                max_channels: a.channels,
+            }
+        },
+        decoder: cw_cli::engine_args::resolve_decoder(&a.decoder, Some(&a.model))?.kind,
+        afc: true,
+        emit_spectrum: true,
+        capture_features: false,
+        context,
+    };
+    perf_soak::run(cfg, a.soak, a.channels, &calls, hours)
 }
 
 /// Channel mode of `perf --mode`.
@@ -257,6 +310,9 @@ fn peak_rss_kib() -> Option<u64> {
 
 /// Run the command.
 pub fn run(a: &PerfArgs) -> Result<()> {
+    if let Some(hours) = a.soak_hours {
+        return run_soak(a, hours);
+    }
     if a.channels == 0 || a.channels > MAX_CHANNELS || !(a.seconds > 0.0 && a.seconds <= 3600.0) {
         bail!("--channels must be in 1..={MAX_CHANNELS} and --seconds in (0, 3600]");
     }

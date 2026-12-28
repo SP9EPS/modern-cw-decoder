@@ -182,7 +182,7 @@ mod tests {
     }
 
     fn app() -> CwApp {
-        let d = std::env::temp_dir().join(format!("cw-app-mycall-bar-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-mycall-bar-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         CwApp::with_settings(Settings::default(), d.join("settings.json"))
     }

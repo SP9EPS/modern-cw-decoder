@@ -5,6 +5,8 @@
 //!
 //! The plan of the steps and the fixes that followed are in the project's private development notes.
 
+mod fromlist;
+
 use crate::calltracker::display_worthy;
 use crate::card::{CardState, Mode};
 use crate::cty::CtyTable;
@@ -16,9 +18,12 @@ use crate::reread::{Reader, Reread, Step};
 use crate::roles::Role;
 use crate::tunecheck::base;
 use crate::turns::FastTurns;
+use crate::wf_letters::Stamp;
 use crate::CallCandidate;
 use cw_core::decoder::DecodedChar;
 use std::sync::Arc;
+
+mod onetone;
 
 /// Which card the bank shows (T38.20 B2, plan B 2.1 and 3). `Legacy` is today's card and the default: nothing changes. `Shadow` feeds
 /// the old card and the automaton with the same characters and events, and shows the old card; `Automaton` shows the automaton. The
@@ -299,7 +304,29 @@ pub struct Areas {
     pub caller: Area,
 }
 
+/// Puts the exchange `v`, which no card shows, on the `list` of at most `n`, by its time; one without a report, or one that is there, is not put.
+fn put_newest(list: &mut Vec<ExchangeView>, v: ExchangeView, n: usize) {
+    if v.report.is_none() || list.iter().any(|x| same_exchange(x, &v)) {
+        return;
+    }
+    let at = list.partition_point(|x| x.t_first <= v.t_first);
+    list.insert(at, v);
+    list.drain(..list.len().saturating_sub(n));
+}
+
+/// Whether these are one exchange. Two of one paragraph have the same `t_start`.
+fn same_exchange(a: &ExchangeView, b: &ExchangeView) -> bool {
+    same_start(Some(a.t_first), Some(b.t_first))
+}
+
 impl Areas {
+    /// Whether one of the areas shows the exchange `v`.
+    fn have(&self, v: &ExchangeView) -> bool {
+        let shown = [&self.run, &self.caller];
+        let mut shown = shown.iter().filter_map(|a| a.exchange.as_ref());
+        shown.any(|x| same_exchange(x, v))
+    }
+
     /// The callsign label of the tone these areas were heard at (T39.2): `CQ <call>` for the station that runs, else the callsign of the one
     /// station heard. A callsign with a `?` is not known. While the station that runs is not named (`DL5QSL 5NN`: its area shows `?`), nobody
     /// is: the other callsign is the station it works, not the one at this tone ([`QsoBank::card_label`] knows the exception).
@@ -415,6 +442,8 @@ pub enum CardTold {
     OwnCall(String),
     /// The country table ([`QsoModel::set_zones`]).
     Zones(Option<Arc<CtyTable>>),
+    /// When the decoder stamps its letters ([`QsoModel::set_stamp`]).
+    Stamp(Option<Stamp>),
     /// The operator swapped the roles: who runs and who is the caller then.
     Swap(Option<String>, Option<String>),
     /// The contact on the card is in the log ([`QsoBank::close_logged`]).
@@ -441,6 +470,7 @@ impl Reader for QsoModel {
             Step::Told(CardTold::Format(format)) => self.set_format(format.clone()),
             Step::Told(CardTold::OwnCall(call)) => self.set_own_call(call),
             Step::Told(CardTold::Zones(zones)) => self.set_zones(zones.as_ref()),
+            Step::Told(CardTold::Stamp(stamp)) => self.set_stamp(*stamp),
             Step::Told(CardTold::Swap(run, caller)) => {
                 // the second opinion may have named the two as the operator wanted them
                 let now = self.areas(None);
@@ -535,6 +565,13 @@ impl Reread<QsoModel> {
         }
     }
 
+    /// [`QsoModel::set_stamp`].
+    fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        if stamp != self.tracker.stamp() {
+            self.tell(CardTold::Stamp(stamp));
+        }
+    }
+
     /// [`QsoModel::swap_roles`], with the roles that the operator wants.
     fn swap_roles(&mut self) {
         if self.can_swap() {
@@ -571,6 +608,7 @@ impl QsoModel {
         let own = self.tracker.own_call().unwrap_or("");
         let mut m = Self::new(self.tracker.format().clone(), own);
         m.tracker.set_zones(self.tracker.zones());
+        m.tracker.set_stamp(self.tracker.stamp());
         m.tracker.set_turns(self.tracker.turns().clone());
         m
     }
@@ -685,6 +723,12 @@ impl QsoModel {
         self.tracker.set_zones(zones);
     }
 
+    /// When the decoder stamps a letter (by default as the neural decoder does), `None` for RTTY: the silence between two words is measured by it, which
+    /// tells two transmissions apart that follow each other quickly (SPEC §18 "Znak przeczytany dwa razy", T67.46d).
+    pub fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        self.tracker.set_stamp(stamp);
+    }
+
     /// The role of `call` at stream time `now_s`: [`Role::Own`] for the operator's callsign, [`Role::Run`] for the station that
     /// runs, [`Role::Unknown`] for anything else (the role of a caller is in [`ExchangeView::role`](crate::exchtracker::ExchangeView::role)).
     pub fn role_of(&self, call: &str, now_s: f64) -> Role {
@@ -750,14 +794,33 @@ impl QsoModel {
             .find(|v| to_operator(v) && now - v.t_last <= crate::sender::CQ_CALL_MEMORY_S)
             .filter(|v| unknown_x.as_ref().is_none_or(|u| u.t_last <= v.t_last))
             .cloned();
+        // the operator works the station that runs: his callsign begins the contact as that of any other caller does (T67.46a)
+        let own_contact = self.tracker.own_contact().filter(|c| {
+            let runs = self.own_call().zip(run_call.as_deref());
+            runs.is_some_and(|(o, r)| !crate::sender::is_operator_call(o, r))
+                && forgot.is_none_or(|f| c.last_s > f)
+        });
+        let own_x = |v: &ExchangeView| own_contact.is_some_and(|c| c.has(v));
         let caller_x = all
             .iter()
             .rev()
+            .filter(|v| !own_x(v))
             .find(|v| {
                 v.role != Role::Run
                     && (v.report.is_some() || v.call.is_some())
                     && !answer(v)
                     && !to_operator(v)
+            })
+            // the caller of the contact before calls CQ itself now: it is the run station, not its own caller, and no older caller answers it either
+            .filter(|v| {
+                let sender = v.sender_text();
+                let runs = run_call.as_deref().zip(sender.as_deref());
+                !runs.is_some_and(|(r, c)| base(r) == base(c))
+            })
+            // the run station has sent the exchange of the next contact: the caller of the one before is no part of it (a `CQ` alone leaves both)
+            .filter(|v| {
+                let next = self.last_start_s().zip(run_x.as_ref());
+                !next.is_some_and(|(at, r)| v.t_last < at && at <= r.t_last)
             })
             .cloned();
         let check = |v: ExchangeView| match zones {
@@ -848,6 +911,30 @@ impl QsoModel {
                     exchange: None,
                 };
             }
+        }
+        // the operator's callsign stands where the caller before him or a `?` would: before the first caller the row stays empty, and his own exchange is not
+        // collected
+        let own_now = own_contact.filter(|c| {
+            let to_other = |v: &ExchangeView| {
+                let to_own = v.lead.as_deref().zip(self.own_call());
+                !to_own.is_some_and(|(l, o)| crate::sender::is_operator_call(o, l))
+            };
+            let next = self.last_start_s().zip(run_x.as_ref());
+            c.last_s > newest_t(&caller_x)
+                && !next.is_some_and(|(at, r)| c.last_s < at && at <= r.t_last && to_other(r))
+                && !run_x
+                    .as_ref()
+                    .is_some_and(|r| r.t_last > c.last_s && r.lead.is_some() && to_other(r))
+        });
+        if own_now.is_some() && all.iter().any(|v| v.role != Role::Run) {
+            caller = Area {
+                call: self.own_call().map(str::to_string),
+                to: None,
+                exchange: None,
+            };
+            // what the station sent to the caller before him goes with that caller (T67.46d)
+            let before = |v: &ExchangeView| own_now.is_some_and(|c| c.is_after(v));
+            run.exchange = run.exchange.filter(|v| !before(v));
         }
         // the operator swapped the roles of this exchange (T38.19): the two areas trade places, each with its words
         if self.roles_swapped() {
@@ -942,10 +1029,17 @@ impl QsoModel {
             .previous_last(n)
             .into_iter()
             .map(|v| self.swapped_view(v));
-        match zones {
+        let mut list: Vec<ExchangeView> = match zones {
             Some(t) => list.map(|v| self.tracker.check_view(v, t)).collect(),
             None => list.collect(),
+        };
+        // the current one that no area has (its sender calls CQ itself now) is nowhere else
+        if let Some(v) = self.view(zones) {
+            if !self.areas(zones).have(&v) {
+                put_newest(&mut list, v, n);
+            }
         }
+        list
     }
 
     /// `v` with the roles of a swap of the operator applied (UX38c-1): the caller is the run station of the swap, the zone of the
@@ -953,6 +1047,7 @@ impl QsoModel {
     fn swapped_view(&self, mut v: ExchangeView) -> ExchangeView {
         if let Some(run) = self.swap_of(v.t_start).and_then(|m| m.run.clone()) {
             v.call = Some(run);
+            v.read = None;
             v.role = Role::Run;
             v.call_is_sender = true;
             v.zone_ok = None;
@@ -994,6 +1089,8 @@ pub struct QsoBank {
     tuned_hz: f64,
     /// The dial of the radio took the station of the one signal away from the tone ([`QsoBank::turn_dial`]): the next channel is of another one.
     taken_away: bool,
+    /// Whether the one card is of the station that is listened to, after a tuning in the window ([`QsoBank::tune_to`]).
+    one_tone: onetone::OneTone,
     /// The callsign at the one tone, without doubt, now or the last one ([`QsoBank::set_tone_calls`]).
     tone_call: Option<ToldCall>,
     /// The same for each channel.
@@ -1014,6 +1111,8 @@ pub struct QsoBank {
     source: TextSource,
     /// The cards closed because the contact is in the log (FUNC2.4), one entry per card. Only what is shown changes: the trackers know nothing of it.
     logged: Vec<LoggedMark>,
+    /// The list of callsigns, for a callsign that nobody knows (T67.20). Only what is shown changes, too.
+    list: fromlist::CallList,
 }
 
 /// A card closed because its contact was logged.
@@ -1169,6 +1268,7 @@ impl QsoBank {
             gone_before: 0,
             tuned_hz: 0.0,
             taken_away: self.taken_away,
+            one_tone: self.one_tone.fresh(),
             tone_call: self.tone_call.clone(),
             tone_calls: self.tone_calls.clone(),
             heard: self.heard.clone(),
@@ -1179,6 +1279,7 @@ impl QsoBank {
             auto_channels: std::collections::BTreeMap::new(),
             source: self.source,
             logged: Vec::new(),
+            list: self.list.fresh(),
         }
     }
 
@@ -1444,12 +1545,32 @@ impl QsoBank {
     /// frequencies, not a channel).
     pub fn set_channel_freq(&mut self, channel: u32, hz: f64) {
         self.freqs.insert(channel, hz);
+        self.list.opened(channel);
+        self.one_tone.follow(channel, hz);
+    }
+
+    /// The tones of the channels (Hz) in the mode with many signals, also of those that closed not long ago, for [`crate::dxwatch::DxWatch::set_tones`].
+    /// None in a mode with one signal ([`QsoBank::set_tone_calls`]).
+    pub fn tones(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        let many = !self.list.is_one();
+        self.freqs
+            .iter()
+            .filter(move |_| many)
+            .map(|(c, hz)| (*c, *hz))
+    }
+
+    /// The operator tuned the one signal to the tone `hz`, from where the receiver follows a station no farther than `follows_hz` (and 100 Hz). The one card is
+    /// hidden while the station whose letters it had last is farther than that; the first letter of another channel begins it anew. A way back before that
+    /// shows it again.
+    pub fn tune_to(&mut self, hz: f64, follows_hz: f64) {
+        self.one_tone.choose(hz, follows_hz);
     }
 
     /// The engine opened `channel` at `hz`. `true`: the dial of the radio brought another station to the one tone that is listened to
     /// ([`QsoBank::turn_dial`]). The one card is empty then, on both engines, and the caller puts aside what else it knows of the station before
     /// ([`crate::radar::RadarBoard::next_station`]). A channel at the tone of the last one is the same station, and one the engine changed to by itself is a
-    /// neighbour in the same QSO: the cards go on.
+    /// neighbour in the same QSO: the cards go on. After a tuning in the window `hz` says better than the chosen tone where the receiver is
+    /// ([`QsoBank::tune_to`]).
     pub fn open_channel(&mut self, channel: u32, hz: f64) -> bool {
         let before = self.freqs.range(..channel).next_back().map(|x| *x.1);
         let told = self.tone_call.take();
@@ -1458,9 +1579,12 @@ impl QsoBank {
         let other = std::mem::take(&mut self.taken_away)
             && before.is_none_or(|b| (b - hz).abs() > REOPEN_HZ);
         if other {
+            self.list.leave(self.now_s, channel);
             self.retune();
             self.main.tell(CardTold::NextStation);
+            self.one_tone.pass();
         }
+        self.one_tone.opened(hz);
         other
     }
 
@@ -1485,6 +1609,13 @@ impl QsoBank {
         }
     }
 
+    /// When the decoder stamps a letter ([`QsoModel::set_stamp`], all models). The automaton does without it.
+    pub fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        for m in self.channels.values_mut().chain([&mut self.main]) {
+            m.set_stamp(stamp);
+        }
+    }
+
     /// The operator's callsign (all models).
     pub fn set_own_call(&mut self, call: &str) {
         self.main.set_own_call(call);
@@ -1506,6 +1637,23 @@ impl QsoBank {
 
     /// [`QsoBank::push`] for a character that `waits` for the second opinion: the cards show it until [`QsoBank::final_text`] brings the judged text.
     pub fn hear(&mut self, channel: u32, ch: &DecodedChar, waits: bool) {
+        if ch.is_word_cut() {
+            // nothing was heard: whoever has an open word of the channel forgets it
+            self.main.take(Step::Char(channel, ch.clone()), waits);
+            if let Some(m) = self.channels.get_mut(&channel) {
+                m.take(Step::Char(channel, ch.clone()), waits);
+            }
+            let auto = self.auto.iter_mut();
+            for a in auto.chain(self.auto_channels.get_mut(&channel)) {
+                a.push(channel, ch);
+            }
+            return;
+        }
+        self.list.heard(channel, ch.time_s);
+        let hz = self.freqs.get(&channel).copied();
+        if ch.token != cw_core::token::SPACE && self.one_tone.letter(channel, hz) {
+            self.main.tell(CardTold::NextStation);
+        }
         self.main.take(Step::Char(channel, ch.clone()), waits);
         if let Some(a) = self.auto.as_mut() {
             a.push(channel, ch);
@@ -1529,6 +1677,7 @@ impl QsoBank {
                     }
                     self.freqs.remove(&old);
                     self.aliases.insert(old, channel);
+                    self.list.take_over(old, channel);
                     // the mark goes with its card
                     for m in self.logged.iter_mut().filter(|m| m.channel == Some(old)) {
                         m.channel = Some(channel);
@@ -1561,6 +1710,11 @@ impl QsoBank {
     ) {
         self.main.judged(channel, t, chars, calls);
         let id = self.resolve(channel);
+        for c in calls {
+            if self.list.has_place(c) {
+                self.list.add(id, c);
+            }
+        }
         if let Some(m) = self.channels.get_mut(&id) {
             m.judged(channel, t, chars, calls);
         }
@@ -1695,9 +1849,18 @@ impl QsoBank {
         }
     }
 
-    /// The mode changed between one signal and many. One picked from many has its card, heard at that very tone, and the fine tuning counts from it.
+    /// The id after the newest channel.
+    fn next_id(&self) -> u32 {
+        let newest = self.freqs.keys().next_back();
+        newest.map_or(0, |c| c.saturating_add(1))
+    }
+
+    /// One signal was picked from many. Its label was heard at that very tone, and the fine tuning counts from it. The one card had the last exchange of any
+    /// signal: it is hidden, and begins anew with the first letter of the next channel.
     pub fn pick_signal(&mut self) {
+        self.one_tone.pick(self.next_id());
         (self.tuned_hz, self.taken_away) = (0.0, false);
+        self.list.leave_all(self.now_s);
     }
 
     /// The operator left the one signal for another one. The radio may have moved in the meantime, so even a tone a few Hz away can be another
@@ -1708,6 +1871,7 @@ impl QsoBank {
         if let Some(newest) = self.freqs.keys().next_back() {
             self.left_before = self.left_before.max(newest.saturating_add(1));
         }
+        self.list.leave_all(self.now_s);
     }
 
     /// The radio went somewhere else: at the same tone there is another station now. What was heard before names nobody there, not even with the
@@ -1715,6 +1879,12 @@ impl QsoBank {
     pub fn leave_place(&mut self) {
         self.leave_signal();
         self.gone_before = self.left_before;
+    }
+
+    /// After [`QsoBank::leave_place`], when it is known that the stations from before are not there: the one card is hidden from the next channel on, until
+    /// a letter comes.
+    pub fn leave_card(&mut self) {
+        self.one_tone.leave();
     }
 
     /// The dial of the radio was turned by hand and the band moved by `delta_hz` (the event `DialTurned` of the engine). The callsigns go with it
@@ -1762,6 +1932,7 @@ impl QsoBank {
     pub fn mirror_freqs(&mut self, c_hz: f64) {
         if c_hz.is_finite() {
             self.freqs.values_mut().for_each(|hz| *hz = c_hz - *hz);
+            self.one_tone.moved(|hz| c_hz - hz);
         }
     }
 
@@ -1769,7 +1940,9 @@ impl QsoBank {
     /// may be lower. A bank after a Clear ([`QsoBank::fresh`]) knows them on.
     pub fn forget_tones(&mut self) {
         self.freqs.clear();
+        self.list.forget_numbers();
         self.taken_away = false;
+        self.one_tone.forget();
     }
 
     /// The whole spectrum moved by `delta_hz` (the radio was tuned, `Engine::shift_tracks`): the tones of the cards move with it, so that the card
@@ -1782,6 +1955,7 @@ impl QsoBank {
         for hz in self.freqs.values_mut() {
             *hz += delta_hz;
         }
+        self.one_tone.moved(|hz| hz + delta_hz);
         self.heard = Some(band);
     }
 
@@ -1802,6 +1976,10 @@ impl QsoBank {
         self.gone_before = self.gone_before.max(since.gone_before);
         self.tuned_hz = since.tuned_hz;
         self.taken_away = since.taken_away;
+        if since.one_tone.has_passed() {
+            self.main.tell(CardTold::NextStation);
+        }
+        self.one_tone = since.one_tone;
         self.tone_call = since.tone_call;
         for (c, told) in since.tone_calls {
             let told = match self.tone_calls.remove(&c) {
@@ -1811,6 +1989,7 @@ impl QsoBank {
             self.tone_calls.insert(c, told);
         }
         self.heard = since.heard;
+        self.list.take_back(since.list);
         let turns = since.main.tracker.turns();
         for m in self.channels.values_mut().chain([&mut self.main]) {
             m.tell(CardTold::Turns(turns.clone()));
@@ -1882,10 +2061,13 @@ impl QsoBank {
         if let Some(a) = self.auto.as_mut() {
             a.set_call_candidate(&call.text);
         }
+        let id = self.resolve(call.channel);
+        if !waits {
+            self.list.add(id, call);
+        }
         if !self.per_channel && !self.collect {
             return;
         }
-        let id = self.resolve(call.channel);
         if let Some(m) = self.channels.get_mut(&id) {
             m.take(step, waits);
         }
@@ -1957,6 +2139,7 @@ impl QsoBank {
         let mut run = card.put_on(&areas.run, !swapped);
         // a station that only the Radar names
         let told = told.filter(|t| areas.run.call.as_ref() == Some(&t.call.text));
+        let told = told.filter(|_| self.read_on(channel, areas)[0].is_none());
         let since = |p: &&Put| card.last_start_s().is_none_or(|t| t <= p.upto_s);
         let put = told.and_then(|t| t.put.as_ref()).filter(since);
         if put.is_some() && run[0].is_none() && card.areas(None).run.call != areas.run.call {
@@ -1973,12 +2156,21 @@ impl QsoBank {
         let Some((upto, card, told)) = waits else {
             return Unjudged::default();
         };
-        let judged = card.judged_only().areas(None);
+        let settled = card.judged_only();
+        let judged = settled.areas(None);
         let read = [&judged.run, &judged.caller];
         let told = told
             .filter(|t| t.from_s <= upto || t.put.is_some())
             .map(|t| t.call.text.as_str());
-        [&areas.run, &areas.caller].map(|area| {
+        // the list has only what is judged; another callsign that the card itself was read with may be of the first reading only
+        let own = |c: &str| card.tracker.ran_as(c) && !settled.tracker.ran_as(c);
+        let from_list = |c: &str| !own(c) || self.list.has(channel, c);
+        let [run, caller] = self.read_on(channel, areas).map(|read| read.is_some());
+        let run_call = areas.run.call.as_deref();
+        let caller_call = areas.caller.call.as_deref();
+        let run = run && run_call.is_none_or(from_list);
+        let caller = caller && caller_call.is_none_or(from_list);
+        [(&areas.run, run), (&areas.caller, caller)].map(|(area, listed)| {
             let (values, t_first) = (area.values(), area.t_first());
             std::array::from_fn(|what| {
                 let judged = |v: &str| {
@@ -1986,7 +2178,7 @@ impl QsoBank {
                         s.values()[what] == Some(v)
                             && (what == 0 || same_start(s.t_first(), t_first))
                     };
-                    read.iter().any(has) || what == 0 && told == Some(v)
+                    read.iter().any(has) || what == 0 && (listed || told == Some(v))
                 };
                 values[what].is_some_and(|v| !judged(v))
             })
@@ -2004,6 +2196,11 @@ impl QsoBank {
     /// The cards of the channels, in the order of their frequency (the lower channel first on equal frequencies). Empty while the
     /// switch is off.
     pub fn channel_cards(&self, zones: Option<&CtyTable>) -> Vec<ChannelCard> {
+        self.cards_of_channels(zones, true)
+    }
+
+    /// [`QsoBank::channel_cards`]; without the callsigns of the list ([`QsoBank::take_from_list`]) for who only looks for a channel.
+    fn cards_of_channels(&self, zones: Option<&CtyTable>, listed: bool) -> Vec<ChannelCard> {
         if !self.per_channel {
             return Vec::new();
         }
@@ -2013,8 +2210,10 @@ impl QsoBank {
             .filter(|c| !(self.closed.contains_key(c) && self.is_out(**c)))
             .map(|c| {
                 let mut areas = self.without_logged(Some(*c), self.areas_raw(Some(*c), zones));
-                if !self.roles_swapped_on(*c) {
-                    self.name_run(&mut areas, self.tone_calls.get(c));
+                let swapped = self.roles_swapped_on(*c);
+                let named = !swapped && self.name_run(&mut areas, self.tone_calls.get(c));
+                if listed {
+                    self.take_from_list(Some(*c), &mut areas, (swapped, named), zones);
                 }
                 let t_last = [&areas.run, &areas.caller]
                     .iter()
@@ -2082,7 +2281,8 @@ impl QsoBank {
         dx: Option<(&str, u32)>,
     ) -> Option<String> {
         let whole = |l: &String| !l.split(' ').any(crate::radar::cut_call);
-        self.card_label_as_read(channel, areas, dx).filter(whole)
+        let label = self.card_label_as_read(channel, areas, dx)?;
+        Some(self.label_as_shown(channel, label)).filter(whole)
     }
 
     /// [`QsoBank::card_label`] as it was read.
@@ -2092,9 +2292,8 @@ impl QsoBank {
         areas: &Areas,
         dx: Option<(&str, u32)>,
     ) -> Option<String> {
-        // (nor does the callsign the card itself took from the label, [`QsoBank::set_tone_calls`])
-        let named = self.per_channel && self.tone_calls.contains_key(&channel);
-        let as_heard = named || self.logged_mark(Some(channel)).is_some();
+        // (nor does the callsign the card itself took from the label, [`QsoBank::set_tone_calls`], or from the list)
+        let as_heard = self.per_channel || self.logged_mark(Some(channel)).is_some();
         let logged = as_heard.then(|| self.areas_raw(Some(channel), None));
         let areas = logged.as_ref().unwrap_or(areas);
         let heard = self.channels.get(&channel).map(|m| &m.tracker);
@@ -2209,7 +2408,7 @@ impl QsoBank {
 
     /// The swap state of the main card, whichever engine is shown (the automaton's on `Automaton`, the old card's otherwise).
     fn main_swap(&self) -> SwapState {
-        if self.closed_now(None) {
+        if self.closed_now(None) || self.is_between() {
             return SwapState::default();
         }
         self.main_swap_raw()
@@ -2258,7 +2457,7 @@ impl QsoBank {
         if !self.per_channel {
             return self.main_swap();
         }
-        let cards = self.channel_cards(None);
+        let cards = self.cards_of_channels(None, false);
         let c = self.selected_channel(&cards, chosen);
         if c.is_some_and(|c| self.closed_now(Some(c))) {
             return SwapState::default();
@@ -2282,13 +2481,17 @@ impl QsoBank {
             return;
         }
         if !self.per_channel {
+            // nor has one that is hidden, for its station is left
+            if self.is_between() {
+                return;
+            }
             self.main.swap_roles();
             if let Some(a) = self.auto.as_mut() {
                 a.swap();
             }
             return;
         }
-        let cards = self.channel_cards(None);
+        let cards = self.cards_of_channels(None, false);
         if let Some(c) = self.selected_channel(&cards, chosen) {
             if let Some(m) = self.channels.get_mut(&c) {
                 m.swap_roles();
@@ -2299,11 +2502,12 @@ impl QsoBank {
         }
     }
 
-    /// Whether the dial of the radio took the one station away from the tone and the next channel is not open yet: the label of the trace is gone, and
-    /// the card shows nobody with it. The card is only hidden: the same station may come back ([`QsoBank::open_channel`]).
+    /// Whether the dial of the radio took the one station away from the tone and the next channel is not open yet, or the operator tuned away from it in the
+    /// window and no letter came yet: the label of the trace is gone, and the card shows nobody with it. The card is only hidden: the same station may come back ([`QsoBank::open_channel`]).
     fn is_between(&self) -> bool {
         let newest = self.freqs.keys().next_back();
-        self.taken_away && newest.is_some_and(|c| self.closed.contains_key(c))
+        let away = self.taken_away && newest.is_some_and(|c| self.closed.contains_key(c));
+        away || self.one_tone.is_left()
     }
 
     /// The two areas of the card that is shown: the old card's, or on the `Automaton` engine the automaton's (the same shape). The zone
@@ -2313,19 +2517,19 @@ impl QsoBank {
             return Areas::default();
         }
         let mut areas = self.without_logged(None, self.areas_raw(None, zones));
-        if !self.main_swap_raw().swapped {
-            self.name_run(&mut areas, self.tone_call.as_ref());
-        }
+        let swapped = self.main_swap_raw().swapped;
+        let named = !swapped && self.name_run(&mut areas, self.tone_call.as_ref());
+        self.take_from_list(None, &mut areas, (swapped, named), zones);
         areas
     }
 
-    /// Names a run station that is `?` on a card by the callsign `told` at its tone, where it is that station's.
-    fn name_run(&self, areas: &mut Areas, told: Option<&ToldCall>) {
+    /// Names a run station that is `?` on a card by the callsign `told` at its tone, where it is that station's. Returns whether it did.
+    fn name_run(&self, areas: &mut Areas, told: Option<&ToldCall>) -> bool {
         let unnamed = areas.run.call.as_deref() == Some("?");
         // one in doubt only counts as heard since then ([`ToldCall::from_s`])
         let told = told.filter(|t| !t.call.uncertain || t.on_a_card);
         let (true, Some(told), Some(x)) = (unnamed, told, &areas.run.exchange) else {
-            return;
+            return false;
         };
         let call = told.call.text.as_str();
         let own = self.main.own_call();
@@ -2336,15 +2540,18 @@ impl QsoBank {
         let of_run = told.call.signed || told.from_s <= x.t_last;
         // the channel has ended: the name stays with the exchanges heard on it
         let then = told.to_s.is_none_or(|t| x.t_last <= t);
-        if of_run && then && !ours {
+        let is_it = of_run && then && !ours;
+        if is_it {
             areas.run.call = Some(call.to_string());
         }
+        is_it
     }
 
     /// The callsigns the Radar has for the open channels ([`crate::radar::RadarBoard::tone_calls`]), those of the labels at the traces: a card shows
     /// them for a station that calls CQ and is `?` there. A channel that is not among them has none now; the exchanges
     /// heard before keep the name they had. `one`: the mode has one signal, and the one card is of its newest channel; else that card names nobody so.
     pub fn set_tone_calls(&mut self, calls: Vec<(u32, AtTone)>, one: bool) {
+        self.list.set_one(one);
         let now_s = self.now_s;
         let mut newest = calls.last().filter(|_| one).map(|(_, at)| at.clone());
         let mut calls: std::collections::BTreeMap<u32, AtTone> = calls
@@ -2401,10 +2608,11 @@ impl QsoBank {
     pub fn forget_tone_calls(&mut self) {
         self.tone_call = None;
         self.tone_calls.clear();
+        self.list.restart();
     }
 
-    /// The exchange now of the card that is shown (`None` before the first report); on the `Automaton` engine the automaton's.
-    pub fn view(&self, zones: Option<&CtyTable>) -> Option<ExchangeView> {
+    /// [`QsoBank::view`] by what the card has read.
+    fn view_as_read(&self, zones: Option<&CtyTable>) -> Option<ExchangeView> {
         if self.is_between() {
             return None;
         }
@@ -2420,21 +2628,28 @@ impl QsoBank {
         }
     }
 
-    /// The newest `n` finished exchanges of the card that is shown, oldest first; on the `Automaton` engine the automaton's list.
-    pub fn previous(&self, n: usize, zones: Option<&CtyTable>) -> Vec<ExchangeView> {
+    /// [`QsoBank::previous`] by what the card has read.
+    fn previous_as_read(&self, n: usize, zones: Option<&CtyTable>) -> Vec<ExchangeView> {
         let list = match (self.engine, self.auto.as_ref()) {
             (CardEngine::Automaton, Some(a)) => a.previous_old(n),
             _ => self.main.previous(n, zones),
         };
+        if self.is_between() {
+            // the card is hidden: what was copied last stands here
+            let mut list = list;
+            if let Some(v) = self.view_raw(zones) {
+                put_newest(&mut list, v, n);
+            }
+            return list;
+        }
         if self.logged_mark(None).is_none() {
             return list;
         }
         self.with_logged(None, list, self.view_raw(zones), n)
     }
 
-    /// The newest `n` exchanges of one channel's card, oldest first (the list under the card follows the card, RU-7). The
-    /// card of a channel that has none: the list is empty.
-    pub fn channel_previous(
+    /// [`QsoBank::channel_previous`] by what the card has read.
+    fn channel_previous_as_read(
         &self,
         channel: u32,
         n: usize,
@@ -2545,6 +2760,18 @@ mod tests {
             m.push(0, &DecodedChar::new(t, t0 + 0.1 * i as f64, 0.9));
         }
         m.tick(t0 + 10.0);
+    }
+
+    #[test]
+    fn a_bank_keeps_the_stamp_of_the_letters_for_every_contact() {
+        let mut bank = QsoBank::new(ExchangeFormat::RstSerial, "SP9ABC");
+        assert_eq!(bank.main.tracker.stamp(), Some(Stamp::AfterEnd));
+        bank.set_stamp(Some(Stamp::Start));
+        assert_eq!(bank.main.tracker.stamp(), Some(Stamp::Start));
+        // the model of the next contact is made from this one
+        assert_eq!(bank.main.fresh().tracker.stamp(), Some(Stamp::Start));
+        bank.set_stamp(None);
+        assert_eq!(bank.main.tracker.stamp(), None);
     }
 
     #[test]
@@ -2774,6 +3001,141 @@ mod tests {
             b.push(channel, &DecodedChar::new(t, t0 + 0.1 * i as f64, 0.9));
         }
         b.tick(t0 + 10.0);
+    }
+
+    /// T67.46d: with the caller before the operator goes what the station sent to that caller; it stands on the list of the contacts before.
+    #[test]
+    fn the_operators_contact_begins_without_the_number_of_the_one_before() {
+        let mut m = QsoModel::new(ExchangeFormat::RstSerial, "SP9ABC");
+        for (t, text) in [
+            (1.0, "CQ TEST DL1ABC DL1ABC TEST "),
+            (12.0, "OK1XYZ "),
+            (23.0, "OK1XYZ 5NN 427 "),
+            (34.0, "5NN 073 "),
+            (45.0, "TU DL1ABC TEST "),
+        ] {
+            feed(&mut m, t, text);
+        }
+        let run = |m: &QsoModel| {
+            let a = m.areas(None);
+            let field = a.run.exchange.and_then(|x| x.field);
+            (a.run.call, field, a.caller.call)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(run(&m), (some("DL1ABC"), some("427"), some("OK1XYZ")));
+        feed(&mut m, 60.0, "SP9ABC ");
+        assert_eq!(run(&m), (some("DL1ABC"), None, some("SP9ABC")));
+        let before = m.previous(5, None);
+        assert!(before.iter().any(|v| v.field.as_deref() == Some("427")));
+        // his own number stays, also when his callsign comes once more
+        feed(&mut m, 71.0, "5NN 428 ");
+        feed(&mut m, 82.0, "SP9ABC ");
+        assert_eq!(run(&m), (some("DL1ABC"), some("428"), some("SP9ABC")));
+    }
+
+    /// T67.46a: the operator answers a CQ. The row of the caller is his from his callsign on, whether his own signal is heard or not, and his exchange is not
+    /// that of an unknown station.
+    #[test]
+    fn the_callsign_of_the_operator_begins_a_contact_in_the_row_of_the_caller() {
+        for (hears_me, channel, report, gap) in [
+            (true, false, "R 5NN 27 "),
+            (true, true, "R 5NN 27 "),
+            (true, true, "5NN 27 "),
+            (false, false, ""),
+            (false, true, ""),
+        ]
+        .into_iter()
+        .flat_map(|(me, channel, report)| [0.8, 3.5].map(|gap| (me, channel, report, gap)))
+        {
+            let mut b = QsoBank::new(ExchangeFormat::RstSerial, "SP9XYZ");
+            b.set_per_channel(channel);
+            let mut t = 1.0;
+            let mut say = |b: &mut QsoBank, text: &str| {
+                for tok in encode(text.trim_end()).unwrap().into_iter().chain([SPACE]) {
+                    b.push(0, &DecodedChar::new(tok, t, 0.9));
+                    t += 0.05;
+                }
+                b.tick(t);
+                t += gap;
+                let a = match channel {
+                    false => b.areas(None),
+                    true => b.channel_cards(None).remove(0).areas,
+                };
+                let field = |a: &Area| a.exchange.as_ref().and_then(|x| x.field.clone());
+                let (run, caller) = (field(&a.run), field(&a.caller));
+                let texts = [a.run.call, run, a.caller.call, caller, a.caller.to];
+                texts.map(Option::unwrap_or_default).join(" ")
+            };
+            for text in ["CQ TEST DL1ABC DL1ABC TEST ", "OK1XYZ ", "OK1XYZ 5NN 427 "] {
+                say(&mut b, text);
+            }
+            assert_eq!(say(&mut b, "5NN 73 "), "DL1ABC 427 OK1XYZ 73 ");
+            assert_eq!(say(&mut b, "TU DL1ABC TEST "), "DL1ABC 427 OK1XYZ 73 ");
+            let what = format!("{hears_me} {channel} {report} {gap}");
+            if hears_me {
+                // (T67.46d: the number that OK1XYZ got goes with OK1XYZ)
+                assert_eq!(say(&mut b, "SP9XYZ "), "DL1ABC  SP9XYZ  ", "{what}");
+            }
+            assert_eq!(
+                say(&mut b, "SP9XYZ 5NN 428 "),
+                "DL1ABC 428 SP9XYZ  ",
+                "{what}"
+            );
+            if hears_me {
+                assert_eq!(say(&mut b, report), "DL1ABC 428 SP9XYZ  ", "{what}");
+            }
+            assert_eq!(say(&mut b, "TU DL1ABC TEST "), "DL1ABC 428 SP9XYZ  ");
+            // the next caller, as ever
+            say(&mut b, "K1ABC ");
+            assert_eq!(say(&mut b, "K1ABC 5NN 429 "), "DL1ABC 429 K1ABC  ");
+            assert_eq!(say(&mut b, "5NN 300 "), "DL1ABC 429 K1ABC 300 ");
+        }
+        // the first contact: nobody stood there, and his exchange is no `?`
+        let mut m = QsoModel::new(ExchangeFormat::RstSerial, "SP9XYZ/P");
+        let mut t = 1.0;
+        for (text, caller) in [
+            ("CQ TEST DL1ABC DL1ABC TEST ", None),
+            ("SP9XYZ ", None),
+            ("SP9XYZ 5NN 428 ", None),
+            ("5NN 27 ", Some("SP9XYZ/P")),
+            ("TU DL1ABC TEST ", Some("SP9XYZ/P")),
+        ] {
+            for tok in encode(text.trim_end()).unwrap().into_iter().chain([SPACE]) {
+                m.push(0, &DecodedChar::new(tok, t, 0.9));
+                t += 0.05;
+            }
+            m.tick(t);
+            t += 0.8;
+            let a = m.areas(None).caller;
+            assert_eq!(
+                (a.call.as_deref(), a.exchange, a.to),
+                (caller, None, None),
+                "{text}"
+            );
+        }
+        // the channel closes: the card stays as it is until another station is on it
+        m.end_channel(0);
+        assert_eq!(m.areas(None).caller.call.as_deref(), Some("SP9XYZ/P"));
+        assert!(m.areas(None).caller.exchange.is_none());
+        feed(&mut m, 60.0, "CQ TEST S52AB TEST ");
+        feed(&mut m, 75.0, "5NN 15 ");
+        assert_ne!(m.areas(None).caller.call.as_deref(), Some("SP9XYZ/P"));
+        // the operator runs: his callsign is that of the run station, and a similar one is another station
+        for (first, then, run, caller) in [
+            (
+                "CQ TEST SP9XYZ SP9XYZ TEST ",
+                "TU SP9XYZ TEST ",
+                "SP9XYZ",
+                None,
+            ),
+            ("CQ TEST DL1ABC DL1ABC TEST ", "SP9XYA ", "DL1ABC", None),
+        ] {
+            let mut m = QsoModel::new(ExchangeFormat::RstSerial, "SP9XYZ");
+            feed(&mut m, 1.0, first);
+            feed(&mut m, 5.0, then);
+            let a = m.areas(None);
+            assert_eq!((a.run.call.as_deref(), a.caller.call), (Some(run), caller));
+        }
     }
 
     #[test]
@@ -5009,6 +5371,258 @@ mod tests {
         }
     }
 
+    /// T67.33c: a tuning in the window to another station hides the card, and it begins anew with the first letter there. The card of a station that can still be
+    /// the one that is heard stays: a click on it, a drift, a retune of a few tens of Hz, a way back before anything was read.
+    #[test]
+    fn the_card_is_of_the_station_that_was_tuned_to() {
+        // (what the receiver follows, the tunings and turns of the dial, the card stays)
+        type Move = (char, f64);
+        let cases: [(f64, &[Move], bool); 12] = [
+            (100.0, &[('t', 0.0)], true),
+            (100.0, &[('t', 40.0)], true),
+            (100.0, &[('t', -90.0)], true),
+            (100.0, &[('t', 300.0)], false),
+            (100.0, &[('t', 60.0), ('t', 60.0)], false),
+            (100.0, &[('t', 300.0), ('t', -290.0)], true),
+            (300.0, &[('t', 250.0)], true),
+            (10.0, &[('t', 90.0)], true),
+            // the station went along with the band, and the click followed it there
+            (100.0, &[('d', 300.0), ('t', 300.0)], true),
+            (100.0, &[('d', 300.0), ('t', 0.0)], false),
+            // the engine follows the station that drifts, and the click is where it is now
+            (100.0, &[('a', 200.0), ('t', 200.0)], true),
+            (100.0, &[('a', 200.0), ('t', 0.0)], false),
+        ];
+        for engine in [CardEngine::Legacy, CardEngine::Shadow] {
+            for (follows, moves, stays) in cases {
+                let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+                b.set_engine(engine);
+                b.set_collect_channels(true);
+                b.open_channel(0, 600.0);
+                feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+                feed_bank(&mut b, 0, 9.0, "S52AB 5NN 14 ");
+                let run = |b: &QsoBank| b.areas(None).run.call;
+                assert_eq!(run(&b).as_deref(), Some("DL5QSL"));
+                let (mut tone, mut channel) = (600.0, 0);
+                for (what, hz) in moves {
+                    match what {
+                        'd' => b.shift_freqs(*hz, 200.0..=3500.0),
+                        'a' => b.set_channel_freq(channel, tone + hz),
+                        _ => {
+                            tone += hz;
+                            b.tune_to(tone, follows);
+                            b.tune_signal(*hz, 0.0);
+                            // what the channel of the station still held
+                            if channel == 0 {
+                                b.push(0, &DecodedChar::new(5, 20.0, 1.0));
+                            }
+                            b.end_channel(channel);
+                            channel += 1;
+                            b.open_channel(channel, tone);
+                        }
+                    }
+                }
+                let case = format!("{follows} {moves:?}");
+                assert_eq!(run(&b).is_some(), stays, "{case}");
+                assert_eq!(b.view(None).is_some(), stays, "{case}");
+                // what the hidden card had is on the list at once, and what the card shows is not
+                let listed = b.previous(5, None);
+                let copied = listed.iter().filter(|v| v.field.is_some()).count();
+                assert_eq!(copied, usize::from(!stays), "{case} {engine:?}");
+                // a space alone is no text; the first letter of the other station begins its card, and the exchange before is on the list
+                b.push(channel, &DecodedChar::new(SPACE, 30.0, 1.0));
+                assert_eq!(run(&b).is_some(), stays, "{case}");
+                feed_bank(&mut b, channel, 31.0, "E ");
+                if !stays {
+                    assert!(run(&b).is_none() && b.view(None).is_none(), "{case}");
+                    let listed = b.previous(5, None);
+                    assert!(listed.iter().any(|v| v.field.is_some()), "{case}");
+                }
+                feed_bank(&mut b, channel, 45.0, "CQ TEST OK1QRV OK1QRV TEST ");
+                assert_eq!(run(&b).as_deref(), Some("OK1QRV"), "{case}");
+            }
+        }
+    }
+
+    /// T67.33c: with many signals the one card has the last exchange of any of them, and after a click on one it was there as that station's.
+    #[test]
+    fn one_signal_picked_from_many_begins_its_card() {
+        let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+        b.set_collect_channels(true);
+        b.pick_signal();
+        b.open_channel(0, 600.0);
+        b.open_channel(1, 900.0);
+        feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        feed_bank(&mut b, 1, 9.0, "CQ TEST OK1QRV OK1QRV TEST ");
+        feed_bank(&mut b, 1, 16.0, "S52AB 5NN 15 ");
+        assert_eq!(b.areas(None).run.call.as_deref(), Some("OK1QRV"));
+        // a click on the first one; both channels give what they still held, and close
+        b.pick_signal();
+        assert_eq!(b.areas(None), Areas::default());
+        for c in [0, 1] {
+            b.push(c, &DecodedChar::new(5, 20.0, 1.0));
+            b.end_channel(c);
+        }
+        assert_eq!(b.areas(None), Areas::default());
+        let listed = b.previous(5, None);
+        assert!(listed.iter().any(|v| v.field.as_deref() == Some("15")));
+        b.open_channel(2, 600.0);
+        assert_eq!(b.areas(None), Areas::default());
+        feed_bank(&mut b, 2, 25.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        assert_eq!(b.areas(None).run.call.as_deref(), Some("DL5QSL"));
+    }
+
+    /// The same when the last letter came from the very signal that is picked: the caller and the number on the card are those of the other one.
+    #[test]
+    fn the_signal_picked_from_many_does_not_get_the_caller_of_another_one() {
+        let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+        b.set_collect_channels(true);
+        b.open_channel(0, 600.0);
+        b.open_channel(1, 900.0);
+        feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        feed_bank(&mut b, 0, 9.0, "S52AB 5NN 14 ");
+        feed_bank(&mut b, 0, 15.0, "5NN 15 ");
+        feed_bank(&mut b, 1, 20.0, "CQ TEST OK1QRV OK1QRV TEST ");
+        // twice: back to many and a pick again, with nothing heard in between
+        for _ in 0..2 {
+            b.pick_signal();
+        }
+        b.end_channel(0);
+        b.end_channel(1);
+        b.open_channel(2, 900.0);
+        assert_eq!(b.areas(None), Areas::default());
+        feed_bank(&mut b, 2, 30.0, "CQ TEST OK1QRV OK1QRV TEST ");
+        let areas = b.areas(None);
+        assert_eq!(areas.run.call.as_deref(), Some("OK1QRV"));
+        assert_eq!(areas.caller, Area::default());
+    }
+
+    /// Two exchanges without a longer pause between them begin in one paragraph: both are on the list of the hidden card.
+    #[test]
+    fn a_hidden_card_lists_both_exchanges_of_one_paragraph() {
+        let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+        b.set_collect_channels(true);
+        b.open_channel(0, 600.0);
+        // `feed_bank` would end every over with ten seconds of nothing
+        let mut t = 1.0;
+        for text in ["CQ TEST DL5QSL DL5QSL ", "S52AB 5NN 14 ", "5NN 15 "] {
+            let mut tokens = encode(text.trim_end()).unwrap();
+            tokens.push(SPACE);
+            for token in tokens {
+                b.push(0, &DecodedChar::new(token, t, 0.9));
+                t += 0.1;
+            }
+            t += 1.8;
+            b.tick(t);
+        }
+        b.tune_to(900.0, 100.0);
+        assert_eq!(b.areas(None), Areas::default());
+        let list = b.previous(5, None);
+        let fields: Vec<_> = list.iter().filter_map(|v| v.field.as_deref()).collect();
+        assert_eq!(fields, ["14", "15"], "{list:?}");
+    }
+
+    /// The same with the undo of a Clear: a station that was left since then stays left. And with the radio on another band: nobody from before is there.
+    #[test]
+    fn a_station_that_was_left_since_a_clear_does_not_come_back_with_the_undo() {
+        for (left, letters) in [(false, false), (true, false), (true, true)] {
+            let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+            b.set_collect_channels(true);
+            b.open_channel(0, 600.0);
+            feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+            feed_bank(&mut b, 0, 9.0, "S52AB 5NN 14 ");
+            let before = b.clone();
+            b = b.fresh();
+            if left {
+                b.tune_to(1000.0, 100.0);
+                b.end_channel(0);
+                b.open_channel(1, 1000.0);
+            }
+            if letters {
+                feed_bank(&mut b, 1, 30.0, "E ");
+            }
+            b.take_back(before);
+            assert_eq!(b.areas(None).run.call.is_none(), left, "{letters}");
+        }
+        let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+        b.open_channel(0, 600.0);
+        feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        b.leave_place();
+        assert!(b.areas(None).run.call.is_some(), "it can be there still");
+        b.leave_card();
+        b.end_channel(0);
+        assert!(b.areas(None).run.call.is_some(), "until there is another");
+        b.open_channel(1, 600.0);
+        assert!(b.areas(None).run.call.is_none());
+    }
+
+    /// T67.38c: with the number of the next contact in the row of the run station, the row of the caller held the callsign and the number of the one before.
+    #[test]
+    fn the_caller_of_the_contact_before_goes_when_the_next_one_begins() {
+        for own in ["", "DL5QSL"] {
+            let mut b = QsoBank::new(ExchangeFormat::RstSerial, own);
+            let caller = |b: &QsoBank| b.areas(None).caller;
+            feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+            feed_bank(&mut b, 0, 10.0, "S52AB 5NN 123 ");
+            feed_bank(&mut b, 0, 17.0, "5NN 044 044 ");
+            // he asks, and the number is sent again: the same contact
+            feed_bank(&mut b, 0, 24.0, "NR AGN ");
+            feed_bank(&mut b, 0, 30.0, "5NN 044 ");
+            let of_first = caller(&b);
+            assert_eq!(of_first.call.as_deref(), Some("S52AB"), "{own}");
+            // thanks and a CQ leave the contact on the card for the log
+            feed_bank(&mut b, 0, 36.0, "TU DL5QSL TEST ");
+            assert_eq!(caller(&b).call, of_first.call, "{own}");
+            // the next caller, whose callsign is one letter off
+            feed_bank(&mut b, 0, 43.0, "S52AC ");
+            assert_eq!(caller(&b).call, of_first.call, "{own}");
+            feed_bank(&mut b, 0, 50.0, "S52AC 5NN 124 ");
+            let to_come = caller(&b);
+            assert_eq!(to_come.call.as_deref(), Some("S52AC"), "{own}");
+            assert!(to_come.exchange.is_none(), "{own}");
+        }
+    }
+
+    /// T67.33c: a card that is hidden, because the operator or the dial left its station, has no roles to swap; and a swap ends with the station.
+    #[test]
+    fn a_hidden_card_has_nothing_to_swap() {
+        for (dial, swap_before) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+            b.set_collect_channels(true);
+            b.open_channel(0, 600.0);
+            feed_bank(&mut b, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+            feed_bank(&mut b, 0, 9.0, "S52AB 5NN 14 ");
+            assert!(b.can_swap());
+            if swap_before {
+                b.swap_roles(None);
+            }
+            let shown = b.areas(None);
+            match dial {
+                true => b.turn_dial(-300.0, Some(600.0), 200.0..=3500.0),
+                false => b.tune_to(1000.0, 100.0),
+            }
+            b.end_channel(0);
+            let case = format!("{dial} {swap_before}");
+            assert!(!b.can_swap() && !b.roles_swapped(), "{case}");
+            b.swap_roles(None);
+            // the way back shows the card as it was
+            let mut back = b.clone();
+            match dial {
+                true => back.turn_dial(300.0, Some(600.0), 200.0..=3500.0),
+                false => back.tune_to(600.0, 100.0),
+            }
+            back.open_channel(1, 600.0);
+            assert_eq!(back.areas(None), shown, "{case}");
+            assert_eq!(back.roles_swapped(), swap_before, "{case}");
+            // the next station begins without a swap
+            let tone = if dial { 600.0 } else { 1000.0 };
+            b.open_channel(1, tone);
+            feed_bank(&mut b, 1, 30.0, "CQ TEST OK1QRV OK1QRV TEST ");
+            assert!(!b.roles_swapped(), "{case}");
+            assert_eq!(b.areas(None).run.call.as_deref(), Some("OK1QRV"));
+        }
+    }
+
     #[test]
     fn the_other_way_round_the_callsigns_are_mirrored() {
         let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
@@ -5512,6 +6126,60 @@ mod tests {
                 }
                 assert!(b.fresh().logged.is_empty());
             }
+        }
+    }
+
+    /// The caller of a contact calls CQ itself on the frequency afterwards: it is the run station then and not its own caller, and its exchange as a caller is on
+    /// the list. RTTY and CW.
+    #[test]
+    fn a_caller_that_calls_cq_itself_leaves_the_callers_area() {
+        let rtty = [
+            "CQ TEST DE DL1ABC DL1ABC CQ ",
+            "DL1ABC DE S52AB S52AB 599 15 ",
+            "S52AB 599 14 TU ",
+            "CQ TEST DE S52AB S52AB CQ ",
+            "S52AB DE OK1QRV OK1QRV 599 15 ",
+        ];
+        let cw = [
+            "CQ TEST DL1ABC DL1ABC TEST ",
+            "S52AB ",
+            "S52AB 5NN 14 ",
+            "5NN 15 TU DL1ABC TEST ",
+            "CQ TEST S52AB S52AB TEST ",
+            "OK1QRV 5NN 15 ",
+        ];
+        for overs in [&rtty[..], &cw[..]] {
+            let mut m = QsoModel::new(ExchangeFormat::RstZone, "SP9XYZ");
+            let calls = |m: &QsoModel| {
+                let a = m.areas(None);
+                (a.run.call, a.caller.call)
+            };
+            let some = |c: &str| Some(c.to_string());
+            for (i, text) in overs.iter().enumerate() {
+                feed(&mut m, 1.0 + 6.0 * i as f64, text);
+                if i + 3 == overs.len() {
+                    assert_eq!(calls(&m), (some("DL1ABC"), some("S52AB")), "{overs:?}");
+                }
+                if i + 2 == overs.len() {
+                    assert_eq!(calls(&m), (some("S52AB"), None), "{overs:?}");
+                    // also when the answer was lost and the exchange is the current one still
+                    let mut lost = QsoModel::new(ExchangeFormat::RstZone, "SP9XYZ");
+                    for (k, text) in overs[..=i].iter().enumerate() {
+                        if k + 1 != i {
+                            feed(&mut lost, 1.0 + 6.0 * k as f64, text);
+                        }
+                    }
+                    assert_eq!(calls(&lost), (some("S52AB"), None), "{overs:?}");
+                    if overs == &rtty[..] {
+                        let list = lost.previous(5, None);
+                        let of_s52 = list.iter().filter(|v| v.field.as_deref() == Some("15"));
+                        assert_eq!(of_s52.count(), 1, "{list:?}");
+                    }
+                    let list = m.previous(5, None);
+                    assert!(list.iter().any(|v| v.call == some("S52AB")), "{list:?}");
+                }
+            }
+            assert_eq!(calls(&m), (some("S52AB"), some("OK1QRV")), "{overs:?}");
         }
     }
 }

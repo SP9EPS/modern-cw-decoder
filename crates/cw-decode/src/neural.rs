@@ -4,6 +4,7 @@ use crate::context::{ContextBuf, DEFAULT_BEAM, DEFAULT_N_BEST, END_BLANK_FRAMES}
 use crate::error::DecodeError;
 use crate::greedy::GreedyCtc;
 use crate::model::Model;
+use crate::pace::Pace;
 use crate::second::{HeardCalls, SecondReader};
 use crate::stream::ModelStream;
 use cw_core::decoder::{
@@ -246,6 +247,10 @@ pub struct NeuralDecoder {
     trace: Option<Vec<OutTrace>>,
     /// The key-down stretches for the learning view (T49.6), off by default.
     key_runs: KeyRunTracker,
+    /// The same stretches for the shown speed (T67.33f), always on.
+    pace_runs: KeyRunTracker,
+    /// The speed that the screens show.
+    pace: Pace,
 }
 
 impl NeuralDecoder {
@@ -267,6 +272,11 @@ impl NeuralDecoder {
             judged_s: None,
             trace: None,
             key_runs: KeyRunTracker::default(),
+            pace_runs: KeyRunTracker {
+                on: true,
+                ..Default::default()
+            },
+            pace: Pace::default(),
         }
     }
 
@@ -334,17 +344,31 @@ impl NeuralDecoder {
         self
     }
 
-    /// Reads the transmissions in short parts while they go on (T67.29; see [`ContextBuf::in_parts`]). For a channel that listens to one station;
+    /// Reads the transmissions in short parts while they go on (T67.29; see [`ContextBuf::in_parts`]). For a channel of a live engine;
     /// no effect without a second reader, so call it after [`NeuralDecoder::with_second`].
     pub fn with_parts(mut self, on: bool) -> Self {
         self.context = self.context.map(|c| c.in_parts(on));
         self
     }
 
+    /// Leaves the text of the network where another station sends close to ours at the same time (T67.40; see [`ContextBuf::one_station`]). For a channel
+    /// that listens to one station; no effect without a second reader, so call it after [`NeuralDecoder::with_second`].
+    pub fn with_one_station(mut self, on: bool) -> Self {
+        self.context = self.context.map(|c| c.one_station(on));
+        self
+    }
+
+    /// The channel is one of many (T67.32; see [`ContextBuf::one_of_many`]); no effect without a second reader, so call it after
+    /// [`NeuralDecoder::with_second`].
+    pub fn one_of_many(mut self, on: bool) -> Self {
+        self.context = self.context.map(|c| c.one_of_many(on));
+        self
+    }
+
     /// Tells the context the speed of the channel in WPM (`None` when unknown), for the longest
     /// silence inside a word of the rolling segments (see [`ContextBuf::set_wpm`]). The owner of
-    /// the decoder calls it as its estimate changes; the decoder has no estimate of its own
-    /// ([`ChannelDecoder::wpm`] is `None`). No effect without a context.
+    /// the decoder calls it as its estimate changes; the decoder has none of its own for this
+    /// ([`ChannelDecoder::wpm`] is `None`; [`ChannelDecoder::shown_wpm`] is for the screens only). No effect without a context.
     pub fn set_speed_wpm(&mut self, wpm: Option<f64>) {
         if let Some(c) = &mut self.context {
             c.set_wpm(wpm);
@@ -393,6 +417,7 @@ impl ChannelDecoder for NeuralDecoder {
         let overs = &mut self.overs;
         let trace = &mut self.trace;
         let key_runs = &mut self.key_runs;
+        let (pace_runs, pace) = (&mut self.pace_runs, &mut self.pace);
         let r = self.stream.push(frame, &mut |o| {
             key_runs.frame(o.index, o.key);
             if let Some(t) = trace {
@@ -405,6 +430,11 @@ impl ChannelDecoder for NeuralDecoder {
             let blank_before = greedy.blank_run();
             let first_new = out.len();
             greedy.push(o.index, o.logits, out);
+            pace_runs.frame(o.index, o.key);
+            pace_runs.done.drain(..).for_each(|r| pace.run(r));
+            for c in out.get(first_new..).unwrap_or_default() {
+                pace.letter(c.token, c.time_s);
+            }
             if let Some(c) = context {
                 c.frame(o.index, o.logits, greedy.blank_run());
             }
@@ -465,6 +495,12 @@ impl ChannelDecoder for NeuralDecoder {
         }
     }
 
+    fn foreign_readings(&self) -> u64 {
+        self.context
+            .as_ref()
+            .map_or(0, ContextBuf::foreign_readings)
+    }
+
     fn take_error(&mut self) -> Option<String> {
         if self.error_told {
             return None;
@@ -477,6 +513,12 @@ impl ChannelDecoder for NeuralDecoder {
     fn take_revisions(&mut self, out: &mut Vec<Revision>) {
         if let Some(c) = &mut self.context {
             c.take(out);
+        }
+    }
+
+    fn hurry(&mut self) {
+        if let Some(c) = &mut self.context {
+            c.hurry();
         }
     }
 
@@ -528,6 +570,10 @@ impl ChannelDecoder for NeuralDecoder {
 
     fn wpm(&self) -> Option<f32> {
         None
+    }
+
+    fn shown_wpm(&self) -> Option<f32> {
+        self.pace.wpm().map(|w| w as f32)
     }
 
     fn set_prosign_rule(&mut self, rule: Option<ProsignRule>) {

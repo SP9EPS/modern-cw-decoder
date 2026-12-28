@@ -17,6 +17,35 @@ pub const SIDE_MIN_WINDOW: f32 = 900.0;
 /// 2026-12-21; since then the exchange card is always first.
 pub const LOW_SIDE_MAX_H: f32 = 800.0;
 
+/// The id of the side panel with the card `side_card` (`qso`, `exchange`, `dx`). Each card has a panel of its own: egui keeps the width of a
+/// panel under its id, so with one id for all the exchange card came up in the width of the notes and not in its own (T67.38a).
+pub fn side_panel_id(side_card: &str) -> egui::Id {
+    egui::Id::unique(("side", side_card))
+}
+
+/// The scroll area of the side panel. It takes the whole width: a panel is as wide as its content, so a card narrower than the panel (the
+/// notes) made it narrower, and that width was then kept in the settings as if somebody had dragged it (T67.38a).
+///
+/// A rounding never makes the panel wider: at a scale of 1.25 or 1.75 the content is rounded up to a whole pixel, and beside the scroll bar
+/// the panel then grew by that pixel with every frame up to its limit, and the width was kept in the settings (T67.51).
+pub(crate) fn side_scroll<R>(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::containers::scroll_area::ScrollAreaOutput<R> {
+    let room = ui.available_rect_before_wrap();
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    let out = egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(&mut inside, add);
+    let mut drawn = inside.min_rect();
+    // only a card that does not fit pushes the panel out
+    if drawn.width() - room.width() < 1.0 {
+        drawn = drawn.intersect(room);
+    }
+    ui.allocate_rect(drawn, egui::Sense::hover());
+    out
+}
+
 /// Whether a window `window_h` points high has the low side panel (T57.4).
 pub fn low_side(window_h: f32) -> bool {
     window_h <= LOW_SIDE_MAX_H
@@ -58,6 +87,10 @@ pub struct CardField {
     pub first: Option<First>,
     /// Only the first reading has the value: the second opinion has not judged it yet (T67.16).
     pub unjudged: bool,
+    /// The callsign is one of the list: what the card itself has read (T67.20). Neither of the two marks above is for it.
+    pub read: Option<String>,
+    /// The number of the caller was read in one transmission only: check it by ear (T67.45).
+    pub by_ear: bool,
 }
 
 impl CardField {
@@ -71,39 +104,79 @@ impl CardField {
         })
     }
 
+    /// What the tooltip says of a callsign of the list.
+    fn list_tip(&self) -> Option<String> {
+        let read = self.read.as_ref()?;
+        Some(crate::listed::tip(read))
+    }
+
     /// The tooltip of the value.
     fn tip(&self) -> String {
         let note = self.warn_note.as_ref();
-        let tip = note.map_or(txt().card_copy_tip, |n| n.0.as_str());
-        match self.first_tip() {
+        let copy = note.map_or(txt().card_copy_tip, |n| n.0.as_str());
+        let tip = if self.by_ear {
+            format!("{}\n{copy}", txt().card_by_ear)
+        } else {
+            copy.to_string()
+        };
+        match self.list_tip().or_else(|| self.first_tip()) {
             Some(first) => format!("{first}\n{tip}"),
             None if self.unjudged => format!("{}\n{tip}", txt().card_first_tip),
-            None => tip.to_string(),
+            None => tip,
         }
     }
 
     /// The name of the copy button of the value for a screen reader; it has the first reading too, which is drawn beside the button, and says when the value
     /// itself is one.
     fn button_name(&self) -> String {
-        let name = copy_button_name(self.caption, &self.value);
-        match self.first_tip() {
+        let mut name = copy_button_name(self.caption, &self.value);
+        if self.by_ear {
+            name = format!("{name}, {}", txt().card_by_ear);
+        }
+        match self.list_tip().or_else(|| self.first_tip()) {
             Some(first) => format!("{name}, {}", first.replace('\n', ", ")),
             None if self.unjudged => format!("{name}, {}", txt().first_reading),
             None => name,
         }
     }
 
-    /// The text of the value for the clipboard, with [`CardField::unjudged`]; `None` when there is nothing to copy.
-    fn to_copy(&self) -> Option<(String, bool)> {
-        (!self.copy.is_empty()).then(|| (self.copy.clone(), self.unjudged))
+    /// The text of the value for the clipboard and where it comes from; `None` when there is nothing to copy.
+    fn to_copy(&self) -> Option<(String, Origin)> {
+        (!self.copy.is_empty()).then(|| {
+            let origin = Origin::of(self.read.clone(), self.unjudged);
+            (self.copy.clone(), origin)
+        })
     }
 }
 
-/// What the status bar says was copied: `text`, and that it is of the first reading when the second opinion has not judged it yet (T67.16).
-pub fn copied_note(text: &str, first: bool) -> String {
-    match first {
-        true => format!("{text} ({})", txt().first_reading),
-        false => text.to_string(),
+/// Where a copied value comes from, which the status bar says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The card has read it.
+    Read,
+    /// Only the first reading has it: the second opinion has not judged it yet (T67.16).
+    First,
+    /// A callsign of the list: what the card itself has read (T67.20).
+    List(String),
+}
+
+impl Origin {
+    /// The origin of a value of the card: `read` as in [`CardField::read`], `unjudged` as in [`CardField::unjudged`].
+    fn of(read: Option<String>, unjudged: bool) -> Origin {
+        match read {
+            Some(read) => Origin::List(read),
+            None if unjudged => Origin::First,
+            None => Origin::Read,
+        }
+    }
+}
+
+/// What the status bar says was copied: `text`, and where it comes from unless the card has read it.
+pub fn copied_note(text: &str, origin: &Origin) -> String {
+    match origin {
+        Origin::First => format!("{text} ({})", txt().first_reading),
+        Origin::List(read) => format!("{text} ({})", fill(txt().copied_from_list, &[read])),
+        Origin::Read => text.to_string(),
     }
 }
 
@@ -171,6 +244,8 @@ pub fn exchange_fields(view: Option<&ExchangeView>, format: &ExchangeFormat) -> 
                 .map(|c| fill(txt().card_to, &[c])),
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         },
         CardField {
             caption: txt().card_rst,
@@ -184,6 +259,8 @@ pub fn exchange_fields(view: Option<&ExchangeView>, format: &ExchangeFormat) -> 
             note: None,
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         },
         CardField {
             caption: field_caption(format),
@@ -201,6 +278,8 @@ pub fn exchange_fields(view: Option<&ExchangeView>, format: &ExchangeFormat) -> 
             note: None,
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         },
     ];
     if format.second_field().is_some() {
@@ -216,6 +295,8 @@ pub fn exchange_fields(view: Option<&ExchangeView>, format: &ExchangeFormat) -> 
             note: None,
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         });
     }
     fields
@@ -329,9 +410,10 @@ fn area_words(a: &cw_lang::qso::Area, format: &ExchangeFormat, seen: bool) -> Op
     Some(s)
 }
 
-/// A one-line form of a channel's card with the frequency in front (`1100: K3LR: 5NN 05 | –`).
+/// A one-line form of a channel's card with the frequency in front (`1100: K3LR: 5NN 05 | –`), written as in the rows of the text
+/// (`7011.496: …` for a radio frequency).
 pub fn channel_line_prefix(hz: f64, line: &str) -> String {
-    format!("{hz:.0}: {line}")
+    format!("{}: {line}", crate::textpanel::freq_cell(hz))
 }
 
 /// The sign of an area that says nothing in a one-line form.
@@ -366,6 +448,75 @@ pub fn bar_line_warning(areas: &cw_lang::qso::Areas) -> Option<String> {
             .as_ref()
             .map_or_else(|| txt().card_zone_warn.to_string(), |n| zone_texts(n).0),
     )
+}
+
+/// The word of a number that was read once, under it: its other sign besides the colour (T67.45).
+pub const ONCE: &str = "1\u{d7}";
+
+/// The sign of the same number where one line has no room under it.
+pub const DOUBT: &str = "?";
+
+/// What a one-line form of the card says after the separator of the areas up to and with the caller's number, when it was read once (T67.45), and the length
+/// of the number, bytes; `None` when it is not to be checked by ear.
+pub fn once_in_line(
+    caller: &cw_lang::qso::Area,
+    format: &ExchangeFormat,
+) -> Option<(String, usize)> {
+    let v = caller.exchange.as_ref()?;
+    if !cw_lang::exch_card::check_by_ear(v, format) {
+        return None;
+    }
+    let number = display_field(v.field.as_ref()?, format);
+    let report = v.report.as_deref().unwrap_or_default();
+    Some((format!("{report} {number}"), number.len()))
+}
+
+/// The layout of a one-line form with the caller's number in `color`, `once` as [`once_in_line`] gives it.
+pub fn with_once(
+    job: egui::text::LayoutJob,
+    once: Option<&(String, usize)>,
+    color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let Some((words, n)) = once else { return job };
+    let sep = job.text.find(LINE_SEP).unwrap_or(0);
+    // the row of a channel has the number without its report
+    let short = format!(" {}", &words[words.len() - n..]);
+    let part = &job.text[sep..];
+    let found = |w: &str| part.find(w).map(|at| sep + at + w.len());
+    let Some(to) = found(words).or_else(|| found(&short)) else {
+        return job;
+    };
+    let from = to - n;
+    let mut out = egui::text::LayoutJob {
+        text: String::new(),
+        sections: Vec::new(),
+        ..job.clone()
+    };
+    for s in &job.sections {
+        let (a, b) = (s.byte_range.start.0, s.byte_range.end.0);
+        let cut = |x: usize| x.clamp(a, b);
+        for (i, j, once) in [
+            (a, cut(from), false),
+            (cut(from), cut(to), true),
+            (cut(to), b, false),
+        ] {
+            if i < j {
+                let mut format = s.format.clone();
+                if once {
+                    format.color = color;
+                }
+                out.append(&job.text[i..j], 0.0, format.clone());
+                // a sign besides the colour, raised as on paper: no digit looks like it (T67.45)
+                if once && j == to {
+                    // (nothing in the bar is smaller than 11 points)
+                    format.font_id.size = (format.font_id.size * 0.7).max(11.0);
+                    format.valign = egui::Align::TOP;
+                    out.append(DOUBT, 0.0, format);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The text of a one-line exchange as a layout: the zone mark (`⚠`) in the warning colour, the rest in `color` (L7-B1).
@@ -412,6 +563,8 @@ pub(crate) struct RadarFrame {
     pub window_hz: Option<(f64, f64)>,
     /// An action of the queue chose a station: its line comes into view in the list (`MapOpts::reveal`).
     pub reveal: bool,
+    /// The card of the next stations has its places and buttons; until the first station of the session, without a radio, it is one line (T67.33a).
+    pub next_open: bool,
 }
 
 /// The margin of the strip of the queue buttons (points; the page: `#card-queue`): with buttons of 44 points and the frame it is 54 high.
@@ -419,13 +572,16 @@ const QUEUE_STRIP_MARGIN: i8 = 6;
 
 /// Draws the card of the next stations, the first thing of the panel, over the exchange card: the
 /// cards change their height during the reception and moved the buttons away from under the pointer, so this one keeps its height
-/// ([`crate::next_ui`]). It stays when the Radar card is folded.
+/// ([`crate::next_ui`]) from the first station of the session on, and with a radio (`open`); before it the card is one line. It stays when the Radar card is folded.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_queue_strip(
     ui: &mut egui::Ui,
     rows: &[cw_lang::radar::RadarRow],
     sap: &cw_lang::sap::SapView,
     here: Option<&crate::next_ui::HereLine>,
     freq: &dyn Fn(&cw_lang::radar::RadarRow) -> String,
+    listed: &crate::next_ui::ListedStations,
+    open: bool,
     theme: &Theme,
 ) -> Option<crate::next_ui::NextOut> {
     let low = ui.ctx().content_rect().height() < crate::next_ui::LOW_CARD_H;
@@ -433,7 +589,11 @@ pub(crate) fn show_queue_strip(
         .inner_margin(egui::Margin::same(QUEUE_STRIP_MARGIN))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            crate::next_ui::show_next_card(ui, rows, sap, here, freq, low, theme)
+            if !open {
+                crate::next_ui::show_empty_card(ui, theme);
+                return None;
+            }
+            crate::next_ui::show_next_card(ui, rows, sap, here, freq, listed, low, theme)
         })
         .inner
 }
@@ -495,7 +655,7 @@ pub fn exchange_hint(my_call: &str, listen_only: bool) -> Option<&'static str> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ExchangeOut {
     /// The text a click on a field copied, and whether only the first reading has it (T67.16).
-    pub copied: Option<(String, bool)>,
+    pub copied: Option<(String, Origin)>,
     /// The hint was clicked (or Enter on it): the field for the own callsign takes the focus.
     pub focus_call: bool,
     /// The swap button was clicked: the run station and the caller of this exchange trade places (T38.19).
@@ -544,6 +704,8 @@ pub struct CardExtra {
     pub first: [AreaFirst; 2],
     /// Which values only the first reading has so far: the heading of the card says so (T67.16).
     pub unjudged: cw_lang::qso::Unjudged,
+    /// What the card itself has read in the place of the callsign of the run area and of the caller area that is one of the list (T67.20).
+    pub read: [Option<String>; 2],
 }
 
 /// What the swap of the exchange card shows (T38.19, UX38-6, UX38-7, UX38-10): `on` when the button can be pressed now (a
@@ -662,7 +824,7 @@ fn side_scroll_style(window_h: f32, base: &egui::style::ScrollStyle) -> egui::st
 }
 
 /// Sets the scroll style of the side panel's `ui` for the window it is in (see [`side_scroll_style`]).
-fn apply_side_scroll_style(ui: &mut egui::Ui) {
+pub(crate) fn apply_side_scroll_style(ui: &mut egui::Ui) {
     let h = ui.ctx().content_rect().height();
     let s = side_scroll_style(h, &ui.spacing().scroll);
     ui.spacing_mut().scroll = s;
@@ -678,7 +840,8 @@ pub enum ChannelPick {
 }
 
 /// One line of the list of channel cards: `600  DL1ABC 15 | OK1ABC 14 ⚠` (the frequency right-aligned, the run station and the
-/// caller with what they sent, the sign of a zone that does not fit), and, for a channel that closed, how long ago (RU-5, RU-18).
+/// caller with what they sent, the sign of a zone that does not fit), and, for a channel that closed, how long ago (RU-5, RU-18). A radio
+/// frequency is in kHz, as in the rows of the text (`7011.496  UW8QPB | –`).
 #[cfg(test)]
 pub fn channel_line(card: &cw_lang::qso::ChannelCard, format: &ExchangeFormat) -> String {
     let (mut s, age) = channel_line_parts(card, format);
@@ -699,8 +862,8 @@ pub fn channel_line_parts(
     // the sign stands after the field it belongs to (RU5-9)
     let mark = |w: bool| if w { crate::revision::ZONE_MARK } else { "" };
     let s = format!(
-        "{:>4.0}  {}{} | {}{}",
-        card.hz,
+        "{:>4}  {}{} | {}{}",
+        crate::textpanel::freq_cell(card.hz),
         row.run,
         mark(row.run_warn),
         row.caller,
@@ -713,10 +876,12 @@ pub fn channel_line_parts(
 
 /// The list of channel cards over the exchange card (only with cards per channel): one selectable line per channel, in the order of
 /// frequency, the selected one highlighted, a channel that closed dimmed with its age; one Tab stop (the selected line), arrows, Home and End move and select, Enter or Space
-/// selects; the toggle beside the heading makes the card follow the last speaker again (RU-6). Returns what was asked for now.
+/// selects; the toggle beside the heading makes the card follow the last speaker again (RU-6). `listed` has the callsigns of the list of each card
+/// (T67.20). Returns what was asked for now.
 pub fn show_channel_list(
     ui: &mut egui::Ui,
     cards: &[cw_lang::qso::ChannelCard],
+    listed: &[crate::listed::Listed],
     selected: Option<u32>,
     follow: bool,
     format: &ExchangeFormat,
@@ -746,14 +911,19 @@ pub fn show_channel_list(
     });
     let focus_id = ui.scope_id().with("channel-list-focus");
     let focus_to: Option<u32> = ui.ctx().data_mut(|d| d.remove_temp(focus_id));
-    for c in cards {
+    for (i, c) in cards.iter().enumerate() {
         let color = if c.closed_for.is_some() {
             theme.text_faint
         } else {
             theme.text
         };
         let (line, age) = channel_line_parts(c, format);
-        let job = line_job(&line, egui::FontId::monospace(13.0), color, theme.zone_warn);
+        let mut job = line_job(&line, egui::FontId::monospace(13.0), color, theme.zone_warn);
+        let once = once_in_line(&c.areas.caller, format);
+        job = with_once(job, once.as_ref(), theme.by_ear());
+        let own = listed.get(i).cloned().unwrap_or_default();
+        let by_ear = once.as_ref().map(|_| txt().card_by_ear);
+        let list_tip = crate::listed::line_tip(by_ear, &own);
         // one Tab stop: only the selected line is focusable, the others are clicked (RU5-5, as the page's list)
         let is_sel = selected == Some(c.channel);
         let sense = if is_sel {
@@ -764,7 +934,17 @@ pub fn show_channel_list(
         // the age of a closed channel is a label of its own that never breaks inside (RU6-8)
         let r = ui
             .horizontal_wrapped(|ui| {
-                let r = ui.add(egui::Button::selectable(is_sel, job).sense(sense));
+                // laid out here, as the button does it: the dots need the places of the callsigns
+                let pad = ui.spacing().button_padding;
+                job.wrap.max_width = ui.available_width() - 2.0 * pad.x;
+                let galley = ui.painter().layout_job(job);
+                let text = std::sync::Arc::clone(&galley);
+                let r = ui.add(egui::Button::selectable(is_sel, text).sense(sense));
+                let at = egui::pos2(
+                    r.rect.left() + pad.x,
+                    r.rect.center().y - galley.size().y / 2.0,
+                );
+                crate::listed::dots_in_line(ui, at, &galley, &own, theme);
                 if let Some(age) = &age {
                     ui.add(
                         egui::Label::new(
@@ -779,6 +959,11 @@ pub fn show_channel_list(
                 r
             })
             .inner;
+        if let Some(tip) = &list_tip {
+            r.clone().on_hover_text(tip);
+            let name = format!("{line}, {}", tip.replace('\n', ", "));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_sel, &name));
+        }
         crate::theme::focus_ring(ui, &r);
         if r.clicked() {
             picked = Some(ChannelPick::Channel(c.channel));
@@ -956,7 +1141,12 @@ pub fn show_exchange_in(
     // the areas do not move (a plain horizontal row would be taller)
     let mut swap_clicked = false;
     // the new look: the row is as high as its 44-point button, so that the heading stands on its middle (the row of height 0 put it on top)
-    let head_h = { crate::theme::TOUCH_MIN };
+    // in a window as low as the smallest one the row is as high as the buttons of the queue above it, so that both areas are in view (T67.38a)
+    let head_h = if ui.ctx().content_rect().height() < crate::next_ui::LOW_CARD_H {
+        crate::radar_ui::LOW_KEY_H
+    } else {
+        crate::theme::TOUCH_MIN
+    };
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), head_h),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -975,7 +1165,7 @@ pub fn show_exchange_in(
             let button = {
                 egui::Button::new(egui::RichText::new(txt().card_swap).size(12.0).strong())
                     .shortcut_text(egui::RichText::new("X").size(11.0).color(theme.text_dim))
-                    .min_size(egui::vec2(0.0, crate::theme::TOUCH_MIN))
+                    .min_size(egui::vec2(0.0, head_h))
                     .corner_radius(egui::CornerRadius::same(8))
                     .selected(swap.swapped)
             };
@@ -1071,7 +1261,23 @@ pub fn show_exchange_in(
     if !extra.compact {
         show_steps(ui, areas, extra, theme);
     }
+    let mut both: Vec<Vec<CardField>> = [&areas.run, &areas.caller]
+        .into_iter()
+        .zip(&extra.first)
+        .map(|(a, first)| area_fields(a, first, format))
+        .collect();
+    // how tight the two lines are: what the frame of an area leaves of the card
+    let fit = line_fit(
+        ui,
+        &both.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        ui.available_width() - 2.0 * (f32::from(AREA_LINE_MARGIN) + 1.0),
+        extra.worked.iter().any(Option::is_some),
+    );
     // the two fixed areas: the run station and the caller; a role that is not known is `?`
+    if let Some(f) = both[1].get_mut(2) {
+        let once = |v| cw_lang::exch_card::check_by_ear(v, format);
+        f.by_ear = areas.caller.exchange.as_ref().is_some_and(once);
+    }
     for (n, (caption, area)) in [
         (txt().area_run, &areas.run),
         (txt().area_caller, &areas.caller),
@@ -1084,6 +1290,8 @@ pub fn show_exchange_in(
             let edge = match cw_lang::exch_card::field_state(area.call.as_deref().unwrap_or("–"), 0)
             {
                 _ if area.call.as_deref().is_some_and(|c| c.ends_with('?')) => theme.warn,
+                // a callsign of the list is not what the card has read: nobody calls it sure (T67.46d)
+                _ if extra.read[n].is_some() => theme.warn,
                 cw_lang::exch_card::FieldState::Sure => theme.ok,
                 cw_lang::exch_card::FieldState::Unsure => theme.warn,
                 cw_lang::exch_card::FieldState::Missing => theme.edge,
@@ -1093,7 +1301,7 @@ pub fn show_exchange_in(
                 .stroke(egui::Stroke::new(1.0, edge))
                 .corner_radius(egui::CornerRadius::same(10))
                 .inner_margin(if extra.compact {
-                    egui::Margin::symmetric(6, 4)
+                    egui::Margin::symmetric(AREA_LINE_MARGIN, 4)
                 } else {
                     egui::Margin::symmetric(12, 10)
                 })
@@ -1101,10 +1309,13 @@ pub fn show_exchange_in(
         if n == 1 {
             ui.add_space(if extra.compact { 2.0 } else { 6.0 });
         }
-        let mut fields = area_fields(area, &extra.first[n], format);
+        let mut fields = std::mem::take(&mut both[n]);
         for (f, unjudged) in fields.iter_mut().zip(extra.unjudged[n]) {
             f.unjudged = unjudged;
         }
+        fields[0].read = extra.read[n].clone();
+        // a mark that is still there is that of the callsign that the card has read
+        fields[0].first.take_if(|_| extra.read[n].is_some());
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             if extra.compact {
@@ -1115,6 +1326,7 @@ pub fn show_exchange_in(
                 };
                 paint_area_line(
                     ui,
+                    fit,
                     role,
                     caption,
                     &fields,
@@ -1260,7 +1472,7 @@ pub fn show_exchange_in(
                 ui.label(egui::RichText::new(glyph).color(colour))
                     .on_hover_text(word);
                 ui.label(line_job(
-                    &previous_line(v, format, &clock(v.t_start)),
+                    &previous_line(v, format, &clock(v.t_first)),
                     egui::FontId::monospace(f32::from(theme.caption_pt)),
                     theme.text,
                     theme.zone_warn,
@@ -1284,6 +1496,9 @@ pub fn show_exchange_in(
         fold: fold_clicked,
     }
 }
+
+/// The margin of a compact area at its left and right, points.
+const AREA_LINE_MARGIN: i8 = 6;
 
 /// Least room for the note in the heading of the exchange card, points.
 const HEAD_NOTE_MIN_W: f32 = 48.0;
@@ -1454,6 +1669,16 @@ pub fn role_col_w(ui: &egui::Ui) -> f32 {
     (w.ceil() + 2.0).min(ROLE_COL_W)
 }
 
+/// The width of the mark of a station worked before (N1MM), points: the narrowest column of the role.
+fn mark_w(ui: &egui::Ui) -> f32 {
+    let font = egui::FontId::proportional(ROLE_PT);
+    let mark = crate::n1mm::WORKED_MARK.to_string();
+    let drawn = ui
+        .painter()
+        .layout_no_wrap(mark, font, egui::Color32::WHITE);
+    drawn.size().x.ceil() + 4.0 // the mark is bold
+}
+
 /// The size of what was read first in the place of a value of the card (points; the page the same).
 const FIRST_PT: f32 = 11.0;
 
@@ -1512,18 +1737,190 @@ fn show_first(ui: &mut egui::Ui, f: &CardField, least: usize, theme: &Theme) {
     }
 }
 
+/// How tight the lines of the compact areas are (T67.38a): the same for both, so that their columns line up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineFit {
+    /// The room between the values, points.
+    gap: f32,
+    /// The size of the report, points.
+    rst_pt: f32,
+    /// The size of the callsign, points.
+    call_pt: f32,
+    /// The role (`CQ`, the caller) stands before the callsign; the order of the areas and the tooltip of the callsign say it too.
+    role: bool,
+    /// The width of the column of the role, or, when that gave way, of the mark of a station worked before (0: no station is marked), points.
+    role_w: f32,
+    /// The width of the column of the callsign, points; a longer callsign has smaller letters, then it is cut and its tooltip has it whole.
+    call_w: f32,
+}
+
+/// The size of the values of a compact area, points (the page: 18 px).
+const LINE_PT: f32 = 18.0;
+
+/// The steps in which a line gives way in a narrow panel: the gaps, the report (almost always 599), the callsign (it stands in the text and in the
+/// list too), the role. What is sent with the report is never made smaller or cut: nobody can guess it, and it goes into the log.
+const LINE_STEPS: [(f32, f32, f32, bool); 5] = [
+    (6.0, LINE_PT, LINE_PT, true),
+    (3.0, LINE_PT, LINE_PT, true),
+    (3.0, 13.0, LINE_PT, true),
+    (3.0, 13.0, 14.0, true),
+    (3.0, 13.0, 14.0, false),
+];
+
+/// The first of the [`LINE_STEPS`] in which the lines of both `areas` fit into `room` points; when none does, the callsign gets what is left.
+/// `worked`: a station of the areas is marked as worked before; the mark stands in the place of the role and stays when the role goes.
+fn line_fit(ui: &egui::Ui, areas: &[&[CardField]], room: f32, worked: bool) -> LineFit {
+    let mono = |text: &str, pt: f32| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_string(),
+                egui::FontId::monospace(pt),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    };
+    let mut last = None;
+    for (gap, rst_pt, call_pt, role) in LINE_STEPS {
+        let call_w = mono(&"W".repeat(7), call_pt) + 1.0;
+        let role_w = match (role, worked) {
+            (true, _) => role_col_w(ui),
+            (false, true) => mark_w(ui),
+            (false, false) => 0.0,
+        };
+        // what stands beside the callsign in the wider of the two lines
+        let beside = areas
+            .iter()
+            .map(|fields| {
+                let values = fields.iter().enumerate().skip(1).map(|(i, f)| {
+                    let pt = if i == 1 { rst_pt } else { LINE_PT };
+                    let sent = f.sent.as_ref().map_or(0.0, |t| mono(t, 11.0) + gap);
+                    // the sign of a wrong zone is as wide as the font has it
+                    let sign = if f.warn { 14.0 + gap } else { 0.0 };
+                    gap + mono(&f.value, pt) + sent + sign
+                });
+                values.sum::<f32>()
+            })
+            .fold(0.0, f32::max)
+            + if role_w > 0.0 { role_w + gap } else { 0.0 };
+        let fit = LineFit {
+            gap,
+            rst_pt,
+            call_pt,
+            role,
+            role_w,
+            call_w,
+        };
+        if beside + call_w <= room {
+            return fit;
+        }
+        last = Some(LineFit {
+            call_w: (room - beside).max(0.0),
+            ..fit
+        });
+    }
+    last.unwrap_or(LineFit {
+        gap: 3.0,
+        rst_pt: LINE_PT,
+        call_pt: LINE_PT,
+        role: true,
+        role_w: role_col_w(ui),
+        call_w: room,
+    })
+}
+
+/// The least size of the letters of a long callsign in a compact area, points (T67.50): what is wider still is cut.
+const CALL_LEAST_PT: f32 = 9.5;
+
+/// The size, at most `pt` points, in which the callsign `text` stands whole in a column `room` points wide (T67.50: `LZ1ABC/P` cut to `LZ1ABC…` hid the
+/// `/P`): seven characters have the full size, ten still fit the column of a panel that is not dragged narrow. Never under [`CALL_LEAST_PT`].
+fn whole_call_pt(ui: &egui::Ui, text: &str, pt: f32, room: f32) -> f32 {
+    let mut pt = pt;
+    while pt > CALL_LEAST_PT {
+        let font = egui::FontId::monospace(pt);
+        let line = ui
+            .painter()
+            .layout_no_wrap(text.to_string(), font, egui::Color32::WHITE);
+        if line.size().x <= room {
+            return pt;
+        }
+        pt -= 0.5;
+    }
+    CALL_LEAST_PT
+}
+
+/// The least room between the dots under a callsign of the list and the letters of what the card has read under them, points (T67.50).
+const DOTS_ROOM: f32 = 3.0;
+
+/// The sizes of the letters of a callsign of the list and of what the card has read under it, points: in the tiles and in the one line.
+const TILE_READ: (f32, f32) = (17.0, 11.0);
+const LINE_READ: (f32, f32) = (13.0, 8.0);
+
+/// The callsign of the list in a place `size` large, and under it, small as the other spellings on the list of callsigns, what the card itself has `read`
+/// (T67.46d). The two share the height that the callsign alone has there, so nothing moves; `call_pt` and `read_pt` are the sizes of their letters.
+fn listed_call(
+    ui: &mut egui::Ui,
+    f: &CardField,
+    read: &str,
+    size: egui::Vec2,
+    (call_pt, read_pt): (f32, f32),
+    theme: &Theme,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+    let line = |text: &str, pt: f32, color: egui::Color32| {
+        let mut rich = egui::RichText::new(text).monospace().size(pt).color(color);
+        if pt == call_pt {
+            rich = rich.strong();
+        }
+        let wrap = Some(egui::TextWrapMode::Truncate);
+        egui::WidgetText::from(rich).into_galley(ui, wrap, size.x, egui::TextStyle::Monospace)
+    };
+    let call = line(&f.value, call_pt, theme.call);
+    let small = line(read, read_pt, theme.text_dim);
+    // the rows have empty points over and under their letters: the places are those of the letters. What is left of the height stands mostly over them
+    let ink = |pt: f32| {
+        let font = egui::FontId::monospace(pt);
+        let one = ui
+            .painter()
+            .layout_no_wrap("HC018".into(), font, theme.call);
+        (one.mesh_bounds.top(), one.mesh_bounds.bottom())
+    };
+    let ((call_top, call_end), (read_top, read_end)) = (ink(call_pt), ink(read_pt));
+    // from the lower edge of the letters of the callsign to that of the dots
+    let up = 0.15 * call_pt;
+    let dots = call.size().y - up + crate::listed::DOT_R - call_end;
+    let high = call_end - call_top + dots + DOTS_ROOM + read_end - read_top;
+    // (in the one line it takes up to a point of the room between the lines)
+    let first = rect.bottom() - 0.2 * (rect.height() - high).max(0.0) - high;
+    let first = first.max(rect.top() + call_top - 1.0);
+    // (letters stand on whole pixels of the screen)
+    let px = ui.pixels_per_point();
+    let top = ((first - call_top) * px).ceil() / px;
+    let at = egui::Rect::from_min_size(egui::pos2(rect.left(), top), call.size());
+    let read_top = small.mesh_bounds.top().min(read_top);
+    let under = at.bottom() - up + crate::listed::DOT_R + DOTS_ROOM - read_top;
+    let small_at = egui::pos2(rect.left(), (under * px).ceil() / px);
+    ui.painter().galley(at.min, call, theme.call);
+    ui.painter().galley(small_at, small, theme.text_dim);
+    crate::listed::dots(ui, at, up, theme);
+    r
+}
+
 /// One area of the exchange card in one line (the new look in a low window, T66.9): the role, the callsign and the values, each a copy button; an
 /// unsure value is in the warning colour and underlined (a shape besides the colour), the caption of the area is the tooltip of the role. The
-/// callsign has a column seven characters wide, so the report and the field stand at one place in both areas (RU-15, RU6-7; the page the same).
+/// callsign has a column seven characters wide, so the report and the field stand at one place in both areas (RU-15, RU6-7; the page the same); a longer
+/// one has smaller letters there ([`whole_call_pt`]).
 /// What was shown first in the places of the values that the second opinion put there stands at the end of the line (T67.16): the field first, which nobody
-/// can guess or look up, then the report, and the callsign only where it is whole.
+/// can guess or look up, then the report, and the callsign only where it is whole. `fit`: how tight the line is ([`line_fit`]).
+#[allow(clippy::too_many_arguments)]
 fn paint_area_line(
     ui: &mut egui::Ui,
+    fit: LineFit,
     role: &str,
     caption: &str,
     fields: &[CardField],
     theme: &Theme,
-    copied: &mut Option<(String, bool)>,
+    copied: &mut Option<(String, Origin)>,
     worked: Option<&str>,
 ) -> Vec<egui::Rect> {
     let mut rects = Vec::with_capacity(fields.len());
@@ -1537,27 +1934,40 @@ fn paint_area_line(
         None => (role, theme.text_dim, caption.to_string()),
     };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let role_w = role_col_w(ui);
-        // the role left in its column, as on the page
-        ui.allocate_ui_with_layout(
-            egui::vec2(role_w, 22.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_width(role_w);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(role).size(ROLE_PT).strong().color(ink))
+        ui.spacing_mut().item_spacing.x = fit.gap;
+        if fit.role_w > 0.0 {
+            let role_w = fit.role_w;
+            let role = if fit.role || worked.is_some() {
+                role
+            } else {
+                ""
+            };
+            // the role left in its column, as on the page
+            ui.allocate_ui_with_layout(
+                egui::vec2(role_w, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(role_w);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(role).size(ROLE_PT).strong().color(ink),
+                        )
                         .truncate(),
-                )
-                .on_hover_text(tip);
-            },
-        );
+                    )
+                    .on_hover_text(&tip);
+                },
+            );
+        }
         for (i, f) in fields.iter().enumerate() {
             let state = cw_lang::exch_card::field_state(&f.value, f.alts.len());
             let unsure = state == cw_lang::exch_card::FieldState::Unsure;
             let mut text = egui::RichText::new(&f.value)
                 .monospace()
-                .size(18.0)
+                .size(match i {
+                    0 => whole_call_pt(ui, &f.value, fit.call_pt, fit.call_w),
+                    1 => fit.rst_pt,
+                    _ => LINE_PT,
+                })
                 .strong();
             text = if i == 0 {
                 text.color(theme.call)
@@ -1565,6 +1975,8 @@ fn paint_area_line(
                 text.color(theme.zone_warn).underline()
             } else if unsure {
                 text.color(theme.warn).underline()
+            } else if f.by_ear {
+                text.color(theme.by_ear())
             } else {
                 text.color(theme.text)
             };
@@ -1574,16 +1986,19 @@ fn paint_area_line(
             } else {
                 text.into()
             };
-            let label = egui::Label::new(text)
-                .truncate()
-                .sense(egui::Sense::click());
-            let r = if i == 0 {
-                let w = ui
-                    .painter()
-                    .layout_no_wrap("W".repeat(7), egui::FontId::monospace(18.0), theme.call)
-                    .size()
-                    .x
-                    + 1.0;
+            // only the callsign is cut: `line_fit` leaves the other values their room
+            let label = egui::Label::new(text).sense(egui::Sense::click());
+            let label = if i == 0 {
+                label.truncate()
+            } else {
+                label.extend()
+            };
+            let r = if let Some(read) = &f.read {
+                let pt = whole_call_pt(ui, &f.value, LINE_READ.0, fit.call_w);
+                let sizes = (pt, LINE_READ.1);
+                listed_call(ui, f, read, egui::vec2(fit.call_w, 22.0), sizes, theme)
+            } else if i == 0 {
+                let w = fit.call_w;
                 let r = ui
                     .allocate_ui_with_layout(
                         egui::vec2(w, 22.0),
@@ -1596,9 +2011,23 @@ fn paint_area_line(
             } else {
                 ui.add(label)
             }
-            .on_hover_text(f.tip());
+            .on_hover_text(if i == 0 && !fit.role {
+                format!("{tip}\n{}", f.tip())
+            } else {
+                f.tip()
+            });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, f.button_name()));
             rects.push(r.rect);
+            if f.by_ear {
+                // raised after the number and outside of the layout: nothing in the line moves for it
+                ui.painter().text(
+                    r.rect.right_top() + egui::vec2(1.0, 0.0),
+                    egui::Align2::LEFT_TOP,
+                    DOUBT,
+                    egui::FontId::monospace(11.0),
+                    theme.by_ear(),
+                );
+            }
             crate::theme::focus_ring(ui, &r);
             if r.clicked() {
                 *copied = f.to_copy().or(copied.take());
@@ -1638,7 +2067,7 @@ fn paint_area_tiles(
     ui: &mut egui::Ui,
     fields: &[CardField],
     theme: &Theme,
-    copied: &mut Option<(String, bool)>,
+    copied: &mut Option<(String, Origin)>,
 ) {
     let Some((call, rest)) = fields.split_first() else {
         return;
@@ -1655,13 +2084,19 @@ fn paint_area_tiles(
             Some(_) => marked(ui, value, theme),
             None => value.into(),
         };
-        let r = ui
-            .add(
+        let r = match &call.read {
+            Some(read) => {
+                let letters = call.value.chars().count().max(read.chars().count());
+                let w = (11.0 * letters as f32).min(ui.available_width());
+                listed_call(ui, call, read, egui::vec2(w, 30.0), TILE_READ, theme)
+            }
+            None => ui.add(
                 egui::Label::new(value)
                     .truncate()
                     .sense(egui::Sense::click()),
-            )
-            .on_hover_text(call.tip());
+            ),
+        };
+        let r = r.on_hover_text(call.tip());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, call.button_name()));
         if r.clicked() {
             *copied = call.to_copy().or(copied.take());
@@ -1698,6 +2133,10 @@ fn paint_area_tiles(
             if state != cw_lang::exch_card::FieldState::Sure {
                 parts.push(format!("{} {word}", state.glyph()));
             }
+            if f.by_ear && f.alts.is_empty() {
+                // the shape besides the colour: how often it was read
+                parts.push(ONCE.into());
+            }
             parts.extend(f.alts.iter().map(|a| alt_label(a)));
             if let Some(sent) = &f.sent {
                 parts.push(sent.clone());
@@ -1728,7 +2167,11 @@ fn paint_area_tiles(
                 egui::FontId::proportional(10.0),
                 theme.text_dim,
             );
-            let vc = if f.warn { theme.zone_warn } else { theme.text };
+            let vc = match f.warn {
+                true => theme.zone_warn,
+                false if f.by_ear => theme.by_ear(),
+                false => theme.text,
+            };
             let vr = p.text(
                 egui::pos2(l, rect.top() + 20.0),
                 egui::Align2::LEFT_TOP,
@@ -1763,7 +2206,13 @@ fn paint_area_tiles(
                 egui::Align2::LEFT_BOTTOM,
                 note,
                 egui::FontId::proportional(11.0),
-                if unsure { theme.warn } else { theme.text_dim },
+                if unsure {
+                    theme.warn
+                } else if f.by_ear {
+                    theme.by_ear()
+                } else {
+                    theme.text_dim
+                },
             );
             crate::theme::focus_ring(ui, &r);
             let r = r.on_hover_text(f.tip());
@@ -1857,6 +2306,8 @@ pub struct DxMeasured {
     pub possible: bool,
     /// Where the station listens.
     pub at: DxListenView,
+    /// Several signals are read and no callsign is typed: the place of "call now" asks for it (T67.46d).
+    pub no_call: bool,
 }
 
 /// The DX card as one line for a window too narrow for the side panel (`ZL7DX · QSX UP 2 (26 s temu) · 78/h`).
@@ -1884,23 +2335,62 @@ pub fn dx_line(view: &DxView, at: Option<&DxListenView>, dx_call: &str, now_s: f
 }
 
 /// The report of the DX station (T39.54): the newest exchange of the area that shows its callsign (the run station first),
-/// `None` while the DX callsign is empty or no report of it was heard. Same rule as the page (`cw-web`).
-pub fn dx_report(areas: &cw_lang::qso::Areas, dx_call: &str) -> Option<String> {
+/// `None` while the DX callsign is empty or no report of it was heard. Where the card shows a callsign of the list, `read` is what it
+/// has read itself: the DX station may be that one too (T67.20). Same rule as the page (`cw-web`).
+pub fn dx_report(
+    areas: &cw_lang::qso::Areas,
+    read: &[Option<String>; 2],
+    dx_call: &str,
+) -> Option<String> {
     let dx = dx_call.trim().to_uppercase();
     if dx.is_empty() {
         return None;
     }
     [&areas.run, &areas.caller]
         .into_iter()
-        .find(|a| a.call.as_deref() == Some(dx.as_str()))
-        .and_then(|a| a.exchange.as_ref())
+        .zip(read)
+        .find(|(a, read)| cw_lang::exch_card::is_station(a, read.as_deref(), &dx))
+        .and_then(|(a, _)| a.exchange.as_ref())
         .and_then(|e| e.report.clone())
 }
 
-/// The DX station has just called or ended a QSO: the "free" dot shows.
+/// The DX station has finished sending after a call or at the end of a contact: "call now" shows (T67.46d).
 pub fn dx_free(view: &DxView, now_s: f64) -> bool {
-    view.last_cq_or_qrz_t
+    view.free_since
         .is_some_and(|t| now_s >= t && now_s - t < FREE_SHOWN_S)
+}
+
+/// The words "call now" of the card and of its line.
+pub fn call_now_text(theme: &Theme) -> egui::RichText {
+    egui::RichText::new(format!("\u{25cf} {}", txt().card_dx_free.to_uppercase()))
+        .size(12.0)
+        .strong()
+        .color(theme.ok)
+}
+
+/// "Call now" on the card and on its line, or in the same place the request for the callsign of the DX station (`no_call`). The place of "call now" is kept while it is dark.
+pub(crate) fn show_call_now(ui: &mut egui::Ui, free: bool, no_call: bool, theme: &Theme) {
+    if no_call && !free {
+        let words = egui::RichText::new(txt().card_dx_enter).size(12.0);
+        ui.add(egui::Label::new(words.color(theme.warn)).extend());
+    } else {
+        ui.add_visible(free, egui::Label::new(call_now_text(theme)).extend());
+    }
+}
+
+/// The hint of a callsign for the DX field, `ZL7DX: Ustaw`: one button in the row of [`show_call_now`], so nothing under it moves (T67.45); its tip asks the
+/// whole question. `true` when it was clicked.
+pub(crate) fn suggest_button(ui: &mut egui::Ui, call: &str, theme: &Theme) -> bool {
+    let words = format!("{call}: {}", txt().card_dx_suggest_btn);
+    let r = ui
+        .add(
+            egui::Button::new(egui::RichText::new(words).size(12.0))
+                .stroke(egui::Stroke::new(1.0, theme.warn))
+                .truncate(),
+        )
+        .on_hover_text(fill(txt().card_dx_suggest, &[call]));
+    crate::theme::focus_ring(ui, &r);
+    r.clicked()
 }
 
 /// What the DX card draws and what the user did in it.
@@ -1928,42 +2418,6 @@ pub fn show_dx(
     rst: Option<&str>,
 ) -> DxCardOut {
     let mut out = DxCardOut::default();
-    // the hint "set ZL7DX as the DX station?" right under the field it fills (UX review of M66, 2026-12-21)
-    if let Some(c) = &view.suggest {
-        let mut body = |ui: &mut egui::Ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(fill(txt().card_dx_suggest, &[c]));
-                if ui.button(txt().card_dx_suggest_btn).clicked() {
-                    out.accept_suggest = Some(c.clone());
-                }
-            });
-        };
-        // a hint is a proposal, not what the words say: a dashed frame in the warning colour, as the mock-up
-        let held = ui.painter().add(egui::Shape::Noop);
-        let inner = egui::Frame::new()
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                body(ui);
-            });
-        let rect = inner.response.rect;
-        let corners = [
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-            rect.left_top(),
-        ];
-        ui.painter().set(
-            held,
-            egui::Shape::Vec(egui::Shape::dashed_line(
-                &corners,
-                egui::Stroke::new(1.0, theme.warn),
-                4.0,
-                3.0,
-            )),
-        );
-    }
     show_dx_now(ui, view, measured, now_s, theme, &mut out);
     // the two tiles: the rate and, once it was heard, the report of the DX station (M66, T66.7; no chart, D5)
     let gap = 6.0;
@@ -2032,26 +2486,45 @@ fn show_dx_now(
     out: &mut DxCardOut,
 ) {
     let free = dx_free(view, now_s);
+    // the thick edge takes its point from the margin, and "call now" has its line always: the card does not grow for those seconds (T67.46a)
+    let (edge, margin) = match free {
+        true => (egui::Stroke::new(2.0, theme.ok), 11),
+        false => (egui::Stroke::new(1.0, theme.edge), 12),
+    };
     egui::Frame::new()
         .fill(crate::theme::mix(theme.bg_panel, theme.bg_widget, 0.45))
-        .stroke(if free {
-            egui::Stroke::new(2.0, theme.ok)
-        } else {
-            egui::Stroke::new(1.0, theme.edge)
-        })
+        .stroke(edge)
         .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(12))
+        .inner_margin(egui::Margin::same(margin))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            if free {
-                ui.label(
-                    egui::RichText::new(format!("\u{25cf} {}", txt().card_dx_free.to_uppercase()))
-                        .size(12.0)
-                        .strong()
-                        .color(theme.ok),
-                );
-            }
+            // the row is as high as the button of the hint, with it and without it
+            ui.horizontal(|ui| {
+                let Some(call) = &view.suggest else {
+                    show_call_now(ui, free, measured.no_call, theme);
+                    return;
+                };
+                let words = format!("{call}: {}", txt().card_dx_suggest_btn);
+                let font = egui::FontId::proportional(12.0);
+                let button = ui.fonts_mut(|f| f.layout_no_wrap(words, font, theme.text).size().x)
+                    + 2.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x;
+                if measured.no_call && !free {
+                    // a long request gives way to the hint: the field above has its name
+                    let room = (ui.available_width() - button).max(0.0);
+                    let words = egui::RichText::new(txt().card_dx_enter).size(12.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(egui::Label::new(words.color(theme.warn)).truncate())
+                    });
+                } else if free {
+                    show_call_now(ui, free, false, theme);
+                }
+                if suggest_button(ui, call, theme) {
+                    out.accept_suggest = Some(call.clone());
+                }
+            });
             let qrx = view
                 .listening
                 .as_ref()
@@ -2094,11 +2567,9 @@ fn show_dx_now(
                     });
                 }
                 None => {
-                    ui.label(
-                        egui::RichText::new(txt().card_dx_listens_none)
-                            .size(14.0)
-                            .color(theme.text_dim),
-                    );
+                    // (beside "call now" it would send the operator to the frequency of the DX station; the word that says where comes a moment later)
+                    let none = egui::RichText::new(txt().card_dx_listens_none).size(14.0);
+                    ui.add_visible(!free, egui::Label::new(none.color(theme.text_dim)));
                 }
             }
             if measured.on && measured.possible && !qrx {
@@ -2249,7 +2720,7 @@ fn dx_worked(
                 .unwrap_or_default();
             let line = format!(
                 "{}  {}  {place}{}",
-                clock(w.t_start),
+                clock(w.t),
                 w.call,
                 country(&w.call).unwrap_or_default()
             );
@@ -2405,7 +2876,8 @@ pub fn show_notes(
                 ui.end_row();
             }
         });
-    ui.horizontal(|ui| {
+    // in the narrowest side panel two long translations take two rows
+    ui.horizontal_wrapped(|ui| {
         if ui.button(txt().notes_copy).clicked() {
             out.copied = Some(view.line(now_clock));
         }
@@ -2440,8 +2912,20 @@ pub fn show_notes(
 pub struct DxLine {
     /// `ZL7DX · QSX UP 2 (26 s temu) · 78/h`.
     pub text: String,
+    /// "Call now" shows after the text (T67.46d); its place is kept while it does not.
+    pub free: bool,
+    /// The callsign of the DX station is asked for in the same place, as on the card.
+    pub no_call: bool,
     /// A callsign the card offers as the DX station (a button "Ustaw" follows the line).
     pub suggest: Option<String>,
+}
+
+impl DxLine {
+    /// Whether "call now" or the request for the callsign (and the place of the first while it is dark) stands in the line. Beside the button of a proposed
+    /// callsign only a lit "call now" does: the button says all that the request does, and with both a narrow screen has a second row.
+    pub(crate) fn has_words(&self) -> bool {
+        self.free || self.suggest.is_none()
+    }
 }
 
 /// Whether the side panel is drawn: the window is wide enough and the active area has a card to show
@@ -2484,11 +2968,52 @@ impl crate::app::CwApp {
         self.exchange_card_of(channel).1
     }
 
-    /// The callsign of the caller on the exchange card, and whether only the first reading has it: the second opinion has not judged it yet (T67.16).
-    pub(crate) fn caller_on_card(&self) -> (Option<String>, bool) {
+    /// The callsign of the caller on the exchange card and where it comes from.
+    pub(crate) fn caller_on_card(&self) -> (Option<String>, Origin) {
         let (card, areas) = self.exchange_card_of(None);
         let [_, [first, ..]] = self.state.exch.unjudged(card, &areas);
-        (areas.caller.call, first)
+        let [_, read] = self.state.exch.read_on(card, &areas);
+        (areas.caller.call, Origin::of(read, first))
+    }
+
+    /// The callsigns of the list on the card of [`CwApp::exchange_areas_of`] (T67.20).
+    pub(crate) fn listed_of(&self, channel: Option<u32>) -> crate::listed::Listed {
+        let (card, areas) = self.exchange_card_of(channel);
+        cw_lang::exch_card::listed_calls(&areas, &self.state.exch.read_on(card, &areas))
+    }
+
+    /// The caller's number of the card of `channel` in a one-line form, when it was read once ([`once_in_line`]).
+    pub(crate) fn once_of(&self, channel: Option<u32>) -> Option<(String, usize)> {
+        let (_, areas) = self.exchange_card_of(channel);
+        once_in_line(&areas.caller, self.state.exch.format())
+    }
+
+    /// The stations of `rows` for which the exchange card shows a callsign of the list, by their channel. With a card for every channel a station has its own.
+    pub(crate) fn listed_stations(
+        &self,
+        rows: &[cw_lang::radar::RadarRow],
+        cards: &[cw_lang::qso::ChannelCard],
+    ) -> crate::next_ui::ListedStations {
+        let exch = &self.state.exch;
+        let one = cards.is_empty().then(|| self.listed_of(None));
+        let of = |r: &cw_lang::radar::RadarRow| {
+            let own = || {
+                let at = exch.resolve(r.channel);
+                let c = cards.iter().find(|c| c.channel == at)?;
+                Some(self.listed_on(c))
+            };
+            let listed = one.clone().or_else(own)?;
+            let call = &r.call.as_ref()?.text;
+            let l = cw_lang::exch_card::listed_instead(&listed, call)?;
+            Some((r.channel, l.clone()))
+        };
+        rows.iter().filter_map(of).collect()
+    }
+
+    /// The callsigns of the list on the card `c` of a channel.
+    fn listed_on(&self, c: &cw_lang::qso::ChannelCard) -> crate::listed::Listed {
+        let read = self.state.exch.read_on(Some(c.channel), &c.areas);
+        cw_lang::exch_card::listed_calls(&c.areas, &read)
     }
 
     /// The card of [`CwApp::exchange_areas_of`] (`None`: the one card of all channels) and its areas.
@@ -2646,7 +3171,7 @@ impl crate::app::CwApp {
         let line_stroke = splitter_line_stroke(ui, &self.theme);
         let bg = self.theme.bg_panel;
         let mut films = self.replay.link();
-        let side = egui::Panel::right("side")
+        let side = egui::Panel::right(side_panel_id(&self.extra.side_card))
             .frame(crate::theme::side_frame(ui.style()))
             .resizable(true)
             .default_size(self.extra.side_px)
@@ -2654,7 +3179,7 @@ impl crate::app::CwApp {
             .show(ui, |ui| {
                 ui.style_mut().visuals.widgets.noninteractive.bg_stroke = line_stroke;
                 apply_side_scroll_style(ui);
-                let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+                let scroll = side_scroll(ui, |ui| {
                     out = show_notes(
                         ui,
                         &view,
@@ -2709,7 +3234,7 @@ impl crate::app::CwApp {
             self.wf_stations.retain(|s| s.dx.is_none());
             return;
         }
-        let now = self.state.stream_time_s;
+        let now = self.state.sound_now_s();
         let free = dx_free(&self.state.dx.view(now), now);
         self.wf_stations = self
             .channel_call_labels()
@@ -2730,7 +3255,7 @@ impl crate::app::CwApp {
         self.state
             .dx
             .set_dx_call((!call.is_empty()).then(|| call.clone()));
-        let now = self.state.stream_time_s;
+        let now = self.state.sound_now_s();
         let view = self.state.dx.view(now);
         let unjudged = self.state.dx_unjudged(&view);
         let countries: std::collections::BTreeMap<String, String> = view
@@ -2744,14 +3269,14 @@ impl crate::app::CwApp {
             .collect();
         let country = |c: &str| countries.get(c).cloned();
         let anchor = self.utc_anchor;
-        let rst = dx_report(
-            &self.state.exch.areas(self.zone_table()),
-            &self.extra.dx_call,
-        );
+        let areas = self.state.exch.areas(self.zone_table());
+        let read = self.state.exch.read_on(None, &areas);
+        let rst = dx_report(&areas, &read, &self.extra.dx_call);
         let measured = DxMeasured {
             on: self.extra.dx_listen,
             possible: self.pileup_possible(),
             at: self.state.dx_listen.view(now),
+            no_call: self.dx_call_wanted(),
         };
         let mut out = DxCardOut::default();
         let mut set_call = false;
@@ -2760,7 +3285,7 @@ impl crate::app::CwApp {
         let line_stroke = splitter_line_stroke(ui, &self.theme);
         let bg = self.theme.bg_panel;
         let mut films = self.replay.link();
-        let side = egui::Panel::right("side")
+        let side = egui::Panel::right(side_panel_id(&self.extra.side_card))
             .frame(crate::theme::side_frame(ui.style()))
             .resizable(true)
             .default_size(self.extra.side_px)
@@ -2768,7 +3293,7 @@ impl crate::app::CwApp {
             .show(ui, |ui| {
                 ui.style_mut().visuals.widgets.noninteractive.bg_stroke = line_stroke;
                 apply_side_scroll_style(ui);
-                let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+                let scroll = side_scroll(ui, |ui| {
                     let theme = &self.theme;
                     let dx_call = &mut self.extra.dx_call;
                     let my_call = &self.extra.my_call;
@@ -2876,6 +3401,7 @@ impl crate::app::CwApp {
             queue_rows.extend(self.ears_rows(&rows));
         }
         self.state.sap.set_profile(self.extra.sap_profile());
+        self.state.sap.set_own_call(&self.extra.my_call);
         let worked = self.worked_rows(&queue_rows);
         let sap = self.state.sap.update_with(
             self.state.stream_time_s,
@@ -2884,6 +3410,12 @@ impl crate::app::CwApp {
             &|r| worked.contains(&r.channel),
         );
         self.note_next(&queue_rows);
+        // the card opens with the first station and stays open to the end of the session: what stands under it moves once and no more. A connected
+        // radio has its lines and its two buttons there, which keep their place
+        self.next_open = on
+            && (self.rig_connected()
+                || crate::next_ui::has_stations(&sap)
+                || self.next_open && self.worker.is_some());
         self.state.radar.set_forecast(self.extra.radar_forecast);
         let forecasts = self.state.radar.forecast_view(self.state.stream_time_s);
         // the stations for the labels of the waterfall (M66, T66.4)
@@ -2908,6 +3440,9 @@ impl crate::app::CwApp {
                 }
             })
             .collect();
+        for r in &mut rows {
+            r.freq_hz = self.named_hz(r); // from here on they are only drawn, on the card of the Radar
+        }
         RadarFrame {
             on,
             rows,
@@ -2924,6 +3459,7 @@ impl crate::app::CwApp {
                 ))
             },
             reveal: false,
+            next_open: self.next_open,
         }
     }
 
@@ -2981,7 +3517,7 @@ impl crate::app::CwApp {
         self.state
             .dx
             .set_dx_call((!call.is_empty()).then(|| call.clone()));
-        let now = self.state.stream_time_s;
+        let now = self.state.sound_now_s();
         let view = self.state.dx.view(now);
         Some(DxLine {
             text: dx_line(
@@ -2992,8 +3528,16 @@ impl crate::app::CwApp {
                 &call,
                 now,
             ),
+            free: dx_free(&view, now),
+            no_call: self.dx_call_wanted(),
             suggest: view.suggest.clone(),
         })
+    }
+
+    /// The field of the DX callsign is empty in CW: among several signals nobody knows which of them is the DX station, and with one "call now" stays dark
+    /// after `CQ ZL7DX ZL7DX UP` and `TU ZL7DX UP` (T67.50: the card says why).
+    fn dx_call_wanted(&self) -> bool {
+        !self.extra.rtty_enabled && self.extra.dx_call.trim().is_empty()
     }
 
     /// Keeps the width the side panel is dragged to (T39.4), per work area; it is saved when the drag ends, not on
@@ -3015,7 +3559,7 @@ impl crate::app::CwApp {
                 "qso" => self.extra.show_qso_notes,
                 _ => false,
             };
-        if shown && self.band.is_none() {
+        if shown && !self.band_shown() {
             crate::settings::clamp_side_px(self.extra.side_px)
         } else {
             0.0
@@ -3078,21 +3622,23 @@ impl crate::app::CwApp {
         // M66 (T66.6): the chips of the two stations (a station of the queue is chosen in the Radar), the supposed end and the roles on the waterfall
         let first = self.state.first_marks(&areas, selected);
         let unjudged = self.state.exch.unjudged(selected, &areas);
+        let read = self.state.exch.read_on(selected, &areas);
         let card_extra = {
-            let chip = |a: &cw_lang::qso::Area| {
-                let call = a.call.as_deref().filter(|c| *c != "?")?;
+            let chip = |a: &cw_lang::qso::Area, read: &Option<String>| {
                 radar
                     .rows
                     .iter()
                     .find(|r| {
-                        r.call
-                            .as_ref()
-                            .is_some_and(|c| !c.uncertain && c.text == call)
+                        r.call.as_ref().is_some_and(|c| {
+                            let station = cw_lang::exch_card::is_station;
+                            !c.uncertain && station(a, read.as_deref(), &c.text)
+                        })
                     })
                     .map(|r| r.channel)
                     .filter(|ch| radar.sap.queue.tag(*ch).is_some())
             };
-            let end_note = cw_lang::exch_card::ending_channel(&radar.rows, &areas).map(|ch| {
+            let ending = cw_lang::exch_card::ending_channel(&radar.rows, &areas, &read);
+            let end_note = ending.map(|ch| {
                 let fc = radar
                     .forecasts
                     .iter()
@@ -3107,7 +3653,7 @@ impl crate::app::CwApp {
                 }
             });
             CardExtra {
-                chips: [chip(&areas.run), chip(&areas.caller)],
+                chips: [chip(&areas.run, &read[0]), chip(&areas.caller, &read[1])],
                 end_note,
                 // a low window: each area in one line, so that the map and the list of the Radar under the card stay in view (T66.9)
                 compact: low_side(ui.ctx().content_rect().height()),
@@ -3121,20 +3667,23 @@ impl crate::app::CwApp {
                 logged: self.logged_note(),
                 first,
                 unjudged,
+                read: read.clone(),
             }
         };
         for st in &mut self.wf_stations {
             st.role = st.call.as_deref().and_then(|c| {
                 let unsure = c.ends_with('?');
-                cw_lang::exch_card::role_of(&areas, c.trim_end_matches('?'), unsure)
+                cw_lang::exch_card::role_of(&areas, &read, c.trim_end_matches('?'), unsure)
             });
         }
+        let listed_stations = self.listed_stations(&radar.queue_rows, &cards);
+        let listed_lines: Vec<_> = cards.iter().map(|c| self.listed_on(c)).collect();
         let mut next_out = None;
         let contest_hint = self.rtty_contest_hint();
         let line_stroke = splitter_line_stroke(ui, &self.theme);
         let bg = self.theme.bg_panel;
         let mut films = self.replay.link();
-        let side = egui::Panel::right("side")
+        let side = egui::Panel::right(side_panel_id(&self.extra.side_card))
             .frame(crate::theme::side_frame(ui.style()))
             .resizable(true)
             .default_size(self.extra.side_px)
@@ -3142,72 +3691,73 @@ impl crate::app::CwApp {
             .show(ui, |ui| {
                 ui.style_mut().visuals.widgets.noninteractive.bg_stroke = line_stroke;
                 apply_side_scroll_style(ui);
-                let scroll = egui::ScrollArea::vertical()
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if radar.on {
-                            let here = self.here_line();
-                            let freq = |r: &cw_lang::radar::RadarRow| self.station_place(r);
-                            next_out = show_queue_strip(
-                                ui,
-                                &radar.queue_rows,
-                                &radar.sap,
-                                here.as_ref(),
-                                &freq,
-                                &self.theme,
-                            );
-                            self.queue_shown = true;
-                            self.home_shown = here.as_ref().is_some_and(|h| h.home.is_some());
-                            ui.add_space(6.0);
-                        }
-                        out = crate::card_kit::card_frame(&self.theme)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                // the list of the cards of the channels inside the card, under its heading, as the page (review T66.12)
-                                show_exchange_in(
-                                    ui,
-                                    &areas,
-                                    exchange_hint(&self.extra.my_call, self.extra.listen_only),
-                                    &previous,
-                                    &format,
-                                    &self.theme,
-                                    &|t| self.clock_text(t),
-                                    swap,
-                                    &card_extra,
-                                    &mut |ui| {
-                                        picked = show_channel_list(
-                                            ui,
-                                            &cards,
-                                            selected,
-                                            follow,
-                                            &format,
-                                            &self.theme,
-                                        );
-                                    },
-                                )
-                            })
-                            .inner;
-                        // RTTY without a chosen contest: the card says where the contest is chosen (T50.10, P7)
-                        if let Some(h) = contest_hint {
-                            ui.label(
-                                egui::RichText::new(h)
-                                    .size(f32::from(self.theme.caption_pt))
-                                    .color(self.theme.text_dim),
-                            );
-                        }
-                        // the Radar card under the exchange card in every window
-                        if radar.on {
-                            ui.add_space(6.0);
-                            radar_out = show_radar_frame(ui, &radar, &self.extra, &self.theme);
-                        }
-                        goto = crate::alert_ui::alert_history(
+                let scroll = side_scroll(ui, |ui| {
+                    if radar.on {
+                        let here = self.here_line();
+                        let freq = |r: &cw_lang::radar::RadarRow| self.station_place(r);
+                        next_out = show_queue_strip(
                             ui,
-                            &self.state.alert,
+                            &radar.queue_rows,
+                            &radar.sap,
+                            here.as_ref(),
+                            &freq,
+                            &listed_stations,
+                            radar.next_open,
                             &self.theme,
-                            false,
-                            &mut films,
                         );
-                    });
+                        self.queue_shown = true;
+                        self.home_shown = here.as_ref().is_some_and(|h| h.home.is_some());
+                        ui.add_space(6.0);
+                    }
+                    out = crate::card_kit::card_frame(&self.theme)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            // the list of the cards of the channels inside the card, under its heading, as the page (review T66.12)
+                            show_exchange_in(
+                                ui,
+                                &areas,
+                                exchange_hint(&self.extra.my_call, self.extra.listen_only),
+                                &previous,
+                                &format,
+                                &self.theme,
+                                &|t| self.clock_text(t),
+                                swap,
+                                &card_extra,
+                                &mut |ui| {
+                                    picked = show_channel_list(
+                                        ui,
+                                        &cards,
+                                        &listed_lines,
+                                        selected,
+                                        follow,
+                                        &format,
+                                        &self.theme,
+                                    );
+                                },
+                            )
+                        })
+                        .inner;
+                    // RTTY without a chosen contest: the card says where the contest is chosen (T50.10, P7)
+                    if let Some(h) = contest_hint {
+                        ui.label(
+                            egui::RichText::new(h)
+                                .size(f32::from(self.theme.caption_pt))
+                                .color(self.theme.text_dim),
+                        );
+                    }
+                    // the Radar card under the exchange card in every window
+                    if radar.on {
+                        ui.add_space(6.0);
+                        radar_out = show_radar_frame(ui, &radar, &self.extra, &self.theme);
+                    }
+                    goto = crate::alert_ui::alert_history(
+                        ui,
+                        &self.state.alert,
+                        &self.theme,
+                        false,
+                        &mut films,
+                    );
+                });
                 crate::theme::paint_scroll_fade(ui, &scroll, bg);
             });
         self.remember_side_width(ui.ctx(), side.response.rect.width());
@@ -3262,8 +3812,8 @@ impl crate::app::CwApp {
             self.my_call_edit = Some(self.extra.my_call.trim().to_uppercase());
             self.my_call_fresh = true;
         }
-        if let Some((text, first)) = out.copied {
-            self.copied = Some((copied_note(&text, first), std::time::Instant::now()));
+        if let Some((text, origin)) = out.copied {
+            self.copied = Some((copied_note(&text, &origin), std::time::Instant::now()));
             ui.ctx().copy_text(text);
         }
     }
@@ -3373,10 +3923,10 @@ mod tests {
         assert_eq!(ago_text(0.6), "1 s temu");
         assert_eq!(ago_text(125.0), "2 min temu");
         let v = DxView {
-            last_cq_or_qrz_t: Some(10.0),
+            free_since: Some(10.0),
             ..DxView::default()
         };
-        // FREE_SHOWN_S is 4 s (T39.48): still shown 2.5 s after the CQ, gone after 4.5 s, not shown before it
+        // FREE_SHOWN_S is 4 s (T39.48): still shown 2.5 s after the end of the transmission, gone after 4.5 s, not shown before it
         assert!(dx_free(&v, 11.0) && dx_free(&v, 12.5) && !dx_free(&v, 14.5) && !dx_free(&v, 5.0));
         assert!(!dx_free(&DxView::default(), 11.0));
     }
@@ -3401,11 +3951,20 @@ mod tests {
                 exchange: Some(with_report("DL1ABC", "599")),
             },
         };
-        assert_eq!(dx_report(&areas, " dl1abc "), Some("599".to_string()));
-        assert_eq!(dx_report(&areas, ""), None, "no DX callsign");
-        assert_eq!(dx_report(&areas, "SP9XYZ"), None, "another station");
+        let none = [None, None];
         assert_eq!(
-            dx_report(&areas, "CQ1ABC"),
+            dx_report(&areas, &none, " dl1abc "),
+            Some("599".to_string())
+        );
+        assert_eq!(dx_report(&areas, &none, ""), None, "no DX callsign");
+        assert_eq!(dx_report(&areas, &none, "SP9XYZ"), None, "another station");
+        // T67.20: the card has read SP9XYZ and shows the callsign of the list
+        let read = [None, Some("SP9XYZ".to_string())];
+        for dx in ["SP9XYZ", "DL1ABC"] {
+            assert_eq!(dx_report(&areas, &read, dx), Some("599".to_string()));
+        }
+        assert_eq!(
+            dx_report(&areas, &none, "CQ1ABC"),
             None,
             "the run station sent no report"
         );
@@ -3475,6 +4034,7 @@ mod tests {
                 collapsed: false,
                 first: [first_marks(), AreaFirst::default()],
                 unjudged: [[true; 4], [false; 4]],
+                read: [None, Some("DL1AXC".into())],
             },
         ] {
             let mut h = 0.0;
@@ -3560,19 +4120,23 @@ mod tests {
             (plain[0].tip(), plain[0].button_name().as_str()),
             (copy.into(), "ZNAK: DL1ABC")
         );
-        assert_eq!(plain[0].to_copy(), Some(("DL1ABC".into(), false)));
+        assert_eq!(plain[0].to_copy(), Some(("DL1ABC".into(), Origin::Read)));
         // the first reading, not judged yet
         let mut early = plain[0].clone();
         early.unjudged = true;
         let tip = format!("pierwszy odczyt; druga opinia za chwilę\n{copy}");
         assert_eq!(early.tip(), tip);
         assert_eq!(early.button_name(), "ZNAK: DL1ABC, pierwszy odczyt");
-        assert_eq!(early.to_copy(), Some(("DL1ABC".into(), true)));
+        assert_eq!(early.to_copy(), Some(("DL1ABC".into(), Origin::First)));
         early.copy.clear();
         assert_eq!(early.to_copy(), None);
-        let note = |first: bool| fill(txt().copied_call, &[&copied_note("DL1ABC", first)]);
-        assert_eq!(note(true), "skopiowano DL1ABC (pierwszy odczyt)");
-        assert_eq!(note(false), "skopiowano DL1ABC");
+        let note = |o: Origin| fill(txt().copied_call, &[&copied_note("DL1ABC", &o)]);
+        assert_eq!(note(Origin::First), "skopiowano DL1ABC (pierwszy odczyt)");
+        assert_eq!(note(Origin::Read), "skopiowano DL1ABC");
+        assert_eq!(
+            note(Origin::List("DL1ABD".into())),
+            "skopiowano DL1ABC (słyszany wcześniej; karta odczytała DL1ABD)"
+        );
         for call in [None, Some("?".to_string())] {
             let area = cw_lang::qso::Area {
                 call,
@@ -3685,6 +4249,246 @@ mod tests {
         }
         let steps: [&[&str]; 3] = [&[], &["1U"], &["1U", "DL1AB"]];
         assert_eq!(seen, steps);
+    }
+
+    /// T67.20: a callsign of the list says what the card itself has read, in its tooltip and in the name of its button. It has dots under it, in both forms of the
+    /// card, and neither the line of the second opinion nor its first reading; nothing else moves.
+    #[test]
+    fn t6720_a_callsign_of_the_list_says_what_the_card_has_read_and_has_dots_under_it() {
+        let area = sure_area();
+        let mut f = area_fields(&area, &AreaFirst::default(), &ExchangeFormat::RstZone);
+        f[0].read = Some("DL1AXC".into());
+        let copy = txt().card_copy_tip;
+        let tip = "słyszany tu wcześniej; tym razem karta odczytała DL1AXC";
+        assert_eq!(f[0].tip(), format!("{tip}\n{copy}"));
+        assert_eq!(f[0].button_name(), format!("ZNAK: DL1ABC, {tip}"));
+        let origin = Origin::List("DL1AXC".into());
+        assert_eq!(f[0].to_copy(), Some(("DL1ABC".into(), origin)));
+        assert_eq!(f[1].tip(), copy);
+
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let theme = Theme::dark();
+        let areas = cw_lang::qso::Areas {
+            run: sure_area(),
+            caller: sure_area(),
+        };
+        // the height of the card, its texts with their places, whether one is underlined, and the dots
+        type Drawn = (f32, Vec<(String, egui::Rect, bool)>, Vec<egui::Pos2>);
+        let draw_with = |compact: bool, read: Option<String>, mark: AreaFirst| -> Drawn {
+            let extra = CardExtra {
+                compact,
+                read: [None, read],
+                first: [AreaFirst::default(), mark],
+                ..CardExtra::default()
+            };
+            let mut h = 0.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(300.0);
+                let top = ui.cursor().top();
+                show_exchange_with(
+                    ui,
+                    &areas,
+                    None,
+                    &[],
+                    &ExchangeFormat::RstZone,
+                    &theme,
+                    &|t| format!("{t}"),
+                    SwapView::default(),
+                    &extra,
+                );
+                h = ui.cursor().top() - top;
+            });
+            out.textures_delta.clear();
+            let (mut texts, mut dots) = (Vec::new(), Vec::new());
+            for c in &out.shapes {
+                match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let line = t
+                            .galley
+                            .job
+                            .sections
+                            .iter()
+                            .map(|s| s.format.underline.width);
+                        let at = t.galley.rect.translate(t.pos.to_vec2());
+                        texts.push((t.galley.text().to_string(), at, line.sum::<f32>() > 1.0));
+                    }
+                    egui::Shape::Circle(c) => dots.push(c.center),
+                    _ => {}
+                }
+            }
+            (h, texts, dots)
+        };
+        let draw = |compact, read| draw_with(compact, read, AreaFirst::default());
+        for compact in [false, true] {
+            let (h, plain, none) = draw(compact, None);
+            let (h1, shown, dots) = draw(compact, Some("DL1AXC".into()));
+            assert!(none.is_empty() && (h - h1).abs() < 0.01, "{compact}");
+            // what it has read is added under the callsign, which gives it some of its height (T67.46d); no other text moves
+            let was = plain.iter().rposition(|t| t.0 == "DL1ABC").unwrap();
+            let mut others = shown.clone();
+            assert_eq!(others.remove(was + 1).0, "DL1AXC", "{compact}");
+            let (now, before) = (others.remove(was), plain[was].1);
+            assert!(
+                before.expand2(egui::vec2(0.0, 2.0)).contains_rect(now.1),
+                "{compact}: {now:?}"
+            );
+            let still = plain.iter().enumerate().filter(|(i, _)| *i != was);
+            assert_eq!(
+                still.map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                others,
+                "{compact}"
+            );
+            assert!(shown.iter().all(|t| !t.2), "{compact}: no line");
+            // the second one is that of the caller
+            let calls: Vec<egui::Rect> = shown
+                .iter()
+                .filter(|t| t.0 == "DL1ABC")
+                .map(|t| t.1)
+                .collect();
+            let call = calls[1].expand(1.5);
+            assert!(
+                dots.len() > 8 && dots.iter().all(|d| call.contains(*d)),
+                "{compact}: {dots:?} {call:?}"
+            );
+            assert!(dots
+                .iter()
+                .all(|d| d.y > call.center().y + 0.3 * call.height()));
+            // the second opinion read another callsign of the same caller before: its mark is not for this one
+            let mark = AreaFirst {
+                call: first_marks().call,
+                ..AreaFirst::default()
+            };
+            let (_, marked, _) = draw_with(compact, None, mark.clone());
+            assert!(marked.iter().any(|t| t.2), "{compact}");
+            let both = draw_with(compact, Some("DL1AXC".into()), mark);
+            assert_eq!(both, (h1, shown, dots), "{compact}: neither of its marks");
+        }
+    }
+
+    /// T67.50 b3: at least 3 points between the dots under a callsign of the list and what the card has read, in every form of the card and at every scale of the
+    /// letters; nothing leaves the place, so the card does not grow.
+    #[test]
+    fn t6750_the_dots_do_not_touch_what_the_card_has_read() {
+        let theme = Theme::dark();
+        let mut f = area_fields(
+            &sure_area(),
+            &AreaFirst::default(),
+            &ExchangeFormat::RstZone,
+        )
+        .remove(0);
+        let read = "DL1AXC";
+        f.read = Some(read.into());
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::glyphs::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            for (high, sizes) in [(30.0, TILE_READ), (22.0, LINE_READ)] {
+                let mut place = egui::Rect::NOTHING;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    place = listed_call(ui, &f, read, egui::vec2(90.0, high), sizes, &theme).rect;
+                });
+                out.textures_delta.clear();
+                let (mut call, mut small, mut dots) = (place, place, f32::NEG_INFINITY);
+                for c in &out.shapes {
+                    match &c.shape {
+                        egui::Shape::Text(t) => {
+                            let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                            *(if t.galley.text() == read {
+                                &mut small
+                            } else {
+                                &mut call
+                            }) = ink;
+                        }
+                        egui::Shape::Circle(c) => dots = dots.max(c.center.y + c.radius),
+                        _ => {}
+                    }
+                }
+                let what = format!("{scale} {sizes:?}: {place:?} {call:?} {dots} {small:?}");
+                assert!(small.top() - dots >= DOTS_ROOM - 0.01, "{what}");
+                assert!(dots >= call.bottom(), "{what}");
+                // (at most a point and a pixel of the screen under the place, in the empty room between the lines)
+                let end = place.bottom() + 1.0 + 1.0 / scale;
+                assert!(call.top() >= place.top() && small.bottom() <= end, "{what}");
+            }
+        }
+    }
+
+    /// T67.45: the caller's number that was read in one transmission only is in the colour of what is not sure, with its tip, in the tiles and in the one
+    /// line; the run station's is not, a number read twice is not, and nothing moves.
+    #[test]
+    fn t6745_a_number_read_once_is_drawn_to_check_by_ear() {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let theme = Theme::dark();
+        let draw = |compact: bool, again: bool| {
+            let mut caller = sure_area();
+            let v = caller.exchange.as_mut().unwrap();
+            v.field = Some("300".into());
+            v.field_again = again;
+            let areas = cw_lang::qso::Areas {
+                run: sure_area(),
+                caller,
+            };
+            let extra = CardExtra {
+                compact,
+                ..CardExtra::default()
+            };
+            let mut h = 0.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(300.0);
+                let format = ExchangeFormat::RstSerial;
+                let clock = |t| format!("{t}");
+                let swap = SwapView::default();
+                show_exchange_with(ui, &areas, None, &[], &format, &theme, &clock, swap, &extra);
+                h = ui.cursor().top();
+            });
+            out.textures_delta.clear();
+            let of = |word: &str| {
+                let color = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == word => {
+                        Some(t.galley.job.sections.first()?.format.color)
+                    }
+                    _ => None,
+                });
+                color.filter(|c| *c != egui::Color32::PLACEHOLDER)
+            };
+            (h, of("300"), of("14"), of(ONCE), of(DOUBT))
+        };
+        for compact in [false, true] {
+            let once = draw(compact, false);
+            let twice = draw(compact, true);
+            assert_eq!(once.1, Some(theme.by_ear()), "{compact}");
+            assert_eq!(twice.1, Some(theme.text), "{compact}");
+            assert_eq!(once.2, Some(theme.text), "{compact}: the run station");
+            assert_eq!((once.3.is_some(), once.4.is_some()), (!compact, compact));
+            assert!(twice.3.is_none() && twice.4.is_none());
+            assert!((once.0 - twice.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn t6745_the_number_read_once_in_a_line_is_that_of_the_caller() {
+        let mut caller = sure_area();
+        let format = ExchangeFormat::RstSerial;
+        caller.exchange.as_mut().unwrap().field = Some("14".into());
+        let once = once_in_line(&caller, &format).unwrap();
+        let (a, b) = (egui::Color32::WHITE, egui::Color32::RED);
+        let job = |text: &str| line_job(text, egui::FontId::monospace(13.0), a, a);
+        let line = "DL1ABC: 5NN 14 | SP8ABC: 5NN 14 \u{b7} x";
+        let out = with_once(job(line), Some(&once), b);
+        assert_eq!(out.text, line.replace(" \u{b7}", "? \u{b7}"));
+        let red: Vec<_> = (out.sections.iter().filter(|s| s.format.color == b))
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
+        assert!(red == [29..31, 31..32], "{red:?}");
+        assert_eq!(with_once(job(line), None, b).sections.len(), 1);
+        // the row of a channel has no report, and the same number of the run station is not marked
+        let row = with_once(job(" 480 DL1ABC 14 | F5XYZ 14"), Some(&once), b);
+        assert_eq!(row.text, " 480 DL1ABC 14 | F5XYZ 14?");
+        assert_eq!(row.sections[1].byte_range.start.0, 23);
+        caller.exchange.as_mut().unwrap().field_again = true;
+        assert!(once_in_line(&caller, &format).is_none());
     }
 
     /// T67.16: while the second opinion has not judged a value of the card, the heading says "1st reading" beside the title, in every language and at every
@@ -4105,13 +4909,17 @@ mod tests {
             note: None,
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         };
         let mut lines = Vec::new();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut copied = None;
             for call in ["K1A", "DL1ABC"] {
+                let fit = line_fit(ui, &[], f32::INFINITY, false);
                 lines.push(paint_area_line(
                     ui,
+                    fit,
                     "CQ",
                     "CQ",
                     &[
@@ -4185,6 +4993,8 @@ mod tests {
             note: None,
             first: None,
             unjudged: false,
+            read: None,
+            by_ear: false,
         };
         let wrong = |mut f: CardField| {
             f.warn = true;
@@ -4213,8 +5023,11 @@ mod tests {
                         let left = ui.cursor().left();
                         ui.allocate_ui(egui::vec2(INSIDE, 40.0), |ui| {
                             let mut copied = None;
+                            // the lines as wide as they are drawn in a panel of the usual width: nothing gives way
+                            let fit = line_fit(ui, &[], f32::INFINITY, false);
                             let rects = paint_area_line(
                                 ui,
+                                fit,
                                 txt().role_caller,
                                 "",
                                 fields,
@@ -4248,6 +5061,130 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// T67.38a: in every width the panel can have, both lines of the compact card hold the whole number, in one column, inside the area.
+    #[test]
+    fn t6738a_the_number_is_whole_in_every_width_of_the_panel() {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let theme = Theme::dark();
+        let field = |value: &str| CardField {
+            caption: "",
+            value: value.into(),
+            sent: None,
+            times: None,
+            alts: Vec::new(),
+            warn: false,
+            warn_note: None,
+            copy: value.into(),
+            note: None,
+            first: None,
+            unjudged: false,
+            read: None,
+            by_ear: false,
+        };
+        let areas = [
+            vec![field("DL1ABC/QRP"), field("599"), field("1034")],
+            vec![field("K1A"), field("5NN"), field("7")],
+        ];
+        // the frames of the panel, the card and the area take 64 points of the panel (300 points: 236 inside, as above)
+        let panels = [200.0_f32, 212.0, 243.0, 270.0, 300.0, 520.0];
+        for (panel, worked) in panels.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+            let room = panel - 64.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let left = ui.cursor().left();
+                let fit = line_fit(ui, &[&areas[0], &areas[1]], room, worked);
+                let mut columns = Vec::new();
+                for fields in &areas {
+                    ui.allocate_ui(egui::vec2(room, 40.0), |ui| {
+                        let mut copied = None;
+                        let rects = paint_area_line(
+                            ui,
+                            fit,
+                            "CQ",
+                            "",
+                            fields,
+                            &theme,
+                            &mut copied,
+                            worked.then_some("worked"),
+                        );
+                        let need = ui
+                            .painter()
+                            .layout_no_wrap(
+                                fields[2].value.clone(),
+                                egui::FontId::monospace(LINE_PT),
+                                theme.text,
+                            )
+                            .size()
+                            .x;
+                        assert!(rects[2].width() + 0.5 >= need, "{panel}: {rects:?}");
+                        assert!(rects[2].right() - left <= room + 0.5, "{panel}: {rects:?}");
+                        columns.push(rects[2].left());
+                    });
+                }
+                assert!(
+                    (columns[0] - columns[1]).abs() < 0.5,
+                    "{panel}: {columns:?}"
+                );
+                // nothing gives way before it has to
+                let whole = panel >= 270.0;
+                assert_eq!(fit.rst_pt >= LINE_PT && fit.role, whole, "{panel}: {fit:?}");
+                // the mark of a station worked before is there in every width, and the callsign keeps some letters
+                assert!(!worked || fit.role_w >= mark_w(ui), "{panel}: {fit:?}");
+                assert!(fit.call_w >= 30.0, "{panel}: {fit:?}");
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    /// T67.50: a callsign of up to ten characters stands whole in the compact line at the default width of the panel, read or taken from the list, with the
+    /// sign of a station worked before and without it; seven characters keep the full size, and the columns do not move.
+    #[test]
+    fn t6750_a_long_callsign_is_whole_in_the_compact_line() {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let theme = Theme::dark();
+        let mut columns = Vec::new();
+        for (call, listed) in [
+            ("DL1ABC", false),
+            ("DL12ABC", false),
+            ("LZ1ABC/P", false),
+            ("LZ1ABC/P", true),
+            ("DL/SP9ABC", false),
+            ("SP9ABC/QRP", false),
+            ("SP9ABC/QRP", true),
+        ] {
+            let mut area = sure_area();
+            area.call = Some(call.into());
+            let format = ExchangeFormat::RstZone;
+            let mut fields = area_fields(&area, &AreaFirst::default(), &format);
+            assert_eq!(fields[0].value, call);
+            fields[0].read = listed.then(|| "SP9ABD".into());
+            for worked in [None, Some("worked")] {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let fit = line_fit(ui, &[&fields], 236.0, worked.is_some());
+                    let mut copied = None;
+                    let line =
+                        paint_area_line(ui, fit, "CQ", "", &fields, &theme, &mut copied, worked);
+                    columns.push(line[1].left());
+                });
+                out.textures_delta.clear();
+                let drawn = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == call => Some(t.galley.clone()),
+                    _ => None,
+                });
+                let galley = drawn.expect("the callsign is drawn");
+                assert!(!galley.elided, "{call} {listed} {worked:?}");
+                let pt = galley.job.sections[0].format.font_id.size;
+                assert!(pt >= 12.0, "{call} {listed}: {pt}");
+                assert!(listed || call.len() > 7 || pt == LINE_PT, "{call}: {pt}");
+            }
+        }
+        assert!(
+            columns.iter().all(|c| (c - columns[0]).abs() < 0.5),
+            "{columns:?}"
+        );
     }
 
     /// UX38b-7: the note of the swap sits in the heading row, so the card is as high with it as without it.
@@ -4476,6 +5413,98 @@ mod tests {
         }
     }
 
+    /// T67.46a: "call now" stands for four seconds, and nothing under it may move for that.
+    #[test]
+    fn the_dx_card_has_the_same_height_while_the_station_is_free() {
+        use crate::strings::{with_lang, Lang};
+        let theme = Theme::dark();
+        for lang in Lang::ALL {
+            with_lang(lang, || {
+                let ctx = egui::Context::default();
+                crate::glyphs::install(&ctx);
+                let frame = |now_s: f64, no_call: bool| {
+                    let view = DxView {
+                        free_since: Some(10.0),
+                        ..DxView::default()
+                    };
+                    let mut at = egui::Rect::NOTHING;
+                    let mut out = ctx.run_ui(Default::default(), |ui| {
+                        ui.set_max_width(240.0);
+                        let card = ui.scope(|ui| {
+                            let mut out = DxCardOut::default();
+                            let measured = DxMeasured {
+                                no_call,
+                                ..DxMeasured::default()
+                            };
+                            show_dx_now(ui, &view, &measured, now_s, &theme, &mut out);
+                        });
+                        at = card.response.rect;
+                    });
+                    out.textures_delta.clear();
+                    at.size()
+                };
+                frame(11.0, false);
+                assert_eq!(frame(11.0, false), frame(20.0, false), "{lang:?}");
+                // T67.46d: and so it is with the request for the callsign in that place
+                assert_eq!(frame(11.0, true), frame(20.0, true), "{lang:?}");
+                assert_eq!(frame(20.0, false), frame(20.0, true), "{lang:?}");
+            });
+        }
+    }
+
+    /// T67.46a: the time of the callsign and of the first word of the exchange, not of the paragraph they are in.
+    #[test]
+    fn the_lists_show_the_time_of_the_words_and_not_of_their_paragraph() {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let view = DxView {
+            worked: vec![cw_lang::dxwatch::DxWorked {
+                call: "SP9XYZ".into(),
+                t: 95.0,
+                t_start: 5.0,
+                partial: false,
+            }],
+            ..DxView::default()
+        };
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let draw = |ui: &mut egui::Ui| {
+            let (at, mut out) = Default::default();
+            let clock = crate::recording::mmss;
+            dx_worked(
+                ui,
+                &view,
+                &at,
+                "",
+                &|_| None,
+                &Theme::dark(),
+                &clock,
+                &mut out,
+            );
+        };
+        let mut texts = String::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input(), |ui| draw(ui));
+            out.textures_delta.clear();
+            texts.clear();
+            out.shapes
+                .iter()
+                .for_each(|s| collect(&s.shape, &mut texts));
+        }
+        assert!(texts.contains("01:35  SP9XYZ"), "{texts}");
+    }
+
     #[test]
     fn the_listening_value_is_dimmed_only_after_two_minutes() {
         // T23.7: `listen_style(age_s)`: the value is bright for two minutes, then in the dim colour
@@ -4663,6 +5692,75 @@ mod tests {
         };
         let (a, b) = (height_of(quiet), height_of(busy));
         assert!((a - b).abs() < 0.5, "{a} against {b}");
+    }
+
+    /// T67.46d: under a callsign of the list stands what the card has read, in the tiles and in the line of a low window; the card stays as high as it was, and
+    /// no frame says that the callsign is sure.
+    #[test]
+    fn what_the_card_has_read_stands_under_the_callsign_of_the_list() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().into(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let theme = Theme::dark();
+        let draw = |compact: bool, width: f32, read: Option<&str>| {
+            let ctx = egui::Context::default();
+            crate::glyphs::install(&ctx);
+            let area = |call: &str| cw_lang::qso::Area {
+                call: Some(call.into()),
+                to: None,
+                exchange: Some(view()),
+            };
+            let areas = cw_lang::qso::Areas {
+                run: area("DL1ABC"),
+                caller: area("K1ABC"),
+            };
+            let extra = CardExtra {
+                compact,
+                read: [None, read.map(str::to_string)],
+                ..CardExtra::default()
+            };
+            let size = egui::vec2(width, 800.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut height = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let (top, clock) = (ui.cursor().top(), |t: f64| format!("{t}"));
+                let (format, swap) = (ExchangeFormat::RstZone, SwapView::default());
+                show_exchange_with(ui, &areas, None, &[], &format, &theme, &clock, swap, &extra);
+                height = ui.cursor().top() - top;
+            });
+            out.textures_delta.clear();
+            let mut shown = Vec::new();
+            let mut edges = Vec::new();
+            for c in &out.shapes {
+                texts(&c.shape, &mut shown);
+                if let egui::Shape::Rect(r) = &c.shape {
+                    edges.push(r.stroke.color);
+                }
+            }
+            (height, shown, edges)
+        };
+        for (compact, width) in [(false, 340.0), (false, 248.0), (true, 340.0), (true, 248.0)] {
+            let what = format!("compact {compact}, {width}");
+            let (plain, _, sure) = draw(compact, width, None);
+            let (height, shown, edges) = draw(compact, width, Some("K1ABE"));
+            assert!((plain - height).abs() < 0.5, "{what}: {plain}, {height}");
+            let of = |text: &str| shown.iter().find(|t| t.0 == text).map(|t| t.1);
+            let (call, read) = (of("K1ABC").expect(&what), of("K1ABE").expect(&what));
+            assert!(read.center().y > call.center().y, "{what}");
+            assert!(read.height() < 0.75 * call.height(), "{what}");
+            assert!((read.left() - call.left()).abs() < 2.0, "{what}");
+            let green = |edges: &[egui::Color32]| edges.iter().filter(|e| **e == theme.ok).count();
+            assert_eq!(green(&sure), green(&edges) + 1, "{what}");
+        }
     }
 
     #[test]
@@ -5309,7 +6407,7 @@ mod tests {
 
     #[test]
     fn only_the_dx_area_has_the_line_and_only_below_900_points() {
-        let dir = std::env::temp_dir().join(format!("cw-app-dxline-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-dxline-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = crate::app::CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -5323,6 +6421,33 @@ mod tests {
         );
         let line = app.narrow_dx_line(800.0).expect("the line");
         assert!(line.text.starts_with("ZL7DX"), "{}", line.text);
+        assert!(!line.free);
+        // T67.46d, T67.50: the callsign is asked for where the field is empty, with one signal and with several, in CW only
+        for (mode, rtty, call, asked) in [
+            (crate::settings::ModeChoice::Single, false, "", true),
+            (crate::settings::ModeChoice::Single, false, "zl7dx", false),
+            (crate::settings::ModeChoice::Multi, false, " ", true),
+            (crate::settings::ModeChoice::Multi, false, "zl7dx", false),
+            (crate::settings::ModeChoice::Single, true, "", false),
+        ] {
+            app.mode = mode;
+            app.extra.rtty_enabled = rtty;
+            app.extra.dx_call = call.into();
+            assert_eq!(app.dx_call_wanted(), asked, "{mode:?} {call:?}");
+            let line = app.narrow_dx_line(800.0).expect("the line");
+            assert_eq!(line.no_call, asked, "{mode:?} {call:?}");
+            assert!(line.has_words(), "the request or the place of the words");
+            for (free, words) in [(false, false), (true, true)] {
+                let suggest = Some("ZL7DX".to_string());
+                let beside = DxLine {
+                    free,
+                    suggest,
+                    ..app.narrow_dx_line(800.0).expect("the line")
+                };
+                assert_eq!(beside.has_words(), words, "beside the button, {free}");
+            }
+        }
+        app.extra.rtty_enabled = false;
         app.extra.side_card = "exchange".into();
         assert!(app.narrow_dx_line(800.0).is_none());
     }
@@ -5535,7 +6660,7 @@ mod tests {
                             && ui.input(|i| i.key_pressed(egui::Key::End));
                     seen.above = ui.button("above").id;
                     seen.picked =
-                        show_channel_list(ui, &cards, selected, false, &F::RstZone, &theme);
+                        show_channel_list(ui, &cards, &[], selected, false, &F::RstZone, &theme);
                     seen.below = ui.button("below").id;
                     seen.lines = drawn;
                 },
@@ -5608,6 +6733,38 @@ mod tests {
             channel_line_prefix(1100.4, "K3LR: 5NN 05 | –"),
             "1100: K3LR: 5NN 05 | –"
         );
+    }
+
+    /// The channel of an IQ recording has a radio frequency: kHz with the hertz and the decimal mark of the language, as in the rows of the text.
+    #[test]
+    fn a_radio_frequency_in_the_list_of_channel_cards_is_in_khz() {
+        use cw_lang::exchange::ExchangeFormat as F;
+        let mut m = cw_lang::qso::QsoBank::new(F::RstZone, "");
+        m.set_per_channel(true);
+        let toks = cw_core::token::encode("CQ TEST DL1ABC TEST ").unwrap();
+        for (i, t) in toks.into_iter().enumerate() {
+            let c = cw_core::decoder::DecodedChar::new(t, 0.1 * i as f64, 0.9);
+            m.push(0, &c);
+        }
+        m.tick(3.0);
+        let mut card = m.channel_cards(None).remove(0);
+        for (hz, pl, en) in [
+            (7_011_496.2, "7011,496", "7011.496"),
+            (600.4, " 600", " 600"),
+        ] {
+            card.hz = hz;
+            for (lang, want) in [
+                (crate::strings::Lang::Pl, pl),
+                (crate::strings::Lang::En, en),
+            ] {
+                crate::strings::with_lang(lang, || {
+                    let line = channel_line(&card, &F::RstZone);
+                    assert!(line.starts_with(&format!("{want}  DL1ABC")), "{line}");
+                    let one = channel_line_prefix(hz, "DL1ABC | –");
+                    assert_eq!(one, format!("{}: DL1ABC | –", want.trim()));
+                });
+            }
+        }
     }
 
     #[test]

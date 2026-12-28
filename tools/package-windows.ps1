@@ -1,14 +1,12 @@
-# Assembles and verifies the Windows package, on the computer of a developer or in the release workflow of the public
-# repository (.github/workflows/release.yml there; the private one uses no GitHub Actions). Run from the repository
+# Assembles and verifies the Windows packages locally or in the release workflow. Run from the repository
 # root after: cargo build --profile dist -p cw-app -p cw-cli --features cw-cli/audio
-# The SDR helper cw-sdr-soapy.exe is built here (cargo build --profile dist -p cw-sdr-soapy --features soapy) and always goes
-# into the package. That needs SoapySDR (headers and SoapySDR.lib, e.g. PothosSDR) on the build machine; without it the
-# script stops. -SkipSdr leaves the helper out (a machine without SoapySDR).
+# Builds the standard ZIP and two portable SDR ZIPs. -SkipSdr builds the standard ZIP without the helper.
 # Whatever goes wrong throws; the script ends with exit code 0 only when the package is ready.
 param([switch]$SkipSdr)
 
 Remove-Item ModernCwDecoder -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item ModernCwDecoder-windows-x64.zip -Force -ErrorAction SilentlyContinue
+Remove-Item ModernCwDecoder-With-SDR-Support-windows-x64.zip, ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip -Force -ErrorAction SilentlyContinue
 Remove-Item selfcheck.txt -Force -ErrorAction SilentlyContinue
 
 # --- assemble ---
@@ -19,18 +17,27 @@ foreach ($exe in "cw-app.exe", "cw-cli.exe") {
   if (-not (Test-Path "target/dist/$exe")) { throw "missing target/dist/$exe" }
   Copy-Item "target/dist/$exe" $d
 }
-# the SDR helper (M44, T44.8) goes into the package when it was built (cargo build --profile dist -p cw-sdr-soapy --features soapy);
-# the program starts it only from its own folder under this fixed name (docs/security.md). SoapySDR itself and the drivers
-# are installed by the user (docs/sdr.md), so no DLL of theirs is copied here.
+# The standard ZIP includes the helper. The runtime goes into the two portable SDR ZIPs below.
 if (-not $SkipSdr) {
-  Write-Host "building cw-sdr-soapy (needs SoapySDR on this machine; -SkipSdr leaves it out)"
-  & cargo build --profile dist --locked -p cw-sdr-soapy --features soapy
-  if ($LASTEXITCODE -ne 0) { throw "cargo build of cw-sdr-soapy failed (is SoapySDR installed? see guide/building.md, 'SDR receiver helper'); use -SkipSdr to package without it" }
-}
-if (Test-Path "target/dist/cw-sdr-soapy.exe") {
-  Copy-Item "target/dist/cw-sdr-soapy.exe" $d
-} elseif (-not $SkipSdr) {
-  throw "target/dist/cw-sdr-soapy.exe is missing after the build"
+  $sdrRuntimeDirectory = "target/windows-sdr-$([guid]::NewGuid())"
+  & "$PSScriptRoot/build-windows-sdr.ps1" -OutputDirectory $sdrRuntimeDirectory
+  $sdrRuntimeDirectory = (Resolve-Path -LiteralPath $sdrRuntimeDirectory).Path
+  $oldSoapyRoot = $env:SOAPY_SDR_ROOT
+  $oldTargetDir = $env:CARGO_TARGET_DIR
+  $helper = "$sdrRuntimeDirectory/cargo/dist/cw-sdr-soapy.exe"
+  try {
+    $env:SOAPY_SDR_ROOT = "$sdrRuntimeDirectory/sdk"
+    $env:CARGO_TARGET_DIR = "$sdrRuntimeDirectory/cargo"
+    & cargo build --profile dist --locked -p cw-sdr-soapy --features soapy
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build of cw-sdr-soapy failed' }
+    Copy-Item -LiteralPath $helper -Destination $d
+    # This helper has its dependencies next to it. Exclude PATH and the working directory from its initial DLL search.
+    & cargo rustc --profile dist --locked -p cw-sdr-soapy --features soapy --bin cw-sdr-soapy -- -C link-arg=/DEPENDENTLOADFLAG:0xA00
+    if ($LASTEXITCODE -ne 0) { throw 'cargo rustc of the portable cw-sdr-soapy failed' }
+  } finally {
+    $env:SOAPY_SDR_ROOT = $oldSoapyRoot
+    $env:CARGO_TARGET_DIR = $oldTargetDir
+  }
 }
 # the language model of "Revise as it goes", on by default (T48.10, T48.13); the word lists are copied with the data below
 $rollingLm = "models/lm-ragchew-open-v2.json"
@@ -119,6 +126,13 @@ Copy-Item "models/lm-v1.json" "$d/models"
 if (-not (Test-Path $rollingLm)) { throw "$rollingLm (the language model of 'Revise as it goes', on by default) is missing: it is part of the repository, or of the model zip since T48.13 (an older zip does not have it)" }
 New-Item -ItemType Directory -Path "$d/models" -Force | Out-Null
 Copy-Item $rollingLm "$d/models"
+# the conversations that are not in English (T74.5): the program works without it, and reads them as English ones then
+$foreignLm = "models/lm-ragchew-foreign-v2.json"
+if (Test-Path $foreignLm) {
+  Copy-Item $foreignLm "$d/models"
+} else {
+  Write-Warning "$foreignLm is missing (a model zip from before T74.5 does not have it): every conversation will be read as an English one"
+}
 # the callsign book: the pinned copy in databases/ (a private repository), else the copy of an earlier
 # download in data/scp/, else a download with tools/scp/update.py
 $scpBook = "data/scp/MASTER.SCP"
@@ -233,6 +247,9 @@ for ($try = 1; $try -le 8; $try++) {
 # keep the verified tree next to the zip for direct use
 Remove-Item ModernCwDecoder -Recurse -Force
 Copy-Item verify/ModernCwDecoder ModernCwDecoder -Recurse
+if (-not $SkipSdr) {
+  & "$PSScriptRoot/package-windows-sdr.ps1" -RuntimeDirectory $sdrRuntimeDirectory -StandardDirectory "$PWD/ModernCwDecoder" -Helper $helper
+}
 Write-Host "OK: ModernCwDecoder\ and ModernCwDecoder-windows-x64.zip are ready"
 # GitHub ends a PowerShell step with the exit code of the last program that ran. Here that is the informational check of the SDR
 # helper, 1 without a receiver: the release v0.0.3 stopped on it with a package that was ready.

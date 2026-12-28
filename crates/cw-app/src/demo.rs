@@ -954,7 +954,7 @@ mod tests {
                 egui::Color32::from_rgb(1, 2, 3),
             ],
         );
-        let path = std::env::temp_dir().join(format!("cw-app-ppm-{}.ppm", std::process::id()));
+        let path = cw_testkit::temp_dir().join(format!("cw-app-ppm-{}.ppm", std::process::id()));
         write_ppm(&path, &img).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), want);
         std::fs::remove_file(&path).ok();

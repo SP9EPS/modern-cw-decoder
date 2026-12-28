@@ -19,8 +19,8 @@ use cw_sim::fist::{fist_cells, fist_scenario};
 use cw_sim::profile_text::{Traffic, DX_CALL};
 use cw_sim::ragchew_long::{long_scenario, LONG_SEED_MACHINE, LONG_SNR_IDX, LONG_SUITE, LONG_WPMS};
 use cw_sim::ragchew_open::{
-    open_lead_in_s, open_scenario, open_scenario_v1, OPEN_LEAD_IN_BASE_S, OPEN_SEED_MACHINE,
-    OPEN_SUITE, OPEN_SUITE_V1, OPEN_WPMS,
+    open_lead_in_s, open_scenario, open_scenario_v1, own_scenario, OPEN_LEAD_IN_BASE_S,
+    OPEN_SEED_MACHINE, OPEN_SUITE, OPEN_SUITE_V1, OPEN_WPMS,
 };
 use cw_sim::render::render;
 use cw_sim::scenario::Scenario;
@@ -240,6 +240,8 @@ pub(crate) struct ClipRes {
     rolling: Option<RollingCount>,
     /// With `--second-lm`: how many revisions have the text of the second opinion (no measure reads it).
     second: Option<u64>,
+    /// With `--second-foreign`: how many second readings were made with the knowledge of foreign conversations.
+    foreign: Option<u64>,
 }
 
 /// The counts of the rolling option for one clip.
@@ -459,6 +461,45 @@ fn apply_lead_in(
             bail!("the lead-in ({opt}) must be between 0 and {MAX_LEAD_IN_S} seconds, got {l}");
         }
         c.sc.lead_in_s = l;
+    }
+    Ok(())
+}
+
+/// `--open-texts`: the clips of `ragchew-open-v1-draft` with the texts of a file, a few sentences a line ([`own_scenario`]); the speeds, the SNRs
+/// and the seeds stay. An error for another suite and for a file without a text.
+fn apply_open_texts(
+    clips: &mut [Clip],
+    family: Family,
+    file: Option<&Path>,
+    known: &HashSet<String>,
+) -> Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    if family != Family::RagchewOpen {
+        bail!("--open-texts applies to --suite {OPEN_SUITE} only");
+    }
+    let texts = cw_core::limits::read_text_capped(file, cw_core::limits::MAX_TEXT_FILE_BYTES)
+        .with_context(|| format!("reading {}", file.display()))?;
+    let lines = texts.lines().map(str::trim);
+    let texts: Vec<String> = lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    if texts.is_empty() {
+        bail!("{} has no text", file.display());
+    }
+    for c in clips {
+        let is_speed = |w: &f64| (w - c.wpm).abs() < 1e-9;
+        let wpm_idx = OPEN_WPMS.iter().position(is_speed).unwrap_or(0);
+        let hand = c.sc.primary.fist.kind != cw_sim::keying::FistKind::Machine;
+        let is_known = |w: &str| known.contains(w);
+        c.sc = own_scenario(&texts, hand, c.snr_idx, wpm_idx, c.clip, &is_known)
+            .ok_or_else(|| anyhow!("no text for a clip in {}", file.display()))?
+            .0;
+        if let Err(e) = cw_core::token::encode(&c.sc.primary.text) {
+            bail!("{}: {:?}: {e}", file.display(), c.sc.primary.text);
+        }
     }
     Ok(())
 }
@@ -897,6 +938,9 @@ fn decode_clip(
         timeline: timeline_rec,
         rolling: rolling_count,
         second: context.and_then(|c| c.second.as_ref()).map(|_| again),
+        foreign: (context.and_then(|c| c.second.as_ref()))
+            .and_then(|s| s.foreign.as_ref())
+            .map(|_| e.foreign_readings()),
     })
 }
 
@@ -942,7 +986,12 @@ pub(crate) fn context_config(a: &BenchArgs) -> Result<ContextConfig> {
         abbrev_path: None,
         word_bonus: 0.0,
         word_letter_bonus: 0.0,
-        second: crate::engine_args::second_opinion(a.second_lm.as_deref(), rolling),
+        second: crate::engine_args::second_opinion(
+            a.second_lm.as_deref(),
+            rolling,
+            a.second_foreign.as_deref(),
+            a.later_sound,
+        ),
     };
     // the word scorer (T48.7) acts in the general profile only (a warning otherwise, the run
     // as without)
@@ -1015,6 +1064,9 @@ fn clips_json(res: &[ClipRes]) -> serde_json::Value {
             if let (Some(n), Some(o)) = (r.second, v.as_object_mut()) {
                 o.insert("second".to_string(), json!(n));
             }
+            if let (Some(n), Some(o)) = (r.foreign, v.as_object_mut()) {
+                o.insert("foreign".to_string(), json!(n));
+            }
             v
         })
         .collect();
@@ -1047,6 +1099,9 @@ fn dump_json(res: &[ClipRes], cell_filter: Option<&str>) -> serde_json::Value {
                 o.insert("fist".to_string(), json!(f.kind));
                 o.insert("char_gap".to_string(), json!(f.char_gap));
                 o.insert("word_gap".to_string(), json!(f.word_gap));
+            }
+            if let (Some(n), Some(o)) = (r.foreign, v.as_object_mut()) {
+                o.insert("foreign".to_string(), json!(n));
             }
             v
         })
@@ -1244,6 +1299,7 @@ pub(crate) fn run(
             clips_range,
             &known,
         )?;
+        apply_open_texts(&mut clips, family, a.open_texts.as_deref(), &known)?;
         apply_lead_in(&mut clips, family, a.lead_in_s, a.lead_in_rotate)?;
         let scp_path = match family {
             Family::InBook => Some(write_book(&dir, "book.txt", &scp, &clips)?),
@@ -1273,7 +1329,12 @@ pub(crate) fn run(
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
-            second: crate::engine_args::second_opinion(a.second_lm.as_deref(), rolling),
+            second: crate::engine_args::second_opinion(
+                a.second_lm.as_deref(),
+                rolling,
+                a.second_foreign.as_deref(),
+                a.later_sound,
+            ),
         });
         if let Some(c) = cfg.as_mut() {
             a.words.apply(c);
@@ -1360,6 +1421,9 @@ pub(crate) fn run(
             }
             if let (true, Some(o)) = (a.lead_in_rotate, j.as_object_mut()) {
                 o.insert("lead_in_rotate".to_string(), json!(true));
+            }
+            if let (Some(p), Some(o)) = (&a.open_texts, j.as_object_mut()) {
+                o.insert("open_texts".to_string(), json!(p.display().to_string()));
             }
             if let (Some((late, settled)), Some(o)) = (rolling_totals, j.as_object_mut()) {
                 o.insert("rolling".to_string(), json!(true));
@@ -2472,7 +2536,7 @@ mod tests {
             &known,
         )
         .unwrap();
-        let dir = std::env::temp_dir().join(format!("cw-bench-ctx-test-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-bench-ctx-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = write_book(&dir, "b.txt", &["AA1AA".to_string()], &inb).unwrap();
         let lines: Vec<String> = parse_scp(&std::fs::read_to_string(&p).unwrap());

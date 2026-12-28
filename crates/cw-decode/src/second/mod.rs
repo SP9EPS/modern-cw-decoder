@@ -20,6 +20,8 @@
 //! ```
 
 mod batch;
+mod beside;
+mod breaks;
 mod calls;
 mod code;
 mod coherent;
@@ -34,11 +36,13 @@ mod language;
 mod level;
 mod live;
 mod net;
+mod pace;
 mod receiver;
 mod signal;
 mod spectra;
 mod starts;
 mod tidy;
+mod tongue;
 mod tracks;
 mod words;
 
@@ -47,11 +51,13 @@ pub(crate) use code::dots;
 pub use config::{Channel, SecondConfig};
 pub use desk::Desk;
 pub use heard::HeardCalls;
+pub use live::MANY_WAIT;
 pub(crate) use live::{End, Job, Sound, Trust};
 pub use words::WordTree;
 
 use crate::error::DecodeError;
 use batch::NOTHING;
+use beside::Side;
 use code::Code;
 use coherent::{Coherent, Path, Place, Room};
 use cw_core::consts::{FS, VOCAB};
@@ -248,10 +254,13 @@ pub struct SecondReader {
     classes: [Fist; 5],
     banks: Banks,
     tones: Bank,
+    side: Side,
     turns: Option<live::Turns>,
     desk: Option<Arc<Desk>>,
     /// What tells it from another reader ([`Desk`]); made when it is first asked for.
     mark: OnceLock<u64>,
+    /// What it knows about conversations that are not in English.
+    foreign: tongue::Foreign,
 }
 
 impl SecondReader {
@@ -270,9 +279,11 @@ impl SecondReader {
             classes: classes(),
             banks: Banks::new(cfg.tone_search_hz),
             tones: tones(),
+            side: Side::new(),
             turns: None,
             desk: None,
             mark: OnceLock::new(),
+            foreign: tongue::Foreign::default(),
             cfg,
         })
     }
@@ -302,6 +313,13 @@ impl SecondReader {
     pub fn in_turns(mut self, at_once: usize, wait: Duration) -> SecondReader {
         self.turns = Some(live::Turns::new(at_once, wait));
         self
+    }
+
+    /// Whether it reads for channels on the air: on threads, some of them in turns, or in another worker. There a reading may come too late; a file or a
+    /// measurement waits for each. `None`: it does not; else whether it reads on threads.
+    pub(crate) fn is_live(&self) -> Option<bool> {
+        let on_threads = self.turns.is_some();
+        (on_threads || self.desk.is_some()).then_some(on_threads && self.desk.is_none())
     }
 
     /// A text (tokens) of which the network is sure ([`is_sure`]) was heard on a channel and ended at `at_s`: its callsigns are
@@ -362,6 +380,18 @@ impl SecondReader {
             tone_hz,
             offset_hz,
         })
+    }
+
+    /// Whether another station sends in these rows of the clip at the same time as ours and close to it (SPEC §35, "Obca stacja obok").
+    fn has_other_station(&self, clip: &Prepared, rows: [usize; 2]) -> bool {
+        let noise = match &clip.noise {
+            Noise::Flat(level) => *level,
+            Noise::Behind(v) => v.iter().sum::<f64>() / v.len().max(1) as f64,
+            Noise::Unknown => return false,
+        };
+        // 16 ms a row, 500 samples a second
+        let part = rows.map(|row| 8 * row);
+        self.side.is_there(&clip.b, part, clip.offset_hz, noise)
     }
 
     /// Reads a clip. `net` = log-probabilities of the network for the sound of the clip at its tone, rows of [`VOCAB`] values
@@ -540,9 +570,36 @@ impl SecondReader {
         glued::divided(&self.calls, whole, text)
     }
 
-    /// Whether `before` and `after`, written as one word, are divided right between them (SPEC §35, "Słowa sklejone").
+    /// Whether a space is missing beside a `=` of `text`, whose first word begins with `before` (SPEC §35, "Słowa sklejone").
+    fn has_glued_break(&self, before: &[u8], text: &[u8]) -> bool {
+        self.cfg.divide && breaks::is_glued(&self.calls, before, text)
+    }
+
+    /// Whether a space is missing between `before` and `after` because of a `=` beside it.
+    fn has_break_between(&self, before: &[u8], after: &[u8]) -> bool {
+        self.cfg.divide && breaks::is_border(&self.calls, before, after)
+    }
+
+    /// Whether `before` and `after`, written as one word, are divided right between them (SPEC §35, "Słowa sklejone"). A `=` ends a word.
     fn divides(&self, before: &[u8], after: &[u8]) -> bool {
+        let (before, after) = (breaks::after_last(before), breaks::before_first(after));
         self.cfg.divide && glued::is_border(&self.calls, before, after)
+    }
+
+    /// Whether a callsign of the list lies in `before` and `after` together, or may: when `after` is not `whole`, it goes on
+    /// ([`glued::has_call_across`]).
+    fn has_call_across(&self, before: &[u8], after: &[u8], whole: bool) -> bool {
+        glued::has_call_across(&self.calls, before, after, whole)
+    }
+
+    /// Which of the words on both sides of a silence are whole by themselves, and how long ([`glued::known_beside`]).
+    fn known_beside(&self, before: &[u8], after: &[u8], whole: bool) -> [Option<usize>; 2] {
+        glued::known_beside(&self.calls, before, after, whole)
+    }
+
+    /// Whether the number of a report stands behind a silence ([`glued::has_number_beside`]).
+    fn has_number_beside(&self, before: &[u8], after: &[u8]) -> bool {
+        glued::has_number_beside(before, after)
     }
 
     /// The text with the callsigns put right whose first sign lost its start; `None` = there is no such callsign.

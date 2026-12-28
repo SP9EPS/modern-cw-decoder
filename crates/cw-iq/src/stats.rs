@@ -508,7 +508,7 @@ mod tests {
     use std::path::PathBuf;
 
     pub(crate) fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-wide-stats-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-wide-stats-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d

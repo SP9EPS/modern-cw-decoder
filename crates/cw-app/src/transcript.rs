@@ -16,8 +16,10 @@ use crate::theme::Theme;
 use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
 use cw_lang::cty::CtyTable;
+use cw_lang::lines::TurnTracker;
 use cw_lang::revised::stretch;
 use cw_lang::turns::FastTurns;
+use cw_lang::wf_letters::Stamp;
 use std::ops::Range;
 
 pub use cw_engine::paragraph::utc_hms;
@@ -53,7 +55,7 @@ pub fn paragraphs(channels: &[ChannelView], anchor_unix_s: Option<f64>) -> Vec<P
         let mut start = 0;
         let mut last: Option<usize> = None;
         // pauses and RTTY carriage returns or line feeds after a letter (SPEC §17.4): `cw_lang::over`
-        let mut over = cw_lang::over::OverTracker::new();
+        let mut rows = cw_lang::over::RowTracker::new(c.stamp);
         let flush = |start: usize, end: usize, out: &mut Vec<Paragraph>| {
             let first = (start..end).find(|&i| c.chars[i].token != SPACE);
             if let Some(f) = first {
@@ -69,14 +71,11 @@ pub fn paragraphs(channels: &[ChannelView], anchor_unix_s: Option<f64>) -> Vec<P
             }
         };
         for (i, ch) in c.chars.iter().enumerate() {
+            let begins = rows.on_char(ch);
             if ch.token == SPACE {
-                if ch.line_break {
-                    over.line_break(ch.time_s);
-                }
                 continue;
             }
-            let t = ch.time_s;
-            if over.advance(t, t).new_paragraph && last.is_some() {
+            if begins && last.is_some() {
                 flush(start, i, &mut out);
                 start = i;
             }
@@ -107,7 +106,21 @@ pub fn paragraph_chars(
     highlights: &[Highlight],
     turns: &FastTurns,
 ) -> Vec<Vec<DChar>> {
+    lined_chars(ch, paras, revised, highlights, turns, None)
+}
+
+/// [`paragraph_chars`] for the screen: with `lines` (how the decoder stamps its letters) the characters at which the picture of a contest text begins a new
+/// line say so ([`DChar::begins`], `cw_lang::lines`, T67.45). The text is the same with it and without.
+pub fn lined_chars(
+    ch: &ChannelView,
+    paras: &[&Paragraph],
+    revised: bool,
+    highlights: &[Highlight],
+    turns: &FastTurns,
+    lines: Option<Stamp>,
+) -> Vec<Vec<DChar>> {
     let mut out: Vec<Vec<DChar>> = vec![Vec::new(); paras.len()];
+    let mut times: Vec<Vec<f64>> = vec![Vec::new(); paras.len()];
     if paras.is_empty() {
         return out;
     }
@@ -146,6 +159,23 @@ pub fn paragraph_chars(
                 .saturating_sub(1),
         };
         out[k].push(c);
+        times[k].push(t);
+    }
+    if let Some(stamp) = lines {
+        let mut tracker = TurnTracker::new(stamp);
+        let stations: Vec<f64> = (ch.chars.iter())
+            .filter_map(|c| tracker.on_char(c))
+            .collect();
+        for (k, (p, times)) in out.iter_mut().zip(&times).enumerate() {
+            let open = k + 1 == paras.len() && ch.unfinished();
+            let text = |c: &DChar| c.mark.is_none() && c.gone().is_none();
+            let shown: Vec<(f64, &str)> = (times.iter().zip(p.iter()))
+                .map(|(t, c)| (*t, if text(c) { c.text.as_str() } else { "" }))
+                .collect();
+            for i in cw_lang::lines::line_starts(&shown, &stations, open) {
+                p[i].begins = true;
+            }
+        }
     }
     // a space belongs between words: none at the start of a paragraph, also not after the sign that it starts with
     for p in &mut out {
@@ -184,8 +214,7 @@ fn join_signs(chars: &mut Vec<DChar>) {
     *chars = out;
 }
 
-/// For the screen: at most one space on each side of the sign of a gone text. Each of the texts that it stands for left its own, and the copy has
-/// them all.
+/// For the screen: at most one space on each side of the sign of a gone text. Each of the texts that it stands for left its own.
 fn one_space_beside_signs(chars: &mut Vec<DChar>) {
     if !chars.iter().any(|c| c.gone().is_some()) {
         return;
@@ -205,6 +234,18 @@ fn one_space_beside_signs(chars: &mut Vec<DChar>) {
         // the other side in the second turn, which also puts them in order again
         chars.reverse();
     }
+}
+
+/// For the copy of a transmission that a revision touched: one space between two words. A text that a revision took away left the space before it and
+/// the one after it (B19 of the second UX review: "QHX  SA6"). A text as it was sent keeps its spaces (RTTY).
+fn single_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != ' ' || !out.ends_with(' ') {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether there is anything to read among the characters to draw: a letter or the mark of a zone (a space and the sign of a gone text are nothing).
@@ -283,7 +324,7 @@ pub fn newest_text(
     for p in paras.iter().rev() {
         let ch = &channels[p.view];
         // only the last paragraph of a channel can have a word that is still being sent
-        let complete = left[p.view].is_some() || ch.closed || !ch.word_open;
+        let complete = left[p.view].is_some() || !ch.unfinished();
         let chars = left[p.view]
             .get_or_insert_with(|| {
                 let mine: Vec<&Paragraph> = paras.iter().filter(|q| q.view == p.view).collect();
@@ -331,11 +372,16 @@ pub fn copy_text(
         let chars = &texts[p.view][k];
         let spans = display_spans(chars, &channels[p.view].revisions, policy);
         // the runner-up readings and the signs of gone texts are not part of the text
-        let text: String = spans
+        let mut text: String = spans
             .iter()
             .filter(|s| !s.sup && !s.gone)
             .map(|s| s.text.as_str())
             .collect();
+        let touches =
+            |r: &crate::revision::AppliedRevision| r.t_start <= p.t_end_s && r.t_end >= p.t_start_s;
+        if revised && channels[p.view].revisions.iter().any(touches) {
+            text = single_spaces(&text);
+        }
         if text.trim().is_empty() {
             continue;
         }
@@ -481,9 +527,9 @@ pub struct TranscriptCtx<'a> {
     pub show_time: bool,
     /// Label each transmission with its sender when the text says who it is (T15.19).
     pub sender_labels: bool,
-    /// The operator's own callsign (its transmissions are labelled "JA").
+    /// The operator's own callsign (its transmissions are labelled with the word of `sender_me`).
     pub my_call: &'a str,
-    /// When the operator transmitted by the PTT of the radio (T40.9): a paragraph that touches such a stretch is labelled "JA" as well.
+    /// When the operator transmitted by the PTT of the radio (T40.9): a paragraph that touches such a stretch is labelled so as well.
     pub tx: &'a cw_lang::txgate::TxGate,
     /// Stream times of the operator's "decoded wrongly" marks.
     pub marks: &'a [f64],
@@ -496,6 +542,8 @@ pub struct TranscriptCtx<'a> {
     /// Where the receiver was the neural CW decoder in the single-signal mode, by stream time: only text that came from it is dimmed
     /// (a paragraph of the classic decoder or of RTTY stays plain after a switch of the receiver, and the other way round).
     pub dim_scope: &'a DimScope,
+    /// A CQ, a TU and another station begin a new line of the picture (T67.45, the Contest area in CW).
+    pub lines: bool,
 }
 
 /// The stretches of stream time in which dimming could apply (B2): the receiver was the neural CW decoder, and not the Multi mode
@@ -670,11 +718,15 @@ pub fn truncate_label(label: &str, max: usize) -> String {
     s
 }
 
-/// The sender of a transmission from its text (`None` when the text does not say).
-pub fn sender_of(spans: &[Span]) -> Option<String> {
-    let text = spans.iter().filter(|s| !s.gone);
+/// The sender of a transmission from its text (`None` when the text does not say). A word that is still being sent (`word_open`) is not read: half
+/// a callsign is another callsign (as on the page).
+pub fn sender_of(spans: &[Span], word_open: bool) -> Option<String> {
+    let text = spans.iter().filter(|s| !s.gone && !s.sup);
     let text: String = text.map(|s| s.text.as_str()).collect();
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    if word_open && !text.ends_with(char::is_whitespace) {
+        words.pop();
+    }
     cw_lang::qsonotes::paragraph_sender(&words)
 }
 
@@ -724,7 +776,14 @@ pub fn show_transcript(
     let mut texts: Vec<Vec<Vec<DChar>>> = Vec::new();
     for (i, ch) in shown.iter().enumerate() {
         let mine: Vec<&Paragraph> = paras.iter().filter(|p| p.view == i).collect();
-        let mut chars = paragraph_chars(ch, &mine, revised, cx.highlights, cx.turns);
+        let mut chars = lined_chars(
+            ch,
+            &mine,
+            revised,
+            cx.highlights,
+            cx.turns,
+            ch.stamp.filter(|_| cx.lines),
+        );
         chars.iter_mut().for_each(one_space_beside_signs);
         texts.push(chars);
     }
@@ -791,8 +850,12 @@ pub fn show_transcript(
     let old_heights = view.heights.clone();
     let mut clicked = None;
     let out = egui::ScrollArea::vertical()
+        // a place of its own: without it the text of one signal took over the place of the table of "Many", which is at its top
+        .id_salt(("transcript", only))
         .auto_shrink([false, false])
         .stick_to_bottom(true)
+        // the jump to the newest row is made at once: while an animated one lasts, the view does not stay at the end, and the rows that come then leave it behind
+        .animated(!jump)
         .show_viewport(ui, |ui, viewport| {
             let visible = if known {
                 visible_range(&old_heights, viewport.min.y - 40.0, viewport.max.y + 40.0)
@@ -820,15 +883,23 @@ pub fn show_transcript(
                 }
                 let ch = &shown[p.view];
                 // the last word of the channel is finished by its pause (T34.31, `ChannelView::word_open`)
-                let last_complete = newest[p.view] != Some(i) || ch.closed || !ch.word_open;
-                let spans = match &rows[i] {
+                let last_complete = newest[p.view] != Some(i) || !ch.unfinished();
+                let lines = match &rows[i] {
                     Row::Told(_) => Vec::new(),
-                    Row::Sign { raw, .. } => vec![gone_span(raw, true)],
+                    Row::Sign { raw, .. } => vec![vec![gone_span(raw, true)]],
                     Row::Text => {
-                        classified_spans(&texts[p.view][k], &ch.revisions, policy, last_complete)
+                        let pieces = line_pieces(&texts[p.view][k]);
+                        let last = pieces.len().saturating_sub(1);
+                        (pieces.into_iter().enumerate())
+                            .map(|(j, piece)| {
+                                let complete = j < last || last_complete;
+                                classified_spans(piece, &ch.revisions, policy, complete)
+                            })
+                            .filter(|spans| !spans.is_empty())
+                            .collect()
                     }
                 };
-                if spans.is_empty() || (cx.hide_noise && is_noise(&texts[p.view][k])) {
+                if lines.is_empty() || (cx.hide_noise && is_noise(&texts[p.view][k])) {
                     heights[i] = ui.cursor().top() - y0;
                     continue;
                 }
@@ -860,8 +931,9 @@ pub fn show_transcript(
                     dim,
                     at_boundary: boundary[p.view] == Some(k),
                     marked: marked(p) || (i + 1..=last_told.unwrap_or(i)).any(told),
+                    word_open: !last_complete,
                 };
-                let (r, c) = draw_paragraph(ui, p, &spans, cx, look);
+                let (r, c) = draw_paragraph(ui, p, &lines, cx, look);
                 if c.is_some() {
                     clicked = c;
                 }
@@ -903,6 +975,25 @@ pub fn show_transcript(
     }
     let _ = size;
     clicked
+}
+
+/// The lines of a paragraph as they are drawn ([`DChar::begins`]), without the space at the end of a line that another one follows.
+fn line_pieces(chars: &[DChar]) -> Vec<&[DChar]> {
+    let mut starts: Vec<usize> = (0..chars.len())
+        .filter(|&i| i > 0 && chars[i].begins)
+        .collect();
+    starts.push(chars.len());
+    let mut from = 0;
+    let mut out = Vec::with_capacity(starts.len());
+    for to in starts {
+        let mut end = to;
+        while to < chars.len() && end > from && chars[end - 1].text == " " {
+            end -= 1;
+        }
+        out.push(&chars[from..end]);
+        from = to;
+    }
+    out
 }
 
 /// The index of the paragraph of a channel (among the channel's paragraphs, `texts` being their characters) that holds the first
@@ -953,13 +1044,105 @@ struct RowLook {
     at_boundary: bool,
     /// The operator marked it, or one that the row stands for, as decoded wrongly.
     marked: bool,
+    /// Its last word is still being sent.
+    word_open: bool,
 }
 
-/// Draws one paragraph; returns its response and the callsign clicked in it.
+/// Draws one line of a paragraph, which wraps where it has no room; returns the callsign clicked in it. `at_boundary`: the settled text ends in this line or in one
+/// after it; false when this line had the mark.
+fn draw_line(
+    ui: &mut egui::Ui,
+    spans: &[Span],
+    cx: &TranscriptCtx,
+    size: f32,
+    text_theme: &Theme,
+    at_boundary: &mut bool,
+) -> Option<String> {
+    let mut clicked = None;
+    let segs = crate::textpanel::without_row_start_spaces(segments_marked(spans, *at_boundary));
+    // the thin line before the first dimmed word, drawn at the left edge of the label that holds that word and nothing else
+    let mark = if *at_boundary {
+        boundary_segment(&segs)
+    } else {
+        None
+    };
+    *at_boundary &= mark.is_none();
+    if let [Segment::Job(only)] = segs.as_slice() {
+        let job = layout_job(only, size, text_theme);
+        let r = ui.add(egui::Label::new(job).wrap().selectable(true));
+        if mark.is_some() {
+            paint_boundary(ui, r.rect, false, size, text_theme);
+        }
+        return None;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mono = egui::FontId::monospace(size);
+        let space = ui.fonts_mut(|f| f.glyph_width(&mono, ' '));
+        for (si, seg) in segs.iter().enumerate() {
+            if crate::textpanel::gap_has_no_room(ui, seg, size, text_theme) {
+                continue;
+            }
+            let below = mark == Some(si) && crate::textpanel::goes_below(ui, seg, size, text_theme);
+            match seg {
+                Segment::Job(v) => {
+                    let r =
+                        ui.add(egui::Label::new(layout_job(v, size, text_theme)).selectable(true));
+                    if mark == Some(si) {
+                        paint_boundary(ui, r.rect, below, size, text_theme);
+                    }
+                }
+                Segment::Hovered(s) => {
+                    // the sign of a gone text has the room of one space on each side, that of the text or its own, and is not selected
+                    let beside =
+                        |i: usize, start: bool| segs.get(i).is_some_and(|x| !x.has_space(start));
+                    let room = |none: bool| if s.gone && none { space } else { 0.0 };
+                    ui.add_space(room(si > 0 && beside(si - 1, false)));
+                    let r = ui.add(
+                        egui::Label::new(layout_job(std::slice::from_ref(s), size, text_theme))
+                            .selectable(!s.gone),
+                    );
+                    ui.add_space(room(beside(si + 1, true)));
+                    if mark == Some(si) {
+                        paint_boundary(ui, r.rect, below, size, text_theme);
+                    }
+                    if let Some(h) = &s.hover {
+                        r.on_hover_text(h);
+                    }
+                }
+                Segment::Call(call, v) => {
+                    let alts = hover_lines(v);
+                    let r = ui
+                        .add(
+                            egui::Label::new(layout_job(v, size, text_theme))
+                                .sense(egui::Sense::CLICK),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let mut tip = txt().call_click_tip.to_string();
+                    if let Some(place) = cx.cty.and_then(|t| call_place(t, call)) {
+                        tip = format!("{place}\n{tip}");
+                    }
+                    if mark == Some(si) {
+                        paint_boundary(ui, r.rect, below, size, text_theme);
+                    }
+                    if !alts.is_empty() {
+                        tip = format!("{}\n{tip}", alts.join("\n"));
+                    }
+                    if r.on_hover_text(tip).clicked() {
+                        clicked = Some(call.clone());
+                    }
+                }
+            }
+        }
+    });
+    clicked
+}
+
+/// Draws one paragraph, its `lines` one under another; returns its response and the callsign clicked in it.
 fn draw_paragraph(
     ui: &mut egui::Ui,
     p: &Paragraph,
-    spans: &[Span],
+    lines: &[Vec<Span>],
     cx: &TranscriptCtx,
     look: RowLook,
 ) -> (egui::Response, Option<String>) {
@@ -969,6 +1152,7 @@ fn draw_paragraph(
         dim,
         at_boundary,
         marked,
+        word_open,
     } = look;
     let theme = cx.theme;
     let size = if quiet { CAPTION_PT } else { cx.size };
@@ -1034,7 +1218,9 @@ fn draw_paragraph(
                     ui.vertical(|ui| {
                         ui.add_space(caption_drop(size));
                         let own_tx = cx.tx.overlaps(p.t_start_s, p.t_end_s);
-                        if let Some(sender) = sender_of(spans).or(own_tx.then(String::new)) {
+                        if let Some(sender) =
+                            sender_of(&lines.concat(), word_open).or(own_tx.then(String::new))
+                        {
                             let mine = own_tx
                                 || (!cx.my_call.trim().is_empty()
                                     && sender.eq_ignore_ascii_case(cx.my_call.trim()));
@@ -1070,90 +1256,20 @@ fn draw_paragraph(
                 ui.set_width(w);
                 // a line of pieces is at least as high as a button and its letters stand at the bottom: they would be below the time
                 ui.spacing_mut().interact_size.y = 0.0;
-                let segs =
-                    crate::textpanel::without_row_start_spaces(segments_marked(spans, at_boundary));
-                // the thin line before the first dimmed word, drawn at the left edge of the label that holds that word and nothing else
-                let mark = if at_boundary {
-                    boundary_segment(&segs)
-                } else {
-                    None
+                // the settled text ends in one of them
+                let mut at_boundary = at_boundary;
+                let mut line = |ui: &mut egui::Ui, spans: &[Span]| {
+                    let call = draw_line(ui, spans, cx, size, text_theme, &mut at_boundary);
+                    if call.is_some() {
+                        clicked = call;
+                    }
                 };
-                if let [Segment::Job(only)] = segs.as_slice() {
-                    let job = layout_job(only, size, text_theme);
-                    let r = ui.add(egui::Label::new(job).wrap().selectable(true));
-                    if mark.is_some() {
-                        paint_boundary(ui, r.rect, false, size, text_theme);
+                match lines {
+                    [only] => line(ui, only),
+                    _ => {
+                        ui.vertical(|ui| lines.iter().for_each(|spans| line(ui, spans)));
                     }
-                    return;
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let mono = egui::FontId::monospace(size);
-                    let space = ui.fonts_mut(|f| f.glyph_width(&mono, ' '));
-                    for (si, seg) in segs.iter().enumerate() {
-                        if crate::textpanel::gap_has_no_room(ui, seg, size, text_theme) {
-                            continue;
-                        }
-                        let below = mark == Some(si)
-                            && crate::textpanel::goes_below(ui, seg, size, text_theme);
-                        match seg {
-                            Segment::Job(v) => {
-                                let r = ui.add(
-                                    egui::Label::new(layout_job(v, size, text_theme))
-                                        .selectable(true),
-                                );
-                                if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, below, size, text_theme);
-                                }
-                            }
-                            Segment::Hovered(s) => {
-                                // the sign of a gone text has the room of one space on each side, that of the text or its own, and is not selected
-                                let beside = |i: usize, start: bool| {
-                                    segs.get(i).is_some_and(|x| !x.has_space(start))
-                                };
-                                let room = |none: bool| if s.gone && none { space } else { 0.0 };
-                                ui.add_space(room(si > 0 && beside(si - 1, false)));
-                                let r = ui.add(
-                                    egui::Label::new(layout_job(
-                                        std::slice::from_ref(s),
-                                        size,
-                                        text_theme,
-                                    ))
-                                    .selectable(!s.gone),
-                                );
-                                ui.add_space(room(beside(si + 1, true)));
-                                if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, below, size, text_theme);
-                                }
-                                if let Some(h) = &s.hover {
-                                    r.on_hover_text(h);
-                                }
-                            }
-                            Segment::Call(call, v) => {
-                                let alts = hover_lines(v);
-                                let r = ui
-                                    .add(
-                                        egui::Label::new(layout_job(v, size, text_theme))
-                                            .sense(egui::Sense::CLICK),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                let mut tip = txt().call_click_tip.to_string();
-                                if let Some(place) = cx.cty.and_then(|t| call_place(t, call)) {
-                                    tip = format!("{place}\n{tip}");
-                                }
-                                if mark == Some(si) {
-                                    paint_boundary(ui, r.rect, below, size, text_theme);
-                                }
-                                if !alts.is_empty() {
-                                    tip = format!("{}\n{tip}", alts.join("\n"));
-                                }
-                                if r.on_hover_text(tip).clicked() {
-                                    clicked = Some(call.clone());
-                                }
-                            }
-                        }
-                    }
-                });
             });
         })
         .response;
@@ -1223,6 +1339,8 @@ mod tests {
             id,
             freq_hz: 600.0,
             wpm: None,
+            measured: false,
+            stamp: None,
             chars: times
                 .iter()
                 .map(|&t| DecodedChar::new(encode("E").unwrap()[0], t, 1.0))
@@ -1235,6 +1353,7 @@ mod tests {
             moved_hz: 0.0,
             tuned_out: false,
             word_open: false,
+            cut: false,
         }
     }
 
@@ -1254,6 +1373,7 @@ mod tests {
             alarm: None,
             unsettled,
             turned: false,
+            begins: false,
             alt: None,
             second: None,
         };
@@ -1409,6 +1529,7 @@ mod tests {
             alarm: None,
             unsettled: false,
             turned: false,
+            begins: false,
             alt: None,
             second: None,
         };
@@ -1481,7 +1602,7 @@ mod tests {
             [gone_span("EE", false)],
             "the sign is all there is to draw"
         );
-        assert_eq!(sender_of(&drawn), None);
+        assert_eq!(sender_of(&drawn, false), None);
         let text = copy_text(&[v.clone()], None, &Policy::default(), true, &[]);
         assert_eq!(text, "00:01  EE\n00:20  EE\n");
         // the raw text is still the text of the transmission when the revised one is not shown
@@ -1511,6 +1632,18 @@ mod tests {
         assert_eq!(paragraph_rows(&paras, &[t]), [Row::Text]);
         let text = copy_text(&[v.clone()], None, &Policy::default(), true, &[]);
         assert_eq!(text, "00:01  E E E\n");
+        // B19: a word that a revision took away, by the second opinion or by the context, leaves one space in the copy
+        for second in [true, false] {
+            let mut v = view_of("QHX E SA6");
+            for (i, c) in v.chars.iter_mut().enumerate() {
+                c.time_s = 1.0 + 0.1 * i as f64;
+            }
+            revise(&mut v, (1.4, 1.4), "E", "", second);
+            let text = copy_text(&[v.clone()], None, &Policy::default(), true, &[]);
+            assert_eq!(text, "00:01  QHX SA6\n");
+            let raw = copy_text(&[v], None, &Policy::default(), false, &[]);
+            assert_eq!(raw, "00:01  QHX E SA6\n");
+        }
         // the mark of a zone between two signs is no text between them, and no space comes before the first letter of a paragraph
         revise(&mut v, (1.0, 1.0), "E", "", true);
         v.zone_marks.push((1.6, "zone".into()));
@@ -1812,15 +1945,26 @@ mod tests {
             unsettled: false,
         };
         assert_eq!(
-            sender_of(&[sp("SP9XYZ DE DL1ABC "), sp("GM K")]).as_deref(),
+            sender_of(&[sp("SP9XYZ DE DL1ABC "), sp("GM K")], false).as_deref(),
             Some("DL1ABC")
         );
-        assert_eq!(sender_of(&[sp("NAME HANS")]), None);
+        assert_eq!(sender_of(&[sp("NAME HANS")], false), None);
         // the turnover of two stations in one paragraph (RTTY) has no single sender
         assert_eq!(
-            sender_of(&[sp("SP9ABC DE DL1XYZ 599 14 K DL1XYZ DE SP9ABC 599 15 K")]),
+            sender_of(
+                &[sp("SP9ABC DE DL1XYZ 599 14 K DL1XYZ DE SP9ABC 599 15 K")],
+                false
+            ),
             None
         );
+        // B7 of the second UX review: the callsign comes when its word is over, not letter by letter
+        for part in ["CQ DE SP9", "CQ DE SP9A", "CQ DE SP9ABC"] {
+            assert_eq!(sender_of(&[sp(part)], true), None, "{part}");
+        }
+        let whole = |t: &str, open: bool| sender_of(&[sp(t)], open);
+        assert_eq!(whole("CQ DE SP9ABC ", true).as_deref(), Some("SP9ABC"));
+        assert_eq!(whole("CQ DE SP9ABC", false).as_deref(), Some("SP9ABC"));
+        assert_eq!(whole("CQ DE SP9ABC SP9", true).as_deref(), Some("SP9ABC"));
     }
 
     #[test]
@@ -1845,6 +1989,7 @@ mod tests {
                     alarm: None,
                     unsettled: false,
                     turned: false,
+                    begins: false,
                     alt: None,
                     second: None,
                 })
@@ -2164,6 +2309,7 @@ mod tests {
                 hide_noise: false,
                 dim_low_confidence: false,
                 dim_scope: &self.scope,
+                lines: false,
             }
         }
     }
@@ -2189,6 +2335,175 @@ mod tests {
         let seen = |x: &(String, f32)| (0.0..300.0).contains(&x.1);
         let shapes = shapes(ctx, view, v, cx, at_s);
         shapes.iter().filter_map(of).filter(seen).collect()
+    }
+
+    /// The text of one signal took over the place of the table of "Many" (and the other way round), which began at its top: with more stations than fit, a
+    /// click on one of them showed the oldest rows of the text and "new: 13", for as long as nobody pressed End.
+    #[test]
+    fn the_text_of_one_signal_is_at_its_newest_row_after_the_table_of_many() {
+        let plain = Plain::default();
+        let (cx, theme) = (plain.cx(), Theme::light());
+        let ctx = egui::Context::default();
+        let times: Vec<f64> = (0..60).map(|i| 1.0 + 10.0 * f64::from(i)).collect();
+        let (one, other) = (view(0, &times), view(1, &times));
+        let stations: Vec<ChannelView> = (0..30).map(|i| view(i, &[600.0])).collect();
+        let (mut text, mut picked) = (TranscriptView::default(), TranscriptView::default());
+        let mut now = 0.0;
+        // half a second of pictures of a window: the texts that are on the screen in the last one
+        let mut window = |high: f32, what: &mut dyn FnMut(&mut egui::Ui)| {
+            let mut seen = Vec::new();
+            for _ in 0..10 {
+                now += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, high),
+                    )),
+                    time: Some(now),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| what(ui));
+                });
+                out.textures_delta.clear();
+                seen = (out.shapes.iter())
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if (0.0..high).contains(&t.pos.y) => {
+                            Some(t.galley.text().to_string())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            seen
+        };
+        let table = |ui: &mut egui::Ui, alone: bool| {
+            crate::textpanel::table_place(ui, alone, |ui| {
+                let policy = Policy::default();
+                crate::textpanel::show_table(
+                    ui, &stations, 600.0, &policy, false, &theme, 20.0, None, None, "",
+                )
+            });
+        };
+        let newest = |seen: &[String], what: &str| {
+            let (first, last) = ("00:01".to_string(), "09:51".to_string());
+            assert!(seen.contains(&last), "{what}: {seen:?}");
+            assert!(!seen.contains(&first), "{what}: {seen:?}");
+        };
+        window(300.0, &mut |ui| table(ui, true));
+        let seen = window(300.0, &mut |ui| {
+            show_transcript(ui, &mut text, std::slice::from_ref(&one), None, &cx);
+        });
+        newest(&seen, "one after many");
+        assert_eq!(text.new_count, 0);
+        // back to many, with a signal picked: its text is under the table
+        for high in [600.0, 420.0, 700.0] {
+            let seen = window(high, &mut |ui| {
+                table(ui, false);
+                show_transcript(ui, &mut picked, std::slice::from_ref(&other), Some(1), &cx);
+            });
+            newest(&seen, "under the table");
+            let seen = window(high, &mut |ui| {
+                show_transcript(ui, &mut text, std::slice::from_ref(&one), None, &cx);
+            });
+            newest(&seen, "one again");
+        }
+        // and the table is not at its end because the text was
+        let seen = window(300.0, &mut |ui| table(ui, true));
+        assert!(seen.iter().any(|t| t == "Hz"), "{seen:?}");
+    }
+
+    /// The text of the first station picked comes a moment after the jump to its end, a paragraph at a time; so does the text after the key End. The jump
+    /// was animated, and while it lasted the view did not stay at the end: it stood on the oldest rows with "new: 13" (the first pick after the start).
+    #[test]
+    fn a_jump_to_the_newest_row_holds_while_the_text_grows() {
+        let plain = Plain::default();
+        let cx = plain.cx();
+        let times: Vec<f64> = (0..60).map(|i| 1.0 + 10.0 * f64::from(i)).collect();
+        // the paragraphs in the frame of the jump, those that came in one go after it, and whether the view was scrolled up before
+        for (first, step, scrolled) in [
+            (0, 13, false),
+            (2, 13, false),
+            (0, 1, false),
+            (13, 3, false),
+            (30, 1, true),
+            (30, 5, true),
+        ] {
+            let what = format!("{first} paragraphs, then {step} at a time, scrolled {scrolled}");
+            let ctx = egui::Context::default();
+            let mut text = TranscriptView::default();
+            let mut now = 0.0;
+            let mut draw = |text: &mut TranscriptView, n: usize, wheel: f32| {
+                now += 0.05;
+                let turned = (wheel != 0.0).then_some(());
+                let events = turned
+                    .into_iter()
+                    .flat_map(|()| {
+                        [
+                            egui::Event::PointerMoved(egui::pos2(300.0, 150.0)),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, wheel),
+                                phase: egui::TouchPhase::Move,
+                                modifiers: egui::Modifiers::NONE,
+                                source: egui::MouseWheelSource::Wheel,
+                            },
+                        ]
+                    })
+                    .collect();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 300.0),
+                    )),
+                    time: Some(now),
+                    events,
+                    ..Default::default()
+                };
+                let v = view(0, &times[..n]);
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show_transcript(ui, text, std::slice::from_ref(&v), None, &cx);
+                    });
+                });
+                out.textures_delta.clear();
+                let on = |s: &egui::epaint::ClippedShape| match &s.shape {
+                    egui::Shape::Text(t) if (0.0..300.0).contains(&t.pos.y) => {
+                        Some(t.galley.text().to_string())
+                    }
+                    _ => None,
+                };
+                out.shapes.iter().filter_map(on).collect::<Vec<_>>()
+            };
+            if scrolled {
+                for _ in 0..5 {
+                    draw(&mut text, first - 5, 0.0);
+                }
+                for _ in 0..5 {
+                    draw(&mut text, first - 5, 200.0);
+                }
+                // (the wheel runs out before the jump)
+                for _ in 0..20 {
+                    draw(&mut text, first, 0.0);
+                }
+                assert!(text.new_count > 0, "{what}: the view is scrolled up");
+            }
+            text.jump = true;
+            let mut n = first;
+            draw(&mut text, n, 0.0);
+            let mut seen = Vec::new();
+            for i in 0..16 {
+                // rows for half a second, then a rest
+                if i < 10 && n < first + 13 {
+                    n = (n + step).min(times.len());
+                }
+                seen = draw(&mut text, n, 0.0);
+            }
+            assert_eq!(text.new_count, 0, "{what}: {seen:?}");
+            let last = (times[n - 1] as u64 / 60, times[n - 1] as u64 % 60);
+            let last = format!("{:02}:{:02}", last.0, last.1);
+            assert!(seen.contains(&last), "{what}: no {last} in {seen:?}");
+        }
     }
 
     /// One channel with the characters of `text`.
@@ -2221,6 +2536,57 @@ mod tests {
         });
         out.textures_delta.clear();
         out.shapes
+    }
+
+    /// T67.45: in a contest a CQ, a TU and another station begin a new line of the picture. The line is of the picture alone: the text of the paragraphs, the
+    /// copy and the number of the paragraphs are the same; without it (another area, RTTY) one line is drawn as before.
+    #[test]
+    fn t6745_a_contest_text_begins_a_line_at_a_cq_a_tu_and_another_station() {
+        let mut v = view_of("5NN 14 TU CQ DL1ABC SP8ABC K");
+        // a letter every 0.3 s, and the caller 1.4 s after the CQ
+        for (i, c) in v.chars.iter_mut().enumerate() {
+            c.time_s = 1.0 + 0.3 * i as f64 + if i > 19 { 1.4 } else { 0.0 };
+        }
+        v.stamp = Some(Stamp::Start);
+        let plain = Plain::default();
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        let draw = |lines: bool| {
+            let cx = TranscriptCtx {
+                lines,
+                show_time: false,
+                ..plain.cx()
+            };
+            let mut rows: Vec<(f32, String)> = Vec::new();
+            for shape in shapes(&ctx, &mut TranscriptView::default(), &v, &cx, 0.0) {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    continue;
+                };
+                match rows.last_mut() {
+                    Some((y, row)) if (*y - t.pos.y).abs() < 3.0 => row.push_str(t.galley.text()),
+                    _ => rows.push((t.pos.y, t.galley.text().to_string())),
+                }
+            }
+            rows.into_iter()
+                .map(|r| r.1.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        let lined = draw(true);
+        assert_eq!(lined, ["5NN 14", "TU", "CQ DL1ABC", "SP8ABC K"]);
+        assert_eq!(draw(false), ["5NN 14 TU CQ DL1ABC SP8ABC K"]);
+        let paras = paragraphs(std::slice::from_ref(&v), None);
+        let refs: Vec<&Paragraph> = paras.iter().collect();
+        assert_eq!(refs.len(), 1);
+        let turns = FastTurns::default();
+        let text = |lines| {
+            let chars = lined_chars(&v, &refs, true, &[], &turns, lines);
+            chars
+                .into_iter()
+                .flatten()
+                .map(|c| c.text)
+                .collect::<String>()
+        };
+        assert_eq!(text(Some(Stamp::Start)), text(None));
     }
 
     /// The rectangle of one drawn row (a paragraph of 40 letters), headless, `avail` points wide.
@@ -2262,7 +2628,8 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        rect = draw_paragraph(ui, &paras[0], &spans, &cx, look).0.rect;
+                        let lines = std::slice::from_ref(&spans);
+                        rect = draw_paragraph(ui, &paras[0], lines, &cx, look).0.rect;
                     });
             });
             out.textures_delta.clear();

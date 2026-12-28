@@ -69,6 +69,56 @@ pub fn ctc_log_prob(log_probs: &[f32], tokens: &[u8]) -> f32 {
     }
 }
 
+/// The row in which each token of `tokens` begins on the best single CTC path through `log_probs` (`T x VOCAB` log-softmax rows). Empty when there
+/// is no path.
+pub fn ctc_places(log_probs: &[f32], tokens: &[u8]) -> Vec<usize> {
+    let rows = log_probs.as_chunks::<VOCAB>().0;
+    // the states as in `ctc_log_prob`: blank, t1, blank, t2, ..., blank
+    let n = 2 * tokens.len() + 1;
+    let label = |s: usize| match s % 2 {
+        0 => BLANK,
+        _ => usize::from(tokens[s / 2]),
+    };
+    let mut best = vec![NEG_INF; n];
+    // how many states before this one the path was in the row before
+    let mut steps = vec![0u8; rows.len() * n];
+    for (t, row) in rows.iter().enumerate() {
+        // from the last state on: the values of the row before are still there
+        for s in (0..n).rev() {
+            let (mut from, mut step) = match t {
+                0 if s < 2 => (0.0, 0),
+                0 => (NEG_INF, 0),
+                _ => (best[s], 0),
+            };
+            if t > 0 && s >= 1 && best[s - 1] > from {
+                (from, step) = (best[s - 1], 1);
+            }
+            let skips = s >= 2 && s % 2 == 1 && label(s) != label(s - 2);
+            if t > 0 && skips && best[s - 2] > from {
+                (from, step) = (best[s - 2], 2);
+            }
+            best[s] = from + clean(row[label(s)]);
+            steps[t * n + s] = step;
+        }
+    }
+    let last = n - 1;
+    let mut s = match last > 0 && best[last - 1] > best[last] {
+        true => last - 1,
+        false => last,
+    };
+    if best[s] == NEG_INF {
+        return Vec::new();
+    }
+    let mut out = vec![0; tokens.len()];
+    for t in (0..rows.len()).rev() {
+        if s % 2 == 1 {
+            out[s / 2] = t;
+        }
+        s -= usize::from(steps[t * n + s]);
+    }
+    out
+}
+
 /// A scorer that never changes anything.
 pub struct NullScorer;
 
@@ -426,6 +476,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_places_of_a_text_are_those_of_its_best_path() {
+        let row = |k: usize| {
+            let mut r = vec![(0.1f32 / (VOCAB - 1) as f32).ln(); VOCAB];
+            r[k] = 0.9f32.ln();
+            r
+        };
+        let rows: Vec<f32> = [0, 5, 5, 0, 5, 7, 0].into_iter().flat_map(row).collect();
+        // the same token twice needs a blank between them, another one does not
+        assert_eq!(ctc_places(&rows, &[5, 5, 7]), [1, 4, 5]);
+        // a token that no row shows stands where it costs least, in order
+        let at = ctc_places(&rows, &[5, 9, 7]);
+        assert!(at.len() == 3 && at.is_sorted_by(|a, b| a < b), "{at:?}");
+        assert!(ctc_places(&rows, &[]).is_empty() && ctc_places(&[], &[5]).is_empty());
+        // more tokens than rows
+        assert!(ctc_places(&rows[..VOCAB], &[5, 7]).is_empty());
     }
 
     /// Bit for bit: the order in which the paths are summed must not change, for any beam, ties included.

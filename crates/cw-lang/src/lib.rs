@@ -30,6 +30,7 @@ pub mod hand;
 pub mod invariants;
 pub mod keybar;
 mod kneser_ney;
+pub mod lines;
 pub mod logcheck;
 pub mod magnify;
 pub mod n1mm;
@@ -49,12 +50,15 @@ pub mod reception;
 pub mod repeat;
 pub mod replay;
 pub mod reread;
+mod rest;
 pub mod reveal;
 pub mod revised;
 pub mod roles;
+mod runname;
 pub mod sap;
 pub(crate) mod sender;
 pub mod station_grade;
+pub mod tongue;
 pub mod trace;
 pub mod tunecheck;
 pub mod turns;
@@ -67,7 +71,9 @@ pub mod worked;
 pub mod workspace;
 pub mod zonecheck;
 
-pub use beam::{beam_search, ctc_log_prob, Hypothesis, LengthScorer, NullScorer, Scorer};
+pub use beam::{
+    beam_search, ctc_log_prob, ctc_places, Hypothesis, LengthScorer, NullScorer, Scorer,
+};
 pub use callposterior::{Calibration, CallPosterior, PosteriorConfig};
 pub use calls::{CallBook, CallScorer, CombinedScorer, MemoryScorer};
 pub use calltracker::{CallCandidate, CallStatus, CallTracker, TrackerConfig};

@@ -21,7 +21,7 @@ const spy = () => {
 };
 
 const TIP = 'A second decoder reads the text again from the sound when the first one was not sure, and puts in its own reading; with "Revise as it goes" it also rereads all text from straight keys and bugs. Changed letters and digits are underlined; a moved space has no mark. Where nobody was sending, the small word "noise" is left. Behind a CW filter of the receiver narrower than about 150 Hz the first reading stays. CW only. Needs more processor time.';
-const HINT = 'A second decoder reads uncertain text again from the sound and corrects it a few seconds later, in the mode "All" after the transmission ends. A callsign outside the database may turn into a similar one that is in it: hover over it or tap it to see the first reading. The callsign list, notes and spots wait for that correction; cards and the alarm do not. N1MM gets only the first reading. On a slow computer, switch it off.';
+const HINT = 'A second decoder reads uncertain text again from the sound and corrects it a few seconds later. A callsign outside the database may turn into a similar one that is in it: hover over it or tap it to see the first reading. The callsign list, notes and spots wait for that correction; cards and the alarm do not. N1MM gets only the first reading. On a slow computer, switch it off.';
 const CW_ONLY = 'CW only, with the neural decoder (Decoder tab)';
 
 try {
@@ -45,6 +45,36 @@ try {
   check('switched off: kept as 0, no line under it', (await stored()) === '0' && (await page.isHidden('#second-note')));
   await page.check('#second-check');
   check('switched on: kept as 1', (await stored()) === '1');
+  // "Wait longer, correct better" (T74.1b): off by default, under the second opinion, one station in a conversation only
+  const laterNote = () => page.textContent('#later-note');
+  const laterOff = async (why) => (await page.isDisabled('#later-check')) && (await laterNote()) === why && (await page.isVisible('#later-note')) && (await page.getAttribute('#later-label', 'title')) === why;
+  const laterStored = () => page.evaluate(() => localStorage.getItem('cw.later_sound'));
+  check('"Wait longer" is off by default, usable, and the line under it says what it does (T67.50: a phone has no tip)', !(await page.isChecked('#later-check')) && (await page.isEnabled('#later-check')) && (await laterStored()) === null && (await page.isVisible('#later-note')) && /^In a conversation with one station/.test(await laterNote()));
+  check('... it stands right after the second opinion', await page.evaluate(() => document.getElementById('second-field').nextElementSibling.id === 'later-field'));
+  check('... and has its name', (await page.textContent('#later-label')).trim() === 'Wait longer, correct better');
+  await page.check('#later-check');
+  check('... switched on: kept as 1, the line under it is its tip', (await laterStored()) === '1' && (await laterNote()) === (await page.getAttribute('#later-label', 'title')) && /^In a conversation with one station/.test(await laterNote()), await laterNote());
+  const NEEDS = 'switch on "Revise as it goes" and "Second opinion" first';
+  for (const id of ['second-check', 'rolling-check']) {
+    await page.uncheck(`#${id}`);
+    check(`... greyed out without ${id}, with the reason`, await laterOff(NEEDS), await laterNote());
+    await page.check(`#${id}`);
+  }
+  const click = (id) => page.evaluate((i) => document.getElementById(i).click(), id);
+  await click('mode-many-btn');
+  check('... greyed out while every signal is decoded', await laterOff('works only with "One" chosen on the bar'), await laterNote());
+  await click('mode-one-btn');
+  await click('ws-dx-btn');
+  await openSettings(page, 'context');
+  if (!(await page.isChecked('#context-check'))) await page.check('#context-check');
+  check('... greyed out outside Ragchew', await laterOff('works in the Ragchew area only; off in Contest and DX'), await laterNote());
+  await click('ws-learn-btn');
+  await openSettings(page, 'context');
+  if (!(await page.isChecked('#context-check'))) await page.check('#context-check');
+  check('... and in Learn', await laterOff('works in the Ragchew area only; off in Contest and DX'), await laterNote());
+  await click('ws-ragchew-btn');
+  await openSettings(page, 'context');
+  check('... and its choice stayed', (await page.isEnabled('#later-check')) && (await page.isChecked('#later-check')));
   // the N1MM tab says which reading N1MM gets, while the switch is in force (in a browser that has the serial ports)
   const serial = async (word) => {
     await openSettings(page, 'n1mm');
@@ -71,7 +101,7 @@ try {
   await choose('decoder-select', 'neural');
   check('usable again with the neural decoder', await page.isEnabled('#second-check'));
   await page.evaluate(() => document.getElementById('mode-rtty-btn').click());
-  check('greyed out in RTTY with the same reason', (await page.isDisabled('#second-check')) && (await note()) === CW_ONLY, await note());
+  check('greyed out in RTTY with the one sentence for all the switches (T67.33a)', (await page.isDisabled('#second-check')) && (await note()) === 'These switches are for CW only. RTTY has a switch of its own in the Decoder tab.', await note());
   await page.evaluate(() => document.getElementById('mode-one-btn').click());
   check('usable again in CW', await page.isEnabled('#second-check'));
   // an IQ file is decoded without context on this page: the reason of that
@@ -113,6 +143,14 @@ try {
   check('some characters of the weak scene were changed by the second opinion, with its name and what the network had read in their tip', named.length > 0, `${tips.length} changed, ${named.length} named, first: ${JSON.stringify(tips[0])}`);
   check('... no error and the page is idle again', (await page.isHidden('#error-banner')) && (await page.evaluate(() => window.__cw.state)) === 'idle');
   console.log(`INFO weak scene ${withSecond.audioS.toFixed(1)} s of sound: busy ${withSecond.stats.busyMs.toFixed(0)} ms, longest call ${withSecond.stats.maxCallMs.toFixed(0)} ms, ${tips.length} changed characters`);
+
+  check('... and `later_sound: true`, as the switch says (T74.1b)', began.context.rolling_preset === true && began.context.later_sound === true, JSON.stringify(began));
+  await openSettings(page, 'context');
+  await page.uncheck('#later-check');
+  await closeSettings(page);
+  await run('weak');
+  const beganPlain = (await page.evaluate(() => window.__sent)).find((m) => m.type === 'start');
+  check('... not with it off', beganPlain.context.second === true && beganPlain.context.later_sound === undefined, JSON.stringify(beganPlain));
 
   // the switch off: the library is not asked, the text has no second opinion
   await openSettings(page, 'context');
@@ -217,7 +255,7 @@ try {
   check('the sign stands where the text was; no mark where a word was only divided, one on the letter beside a gone one', (await state()) === 'CQ DE … SP9ABC^ K', await state());
   const beside = await page.evaluate(() => [...document.querySelectorAll('#decoded-text .txt span.rev')].map((s) => s.title));
   check('... and that letter tells the words that were there', beside.length === 1 && beside[0] === 'second opinion\nraw: SP9ABC E', JSON.stringify(beside));
-  check('... none of it in the copy', /12:11:00 +CQ DE +SP9ABC K$/.test(await page.evaluate(() => window.__cw.transcript.plainText())), await page.evaluate(() => window.__cw.transcript.plainText()));
+  check('... none of it in the copy, and one space in its place (B19)', /12:11:00 +CQ DE SP9ABC K$/.test(await page.evaluate(() => window.__cw.transcript.plainText())), await page.evaluate(() => window.__cw.transcript.plainText()));
   await page.evaluate(() => window.__cwTest.inject([{ type: 'revision', channel: 11, t_start: 1, t_end: 5, raw: 'CQ DE ', ctx: 'CQ DX ', alternatives: [] }]));
   check('a later revision of the text before it leaves it in its place', (await state()) === 'CQ DX^ … SP9ABC^ K', await state());
   // the network wrote a noise between two transmissions, without a space: what stood on both sides of it are two words

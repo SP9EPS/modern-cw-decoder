@@ -1,7 +1,7 @@
 [
  {
   "id": "fixed-seconds-contest-20wpm-stamps-end",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -47,7 +47,7 @@
  },
  {
   "id": "fixed-seconds-contest-20wpm-stamps-start",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -94,7 +94,7 @@
  },
  {
   "id": "fixed-seconds-contest-28wpm-stamps-end",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,
@@ -140,7 +140,7 @@
  },
  {
   "id": "fixed-seconds-contest-28wpm-stamps-start",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,
@@ -187,7 +187,7 @@
  },
  {
   "id": "fixed-seconds-contest-35wpm-stamps-end",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 35,
@@ -233,7 +233,7 @@
  },
  {
   "id": "fixed-seconds-contest-35wpm-stamps-start",
-  "source": "owner decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
+  "source": "decision 2026-12-01 (over boundaries back to fixed seconds 1.5 s / 3.0 s): contest answers 1.6-3 s apart are separate overs at any speed and with both stamp kinds",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 35,
@@ -280,7 +280,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-end",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
+  "source": "R5 RC-8 and decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -321,7 +321,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-20wpm-stamps-start",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
+  "source": "R5 RC-8 and decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 20,
@@ -363,7 +363,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-end",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
+  "source": "R5 RC-8 and decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,
@@ -404,7 +404,7 @@
  },
  {
   "id": "fixed-seconds-repeat-inside-one-over-28wpm-stamps-start",
-  "source": "R5 RC-8 and owner decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
+  "source": "R5 RC-8 and decision 2026-12-01 (fixed seconds): a caller repeating his exchange inside one over (well under 1.5 s between the two) is one sender, at any speed and with both stamp kinds. T67.18: the operator runs, so the second report is the caller's and the card names S52AB (was `?`)",
   "status": "ok",
   "own_call": "DL1ABC",
   "wpm": 28,

@@ -265,7 +265,7 @@ mod tests {
     use cw_engine::eventlog::{anchors, read_log};
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-session-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-session-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -413,7 +413,7 @@ mod tests {
     fn a_write_error_is_a_message_and_not_a_panic() {
         // a folder that cannot be created on any system: below a regular file
         let blocker =
-            std::env::temp_dir().join(format!("cw-session-{}-no-such", std::process::id()));
+            cw_testkit::temp_dir().join(format!("cw-session-{}-no-such", std::process::id()));
         std::fs::write(&blocker, b"").unwrap();
         let r = SessionLog::open(
             &blocker.join("sessions"),

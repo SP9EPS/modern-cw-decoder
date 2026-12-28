@@ -57,6 +57,11 @@ pub(crate) fn cut_number(w: &str) -> Option<u32> {
     Some(v)
 }
 
+/// Whether `w` can be the number of an exchange: up to four digits and cut digits (`073`, `T7N`, `9A5N`). Some of them have the shape of a callsign.
+pub fn is_exchange_number(w: &str) -> bool {
+    cut_number(w).is_some()
+}
+
 /// Whether `w` is a report word.
 pub fn is_report(w: &str) -> bool {
     matches!(w, "5NN" | "599" | "ENN")
@@ -244,6 +249,16 @@ impl Scorer for ExchangeScorer {
 mod tests {
     use super::*;
     use cw_core::token::encode;
+
+    #[test]
+    fn a_number_of_an_exchange_has_digits_and_cut_digits_only() {
+        for w in ["073", "T7N", "9A5N", "A6T3", "5"] {
+            assert!(is_exchange_number(w), "{w}");
+        }
+        for w in ["", "K1T", "9A5K", "12345", "TU"] {
+            assert!(!is_exchange_number(w), "{w}");
+        }
+    }
 
     fn tok(s: &str) -> Vec<u8> {
         encode(s).unwrap()

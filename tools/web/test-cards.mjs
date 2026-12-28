@@ -41,7 +41,7 @@ try {
   check('the chips have the callsigns with the number of receptions and the prefix', chips.some((c) => /DL1ABC ×\d · DL/.test(c.text)) && chips.some((c) => /G3XYZ ×\d · G/.test(c.text)), JSON.stringify(chips));
   check('the country of a chip comes from cty.dat', chips.some((c) => c.title.includes('Germany')), JSON.stringify(chips.map((c) => c.title)));
   const senders = await page.$$eval('#decoded-text .row .sender', (els) => els.map((e) => e.textContent));
-  check('rows carry the sender labels, JA for the own callsign', senders.includes('DL1ABC') && senders.includes('JA'), JSON.stringify(senders));
+  check('rows carry the sender labels, a word that is no prefix for the own callsign', senders.includes('DL1ABC') && senders.includes('moje'), JSON.stringify(senders));
   check('the label column is shown in Ragchew', await page.evaluate(() => getComputedStyle(document.querySelector('#decoded-text .row .sender')).display !== 'none'));
   // sort
   const firstNewest = await page.textContent('#calls-list .chip-call >> nth=0');
@@ -69,9 +69,9 @@ try {
   const lab = await page.evaluate(() => {
     const tr = window.__cw.transcript;
     tr.startParagraph({ channel: 9, t_start: 500, clock: '12:00:00' });
-    tr.setSender({ channel: 9, t_start: 500, label: 'DL1XYZ', mine: false }, 'JA');
+    tr.setSender({ channel: 9, t_start: 500, label: 'DL1XYZ', mine: false }, 'moje');
     const before = document.querySelector('#decoded-text .row:last-child .sender').textContent;
-    tr.setSender({ channel: 9, t_start: 500, label: '', mine: false }, 'JA');
+    tr.setSender({ channel: 9, t_start: 500, label: '', mine: false }, 'moje');
     return [before, document.querySelector('#decoded-text .row:last-child .sender').textContent];
   });
   check('V10: an empty sender event takes the label back', lab[0] === 'DL1XYZ' && lab[1] === '', JSON.stringify(lab));
@@ -246,6 +246,9 @@ try {
   check('U5: at 800 px the card is out and the exchange is one line', (await c.isHidden('#card-exchange')) && (await c.isVisible('#exchange-line')) && /5NN 15 · do S52AB|S52AB 5NN 15/.test(line), line);
   await c.setViewportSize({ width: 390, height: 844 });
   await c.waitForTimeout(150);
+  // T67.38p: an open page that becomes narrow folds its cards; the switch opens them
+  check('T67.38p: a page that becomes narrow folds the cards', (await c.isHidden('#card-exchange')) && (await c.getAttribute('#side-toggle', 'aria-expanded')) === 'false');
+  await c.click('#side-toggle');
   check('U5: on a phone the cards stay below the text and the line is not needed', (await c.isVisible('#card-exchange')) && (await c.isHidden('#exchange-line')));
   await c.setViewportSize({ width: 1200, height: 700 });
   check('no page errors (contest)', c.errors.length === 0, c.errors.join(' | '));
@@ -331,7 +334,7 @@ try {
   await d.fill('#dx-call-input', '');
   await d.dispatchEvent('#dx-call-input', 'change');
   await d.feed('dx', { config: { mode: 'fixed', freq_hz: 600 } });
-  const suggest = await d.evaluate(() => ({ shown: !document.getElementById('dx-suggest').hidden, text: document.querySelector('#dx-suggest span').textContent }));
+  const suggest = await d.evaluate(() => ({ shown: !document.getElementById('dx-suggest-btn').hidden, text: document.getElementById('dx-suggest-btn').textContent }));
   console.log('INFO suggestion:', JSON.stringify(suggest));
   if (suggest.shown) {
     await d.click('#dx-suggest-btn');

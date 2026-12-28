@@ -1,7 +1,7 @@
 [
  {
   "id": "areas-run-station-and-the-caller-worked",
-  "source": "owner decision 2026-11-30 (two fixed card areas), events of row run-two-callers",
+  "source": "decision 2026-11-30 (two fixed card areas), events of row run-two-callers",
   "status": "ok",
   "own_call": "DL1ABC",
   "events": [
@@ -74,7 +74,7 @@
  },
  {
   "id": "areas-sp-the-run-station-has-its-exchange",
-  "source": "owner decision 2026-11-30 (two fixed card areas), events of row sp-caller-pinned-to-cq-station",
+  "source": "decision 2026-11-30 (two fixed card areas), events of row sp-caller-pinned-to-cq-station",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [
@@ -121,7 +121,7 @@
  },
  {
   "id": "areas-unknown-role-is-a-question-mark",
-  "source": "owner decision 2026-11-30 (two fixed card areas), events of row basic-report-field-heard-twice; R5 RU-4: with nobody running, the exchange after a callsign is the run station's (`?`), the callsign is the caller to come",
+  "source": "decision 2026-11-30 (two fixed card areas), events of row basic-report-field-heard-twice; R5 RU-4: with nobody running, the exchange after a callsign is the run station's (`?`), the callsign is the caller to come",
   "status": "ok",
   "events": [
    {
@@ -149,7 +149,7 @@
  },
  {
   "id": "areas-wrong-zone-in-the-callers-area",
-  "source": "owner decision 2026-11-30 (two fixed card areas), events of row wrong-zone-flagged-by-engine-and-card; owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the caller's wrong zone is now a note",
+  "source": "decision 2026-11-30 (two fixed card areas), events of row wrong-zone-flagged-by-engine-and-card; decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the caller's wrong zone is now a note",
   "status": "ok",
   "own_call": "DL1ABC",
   "events": [

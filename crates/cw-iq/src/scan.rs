@@ -57,6 +57,13 @@ pub struct TrackLine {
     pub gaps: Vec<[f64; 2]>,
 }
 
+/// Gives `tracks` the nominal radio frequencies of a centre frequency that is not in the file (the user typed it), or takes them away (`None`).
+pub fn set_center(tracks: &mut [TrackLine], center_hz: Option<f64>) {
+    for t in tracks {
+        t.rf_hz = center_hz.map(|c| c + t.bb_hz);
+    }
+}
+
 /// The gaps overlapping `[t_first, t_last]` as `[start, length]` pairs in seconds.
 pub fn gaps_of_track(gaps: &[Gap], sample_rate: u32, t_first: f64, t_last: f64) -> Vec<[f64; 2]> {
     let fs = f64::from(sample_rate);

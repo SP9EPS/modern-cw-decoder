@@ -2,13 +2,13 @@
 // A copy of web/ is served (so the build id can be changed); web/dist is linked, not copied.
 // usage: node tools/web/test-pwa.mjs   (needs `tools/web/build.sh` first)
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startServer } from './serve.mjs';
 import { readWav, upsample } from './lib.mjs';
 import { setMode, withSettings, openSettings, closeSettings, choose } from './ui.mjs';
+import { tempDir } from './tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -21,7 +21,7 @@ const check = (name, ok, detail = '') => {
 };
 
 // ---- a servable copy of web/ ----
-const site = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-pwa-'));
+const site = tempDir('cw-pwa-');
 for (const f of fs.readdirSync(path.join(root, 'web'))) {
   if (f === 'dist') continue;
   fs.cpSync(path.join(root, 'web', f), path.join(site, f), { recursive: true });
@@ -113,8 +113,11 @@ try {
   await page.screenshot({ path: path.join(site, 'offline.png') });
 
   // ---- a new build: installed next to the old one, taken over on request ----
+  const second = await context.newPage(); // T67.51: another tab of the same page
   await context.setOffline(false);
   server = await startServer({ root: site, port });
+  await second.goto(`${origin}/`);
+  await second.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
   setBuild('test-v2');
   fs.appendFileSync(path.join(site, 'style.css'), '\n/* build v2 */\n');
   await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
@@ -129,6 +132,12 @@ try {
   check('after the update only the new cache is left', (await cacheNames()).join() === 'cw-test-v2');
   const nowNew = await page.evaluate(async () => (await (await fetch('/style.css')).text()).includes('build v2'));
   check('the new files are used', nowNew);
+  // the second tab still has the old page; its button waited for ever for a change that had happened already (T67.51)
+  const again = second.waitForEvent('load', { timeout: 10000 }).then(() => true, () => false);
+  await second.click('#update-btn');
+  check('the button of a second tab gives it the new page too', await again);
+  await second.waitForFunction(() => window.__cw && window.__cw.loaded, null, { timeout: 30000 });
+  check('where no update is offered any more', await second.isHidden('#update-banner'));
   check('nothing was requested from another origin', foreign.length === 0, foreign.join(' '));
   check('no page errors', errors.length === 0, errors.join(' | '));
 } catch (e) {

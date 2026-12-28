@@ -127,6 +127,22 @@ impl LiveReadings {
         Vec::new()
     }
 
+    /// The program ended the reading of `channel` in the middle of a word (`EngineEvent::WordCut`): that word is no callsign.
+    /// (With a second opinion the final text says it itself.)
+    pub fn cut_word(&mut self, channel: u32) {
+        if !self.waiting.contains_key(&channel) {
+            self.drop_word(channel);
+        }
+    }
+
+    fn drop_word(&mut self, channel: u32) {
+        if let Some(c) = self.chans.get_mut(&channel) {
+            while c.chars.pop_if(|x| x.ch.token != SPACE).is_some() {
+                c.marks -= 1;
+            }
+        }
+    }
+
     /// The second opinion has judged the text of `channel` up to `t`; `chars` is its final text since the last time. The first call, with no character, says
     /// that the channel has one. A character of the final text has the frequency, the SNR and the speed of the raw one whose time it has; without one (the
     /// operator was transmitting, the radio had no frequency) it does not count.
@@ -134,6 +150,10 @@ impl LiveReadings {
         let mut w = self.waiting.remove(&channel).unwrap_or_default();
         let mut out = Vec::new();
         for ch in chars {
+            if ch.is_word_cut() {
+                self.drop_word(channel);
+                continue;
+            }
             let near = |p: &&Place| (p.t - ch.time_s).abs() <= SLACK_S;
             let own = w.places.iter().find(near).copied();
             let space = ch.token == SPACE;
@@ -258,7 +278,13 @@ impl LiveReadings {
         let wpm = (!wpms.is_empty()).then(|| wpms.iter().sum::<f64>() / wpms.len() as f64);
         let tokens: Vec<u8> = c.chars.iter().map(|x| x.ch.token).collect();
         let text = decode(&tokens).trim().to_string();
-        let mut tracker = CallTracker::new(TrackerConfig::default(), None);
+        let mut tracker = CallTracker::new(
+            TrackerConfig {
+                report_numbers: true,
+                ..TrackerConfig::default()
+            },
+            None,
+        );
         for x in &c.chars {
             tracker.push(0, rf_hz, &x.ch);
         }

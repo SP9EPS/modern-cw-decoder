@@ -20,8 +20,12 @@ import io
 import sys
 from pathlib import Path
 
-from fontTools import subset
-from fontTools.ttLib import TTCollection, TTFont
+try:
+    import brotli  # noqa: F401  fontTools needs it for .woff2 and names it only deep inside a read
+    from fontTools import subset
+    from fontTools.ttLib import TTCollection, TTFont
+except ModuleNotFoundError as e:
+    sys.exit(f'subset-fonts.py needs the Python module {e.name}: pip install fonttools brotli')
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')

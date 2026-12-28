@@ -953,12 +953,21 @@ impl CwApp {
         self.ears_heard().is_none() && self.ears_state().is_some_and(|e| e.now && e.bad)
     }
 
+    /// The tone a station is named by, Hz: of an RTTY station the mark, as in the Mark field and in a spot (T67.38a); the row has the middle of
+    /// its two tones.
+    pub(crate) fn named_hz(&self, r: &RadarRow) -> f64 {
+        let rtty = &self.extra.rtty;
+        match r.mode {
+            cw_lang::radar::RadarMode::Rtty => r.freq_hz + rtty.mark_hz() - rtty.center_hz,
+            cw_lang::radar::RadarMode::Cw => r.freq_hz,
+        }
+    }
+
     /// The frequency of a station in kHz as text (Hz of its tone without a radio), with `≈` while the clock of the SDR that measured it is
     /// not checked.
     pub(crate) fn station_place(&self, r: &RadarRow) -> String {
-        let f = self
-            .tone_khz(r.freq_hz)
-            .unwrap_or_else(|| format!("{:.0} Hz", r.freq_hz));
+        let hz = self.named_hz(r);
+        let f = self.tone_khz(hz).unwrap_or_else(|| format!("{hz:.0} Hz"));
         if is_far(r.channel) && self.ears_ppm().is_none() {
             format!("\u{2248}{f}")
         } else {
@@ -1008,6 +1017,7 @@ mod tests {
             freshness: Freshness::Live,
             closed_for_s: None,
             wpm: Some(28.0),
+            last_wpm: None,
             baud: None,
             shift_hz: None,
             snr_db: Some(18.0),
@@ -1198,7 +1208,7 @@ mod tests {
     #[test]
     #[ignore]
     fn sixteen_stations_in_real_time_lose_no_frame() {
-        let dir = std::env::temp_dir().join(format!("cw-app-ears-{}-k10", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-ears-{}-k10", std::process::id()));
         let calls = ["DL1ABC", "OK1XYZ", "G3TXF", "F5IN"];
         let stations = (0..16)
             .map(|k| cq(calls[k % 4], -36_000.0 + 4_500.0 * k as f64))
@@ -1235,7 +1245,7 @@ mod tests {
     /// A window in the Contest area with a radio and an engine that hears nothing.
     fn window(dir: &str) -> (CwApp, crate::rig::tests::Radio) {
         let radio = crate::rig::tests::radio("0");
-        let d = std::env::temp_dir().join(format!("cw-app-ears-{}-{dir}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-ears-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut app = CwApp::with_settings(Settings::default(), d.join("settings.json"));
         app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
@@ -1264,7 +1274,7 @@ mod tests {
 
     #[test]
     fn a_recording_of_a_band_gives_its_stations_and_the_thread_ends() {
-        let dir = std::env::temp_dir().join(format!("cw-app-ears-{}-iq", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-ears-{}-iq", std::process::id()));
         let file = wav(
             &dir,
             vec![cq("DL1ABC", -30_000.0), cq("OK1XYZ", 21_000.0)],

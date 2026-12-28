@@ -7,15 +7,49 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-/// The journal stops growing at this size (20 MB). SPEC §12.5 has no record for a cut-off
+/// The journal stops growing at this size (60 MB). SPEC §12.5 has no record for a cut-off
 /// beginning, so the oldest lines are not dropped: the writing ends and the page says so.
-pub const LIMIT_BYTES: usize = 20 * 1024 * 1024;
+pub const LIMIT_BYTES: usize = 60 * 1024 * 1024;
+
+/// The journal is kept in parts of this size. One buffer that doubles would need twice its size at
+/// every growth, and the page would have to hand all of it out in one piece.
+const PART_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default)]
 struct Shared {
-    buf: Vec<u8>,
+    parts: Vec<Vec<u8>>,
+    len: usize,
     cap: usize,
     full: bool,
+}
+
+impl Shared {
+    /// Adds a whole line. False, with nothing added, over the limit and when `reserve` gets no memory for a new part.
+    fn push(&mut self, data: &[u8], reserve: impl Fn(&mut Vec<u8>, usize) -> bool) -> bool {
+        if self.len + data.len() > self.cap {
+            return false;
+        }
+        let room = |p: &Vec<u8>| p.capacity() - p.len() >= data.len();
+        if !self.parts.last().is_some_and(room) {
+            let mut part = Vec::new();
+            if !reserve(&mut part, PART_BYTES.min(self.cap).max(data.len()))
+                || self.parts.try_reserve(1).is_err()
+            {
+                return false;
+            }
+            self.parts.push(part);
+        }
+        if let Some(part) = self.parts.last_mut() {
+            part.extend_from_slice(data);
+            self.len += data.len();
+        }
+        true
+    }
+}
+
+/// Memory for a part, or false: a refusal must end the journal, not the decoder.
+fn reserve(part: &mut Vec<u8>, bytes: usize) -> bool {
+    part.try_reserve_exact(bytes).is_ok()
 }
 
 /// A buffer that refuses a line that does not fit (so every line in it is whole). The journal
@@ -26,14 +60,13 @@ pub struct CappedBuffer(Rc<RefCell<Shared>>);
 impl Write for CappedBuffer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let mut s = self.0.borrow_mut();
-        if s.buf.len() + data.len() > s.cap {
+        if !s.push(data, reserve) {
             s.full = true;
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
                 "the journal is full",
             ));
         }
-        s.buf.extend_from_slice(data);
         Ok(data.len())
     }
 
@@ -68,9 +101,8 @@ impl Journal {
             decoder: decoder.into(),
         };
         let shared = Rc::new(RefCell::new(Shared {
-            buf: Vec::new(),
             cap: limit,
-            full: false,
+            ..Shared::default()
         }));
         let mut j = Journal {
             log: EventLog::new(CappedBuffer(shared.clone()), &header).ok(),
@@ -133,14 +165,24 @@ impl Journal {
         self.check(res);
     }
 
-    /// True once the limit was reached and the writing ended.
+    /// True once the writing ended: at the limit, or before it when the device gave no more memory.
     pub fn is_full(&self) -> bool {
         self.shared.borrow().full
     }
 
     /// The journal written so far (whole lines), as the bytes of a `.jsonl` file.
     pub fn bytes(&self) -> Vec<u8> {
-        self.shared.borrow().buf.clone()
+        self.shared.borrow().parts.concat()
+    }
+
+    /// The size of the journal, in bytes.
+    pub fn size(&self) -> usize {
+        self.shared.borrow().len
+    }
+
+    /// Part `i` of the journal, whole lines; the parts in order are `bytes`. `None` after the last one.
+    pub fn part(&self, i: usize) -> Option<Vec<u8>> {
+        self.shared.borrow().parts.get(i).cloned()
     }
 }
 
@@ -239,6 +281,46 @@ mod tests {
         j.tick(61.0);
         let recs = read_log(std::io::Cursor::new(j.bytes())).unwrap();
         assert_eq!(recs.len(), 1);
+    }
+
+    #[test]
+    fn the_journal_holds_sixty_megabytes_in_parts_of_whole_lines() {
+        let mut j = Journal::new(48_000, "fixed", "neural", None, LIMIT_BYTES);
+        let text = "x".repeat(300_000);
+        while !j.is_full() {
+            j.mark(1.0, "note", &text);
+        }
+        assert!(j.size() <= LIMIT_BYTES && j.size() > LIMIT_BYTES - 310_000);
+        assert!(j.size() > 59 * 1024 * 1024, "{}", j.size());
+        let parts: Vec<Vec<u8>> = (0..).map_while(|i| j.part(i)).collect();
+        assert!(parts
+            .iter()
+            .all(|p| p.len() <= PART_BYTES && p.ends_with(b"\n")));
+        assert_eq!(parts.concat(), j.bytes());
+        assert_eq!(j.bytes().len(), j.size());
+    }
+
+    #[test]
+    fn a_line_longer_than_a_part_is_whole() {
+        let mut j = Journal::new(48_000, "fixed", "neural", None, LIMIT_BYTES);
+        j.mark(1.0, "note", &"x".repeat(3 * PART_BYTES));
+        j.mark(2.0, "note", "y");
+        let recs = read_log(std::io::Cursor::new(j.bytes())).unwrap();
+        assert_eq!(recs.len(), 3);
+        assert!(!j.is_full());
+    }
+
+    #[test]
+    fn no_memory_for_a_part_ends_the_journal_and_keeps_what_it_has() {
+        let mut s = Shared {
+            cap: LIMIT_BYTES,
+            ..Shared::default()
+        };
+        let line = vec![b'a'; PART_BYTES - 10];
+        assert!(s.push(&line, reserve));
+        // a new part is needed and there is no memory for it
+        assert!(!s.push(&line, |_, _| false));
+        assert_eq!((s.len, s.parts.len()), (line.len(), 1));
     }
 
     #[test]

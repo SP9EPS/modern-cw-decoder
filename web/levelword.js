@@ -24,11 +24,13 @@ export class LevelClock {
 }
 
 /**
- * The level in words for a running input: `'quiet'`, `'good'`, `'loud'`, or `null` without a running input or with silence.
+ * The level in words for a running input: `'silent'` (no sound at all for five seconds, T67.38a), `'quiet'`, `'good'`, `'loud'`, or `null` without a
+ * running input or in the first seconds of silence.
  * Overload and peaks above -6 dBFS are loud; a peak below -40 dBFS for five seconds is quiet.
  */
 export function levelWord(running, peak, over, clock, now) {
-  if (!running || (peak <= SILENT_DBFS && !over)) return null;
+  if (!running) return null;
+  if (peak <= SILENT_DBFS && !over) return now - clock.aboveSilentS >= QUIET_AFTER_S ? 'silent' : null;
   if (over || peak > LOUD_DBFS) return 'loud';
   if (peak < QUIET_DBFS && now - clock.aboveQuietS >= QUIET_AFTER_S) return 'quiet';
   return 'good';

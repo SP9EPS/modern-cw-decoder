@@ -212,7 +212,7 @@ mod tests {
     use crate::wav::read_wav;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-engine-seg-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-engine-seg-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         d
     }

@@ -3,6 +3,7 @@
 //! window sends commands (tune to a track from a time, pause, settings, stop) and polls [`Listen::state`]; the thread keeps the ring
 //! of the device about [`TARGET_QUEUE_S`] full. One track at a time; a new tune replaces the old.
 
+use crate::strings::{fill, s as txt};
 use cw_audio::{AudioError, Playback};
 use cw_iq::iqfile::IqReader;
 use cw_iq::listen::{Listener, DEFAULT_PITCH_HZ, DEFAULT_WIDTH_HZ};
@@ -81,6 +82,18 @@ pub enum ListenError {
     Other(String),
 }
 
+impl ListenError {
+    /// The error in the language of the window.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            ListenError::NoOutput => txt().iq_listen_err_no_output.to_string(),
+            ListenError::DeviceMissing(n) => fill(txt().iq_listen_err_device, &[n]),
+            ListenError::File(t) => fill(txt().iq_listen_err_file, &[t]),
+            ListenError::Other(t) => fill(txt().iq_listen_no_device, &[t]),
+        }
+    }
+}
+
 /// What the window sees of the thread.
 #[derive(Clone, Debug, Default)]
 pub struct ListenState {
@@ -104,7 +117,7 @@ struct Shared {
 }
 
 /// What a failed start of the output stream says to the person.
-fn output_error(e: &AudioError) -> ListenError {
+pub(crate) fn output_error(e: &AudioError) -> ListenError {
     match e {
         AudioError::OutputDeviceNotFound(n) if n == "default output" => ListenError::NoOutput,
         AudioError::OutputDeviceNotFound(n) => ListenError::DeviceMissing(n.clone()),
@@ -417,6 +430,27 @@ mod tests {
             e(AudioError::Backend("busy".into())),
             ListenError::Other(t) if t.contains("busy")
         ));
+    }
+
+    /// T67.46c, B12: the reason is a sentence of the language of the window, with the name of the device in it.
+    #[test]
+    fn a_missing_output_device_is_told_in_the_language_of_the_window() {
+        use crate::strings::{with_lang, Lang};
+        let missing = output_error(&AudioError::OutputDeviceNotFound("USB Audio".into()));
+        let none = output_error(&AudioError::OutputDeviceNotFound("default output".into()));
+        let english = with_lang(Lang::En, || (missing.text(), none.text()));
+        for lang in Lang::ALL {
+            let (m, n) = with_lang(lang, || (missing.text(), none.text()));
+            assert!(m.contains("USB Audio"), "{lang:?}: {m}");
+            assert!(
+                !m.contains("not found") || lang == Lang::En,
+                "{lang:?}: {m}"
+            );
+            assert!(
+                lang == Lang::En || (m != english.0 && n != english.1),
+                "{lang:?}: {m} | {n}"
+            );
+        }
     }
 
     #[test]

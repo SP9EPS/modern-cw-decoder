@@ -1,7 +1,7 @@
 [
  {
   "id": "at-run-station-is-on-the-card-before-the-caller",
-  "source": "owner decision 2026-11-30 (two fixed areas), timed look: the run station is known from its CQ before the caller is heard",
+  "source": "decision 2026-11-30 (two fixed areas), timed look: the run station is known from its CQ before the caller is heard",
   "status": "ok",
   "events": [
    {

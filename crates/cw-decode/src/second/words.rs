@@ -3,11 +3,12 @@
 use super::calls::{CallTree, Chances, OUT};
 use cw_core::token::SPACE;
 use cw_lang::CharTable;
+use std::sync::Arc;
 
 /// A list of ordinary words with the chance of each.
 #[derive(Clone, Debug, Default)]
 pub struct WordTree {
-    tree: CallTree,
+    tree: Arc<CallTree>,
     chances: Chances,
 }
 
@@ -22,7 +23,16 @@ impl WordTree {
     ) -> WordTree {
         let tree = CallTree::bare(words);
         let chances = tree.by_model(table, power);
+        let tree = Arc::new(tree);
         WordTree { tree, chances }
+    }
+
+    /// The same words with their chances in another character model.
+    pub(super) fn in_model(&self, table: &CharTable, power: f64) -> WordTree {
+        WordTree {
+            tree: Arc::clone(&self.tree),
+            chances: self.tree.by_model(table, power),
+        }
     }
 
     /// Number of words.

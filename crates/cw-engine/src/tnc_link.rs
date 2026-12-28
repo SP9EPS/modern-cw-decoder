@@ -751,7 +751,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-tnclink-{}-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-tnclink-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -764,6 +764,48 @@ mod tests {
             .status()
             .unwrap()
             .success());
+    }
+
+    /// Sends a letter of an unended line and, when it has gone through, fills the pipe from the side, so that the next write of the link
+    /// blocks in the middle of the line. Returns the bytes put in from the side. (Letters of the link alone do not always fill it: on a busy
+    /// computer its thread takes them too slowly, the queue drops the rest, and no write ever blocks.)
+    #[cfg(target_os = "linux")]
+    fn fill(link: &mut TncLink, p: &std::path::Path) -> usize {
+        use std::io::Write;
+        link.event(&ch("E", 0.0));
+        let written = |link: &TncLink| {
+            let sh = &link.helper.as_ref().expect("the port is open").shared;
+            sh.queued.load(Ordering::Acquire) == 0
+                && sh.wrote.load(Ordering::Acquire)
+                && sh.busy_since.load(Ordering::Acquire) == 0
+        };
+        let t0 = Instant::now();
+        while !written(link) {
+            assert!(t0.elapsed() < Duration::from_secs(20), "E is not written");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut side = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags_nonblock()
+            .open(p)
+            .unwrap();
+        let mut n = 0;
+        for chunk in [&[b'.'; 4096][..], b"."] {
+            while let Ok(k) = side.write(chunk) {
+                n += k;
+            }
+        }
+        n
+    }
+
+    /// Waits until the write of the link has hung for longer than the hint of the close, which is less than the limit of the write.
+    #[cfg(target_os = "linux")]
+    fn wait_for_hang(link: &TncLink) {
+        let t0 = Instant::now();
+        while link.write_blocked_for() <= Duration::from_millis(STALL_HINT_MS) {
+            assert!(t0.elapsed() < Duration::from_secs(20), "no write hangs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Polls until `f` holds or 5 s pass; returns all notices seen.
@@ -836,10 +878,10 @@ mod tests {
         let mut link = TncLink::with_timing(p.to_str().unwrap(), fast());
         wait(&mut link, TncLink::is_open);
         assert!(link.is_open());
+        fill(&mut link, &p);
         let t0 = Instant::now();
         let mut notices = Vec::new();
-        // 100 000 one-byte chunks: more than the pipe holds (64 KiB on Linux); a short pause now and
-        // then lets the helper empty the queue, so the pipe is what fills up first
+        // 100 000 one-byte chunks into a full pipe
         for i in 0..100_000 {
             notices.extend(link.event(&ch("E", i as f64 * 0.01)));
             if i % 200 == 0 {
@@ -989,7 +1031,8 @@ mod tests {
         let name = p.to_str().unwrap().to_string();
         let mut link = TncLink::with_timing(&name, fast());
         wait(&mut link, TncLink::is_open);
-        // fill the pipe (64 KiB) and the queue; the reader reads nothing
+        // the pipe is full, then the queue; the reader reads nothing
+        let filled = fill(&mut link, &p) as u64;
         let mut notices = Vec::new();
         for i in 0..100_000 {
             notices.extend(link.event(&ch("E", i as f64 * 0.01)));
@@ -1035,7 +1078,7 @@ mod tests {
         );
         // what the old queue held was discarded: the reader got less than was written
         assert!(
-            (got.len() as u64) + dropped >= 100_000,
+            got.len() as u64 - filled + dropped >= 100_000,
             "{} + {dropped}",
             got.len()
         );
@@ -1059,7 +1102,8 @@ mod tests {
         let name = p.to_str().unwrap().to_string();
         let mut link = TncLink::with_timing(&name, fast());
         wait(&mut link, TncLink::is_open);
-        // fill the pipe with an unended line, so the next write blocks in the middle of it
+        // the pipe is full in the middle of an unended line, so the next write blocks there
+        fill(&mut link, &p);
         for i in 0..70_000 {
             link.event(&ch("E", i as f64 * 0.01));
             if i % 200 == 0 {
@@ -1207,6 +1251,7 @@ mod tests {
         };
         let mut link = TncLink::with_timing(&name, timing);
         wait(&mut link, TncLink::is_open);
+        let filled = fill(&mut link, &p);
         for i in 0..100_000 {
             link.event(&ch("E", i as f64 * 0.01));
             if i % 200 == 0 {
@@ -1214,7 +1259,7 @@ mod tests {
             }
         }
         // the write has hung for more than the hint, but not for the limit
-        std::thread::sleep(Duration::from_millis(400));
+        wait_for_hang(&link);
         link.poll();
         let before = link.dropped_bytes();
         link.close();
@@ -1237,6 +1282,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(wait_port_released(&name, Duration::from_secs(5)));
+        let got = got - filled;
         // one byte per event: what was discarded never reached the port (without the discard `got`
         // would be the whole 100 000 bytes)
         assert!(
@@ -1318,13 +1364,14 @@ mod tests {
         };
         let mut link = TncLink::with_timing(&name, timing);
         wait(&mut link, TncLink::is_open);
+        fill(&mut link, &p);
         for i in 0..100_000 {
             link.event(&ch("E", i as f64 * 0.01));
             if i % 200 == 0 {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        std::thread::sleep(Duration::from_millis(400));
+        wait_for_hang(&link);
         link.poll();
         link.close();
         assert!(

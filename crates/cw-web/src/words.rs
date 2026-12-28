@@ -85,6 +85,8 @@ pub struct ParagraphText {
     pub t_start: f64,
     /// The words that are finished (the one still being sent is left out).
     pub words: Vec<String>,
+    /// Stream time of the first letter of the last of them (of the paragraph when there are none).
+    pub last_start: f64,
 }
 
 /// What a revision does to the text of the page.
@@ -180,7 +182,7 @@ pub struct WordTracker {
     turns: TextTurns,
     /// The newest callsigns told, at most [`CALLS_KEPT`]: a reading of the dial can come after the word.
     calls: VecDeque<Word>,
-    /// Channels of which a revision took the newest text away whole, with its time: a letter that comes next begins a word.
+    /// Channels of which a revision took the newest text away whole, or whose transmission is over, with its time: a letter that comes next begins a word.
     gaps: BTreeMap<u32, f64>,
 }
 
@@ -247,6 +249,38 @@ impl WordTracker {
         done
     }
 
+    /// A transmission of `channel` is over and its text is judged up to `t` (the final text ends with a space there, T67.41): what comes after it is
+    /// another word. `None` when a space or a paragraph stands there anyway; else the words that this parts, with their looks (none when the next
+    /// letter has yet to come).
+    pub fn word_over(&mut self, channel: u32, t: f64) -> Option<Vec<Word>> {
+        let h = self.history.get_mut(&channel)?;
+        let at = h.partition_point(|s| s.t <= t + EPS);
+        if at == 0 || h[at - 1].is_space() || h.get(at).is_some_and(|s| s.is_space() || s.brk) {
+            return None;
+        }
+        if at == h.len() {
+            self.gaps.insert(channel, t);
+            return Some(Vec::new());
+        }
+        h.insert(
+            at,
+            Sign {
+                t,
+                text: " ".to_string(),
+                conf: 1.0,
+                brk: false,
+            },
+        );
+        let (before, after) = (word_span(h, at - 1), word_span(h, at + 1));
+        // the word still being sent is told when it ends
+        let open = self.open.contains(&channel) && after.1 + 1 == h.len();
+        let spans = [Some(before), (!open).then_some(after)];
+        let words: Vec<Word> = (spans.into_iter().flatten())
+            .map(|(a, b)| word_of(channel, h, a, b))
+            .collect();
+        Some(words.into_iter().map(|w| self.judged(w)).collect())
+    }
+
     /// Drops everything kept for `channel` (it is closed and no event can name it again).
     pub fn forget(&mut self, channel: u32) {
         self.history.remove(&channel);
@@ -291,6 +325,18 @@ impl WordTracker {
         let (a, b) = word_span(h, e);
         let w = word_of(channel, h, a, b);
         Some(self.judged(w))
+    }
+
+    /// The program ended the reading of `channel` in the middle of its last word (`EngineEvent::WordCut`): that word with a plain look, whatever its
+    /// letters are like.
+    pub fn cut_word(&mut self, channel: u32) -> Option<Word> {
+        let w = self.finish_channel(channel)?;
+        self.calls
+            .retain(|c| c.channel != channel || c.t_start < w.t_start);
+        Some(Word {
+            kind: WordKind::Plain.as_str(),
+            ..w
+        })
     }
 
     /// Finishes the words of all channels (the end of the stream or a change of mode).
@@ -461,12 +507,14 @@ impl WordTracker {
             .map(|p| {
                 let q = (p + 1..len).find(|&i| h[i].brk).unwrap_or(len);
                 let mut words: Vec<String> = Vec::new();
+                let mut starts: Vec<f64> = Vec::new();
                 let mut fresh = true;
                 for s in (p..q).map(|i| &h[i]) {
                     if s.is_space() {
                         fresh = true;
                     } else if fresh {
                         words.push(s.text.clone());
+                        starts.push(s.t);
                         fresh = false;
                     } else if let Some(w) = words.last_mut() {
                         w.push_str(&s.text);
@@ -474,10 +522,12 @@ impl WordTracker {
                 }
                 if q == len && open && !h[len - 1].is_space() {
                     words.pop();
+                    starts.pop();
                 }
                 ParagraphText {
                     t_start: h[p].t,
                     words,
+                    last_start: starts.last().copied().unwrap_or(h[p].t),
                 }
             });
         for w in &mut told {
@@ -549,6 +599,33 @@ mod tests {
             .iter()
             .map(|w| (w.text.as_str(), w.kind, w.at.unwrap(), w.n))
             .collect()
+    }
+
+    #[test]
+    fn a_transmission_that_is_over_ends_its_word() {
+        let texts = |w: &[Word]| w.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+        // the next letters are here already: both words are told, but for the one that is still being sent
+        let mut t = WordTracker::default();
+        feed(&mut t, 0, 21.0, "JE3A");
+        feed(&mut t, 0, 24.9, "5NN");
+        assert_eq!(texts(&t.word_over(0, 24.0).unwrap()), ["JE3A"]);
+        assert_eq!(texts(&feed(&mut t, 0, 25.3, " ")), ["5NN"]);
+        // there is a space now: nothing more is told
+        assert_eq!(t.word_over(0, 24.0), None);
+        assert_eq!(t.word_over(0, 25.4), None);
+        // the word after it is over too
+        feed(&mut t, 1, 21.0, "JE3A");
+        feed(&mut t, 1, 24.9, "5NN 25 ");
+        assert_eq!(texts(&t.word_over(1, 24.0).unwrap()), ["JE3A", "5NN"]);
+        // the next letter comes later: a space of its own makes no second one, and a paragraph needs none
+        feed(&mut t, 2, 21.0, "JE3A");
+        assert_eq!(t.word_over(2, 24.0), Some(Vec::new()));
+        assert_eq!(texts(&feed(&mut t, 2, 24.9, "5NN ")), ["JE3A", "5NN"]);
+        assert_eq!(t.word_over(3, 24.0), None, "a channel without text");
+        feed(&mut t, 4, 21.0, "JE3A");
+        t.begin_paragraph(4);
+        feed(&mut t, 4, 27.0, "5NN");
+        assert_eq!(t.word_over(4, 24.0), None);
     }
 
     #[test]

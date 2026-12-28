@@ -96,6 +96,16 @@ pub fn is_call_lookalike(word: &str) -> bool {
         })
 }
 
+/// The radio of a word that is a radio and `ES` (and) sent without a gap, `K3` of `K3ES`: the decoder writes `K3 ES` so when the hand leaves a short
+/// one. It has the shape of a callsign. `None` for every other word.
+pub fn rig_before_es(word: &str) -> Option<&str> {
+    let rig = word.strip_suffix("ES")?;
+    let short = ["K1", "K2", "K3", "K3S", "K4", "KX1", "KX2", "KX3"].contains(&rig);
+    // (a power or a band also looks like a callsign)
+    let is_long = || rig.len() > 4 && !rig.ends_with(['M', 'Z', 'W']) && is_call_lookalike(rig);
+    (short || is_long()).then_some(rig)
+}
+
 /// Classifies a finished word. Order: procedural words and prosigns, report words, short
 /// numbers (`1TT` has the shape of a callsign but is a number), callsigns, other numbers
 /// (at least one digit), the rest. The caller classifies a word only after its end is known.
@@ -206,6 +216,23 @@ fn word_text(tokens: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use cw_core::token::encode;
+
+    #[test]
+    fn a_radio_and_es_without_a_gap_is_no_callsign() {
+        for (word, rig) in [
+            ("K3ES", "K3"),
+            ("KX3ES", "KX3"),
+            ("IC7300ES", "IC7300"),
+            ("FT817ES", "FT817"),
+        ] {
+            assert_eq!(rig_before_es(word), Some(rig));
+        }
+        for word in [
+            "K5ES", "DL3ES", "W3ES", "K3", "ES", "YES", "100WES", "K3TES", "ES5ES",
+        ] {
+            assert_eq!(rig_before_es(word), None, "{word}");
+        }
+    }
 
     #[test]
     fn kind_names() {

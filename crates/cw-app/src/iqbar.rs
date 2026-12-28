@@ -69,6 +69,11 @@ pub struct IqBar {
     pub detached: bool,
     /// The space bar asked for the same as the play button; the row takes it on its next frame.
     pub toggle_requested: bool,
+    /// The centre frequency of the band that the rows have, Hz (`None`: not known); [`IqBar::follow_center`].
+    center_hz: Option<f64>,
+    /// The one that is in the field now and for how long, seconds.
+    center_typed: (Option<f64>, f64),
+    planned_center: Option<f64>,
     player: Option<Player>,
     planned_events: usize,
     planned_until: f64,
@@ -87,6 +92,9 @@ impl Default for IqBar {
             t_s: 0.0,
             detached: false,
             toggle_requested: false,
+            center_hz: None,
+            center_typed: (None, 0.0),
+            planned_center: None,
             player: None,
             planned_events: 0,
             planned_until: f64::NEG_INFINITY,
@@ -126,6 +134,9 @@ pub fn parse_time(text: &str) -> Result<Option<f64>, ()> {
     }
     Ok(Some(total))
 }
+
+/// How long (seconds) the typed centre frequency has to stand before the text takes it: the digits on the way to it are not places on the band.
+const CENTER_SETTLE_S: f64 = 0.4;
 
 /// How close (seconds) to the end of what is decoded the playback has to be to count as waiting for it.
 const FRONTIER_EPS_S: f64 = 0.25;
@@ -176,6 +187,7 @@ impl IqBar {
                 ..JobOptions::default()
             },
         ));
+        self.center_hz = self.center_typed.0;
         self.player = None;
         self.planned_events = 0;
         self.planned_until = f64::NEG_INFINITY;
@@ -267,6 +279,26 @@ impl IqBar {
         })
     }
 
+    /// The centre frequency of the open file now (its own or the typed one), once per frame, `dt_s` seconds after the last: the rows, the cards and the
+    /// tracks take it when it has stood for [`CENTER_SETTLE_S`]. `true` when they do so now.
+    pub fn follow_center(&mut self, hz: Option<f64>, dt_s: f64) -> bool {
+        if self.center_typed.0 != hz {
+            self.center_typed = (hz, 0.0);
+        } else {
+            self.center_typed.1 += dt_s;
+        }
+        let takes = self.center_hz != hz && self.center_typed.1 >= CENTER_SETTLE_S;
+        if takes {
+            self.center_hz = hz;
+        }
+        takes
+    }
+
+    /// Whether a typed centre frequency still waits to be taken (the window then draws the next frame soon).
+    pub fn center_waits(&self) -> bool {
+        self.center_hz != self.center_typed.0
+    }
+
     /// Makes the plan from the events that are final (up to [`IqBar::playable_until`]) when there are more than the last plan had,
     /// at most every [`REPLAN_EVERY_S`] while the decoding goes on. The state is left as it is: the new player is moved to the
     /// time the old one was at without handing anything out, unless the new plan has events before that time the old one did not (the
@@ -280,18 +312,21 @@ impl IqBar {
         let v = run.view();
         let ended = matches!(v.phase, RunPhase::Done | RunPhase::Aborted);
         let new_data = v.events != self.planned_events || until != self.planned_until;
-        if !new_data || (!ended && self.since_plan_s < REPLAN_EVERY_S) || (!ended && until <= 0.0) {
+        // a new centre frequency is a new plan at once, and what was played is given again with it
+        let moved = self.planned_center != self.center_hz;
+        let early = !moved && self.since_plan_s < REPLAN_EVERY_S;
+        if !(new_data || moved) || (!ended && (early || until <= 0.0)) {
             return;
         }
         let events = run.events_until(until);
-        let tracks = run.tracks();
+        let tracks = self.tracks();
         let tx = run.result().map(|(_, r)| r.tx).unwrap_or_default();
         let plan = Plan::build(&events, &tracks, &tx, max_channels);
         match self.player.as_mut() {
             Some(p) => {
                 // a revision or a candidate that came late has a time the playback has passed: the window is made anew
                 let at = p.at_s();
-                if p.replace_plan(plan) {
+                if p.replace_plan(plan) || moved {
                     state.reset_playback();
                     p.rewind();
                     iqplay::feed(state, p, at);
@@ -301,6 +336,7 @@ impl IqBar {
         }
         self.planned_events = v.events;
         self.planned_until = until;
+        self.planned_center = self.center_hz;
         self.since_plan_s = 0.0;
     }
 
@@ -351,7 +387,11 @@ impl IqBar {
 
     /// The tracks that are decoded, a copy.
     pub fn tracks(&self) -> Vec<cw_iq::scan::TrackLine> {
-        self.run.as_ref().map(IqRun::tracks).unwrap_or_default()
+        let mut tracks = self.run.as_ref().map(IqRun::tracks).unwrap_or_default();
+        if self.center_hz.is_some() {
+            cw_iq::scan::set_center(&mut tracks, self.center_hz);
+        }
+        tracks
     }
 
     /// The first time of the stretch that is decoded (what "Play" starts from).
@@ -571,6 +611,55 @@ mod tests {
     #[test]
     fn a_playback_during_the_decoding_has_the_late_revisions_at_the_fast_pace() {
         late_revisions_reach_the_window(Speed::X10);
+    }
+
+    /// T67.50a: a typed centre frequency is in the rows and in the tracks when it has stood for a moment, not at every digit, and the text stays.
+    #[test]
+    fn a_typed_centre_frequency_is_taken_by_the_rows_when_it_stands() {
+        use crate::iqrun::tests::{model, scene_file};
+        let p = scene_file("centre", 20.0);
+        let mut bar = IqBar::default();
+        let mut st = AppState::default();
+        // the file of the test says 7048 kHz; the field says something else
+        assert!(!bar.follow_center(Some(7_048_000.0), 0.1));
+        bar.start(p.clone(), model(), None, None, 2, &mut st)
+            .unwrap();
+        while bar.running() {
+            bar.tick(0.05, &mut st, 16);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        bar.tick(1.0, &mut st, 16);
+        bar.jump(1e9, &mut st);
+        let rows = |st: &AppState| {
+            let mut v: Vec<i64> = st
+                .channels
+                .iter()
+                .map(|c| c.freq_hz.round() as i64)
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let (was, text) = (rows(&st), texts(&st));
+        assert!(!was.is_empty() && !text.is_empty());
+        for digits in [7.0, 70.0, 703.0] {
+            assert!(!bar.follow_center(Some(digits * 1000.0), 0.1));
+            bar.tick(0.1, &mut st, 16);
+        }
+        assert!(bar.center_waits());
+        assert_eq!(rows(&st), was, "the digits on the way move nothing");
+        let typed = Some(7_030_000.0);
+        assert!(!bar.follow_center(typed, 0.1));
+        assert!(bar.follow_center(typed, 1.0));
+        assert!(!bar.follow_center(typed, 1.0) && !bar.center_waits());
+        bar.tick(0.1, &mut st, 16);
+        let now: Vec<i64> = was.iter().map(|f| f - 18_000).collect();
+        assert_eq!(rows(&st), now);
+        assert_eq!(texts(&st), text);
+        assert!(bar
+            .tracks()
+            .iter()
+            .all(|t| (t.rf_hz.unwrap() - t.bb_hz - 7_030_000.0).abs() < 1e-6));
+        std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
     #[test]

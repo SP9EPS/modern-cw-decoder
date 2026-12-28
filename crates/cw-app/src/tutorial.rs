@@ -113,6 +113,8 @@ pub struct Tutorial {
     /// The capture that runs was started by the level check of this tutorial (only such a
     /// capture is stopped when the tutorial leaves the audio step or closes).
     pub checking: bool,
+    /// The place of the text was empty when the level check began: what it decoded goes away with it (T67.38a).
+    pub was_empty: bool,
 }
 
 /// Whether leaving the audio step or closing the tutorial stops the capture: only the one the
@@ -137,6 +139,7 @@ impl CwApp {
             first_run,
             finished_steps: 0,
             checking: false,
+            was_empty: false,
         });
         self.settings_open = false;
     }
@@ -197,15 +200,36 @@ impl CwApp {
         }
     }
 
+    /// The level check begins with `start` ([`CwApp::start`]; a test has no sound card and gives its own): whether it runs, and whether the place of
+    /// the text is empty. The start itself takes an older text away (as every start of a capture), so it is asked after it.
+    fn begin_level_check(&mut self, start: impl FnOnce(&mut Self)) {
+        start(self);
+        let started = self.worker.is_some() && self.capture.is_some();
+        let was_empty = self.state.text_is_empty();
+        if let Some(t) = &mut self.tutorial {
+            t.checking = started;
+            t.was_empty = was_empty;
+        }
+    }
+
     /// Stops the microphone started by the level check (no file is playing then, and a session the
-    /// operator started goes on).
+    /// operator started goes on). What the check decoded goes too, and only that: the tutorial ends at an empty text, as the program starts.
     fn stop_level_check(&mut self) {
         let by_check = self.tutorial.as_ref().is_some_and(|t| t.checking);
+        let was_empty = self.tutorial.as_ref().is_some_and(|t| t.was_empty);
         if let Some(t) = &mut self.tutorial {
             t.checking = false;
         }
         if stops_level_check(by_check, self.worker.is_some(), self.capture.is_some()) {
-            self.stop();
+            self.end_level_check(was_empty);
+        }
+    }
+
+    /// Ends the capture of the level check; `was_empty`: nothing was in the place of the text before it.
+    fn end_level_check(&mut self, was_empty: bool) {
+        self.stop();
+        if was_empty {
+            self.state.clear_text();
         }
     }
 
@@ -329,13 +353,9 @@ impl CwApp {
                 .clicked()
             {
                 if checking {
-                    self.stop();
+                    self.stop_level_check();
                 } else {
-                    self.start();
-                    let started = self.worker.is_some() && self.capture.is_some();
-                    if let Some(t) = &mut self.tutorial {
-                        t.checking = started;
-                    }
+                    self.begin_level_check(Self::start);
                 }
             }
             self.level_meter(ui);
@@ -448,6 +468,8 @@ impl CwApp {
     fn tutorial_learn(&mut self, ui: &mut egui::Ui) {
         ui.heading(txt().tut_learn_head);
         ui.label(txt().tut_learn_text);
+        ui.add_space(6.0);
+        ui.strong(txt().tut_begin_text);
     }
 
     fn tutorial_buttons(&mut self, ui: &mut egui::Ui, step: Step) {
@@ -636,7 +658,7 @@ mod tests {
     use crate::settings::Settings;
 
     fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("cw-app-{}-tut-{name}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-app-{}-tut-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         d
     }
@@ -645,6 +667,61 @@ mod tests {
         let mut app = CwApp::with_settings(Settings::default(), dir(name).join("settings.json"));
         app.start_tutorial();
         app
+    }
+
+    /// T67.38a (finding 4): the text of the level check goes with it; a text that was there before the check stays.
+    #[test]
+    fn the_text_of_the_level_check_is_cleared_and_an_older_text_stays() {
+        use cw_engine::{EngineEvent, Worker};
+        for was_empty in [true, false] {
+            let mut app = fresh("check-text");
+            app.tutorial_next();
+            let mut cfg = Settings::default().to_engine_config(8000);
+            cfg.decoder = cw_engine::DecoderKind::Classic;
+            let quiet = crate::demo::DemoSource::with_rate(vec![0.0; 800], 1.0, 8000);
+            app.worker = Some(Worker::spawn(cfg, Box::new(quiet)).unwrap().0);
+            app.state.apply(EngineEvent::ChannelOpened {
+                channel: 0,
+                freq_hz: 600.0,
+                time_s: 0.0,
+            });
+            let letter = cw_core::token::encode("E").unwrap()[0];
+            app.state.apply(EngineEvent::Char {
+                channel: 0,
+                ch: cw_core::decoder::DecodedChar::new(letter, 1.0, 1.0),
+            });
+            assert!(!app.state.text_is_empty());
+            app.end_level_check(was_empty);
+            assert_eq!(app.state.text_is_empty(), was_empty);
+            assert!(app.worker.is_none());
+        }
+    }
+
+    /// An older text went with the start of the check: what is there at the end is of the check alone and goes too.
+    #[test]
+    fn a_level_check_over_an_older_text_leaves_nothing_behind() {
+        use cw_engine::EngineEvent;
+        let mut app = fresh("check-older");
+        let write = |app: &mut CwApp| {
+            app.state.apply(EngineEvent::ChannelOpened {
+                channel: 0,
+                freq_hz: 600.0,
+                time_s: 0.0,
+            });
+            let letter = cw_core::token::encode("E").unwrap()[0];
+            app.state.apply(EngineEvent::Char {
+                channel: 0,
+                ch: cw_core::decoder::DecodedChar::new(letter, 1.0, 1.0),
+            });
+            assert!(!app.state.text_is_empty());
+        };
+        write(&mut app);
+        app.begin_level_check(|app| app.state = app.fresh_state()); // what `start` does with the older text
+        assert!(app.tutorial.as_ref().is_some_and(|t| t.was_empty));
+        write(&mut app);
+        let was_empty = app.tutorial.as_ref().is_some_and(|t| t.was_empty);
+        app.end_level_check(was_empty);
+        assert!(app.state.text_is_empty());
     }
 
     #[test]

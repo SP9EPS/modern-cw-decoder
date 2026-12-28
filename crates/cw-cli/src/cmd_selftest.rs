@@ -438,7 +438,7 @@ mod tests {
     fn parity_passes_for_the_test_model_and_fails_without_data() {
         let (ok, detail) = check_parity(&tiny()).unwrap();
         assert!(ok, "{detail}");
-        let d = std::env::temp_dir().join(format!("cw-selftest-par-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-selftest-par-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         for f in ["model.onnx", "model.json"] {
             std::fs::copy(tiny().join(f), d.join(f)).unwrap();
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn card_checksum_must_match_the_model() {
-        let d = std::env::temp_dir().join(format!("cw-selftest-card-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-selftest-card-{}", std::process::id()));
         let m = d.join("cw-v1-s");
         std::fs::create_dir_all(&m).unwrap();
         for f in ["model.onnx", "model.json"] {
@@ -483,7 +483,7 @@ mod tests {
     /// the model counts as trained) and returns the directory and the SHA-256 of its `model.onnx`.
     fn card_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
         let root =
-            std::env::temp_dir().join(format!("cw-selftest-doc-{tag}-{}", std::process::id()));
+            cw_testkit::temp_dir().join(format!("cw-selftest-doc-{tag}-{}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
         let m = root.join("cw-v1-s");
         std::fs::create_dir_all(&m).unwrap();
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn untrained_model_named_like_a_trained_one_fails() {
-        let d = std::env::temp_dir().join(format!("cw-selftest-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-selftest-{}", std::process::id()));
         let m = d.join("cw-v1-s");
         std::fs::create_dir_all(&m).unwrap();
         for f in ["model.onnx", "model.json"] {
@@ -601,7 +601,7 @@ mod tests {
                 && ok.1.contains("12 s lead-in")
                 && ok.1.contains("cut 3 s")
         );
-        let d = std::env::temp_dir().join(format!("cw-selftest-start-{}", std::process::id()));
+        let d = cw_testkit::temp_dir().join(format!("cw-selftest-start-{}", std::process::id()));
         let m = d.join("cw-v1-s");
         std::fs::create_dir_all(&m).unwrap();
         for f in std::fs::read_dir(tiny()).unwrap() {

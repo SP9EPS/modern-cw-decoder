@@ -46,6 +46,25 @@ try {
   });
   const lines = (await page.evaluate(() => window.__cw.transcript.plainText({ clock: false }))).split('\n');
   check('U5: no line of the copy or the .txt ends with a space', lines.length >= 2 && lines.every((l) => l === l.trimEnd()) && lines.includes('K') && lines.includes('TU'), JSON.stringify(lines));
+  // T67.41, the scene of the simulator with the seed 1062 (as `a_transmission_that_is_over_ends_its_word_on_the_screen` of the program): a station ends
+  // without a space, the next one begins 2.4 s later, and the final text has two words there
+  const joined = await page.evaluate(() => {
+    const type = (text, times, channel) => [...text].map((c, i) => ({ type: 'char', channel, time_s: times[i], text: c, conf: 0.99, alt: null, alt_prob: 0 }));
+    const revision = (channel, t_start, t_end, raw, ctx) => ({ type: 'revision', channel, t_start, t_end, raw, ctx, alternatives: [], second: true });
+    const over = (channel, t) => ({ type: 'wordend', channel, t });
+    const shown = (channel) => window.__cw.transcript.rows.filter((r) => r.channel === channel).map((r) => r.text);
+    const out = [];
+    for (const late of [false, true]) {
+      const c = late ? 9 : 8;
+      const next = type('K2', [24.951, 25.479], c);
+      window.__cwTest.inject([{ type: 'paragraph', channel: c, t_start: 21.143, clock: '12:00:00' }, ...type('J3WO', [21.143, 21.783, 22.119, 22.551], c), ...(late ? [] : next)]);
+      window.__cwTest.inject([revision(c, 20.935, 24.055, 'J3WO', 'JE3A'), over(c, 24.055), ...(late ? next : []), ...type('5', [25.911], c)]);
+      window.__cwTest.inject([revision(c, 24.951, 27.415, 'K25', '5NN 25'), ...type('7 ', [27.8, 28.0], c), over(c, 28.5), ...type('TU', [29.863, 30.1], c)]);
+      out.push(shown(c));
+    }
+    return { out, copy: window.__cw.transcript.plainText({ clock: false }).split('\n') };
+  });
+  check('T67.41: a transmission that is over ends its word on the page and in the copy, a space that is there is not doubled', joined.out.every((r) => r.length === 1 && r[0] === 'JE3A 5NN 257 TU') && joined.copy.filter((l) => l === 'JE3A 5NN 257 TU').length === 2, JSON.stringify(joined));
   await page.click('#clear-btn');
   await feedTwo(5);
   const copied = await page.evaluate(() => window.__cw.transcript.plainText());

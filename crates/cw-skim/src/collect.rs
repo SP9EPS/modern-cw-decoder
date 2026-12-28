@@ -177,6 +177,9 @@ impl Collector {
                     b.tracks.insert(*track, (*rf, *snr_db));
                 }
                 LiveEvent::Engine(t) => {
+                    if let EngineEvent::WordCut { .. } = &t.event {
+                        b.live.cut_word(t.track);
+                    }
                     if let EngineEvent::Char { ch, .. } = &t.event {
                         if let Some(&(rf, snr)) = b.tracks.get(&t.track) {
                             let w = wpm(e.band, t.track)

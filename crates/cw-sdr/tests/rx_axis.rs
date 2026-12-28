@@ -208,7 +208,7 @@ fn commands_given_to_the_handle_reach_the_device_and_move_the_axis() {
 fn the_handle_records_the_iq_stream_and_a_retune_starts_a_new_file() {
     use cw_iq::iqfile::IqReader;
     use cw_sdr::record::RecorderConfig;
-    let dir = std::env::temp_dir().join(format!("cw-sdr-axis-rec-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-sdr-axis-rec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut src = source(one_tone(0.4), SimFaults::default(), TONE_RF - 1500.0);
     let h = src.handle();

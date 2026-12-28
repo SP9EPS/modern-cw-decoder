@@ -59,6 +59,8 @@ pub(super) struct Forward {
     /// The best score with an element that ends at a step, by step and speed: a dot, a dash, a gap inside a character, a letter
     /// gap, a word gap.
     ends: Vec<[f32; 5]>,
+    /// Which of these are only upper bounds of gaps that make no difference here, by bits.
+    bounds: Vec<u8>,
     /// The score of the best path (0 = noise alone).
     pub total: f32,
     /// Its last edge and speed when the clip ends before the break after it does.
@@ -232,9 +234,33 @@ fn exp_near(x: f32) -> f32 {
 /// The range that holds all values above 0.
 #[inline(always)]
 fn used(x: &[f32]) -> (usize, usize) {
-    let first = x.iter().position(|x| *x > 0.0).unwrap_or(x.len());
-    let end = x.iter().rposition(|x| *x > 0.0).map_or(first, |i| i + 1);
-    (first, end)
+    const N: usize = 16;
+    // whole blocks without any first
+    let empty = |x: &[f32; N]| !x.iter().fold(false, |any, x| any | (*x > 0.0));
+    let blocks = x.as_chunks::<N>().0.iter();
+    let skip = blocks.take_while(|x| empty(x)).count() * N;
+    let first = x[skip..].iter().position(|x| *x > 0.0);
+    let Some(first) = first.map(|i| i + skip) else {
+        return (x.len(), x.len());
+    };
+    let blocks = x.as_rchunks::<N>().1.iter().rev();
+    let keep = x.len() - blocks.take_while(|x| empty(x)).count() * N;
+    let end = x[..keep].iter().rposition(|x| *x > 0.0);
+    (first, end.map_or(first, |i| i + 1))
+}
+
+/// The largest value, `NOTHING` without one.
+#[inline(always)]
+fn largest(x: &[f32]) -> f32 {
+    const N: usize = 16;
+    let (x, rest) = x.as_chunks::<N>();
+    let mut top = [NOTHING; N];
+    for x in x {
+        for j in 0..N {
+            top[j] = larger(x[j], top[j]);
+        }
+    }
+    top.iter().chain(rest).copied().fold(NOTHING, larger)
 }
 
 /// The chances of the lengths of an element, that of the longest one first.
@@ -363,9 +389,20 @@ impl<'a> Keying<'a> {
             last.is_some_and(|last| t <= last + x.longest())
         };
         let mut words = vec![NOTHING; speeds];
+        // A gap is no better than the best end of a mark so far with the likeliest length. Most gaps between words, whose windows
+        // are the longest, are ruled out by this without a look at each length.
+        let mut bounds = vec![0u8; speeds * (steps + 1)];
+        let mut best_up = vec![NOTHING; speeds * (steps + 1)];
+        let likeliest = |x: &Lengths| x.ln_p.iter().copied().fold(NOTHING, larger);
+        let likeliest: Vec<[f32; 2]> = self
+            .lengths
+            .iter()
+            .map(|l| [likeliest(&l.letter), likeliest(&l.word)])
+            .collect();
         let mut top = 0f32;
         for t in 0..=steps {
             let ends = &mut ends[t * speeds..(t + 1) * speeds];
+            let bounds = &mut bounds[t * speeds..(t + 1) * speeds];
             let mut quiet = if t > 0 { silence[t - 1] } else { 0.0 };
             for (v, &rest) in self.rest.iter().enumerate() {
                 if t >= rest {
@@ -391,6 +428,15 @@ impl<'a> Keying<'a> {
                 }
             }
 
+            for v in 0..speeds {
+                let before = if t > 0 {
+                    best_up[(t - 1) * speeds + v]
+                } else {
+                    NOTHING
+                };
+                best_up[t * speeds + v] = larger(up.get(v, t), before);
+            }
+
             // the key goes down: after a gap inside a character, after one between characters or words, after silence
             let gap = |v: usize, x: &Lengths| -> f32 {
                 if open(last_up[v], t, x) {
@@ -399,13 +445,35 @@ impl<'a> Keying<'a> {
                     NOTHING
                 }
             };
+            let bound = |v: usize, x: &Lengths, p: f32| -> f32 {
+                match t.checked_sub(x.first) {
+                    Some(t) if open(last_up[v], t + x.first, x) => best_up[t * speeds + v] + p,
+                    _ => NOTHING,
+                }
+            };
+            // what is not above this decides nothing: the key may go down after silence as well, or not at all
+            let floor = (quiet + prior.start).max(top - dead);
             let mut leap = NOTHING;
             for (v, l) in self.lengths.iter().enumerate() {
-                let letter = gap(v, &l.letter) + prior.letter;
-                let word = gap(v, &l.word) + prior.word;
-                (ends[v][3], ends[v][4]) = (letter, word);
-                words[v] = letter.max(word);
-                leap = leap.max(word - self.leap);
+                let [letter, word] = likeliest[v];
+                let mut best = NOTHING;
+                ends[v][3] = bound(v, &l.letter, letter) + prior.letter;
+                if ends[v][3] > floor.max(leap) {
+                    ends[v][3] = gap(v, &l.letter) + prior.letter;
+                    best = ends[v][3];
+                } else {
+                    bounds[v] |= 1 << 3;
+                }
+                let most = bound(v, &l.word, word) + prior.word;
+                ends[v][4] = most;
+                if most > floor.max(leap) && (most > best || most - self.leap > floor.max(leap)) {
+                    ends[v][4] = gap(v, &l.word) + prior.word;
+                    best = best.max(ends[v][4]);
+                    leap = leap.max(ends[v][4] - self.leap);
+                } else {
+                    bounds[v] |= 1 << 4;
+                }
+                words[v] = best;
             }
             let begin = (quiet + prior.start).max(leap);
             for (v, l) in self.lengths.iter().enumerate() {
@@ -436,6 +504,7 @@ impl<'a> Keying<'a> {
             up,
             silence,
             ends,
+            bounds,
             total,
             last,
         }
@@ -498,8 +567,7 @@ impl<'a> Keying<'a> {
             let n = marks.len().min(margin);
             let (marks, at) = (&marks[marks.len() - n..], i - n);
             let scale = &down_scale[at..i];
-            let top = marks.iter().zip(scale).map(|(a, b)| a + b);
-            let top = top.fold(NOTHING, larger);
+            let top = largest_sum(marks, scale);
             if top > -1e29 {
                 for ((x, a), b) in before[..n].iter_mut().zip(marks).zip(scale) {
                     *x = exp_near(a + b - top);
@@ -519,7 +587,7 @@ impl<'a> Keying<'a> {
             let at = i - margin;
             let begin = silence + prior.start;
             let scale = &up_scale[at..i];
-            let top = scale.iter().copied().fold(begin, larger);
+            let top = larger(begin, largest(scale));
             for (x, a) in before[..margin].iter_mut().zip(scale) {
                 *x = exp_near(a - top);
             }
@@ -681,6 +749,12 @@ impl<'a> Keying<'a> {
             // an edge on no path within the margin needs no way on
             let least = f.total - margin[t];
             let ends = &f.ends[t * speeds..(t + 1) * speeds];
+            // whether a gap that ends here lies on such a path, with the best that can follow it
+            let near = |v: usize, k: usize, x: &Lengths, prior: f32, after: f32| -> bool {
+                ends[v][k] + after > least
+                    && (f.bounds[t * speeds + v] & 1 << k == 0
+                        || largest_sum(f.up.window(v, t, x), &x.ln_p) + prior + after > least)
+            };
 
             // the key goes down: all that follows is known by now
             let mut quiet = if t < steps { silence[t + 1] } else { 0.0 };
@@ -707,13 +781,13 @@ impl<'a> Keying<'a> {
                         let x = &l.intra;
                         raise(part.window_mut(v, t, x), &x.ln_p, after + prior.intra);
                     }
-                    if ends[v][3] + other > least {
-                        let x = &l.letter;
+                    let x = &l.letter;
+                    if near(v, 3, x, prior.letter, other) {
                         raise(end.window_mut(v, t, x), &x.ln_p, other + prior.letter);
                     }
                     let other = other.max(leap);
-                    if ends[v][4] + other > least {
-                        let x = &l.word;
+                    let x = &l.word;
+                    if near(v, 4, x, prior.word, other) {
                         raise(end.window_mut(v, t, x), &x.ln_p, other + prior.word);
                     }
                 }
@@ -905,6 +979,89 @@ mod tests {
     }
 
     #[test]
+    fn the_gaps_that_are_left_out_decide_nothing() {
+        let (key, _) = keyed("CQ K1ABC 5NN", 25);
+        with_keying(&key, |k| {
+            let speeds = k.wpms.len();
+            for dead in [5.0, 25.0, 1e4] {
+                let f = k.forward(dead);
+                let (mut left_out, mut too_low, mut top) = (0, 0, 0f32);
+                for t in 0..=k.ev.steps {
+                    // the best score so far: the limit is `dead` below it
+                    top = (0..speeds).fold(top.max(f.silence[t]), |a, v| a.max(f.up.get(v, t)));
+                    let gap = |v: usize, x: &Lengths| largest_sum(f.up.window(v, t, x), &x.ln_p);
+                    let all = k.lengths.iter().enumerate().map(|(v, l)| {
+                        let letter = gap(v, &l.letter) + k.prior.letter;
+                        (letter, gap(v, &l.word) + k.prior.word)
+                    });
+                    let all: Vec<(f32, f32)> = all.collect();
+                    for (v, (letter, word)) in all.iter().enumerate() {
+                        let i = t * speeds + v;
+                        for (kind, exact) in [(3, *letter), (4, *word)] {
+                            if f.bounds[i] & 1 << kind != 0 {
+                                left_out += 1;
+                                assert!(f.ends[i][kind] >= exact);
+                            } else {
+                                assert_eq!(f.ends[i][kind].to_bits(), exact.to_bits());
+                            }
+                        }
+                        // the score when no gap is left out; it is not set when it is too low
+                        let start = f.silence[t] + k.prior.start;
+                        let intra = gap(v, &k.lengths[v].intra) + k.prior.intra;
+                        let near = |u: usize| all[u].0.max(all[u].1) - k.change(u, v);
+                        let near = next_speeds(v, speeds).map(near);
+                        let far = all.iter().map(|x| x.1 - k.leap);
+                        let s = near.chain(far).fold(start.max(intra), f32::max);
+                        let down = f.down.get(v, t);
+                        if down == NOTHING {
+                            too_low += 1;
+                            assert!(s <= top - dead as f32, "{dead} {t} {v}: {s} {top}");
+                        } else {
+                            assert_eq!(down.to_bits(), s.to_bits());
+                        }
+                    }
+                }
+                // a good part of the two gaps of every step and speed
+                assert!(3 * left_out > 2 * k.ev.steps * speeds, "{left_out}");
+                // the limit acts, but for the last one, which is far below all scores
+                assert_eq!(too_low > 100, dead < 1e3, "{dead}: {too_low}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_region_is_the_same_when_no_gap_is_left_out() {
+        let (key, _) = keyed("CQ K1ABC 5NN", 25);
+        with_keying(&key, |k| {
+            let (steps, speeds) = (k.ev.steps, k.wpms.len());
+            // the margin differs from step to step
+            let margin: Vec<f32> = (0..=steps).map(|t| 0.5 + (t * 7 % 23) as f32).collect();
+            let fast = k.region(k.forward(40.0), margin.clone());
+            let mut f = k.forward(40.0);
+            for t in 0..=steps {
+                for (v, l) in k.lengths.iter().enumerate() {
+                    let gap = |x: &Lengths| largest_sum(f.up.window(v, t, x), &x.ln_p);
+                    let exact = [gap(&l.letter) + k.prior.letter, gap(&l.word) + k.prior.word];
+                    f.ends[t * speeds + v][3..].copy_from_slice(&exact);
+                }
+            }
+            f.bounds.fill(0);
+            let plain = k.region(f, margin);
+            for t in 0..=steps {
+                assert_eq!((fast.downs(t), fast.ups(t)), (plain.downs(t), plain.ups(t)));
+                let silence = |r: &Region| r.after_silence[t].to_bits();
+                assert_eq!(silence(&fast), silence(&plain));
+                for v in 0..speeds {
+                    let after = |r: &Region| {
+                        [&r.after_down, &r.after_part, &r.after_end].map(|x| x.get(v, t).to_bits())
+                    };
+                    assert_eq!(after(&fast), after(&plain), "{t} {v}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn the_region_holds_the_best_path_and_all_that_are_nearly_as_good() {
         let (key, marks) = keyed("CQ K1ABC", 25);
         with_keying(&key, |k| {
@@ -1012,6 +1169,17 @@ mod tests {
         }
         assert_eq!(used(&[0.0, 0.0, 1.0, 0.0, 2.0, 0.0]), (2, 5));
         assert_eq!(used(&[0.0; 3]), (3, 3));
+        assert!(largest(&[]) == NOTHING);
+        for n in [1usize, 15, 16, 17, 40] {
+            for i in 0..n {
+                for j in i..n {
+                    let mut x = vec![0.0; n];
+                    (x[i], x[j]) = (1.0, 2.0);
+                    assert_eq!(used(&x), (i, j + 1));
+                    assert!((largest(&x) - 2.0).abs() < 1e-9);
+                }
+            }
+        }
         let (a, b, c) = (
             [1.0; 11],
             [2.0; 11],

@@ -1,0 +1,858 @@
+--- a/Core/usb/usb_device.cpp
++++ b/Core/usb/usb_device.cpp
+@@ -35,6 +35,9 @@
+ #include <libusb.h>
+ #include <stdexcept>
+ #include <format>
++#include <algorithm>
++#include <memory>
++#include <utility>
+ 
+ #ifdef _WIN32
+ void usleep(__int64 usec) 
+@@ -76,8 +79,7 @@
+ 
+ static struct usb_device_id usb_device_ids[] = {
+   { 0x04b4, 0x00f3, 1 },     /* Cypress / FX3 Boot-loader */
+-  { 0x04b4, 0x00f1, 0 },      /* Cypress / FX3 Streamer Example */
+-  { 0x0781, 0x5581, 0 }
++  { 0x04b4, 0x00f1, 0 }       /* Cypress / FX3 Streamer Example */
+ };
+ static int n_usb_device_ids = sizeof(usb_device_ids) / sizeof(usb_device_ids[0]);
+ 
+@@ -103,9 +105,28 @@
+   TracePrintln(TAG, "");
+ 
+   streaming_close();
++  close();
+   libusb_exit(usb_ctx);
+ }
+ 
++
++std::string USBDeviceInfo::portId() const
++{
++  std::string id = "usb-" + std::to_string(usb_bus_number);
++  for (auto port : usb_ports) id += "-" + std::to_string(port);
++  return id;
++}
++
++std::string USBDeviceInfo::connectionId() const
++{
++  return portId() + "." + std::to_string(usb_device_address) + "." +
++         std::to_string(usb_vendor_id) + "." + std::to_string(usb_product_id);
++}
++
++std::string USBDeviceInfo::selectionSerial() const
++{
++  return need_firmware || serial_number.empty() ? portId() : serial_number;
++}
+ 
+ vector<USBDeviceInfo> USBDevice::getDeviceList()
+ {
+@@ -128,6 +149,7 @@
+ 
+     struct libusb_device_descriptor desc;
+     int ret = libusb_get_device_descriptor(device, &desc);
++    if (ret < 0) continue;
+ 
+     for (int i = 0; i < n_usb_device_ids; ++i)
+     {
+@@ -140,6 +162,10 @@
+         dev_info.usb_bus_number     = libusb_get_bus_number(device);
+         dev_info.usb_device_address = libusb_get_device_address(device);
+         dev_info.need_firmware      = usb_device_ids[i].needs_firmware;
++        uint8_t ports[7];
++        const int depth = libusb_get_port_numbers(device, ports, sizeof(ports));
++        if (depth <= 0) continue;
++        dev_info.usb_ports.assign(ports, ports + depth);
+ 
+         libusb_device_handle *dev_handle = 0;
+         ret = libusb_open(device, &dev_handle);
+@@ -178,7 +204,7 @@
+             goto FAIL3;
+           }
+ 
+-          dev_info.serial_number = temporary_string;
++          dev_info.serial_number.assign(temporary_string, ret);
+         }
+         device_infos.push_back(dev_info);
+         ret = 0;
+@@ -198,73 +224,150 @@
+ }
+ 
+ 
++// Check section bounds and the checksum before the upstream loader touches USB.
++static bool valid_fx3_image(const char* image, size_t size)
++{
++  const auto* data = reinterpret_cast<const unsigned char*>(image);
++  if (size < 16 || data[0] != 'C' || data[1] != 'Y' || (data[2] & 1) != 0 || data[3] != 0xb0)
++    return false;
++
++  const auto word = [data](size_t pos) -> uint32_t {
++    return uint32_t(data[pos]) | (uint32_t(data[pos + 1]) << 8) |
++           (uint32_t(data[pos + 2]) << 16) | (uint32_t(data[pos + 3]) << 24);
++  };
++  uint32_t checksum = 0;
++  size_t offset = 4;
++  bool has_data = false;
++  while (size - offset >= 12) {
++    const uint32_t count = word(offset);
++    const uint32_t address = word(offset + 4);
++    offset += 8;
++    if (count == 0)
++      return has_data && size - offset == 4 && word(offset) == checksum;
++    if (count > (size - offset - 4) / 4 || uint64_t(address) + uint64_t(count) * 4 > (uint64_t(1) << 32))
++      return false;
++    has_data = true;
++    for (uint32_t i = 0; i < count; ++i, offset += 4)
++      checksum += word(offset);
++  }
++  return false;
++}
++
++static bool matchesSerial(libusb_device_handle* handle, const std::string& expected)
++{
++  libusb_device_descriptor descriptor{};
++  if (libusb_get_device_descriptor(libusb_get_device(handle), &descriptor) < 0) return false;
++  if (descriptor.iSerialNumber == 0) return expected.empty();
++  unsigned char serial[256];
++  const int count = libusb_get_string_descriptor_ascii(handle, descriptor.iSerialNumber, serial, sizeof(serial));
++  return count >= 0 && expected == std::string(reinterpret_cast<const char*>(serial), count);
++}
++
++using BusAddress = std::pair<uint8_t, uint8_t>;
++
++// Whether the device is an RX888 that runs its firmware.
++static bool isRunningReceiver(libusb_device* device)
++{
++  libusb_device_descriptor descriptor{};
++  return libusb_get_device_descriptor(device, &descriptor) >= 0 && descriptor.idVendor == 0x04b4 && descriptor.idProduct == 0x00f1;
++}
++
++static std::vector<BusAddress> runningReceivers(libusb_context* ctx)
++{
++  std::vector<BusAddress> running;
++  libusb_device** list = nullptr;
++  const ssize_t count = libusb_get_device_list(ctx, &list);
++  for (ssize_t i = 0; i < count; ++i)
++    if (isRunningReceiver(list[i]))
++      running.emplace_back(libusb_get_bus_number(list[i]), libusb_get_device_address(list[i]));
++  if (count >= 0) libusb_free_device_list(list, 1);
++  return running;
++}
++
++// The receiver that is not in the list made earlier (with a reference), or null.
++static libusb_device* newReceiver(libusb_context* ctx, const std::vector<BusAddress>& before)
++{
++  libusb_device* found = nullptr;
++  libusb_device** list = nullptr;
++  const ssize_t count = libusb_get_device_list(ctx, &list);
++  for (ssize_t i = 0; i < count && found == nullptr; ++i) {
++    const BusAddress place(libusb_get_bus_number(list[i]), libusb_get_device_address(list[i]));
++    if (isRunningReceiver(list[i]) && std::find(before.begin(), before.end(), place) == before.end())
++      found = libusb_ref_device(list[i]);
++  }
++  if (count >= 0) libusb_free_device_list(list, 1);
++  return found;
++}
++
+ sddc_err_t USBDevice::open(USBDeviceInfo device_def, const char* image,
+                               uint32_t size)
+ {
+-  libusb_device *device = findUSBDevice(device_def);
+-  if (device == 0) {
++  if (device_def.need_firmware && !valid_fx3_image(image, size)) {
++    ErrorPrintln(TAG, "Invalid RX888 FX3 firmware image");
++    return ERR_USB_STUCK_IN_BOOTLOADER;
++  }
++  std::unique_ptr<libusb_device, decltype(&libusb_unref_device)> device(findUSBDevice(device_def), libusb_unref_device);
++  if (!device) {
+     ErrorPrintln(TAG, "No USB device corresponds to the given object");
+     return ERR_USB_DEVICE_NOT_FOUND;
+   }
+   
+-  dev_handle = initializeUSBDevice(device);
++  dev_handle = initializeUSBDevice(device.get());
+   if (dev_handle == nullptr) {
+     ErrorPrintln(TAG, "Unable to open the USB device");
+     return ERR_USB_OPEN_FAILED;
+   }
++  if (!matchesSerial(dev_handle, device_def.serial_number)) {
++    ErrorPrintln(TAG, "The selected USB device changed before opening");
++    close();
++    return ERR_USB_DEVICE_NOT_FOUND;
++  }
+ 
+   if (device_def.need_firmware) {
+-    int ret = load_image(dev_handle, image);
++    // The boot loader is a USB 2.0 device and the receiver with its firmware a USB 3.0 one. The two sides of one connector have
++    // different port numbers (Windows) or buses (Linux), so the receiver is found by being new and not by its port.
++    const auto running = runningReceivers(usb_ctx);
++    const int ret = load_image(dev_handle, image);
++    close();
++    device.reset();
+     if (ret != 0) {
+       ErrorPrintln(TAG, "Failed to load firmware image in the SDR");
+-    }
+-
+-    libusb_unref_device(device);
+-    libusb_release_interface(dev_handle, 0);
+-    libusb_close(dev_handle);
+-
+-    /* wait unitl firmware is ready */
+-    usleep(500 * 1000L);
+-
+-    device = findUSBDevice(device_def, false);
+-
+-    if (device == 0) {
++      return ERR_USB_STUCK_IN_BOOTLOADER;
++    }
++
++    // Windows may need several seconds to enumerate the receiver with its new ID and to start its driver.
++    for (int attempt = 0; attempt < 20 && dev_handle == nullptr; ++attempt) {
++      usleep(500 * 1000L);
++      device.reset(newReceiver(usb_ctx, running));
++      if (device) dev_handle = initializeUSBDevice(device.get());
++    }
++
++    if (!device) {
+       ErrorPrintln(TAG, "The USB device is gone");
+       return ERR_USB_STUCK_IN_BOOTLOADER;
+     }
+ 
+-    dev_handle = initializeUSBDevice(device);
+     if (dev_handle == nullptr) {
+       ErrorPrintln(TAG, "Unable to open the USB device");
+       return ERR_USB_OPEN_FAILED;
+     }
+-
+-    // TODO: Check if the device really got the firmware
+-  }
+-
+-  int speed = libusb_get_device_speed(device);
+-  if ( speed == LIBUSB_SPEED_LOW || speed == LIBUSB_SPEED_FULL || speed == LIBUSB_SPEED_HIGH ) {
+-      ErrorPrintln(TAG, "The USB device isn't capable of using USB 3.x SuperSpeed");
+-      libusb_unref_device(device);
+-      libusb_release_interface(dev_handle, 0);
+-      libusb_close(dev_handle);
+-      return ERR_USB_USB3_UNAVAILABLE;
+-  }
+-
+-  /* list endpoints */
++  }
++
++  int speed = libusb_get_device_speed(device.get());
++  if (speed == LIBUSB_SPEED_LOW || speed == LIBUSB_SPEED_FULL || speed == LIBUSB_SPEED_HIGH) {
++    ErrorPrintln(TAG, "The USB device isn't capable of using USB 3.x SuperSpeed");
++    close();
++    return ERR_USB_USB3_UNAVAILABLE;
++  }
++
+   struct libusb_endpoint_descriptor endpoints[MAX_ENDPOINTS];
+   struct libusb_ss_endpoint_companion_descriptor ss_endpoints[MAX_ENDPOINTS];
+-  int ret = list_endpoints(endpoints, ss_endpoints, device);
++  int ret = list_endpoints(endpoints, ss_endpoints, device.get());
+   if (ret < 0) {
+     ErrorPrintln(TAG, "Failed to list endpoints");
+-    libusb_unref_device(device);
+-    libusb_release_interface(dev_handle, 0);
+-    libusb_close(dev_handle);
++    close();
+     return ERR_USB_LIST_ENDPOINTS_FAILED;
+   }
+-
+-  // No need for the device pointer anymore
+-  libusb_unref_device(device);
+ 
+   int nendpoints = ret;
+   uint8_t bulk_in_endpoint_address = 0;
+@@ -282,8 +385,7 @@
+   }
+   if (bulk_in_endpoint_address == 0) {
+     ErrorPrintln(TAG, "No bulk IN endpoint found");
+-    libusb_release_interface(dev_handle, 0);
+-    libusb_close(dev_handle);
++    close();
+     return ERR_USB_NO_BULK_IN_ENDPOINT;
+   }
+ 
+@@ -301,10 +403,9 @@
+ {
+   TracePrintln(TAG, "");
+ 
+-  if(dev_handle != nullptr)
+-  {
+-    libusb_release_interface(dev_handle, 0);
+-    libusb_close(dev_handle);
++  if (auto* handle = std::exchange(dev_handle, nullptr)) {
++    libusb_release_interface(handle, 0);
++    libusb_close(handle);
+   }
+ }
+ 
+@@ -395,7 +496,7 @@
+ }
+ 
+ 
+-libusb_device* USBDevice::findUSBDevice(USBDeviceInfo device_def, bool strict)
++libusb_device* USBDevice::findUSBDevice(const USBDeviceInfo& device_def)
+ {
+   libusb_device *device = nullptr;
+ 
+@@ -412,45 +513,18 @@
+     libusb_device *dev = list[dev_index];
+ 
+     struct libusb_device_descriptor desc;
+-    libusb_get_device_descriptor(dev, &desc);
+-
+-    DebugPrintln(TAG, "- %04x:%04x %d %d %d", desc.idVendor, desc.idProduct, libusb_get_bus_number(dev), libusb_get_port_number(dev), libusb_get_device_address(dev));
+-
+-    // Those checks are enough to make sure we target
+-    // the correct device (same device in the same physical port)
+-    if(strict &&
+-      desc.idVendor == device_def.usb_vendor_id &&
+-      desc.idProduct == device_def.usb_product_id &&
+-      libusb_get_bus_number(dev) == device_def.usb_bus_number &&
+-      libusb_get_device_address(dev) == device_def.usb_device_address)
+-    {
+-      device = dev;
+-
+-      // The device is referenced to keep the ref counter
+-      // at the same level after the unref below
+-      libusb_ref_device(dev);
+-      break;
+-    }
+-    else if(!strict)
+-    {
+-      // Non-strict mode is useful when the device has already
+-      // been confirmed to be the right one, but it has updated
+-      // and the PID/VID changed
+-      for(int i = 0; i < n_usb_device_ids; ++i)
+-      {
+-        if(desc.idVendor == usb_device_ids[i].vid &&
+-          desc.idProduct == usb_device_ids[i].pid/* &&
+-          libusb_get_bus_number(dev) == device_def.usb_bus_number*/)
+-        {
+-          device = dev;
+-
+-          // The device is referenced to keep the ref counter
+-          // at the same level after the unref below
+-          libusb_ref_device(dev);
+-          break;
+-        }
+-      }
+-    }
++    if (libusb_get_device_descriptor(dev, &desc) < 0 || libusb_get_bus_number(dev) != device_def.usb_bus_number ||
++        desc.idVendor != device_def.usb_vendor_id || desc.idProduct != device_def.usb_product_id ||
++        libusb_get_device_address(dev) != device_def.usb_device_address)
++      continue;
++
++    uint8_t ports[7];
++    const int depth = libusb_get_port_numbers(dev, ports, sizeof(ports));
++    if (depth <= 0 || depth != static_cast<int>(device_def.usb_ports.size()) ||
++        !std::equal(device_def.usb_ports.begin(), device_def.usb_ports.end(), ports))
++      continue;
++    device = libusb_ref_device(dev);
++    break;
+   }
+ 
+   libusb_free_device_list(list, 1);
+--- a/SoapySDDC/CMakeLists.txt
++++ b/SoapySDDC/CMakeLists.txt
+@@ -17,10 +17,4 @@
+         SDDC_CORE
+     )
+ 
+-    add_dependencies(SDDCSupport SDDC_CORE)
+-
+-    target_link_libraries(sddc PRIVATE SDDC_CORE)
+-    set_target_properties(sddc PROPERTIES VERSION ${PROJECT_VERSION})
+-    set_target_properties(sddc PROPERTIES SOVERSION 1)
+-
+ endif(SoapySDR_FOUND)
+--- a/Core/usb/FX3handler.cpp
++++ b/Core/usb/FX3handler.cpp
+@@ -11,13 +11,10 @@
+ #include "FX3handler.h"
+ #include "usb_device.h"
+ #include "ezusb.h"
+-#include "firmware.h"
++#include <fstream>
+ 
+ using namespace std;
+ 
+-#define firmware_data ((const char *)FIRMWARE)
+-#define firmware_size sizeof(FIRMWARE)
+-
+ #define TAG "FX3Handler"
+ 
+ fx3class *CreateUsbHandler()
+@@ -45,7 +42,25 @@
+ 
+     DebugPrintln(TAG, "Opening device %s (%s)", dev_selector.product.c_str(), dev_selector.serial_number.c_str());
+ 
+-    sddc_err_t ret = dev.open(dev_selector._usb_def, firmware_data, firmware_size);
++    std::vector<char> firmware;
++    if (dev_selector._usb_def.need_firmware) {
++        // cw-sdr-soapy sets its working directory to the directory of the portable package.
++        // A firmware file in this port's directory explicitly authorizes uploading to that port.
++        const auto image_path = "sdr-runtime/rx888/" + dev_selector._usb_def.portId() + "/SDDC_FX3.img";
++        std::ifstream input(image_path, std::ios::binary);
++        if (!input) {
++            ErrorPrintln(TAG, "RX888 needs %s (see SDR-RUNTIME.md)", image_path.c_str());
++            return false;
++        }
++        firmware.resize(1024 * 1024);
++        input.read(firmware.data(), firmware.size());
++        if (!input.eof() || input.bad()) {
++            ErrorPrintln(TAG, "Could not read the RX888 firmware within the 1 MiB limit");
++            return false;
++        }
++        firmware.resize(static_cast<size_t>(input.gcount()));
++    }
++    sddc_err_t ret = dev.open(dev_selector._usb_def, firmware.data(), static_cast<uint32_t>(firmware.size()));
+     if(ret != ERR_SUCCESS)
+     {
+         return false;
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,104 +1,19 @@
+ cmake_minimum_required(VERSION 3.13)
+ project(SDDC VERSION 1.0.1)
+ 
+-include(CTest)
++set(CMAKE_CXX_STANDARD 20)
++set(CMAKE_CXX_STANDARD_REQUIRED ON)
++option(USE_SIMD_OPTIMIZATIONS "Enable SIMD optimizations" ON)
++# libusb.h brings windows.h, whose macros min and max break std::min and std::max in Visual Studio
++add_compile_definitions(NOMINMAX)
+ 
+-include(./git_version/CheckGit.cmake)
+-CheckGitSetup()
+-
+-message(STATUS "CMAKE_SYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}")
+-
+-set(CMAKE_CXX_STANDARD 20)
+-
+-### build options
+-# default build type: Release
+-if(NOT CMAKE_BUILD_TYPE)
+-    set(CMAKE_BUILD_TYPE "Release")
+-endif(NOT CMAKE_BUILD_TYPE)
+-message(STATUS "Build type: " ${CMAKE_BUILD_TYPE} " - Version: " ${VERSION} " / " ${LIBVER})
+-
+-# allow disabling optimizations - for debug reasons
+-option(USE_SIMD_OPTIMIZATIONS "enable SIMD optimizations" ON)
+-
+-# allow enabling address sanitizer - for debug reasons
+-if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+-    option(USE_DEBUG_ASAN "use GCC's address sanitizer?" OFF)
+-endif()
+-
+-if (MSVC)
+-    set(CMAKE_CXX_FLAGS "-O2 /EHsc /W3")
+-
+-    get_filename_component(SDKPATH ${CMAKE_LINKER} DIRECTORY)
+-    find_program(LIBEXE lib HINTS ${SDKPATH} REQUIRED)
+-
+-    # External Project FFTW on Windows
+-    if(${CMAKE_EXE_LINKER_FLAGS} MATCHES "X86")
+-        SET(FFTW_URL "ftp://ftp.fftw.org/pub/fftw/fftw-3.3.5-dll32.zip")
+-        SET(ARCH x86)
+-        SET(HASH 29882a43033c9393479a4df52a2e9120589c06a2b724155b1a682747fa3e57d4)
+-    else()
+-        SET(FFTW_URL "ftp://ftp.fftw.org/pub/fftw/fftw-3.3.5-dll64.zip")
+-        SET(ARCH x64)
+-        SET(HASH cfd88dc0e8d7001115ea79e069a2c695d52c8947f5b4f3b7ac54a192756f439f)
++# Build just the libusb-based SoapySDR module from the pinned SDK dependencies.
++find_package(SoapySDR CONFIG REQUIRED)
++foreach(required IN ITEMS LIBUSB_INCLUDE_DIRS LIBUSB_LIBRARIES LIBFFTW_INCLUDE_DIRS LIBFFTW_LIBRARIES)
++    if(NOT EXISTS "${${required}}")
++        message(FATAL_ERROR "Set ${required} to the matching build dependency")
+     endif()
+-
+-    include(ExternalProject)
+-    ExternalProject_Add(
+-        LIBFFTW
+-        URL ${FFTW_URL}
+-        URL_HASH SHA256=${HASH}
+-        BUILD_IN_SOURCE TRUE
+-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+-        CONFIGURE_COMMAND   ""
+-        BUILD_COMMAND       ${LIBEXE} /def:./libfftw3f-3.def /MACHINE:${ARCH} /OUT:./fftw3f-3.lib
+-        INSTALL_COMMAND     ""
+-    )
+-    ExternalProject_Get_Property(LIBFFTW SOURCE_DIR)
+-    SET(LIBFFTW_INCLUDE_DIRS ${SOURCE_DIR})
+-    SET(LIBFFTW_LIBRARY_DIRS ${SOURCE_DIR})
+-    SET(LIBFFTW_LIBRARIES fftw3f-3)
+-
+-    ExternalProject_Add(
+-        LIBUSB
+-        URL "https://github.com/libusb/libusb/releases/download/v1.0.29/libusb-1.0.29.7z"
+-        URL_HASH SHA256=964a38152ca9a104cd00ec8d2f0617b89cd814f9b635e29763c68563d951521d
+-        BUILD_IN_SOURCE TRUE
+-        DOWNLOAD_NO_EXTRACT TRUE
+-        CONFIGURE_COMMAND   "c:\\program files\\7-zip\\7z" x -y <DOWNLOADED_FILE>
+-        BUILD_COMMAND ""
+-        INSTALL_COMMAND     ""
+-    )
+-    if(${CMAKE_EXE_LINKER_FLAGS} MATCHES "X86")
+-        SET(LIBUSB_ARCH MS32)
+-    else()
+-        SET(LIBUSB_ARCH MS64)
+-    endif()
+-    ExternalProject_Get_Property(LIBUSB SOURCE_DIR)
+-    SET(LIBUSB_INCLUDE_DIRS ${SOURCE_DIR}/include)
+-    SET(LIBUSB_LIBRARY_DIRS ${SOURCE_DIR}/VS2022/${LIBUSB_ARCH}/dll/)
+-    SET(LIBUSB_LIBRARIES libusb-1.0)
+-else()
+-    if (USE_DEBUG_ASAN)
+-        set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fsanitize=address")
+-        set(CMAKE_CXX_FLAGS "-O0 -Wall -Wextra")
+-        set(ASANLIB "asan")
+-    else()
+-        set(CMAKE_CXX_FLAGS "-O3 -Wall -Wextra")
+-    endif(USE_DEBUG_ASAN)
+-    #add_compile_options(-Wall -Wextra -pedantic)
+-    include(FindPkgConfig)
+-    pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
+-    pkg_check_modules(LIBFFTW REQUIRED fftw3f)
+-endif (MSVC)
+-
+-set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -D_DEBUG")
++endforeach()
+ 
+ add_subdirectory(Core)
+-add_subdirectory(libsddc)
+-add_subdirectory(unittest)
+-add_subdirectory(sddc-cli)
+-
+-if (MSVC)
+-    add_subdirectory(ExtIO_sddc)
+-endif()
+ add_subdirectory(SoapySDDC)
+--- a/Core/CMakeLists.txt
++++ b/Core/CMakeLists.txt
+@@ -33,11 +33,6 @@
+ set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -D_DEBUG")
+ set(CMAKE_CXX_STANDARD 20)
+ 
+-# Generatge firmware
+-include(bin2h.cmake)
+-bin2h(SOURCE_FILE "../SDDC_FX3.img" HEADER_FILE "${CMAKE_BINARY_DIR}/firmware.h" VARIABLE_NAME "firmware")
+-include_directories(${CMAKE_BINARY_DIR})
+-
+ add_library(SDDC_CORE STATIC ${SRC})
+ set_target_properties(SDDC_CORE PROPERTIES POSITION_INDEPENDENT_CODE True)
+ target_compile_definitions(SDDC_CORE PUBLIC _CRT_SECURE_NO_WARNINGS)
+--- a/SoapySDDC/Settings.cpp
++++ b/SoapySDDC/Settings.cpp
+@@ -37,6 +37,9 @@
+ #include <sys/types.h>
+ #include <cstdint>
+ #include <cstring>
++#include <cmath>
++#include <memory>
++#include <stdexcept>
+ #include <SoapySDR/Types.hpp>
+ #include <SoapySDR/Time.hpp>
+ 
+@@ -75,15 +78,16 @@
+     return;
+ }
+ 
+-SoapySDDC::SoapySDDC(uint8_t dev_index): deviceId(dev_index),
+-                                        numBuffers(16)
+-{
+-    TracePrintln(TAG, "%d", dev_index);
+-    vector<SDDC::DeviceItem> devices = RadioHandler::GetDeviceList();
+-    radio_handler = new RadioHandler();
+-    radio_handler->Init(devices[dev_index]);
+-    radio_handler->AttachIQ(_Callback, this);
+-    radio_handler->SetDecimation(0);
++SoapySDDC::SoapySDDC(const SDDC::DeviceItem& device): usbPort(device._usb_def.portId()),
++                                                    numBuffers(16)
++{
++    TracePrintln(TAG, "%s", usbPort.c_str());
++    auto receiver = std::make_unique<RadioHandler>();
++    if (receiver->Init(device) != ERR_SUCCESS)
++        throw std::runtime_error("RX888 initialization failed; check WinUSB and the firmware for " + usbPort + " (SDR-RUNTIME.md)");
++    receiver->AttachIQ(_Callback, this);
++    receiver->SetDecimation(0);
++    radio_handler = receiver.release();
+ }
+ 
+ SoapySDDC::~SoapySDDC(void)
+@@ -113,7 +117,7 @@
+     // this also gets printed in --probe
+     SoapySDR::Kwargs args;
+ 
+-    args["index"] = std::to_string(deviceId);
++    args["usb_port"] = usbPort;
+     args["name"] = string(radio_handler->getHardwareName());
+     args["author"] = "RenardSpark";
+     args["origin"] = "https://github.com/renardspark/SDDC_Driver";
+@@ -392,13 +396,28 @@
+ {
+     TracePrintln(TAG, "*, *, %f", rate);
+     
+-    radio_handler->SetADCSampleRate(rate*2);
++    const auto limits = radio_handler->GetADCSampleRateLimits();
++    if (!std::isfinite(rate) || rate <= 0 || rate * 2 > limits[1])
++        throw std::runtime_error("RX888 sample rate is out of range");
++
++    // Keep the ADC clock useful and decimate in the native RX888 DSP before handing IQ to the host.
++    constexpr uint8_t max_decimation = 6;
++    uint8_t decimation = 0;
++    while (decimation < max_decimation && rate * (4u << decimation) <= limits[1] &&
++           rate * (4u << decimation) <= 64000000.0)
++        ++decimation;
++    const double adc_rate = rate * (2u << decimation);
++    if (adc_rate < limits[0] || adc_rate != std::floor(adc_rate) ||
++        radio_handler->SetADCSampleRate(static_cast<uint32_t>(adc_rate)) != ERR_SUCCESS ||
++        radio_handler->SetDecimation(decimation) != ERR_SUCCESS)
++        throw std::runtime_error("RX888 rejected the ADC rate or decimation");
++    sample_decimation = decimation;
+ }
+ 
+ double SoapySDDC::getSampleRate(const int, const size_t) const
+ {
+     TracePrintln(TAG, "*, *");
+-    return radio_handler->GetADCSampleRate()/2;
++    return radio_handler->GetADCSampleRate() / double(2u << sample_decimation);
+ }
+ 
+ SoapySDR::RangeList SoapySDDC::getSampleRateRange(const int, const size_t) const
+@@ -408,7 +427,7 @@
+     array<float, 2> limits = radio_handler->GetADCSampleRateLimits();
+ 
+     SoapySDR::RangeList ranges;
+-    ranges.push_back(SoapySDR::Range(limits[0]/2, limits[1]/2));
++    ranges.push_back(SoapySDR::Range(limits[0] / 128, limits[1] / 2));
+ 
+     return ranges;
+ }
+@@ -508,6 +527,14 @@
+ {
+     TracePrintln(TAG, "%s, %s", key.c_str(), value.c_str());
+ 
++    if (key == "biastee_rx") {
++        if (value != "false") throw std::runtime_error("RX888 antenna power is disabled in this package");
++        const auto hf = radio_handler->SetBiasT_HF(false);
++        const auto vhf = radio_handler->SetBiasT_VHF(false);
++        if (hf != ERR_SUCCESS || vhf != ERR_SUCCESS)
++            throw std::runtime_error("RX888 did not accept disabling antenna power");
++        return;
++    }
+     if(key == "SetBiasT_HF")
+     {
+         bool biasTee = (value == "true") ? true : false;
+@@ -538,6 +565,13 @@
+     }
+ }
+ 
++
++std::string SoapySDDC::readSetting(const std::string &key) const
++{
++    if (key == "biastee_rx")
++        return radio_handler->GetBiasT_HF() || radio_handler->GetBiasT_VHF() ? "true" : "false";
++    return SoapySDR::Device::readSetting(key);
++}
+ 
+ // void SoapySDDC::setMasterClockRate(const double rate)
+ // {
+--- a/SoapySDDC/Registration.cpp
++++ b/SoapySDDC/Registration.cpp
+@@ -32,29 +32,37 @@
+ 
+ #include "SoapySDDC.hpp"
+ #include <SoapySDR/Registry.hpp>
+-#include <cstdint>
++#include <algorithm>
++#include <stdexcept>
+ #include <string>
+ 
+ using namespace std;
+ 
+ #define TAG "SoapySDDC_Registration"
+ 
+-SoapySDR::KwargsList findSDDC(const SoapySDR::Kwargs&)
++SoapySDR::KwargsList findSDDC(const SoapySDR::Kwargs& args)
+ {
+     TracePrintln(TAG, "");
+ 
+     vector<SoapySDR::Kwargs> results;
+ 
+     vector<SDDC::DeviceItem> device_list = RadioHandler::GetDeviceList();
+-    int count = 0;
+-    for(auto sddc_device: device_list)
++    const auto requested_serial = args.find("serial");
++    const auto requested_connection = args.find("usb_connection");
++    // A boot loader is named after its port, the receiver with its firmware has a serial number. With one RX888 both mean the same receiver,
++    // so a name chosen before the firmware was loaded, or before the power went, keeps working.
++    const bool only_one = device_list.size() == 1;
++    for (const auto& device : device_list)
+     {
++        const auto serial = device._usb_def.selectionSerial();
++        const auto connection = device._usb_def.connectionId();
++        if (!only_one && requested_serial != args.end() && requested_serial->second != serial) continue;
++        if (requested_connection != args.end() && requested_connection->second != connection) continue;
+         SoapySDR::Kwargs soapy_device;
+-        soapy_device["index"] = to_string(count);
+-        soapy_device["label"] = string(sddc_device.product);
+-        soapy_device["serial"] = string(sddc_device.serial_number);
++        soapy_device["usb_connection"] = connection;
++        soapy_device["label"] = device.product;
++        soapy_device["serial"] = serial;
+         results.push_back(soapy_device);
+-        count++;
+     }
+ 
+     return results;
+@@ -62,13 +70,20 @@
+ 
+ SoapySDR::Device *makeSDDC(const SoapySDR::Kwargs &args)
+ {
+-    // I don't know how it works, but here I need to choose the right device
+     TracePrintln(TAG, "");
+ 
+-    if(args.find("index") == args.end())
+-        return nullptr;
+-
+-    return new SoapySDDC(stoul(args.at("index")));
++    const auto connection = args.find("usb_connection");
++    const auto serial = args.find("serial");
++    if (connection == args.end() || serial == args.end())
++        throw std::runtime_error("RX888 selection has no USB identity");
++    const auto devices = RadioHandler::GetDeviceList();
++    const auto selected = std::find_if(devices.begin(), devices.end(), [&](const SDDC::DeviceItem& device) {
++        return device._usb_def.connectionId() == connection->second &&
++               device._usb_def.selectionSerial() == serial->second;
++    });
++    if (selected == devices.end())
++        throw std::runtime_error("The selected RX888 disappeared or changed USB connection");
++    return new SoapySDDC(*selected);
+ }
+ 
+ static SoapySDR::Registry registerSDDC("SDDC", &findSDDC, &makeSDDC, SOAPY_SDR_ABI_VERSION);
+--- a/Core/radio/RadioHardware.h
++++ b/Core/radio/RadioHardware.h
+@@ -172,6 +172,7 @@
+ public:
+     RX888Radio(fx3class* fx3) : BBRF103Radio(fx3) {}
+     const char* GetName() override { return "RX888"; }
++    const std::array<float, 2> GetADCSampleRateLimits() override { return {12288000, 64000000}; }
+     float getGain() override { return RX888_GAINFACTOR; }
+ };
+ 
+--- a/SoapySDDC/Streaming.cpp
++++ b/SoapySDDC/Streaming.cpp
+@@ -133,9 +133,7 @@
+     TracePrintln(TAG, "*, *, *, *");
+     resetBuffer = true;
+     bufferedElems = 0;
+-    radio_handler->Start(true);
+-
+-    return 0;
++    return radio_handler->Start(true) == ERR_SUCCESS ? 0 : SOAPY_SDR_STREAM_ERROR;
+ }
+ 
+ int SoapySDDC::deactivateStream(SoapySDR::Stream*,
+--- a/Core/RadioHandler.cpp
++++ b/Core/RadioHandler.cpp
+@@ -122,8 +122,9 @@
+ 		return ERR_FX3_OPEN_FAILED;
+ 	}
+ 
+-	uint8_t rdata[4];
+-	fx3->GetHardwareInfo((uint32_t*)rdata);
++	uint32_t info = 0;
++	if (!fx3->GetHardwareInfo(&info)) return ERR_FX3_TRANSFER_FAILED;
++	const auto* rdata = reinterpret_cast<const uint8_t*>(&info);
+ 
+ 	devModel = (RadioModel)rdata[0];
+ 	devFirmware = (rdata[1] << 8) + rdata[2];
+@@ -274,11 +275,10 @@
+ 	sddc_err_t ret = Stop();
+ 	if(ret != ERR_SUCCESS) return ret;
+ 
+-	streamRunning = true;
+-
+ 	// SDR starts sending frames
+ 	ret = hardware->StartStream();
+ 	if(ret != ERR_SUCCESS) return ret;
++	streamRunning = true;
+ 
+ 	r2iqEnabled = convert_r2iq;
+ 	if(r2iqEnabled) r2iqCntrl->TurnOn();
+--- a/Core/fft_mt_r2iq/fft_mt_r2iq_impl.h
++++ b/Core/fft_mt_r2iq/fft_mt_r2iq_impl.h
+@@ -123,7 +123,7 @@
+         {
+             float minBits = (th->MinValue < 0) ? (log10f((float)(-th->MinValue)) / log10f(2.0f)) : -1.0f;
+             float maxBits = (th->MaxValue > 0) ? (log10f((float)(th->MaxValue)) / log10f(2.0f)) : -1.0f;
+-            printf("r2iq: min = %d (%.1f bits) %.2f%%, max = %d (%.1f bits) %.2f%%\n",
++            fprintf(stderr, "r2iq: min = %d (%.1f bits) %.2f%%, max = %d (%.1f bits) %.2f%%\n",
+                 (int)th->MinValue, minBits, th->MinValue *-100.0f / 32768.0f,
+                 (int)th->MaxValue, maxBits, th->MaxValue * 100.0f / 32768.0f);
+             th->MinValue = 0;
+--- a/SoapySDDC/SoapySDDC.hpp
++++ b/SoapySDDC/SoapySDDC.hpp
+@@ -44,7 +44,7 @@
+ class SoapySDDC : public SoapySDR::Device
+ {
+ public:
+-    explicit SoapySDDC(uint8_t dev_index);
++    explicit SoapySDDC(const SDDC::DeviceItem& device);
+     ~SoapySDDC(void);
+ 
+     // ----- Metadata ----- //
+@@ -132,6 +132,7 @@
+     // ----- Settings ----- //
+     SoapySDR::ArgInfoList getSettingInfo() const override;
+     void writeSetting(const std::string &key, const std::string &value) override;
++    std::string readSetting(const std::string &key) const override;
+ 
+     // ----- Sensors ----- //
+     std::vector<std::string> listSensors() const override;
+@@ -157,7 +158,7 @@
+     // void setHardwareTime(const long long timeNs, const std::string &what = "");
+ 
+ private:
+-    int deviceId;
++    std::string usbPort;
+     int bytesPerSample;
+ 
+     uint64_t centerFrequency = 0;
+@@ -166,6 +167,7 @@
+ 
+     fx3class *Fx3;
+     RadioHandler *radio_handler;
++    uint8_t sample_decimation = 0;
+ 
+ public:
+     void Callback(const sddc_complex_t *data, uint32_t len);
+--- a/Core/usb/usb_device.h
++++ b/Core/usb/usb_device.h
+@@ -36,6 +36,11 @@
+   std::string serial_number;
+   uint8_t usb_bus_number;
+   uint8_t usb_device_address;
++  std::vector<uint8_t> usb_ports;
++
++  std::string portId() const;
++  std::string connectionId() const;
++  std::string selectionSerial() const;
+ } USBDeviceInfo;
+ 
+ enum StreamingStatus {
+@@ -85,7 +90,7 @@
+     libusb_context *usb_ctx = nullptr;
+     libusb_device_handle *dev_handle = nullptr;
+ 
+-    libusb_device* findUSBDevice(USBDeviceInfo device_def, bool strict = true);
++    libusb_device* findUSBDevice(const USBDeviceInfo& device_def);
+     libusb_device_handle* initializeUSBDevice(libusb_device *device);
+     // --- //
+ 

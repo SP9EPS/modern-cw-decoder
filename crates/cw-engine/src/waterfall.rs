@@ -159,6 +159,12 @@ pub fn span_fracs(name: &str) -> (f32, f32) {
     }
 }
 
+/// The edges of a span preset, Hz ([`span_fracs`]).
+pub fn span_hz(name: &str) -> (f64, f64) {
+    let (a, b) = span_fracs(name);
+    (hover_freq(a), hover_freq(b))
+}
+
 /// Margin kept between an RTTY tone and the edge of the span, Hz.
 const TONE_MARGIN_HZ: f64 = 30.0;
 
@@ -303,6 +309,7 @@ pub struct TrackFinder {
     /// The rows before this one are not looked at: they hold sound from before the band moved.
     blind_until: u64,
     levels: Vec<Level>,
+    keyed: crate::keyed::Keyed,
 }
 
 /// How strong a track is kept in the averaged spectrum.
@@ -352,6 +359,7 @@ impl TrackFinder {
             rows: 0,
             blind_until: 0,
             levels: Vec::new(),
+            keyed: crate::keyed::Keyed::default(),
         }
     }
 
@@ -360,6 +368,7 @@ impl TrackFinder {
         if power.len() < cw_dsp::spectrum::SPEC_BINS {
             return;
         }
+        self.keyed.push_row(power);
         if self.rows >= self.blind_until && self.detector.push_row(self.rows, power) {
             let was = std::mem::take(&mut self.levels);
             self.levels.extend(self.detector.tracks().iter().map(|t| {
@@ -401,6 +410,7 @@ impl TrackFinder {
             return;
         }
         self.detector.shift(delta_hz);
+        self.keyed.clear();
         let mut rows = WINDOW_ROWS;
         if FastTurns::is_fast(delta_hz) {
             self.detector.restart(self.now_s() - FAST_BEFORE_S);
@@ -413,6 +423,7 @@ impl TrackFinder {
     /// The radio is somewhere else: nothing that was heard is there.
     pub fn leave(&mut self) {
         self.detector.forget();
+        self.keyed.clear();
         self.blind_until = self.rows + WINDOW_ROWS;
     }
 
@@ -432,6 +443,13 @@ impl TrackFinder {
     /// Frequencies (Hz) of the confirmed tracks, in ascending order.
     pub fn tracks_hz(&self) -> Vec<f64> {
         self.detector.tracks().iter().map(|t| t.freq_hz).collect()
+    }
+
+    /// A clear keyed signal more than `reach_hz` from `tone_hz` and between the edges `shown` of the picture, while none is keyed nearer
+    /// ([`crate::keyed::Keyed::elsewhere`]): its tone, Hz.
+    pub fn elsewhere(&mut self, tone_hz: f64, reach_hz: f64, shown: (f64, f64)) -> Option<f64> {
+        let tracks = self.tracks_hz();
+        self.keyed.elsewhere(&tracks, tone_hz, reach_hz, shown)
     }
 
     /// What a click at `hz` means now (see [`resolve_click`]).
@@ -557,6 +575,16 @@ impl Waterfall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_edges_of_a_span_in_hz() {
+        for (name, from, to) in [("cw", 300.0, 1200.0), ("wide", 200.0, 2000.0)] {
+            let (a, b) = span_hz(name);
+            assert!((a - from).abs() < 1.0 && (b - to).abs() < 1.0, "{a} {b}");
+        }
+        let (a, b) = span_hz("full");
+        assert!(a <= 200.0 && b >= 3500.0, "{a} {b}");
+    }
 
     #[test]
     fn a_click_near_a_track_snaps_and_a_far_station_is_reported() {

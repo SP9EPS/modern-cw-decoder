@@ -69,7 +69,7 @@ pub(super) fn ln_i0_f64(x: f64) -> f64 {
 }
 
 /// Marks per block.
-pub(super) const LANES: usize = 16;
+pub(super) const LANES: usize = 32;
 
 /// A value for every mark of a block.
 type V = [f32; LANES];
@@ -164,36 +164,53 @@ fn moved(b: &Block, c: &Law, x: &Before, var: &V, chance: f32, limit: f32) -> Mo
     const DB: f32 = std::f32::consts::LN_10 / 20.0;
     /// 1 / (2 DB²): the curvature of the evidence over the level.
     const CURVE: f32 = 37.7;
-    let mut out = [[0f32; LANES]; 4];
-    let [o_ll, o_up, o_g, o_old] = &mut out;
+    // in short steps for the whole block: the processor works on several marks at once only while what it waits for is near
+    let z = [0f32; LANES];
+    let (mut energy, mut up, mut am) = (z, z, z);
     for j in 0..LANES {
         let far = b.meas[j] - b.lev0[j];
         let far = if far > limit { limit } else { far };
         let far = if far < -limit { -limit } else { far };
-        let ve = var[j] * x.energy[j];
-        let up = ve / (ve + CURVE) * far;
-        let am = b.a0[j] * exp(up * DB);
-        let power = am * am;
-        let q = 1.0 / (1.0 + c.evm * power * b.iv[j]);
-        let g = 2.0 * am * q;
-        let (zr, zi) = (g * b.r[j] + x.kr[j], g * b.i[j] + x.ki[j]);
-        let z = (zr * zr + zi * zi).sqrt();
-        // the phase goes on, or it starts anew
-        let (on, on_b) = (z - x.k[j] + c.ln_old, bessel(z) * x.reference[j]);
-        let (new, new_b) = (g * b.ax[j] + c.ln_new, bessel(g * b.ax[j]));
-        let old = 2.0 * (on - new) >= ln_rough(on_b) - ln_rough(new_b);
-        let best = if old { on } else { new };
-        let best_b = if old { on_b } else { new_b };
-        o_ll[j] = best
-            - power * b.l[j] * q
-            - up * up / (2.0 * var[j])
-            - 0.5 * ln_near(best_b * (1.0 + ve / CURVE))
-            + chance;
-        o_up[j] = up;
-        o_g[j] = g;
-        o_old[j] = if old { 1.0 } else { 0.0 };
+        energy[j] = var[j] * x.energy[j];
+        up[j] = energy[j] / (energy[j] + CURVE) * far;
     }
-    out
+    for j in 0..LANES {
+        am[j] = b.a0[j] * exp(up[j] * DB);
+    }
+    let (mut lost, mut g, mut on, mut new) = (z, z, z, z);
+    for j in 0..LANES {
+        let power = am[j] * am[j];
+        let q = 1.0 / (1.0 + c.evm * power * b.iv[j]);
+        g[j] = 2.0 * am[j] * q;
+        lost[j] = power * b.l[j] * q;
+    }
+    for j in 0..LANES {
+        let (zr, zi) = (g[j] * b.r[j] + x.kr[j], g[j] * b.i[j] + x.ki[j]);
+        on[j] = (zr * zr + zi * zi).sqrt();
+        new[j] = g[j] * b.ax[j];
+    }
+    // the phase goes on, or it starts anew
+    let (mut on_b, mut new_b) = (z, z);
+    for j in 0..LANES {
+        on_b[j] = bessel(on[j]) * x.reference[j];
+        new_b[j] = bessel(new[j]);
+    }
+    let (mut best, mut best_b, mut old) = (z, z, z);
+    for j in 0..LANES {
+        let (on, new) = (on[j] - x.k[j] + c.ln_old, new[j] + c.ln_new);
+        let is_old = 2.0 * (on - new) >= ln_rough(on_b[j]) - ln_rough(new_b[j]);
+        best[j] = if is_old { on } else { new };
+        best_b[j] = if is_old { on_b[j] } else { new_b[j] };
+        old[j] = if is_old { 1.0 } else { 0.0 };
+    }
+    for j in 0..LANES {
+        best_b[j] = ln_near(best_b[j] * (1.0 + energy[j] / CURVE));
+    }
+    let mut ll = z;
+    for j in 0..LANES {
+        ll[j] = best[j] - lost[j] - up[j] * up[j] / (2.0 * var[j]) - 0.5 * best_b[j] + chance;
+    }
+    [ll, up, g, old]
 }
 
 /// Evidence for the marks of a block, with the level moved from that of the hypothesis towards the measured one. `jump` = whether
@@ -348,6 +365,98 @@ mod tests {
         ln_old: -0.051_293_3,
         ln_new: -2.995_732_3,
     };
+
+    /// The evidence of the mark at one place, by the plain formulas: what `moved` has to give bit by bit.
+    fn moved_one(b: &Block, x: &Before, j: usize, var: f32, limit: f32) -> [f32; 4] {
+        let (c, curve) = (&LAW, 37.7);
+        let far = (b.meas[j] - b.lev0[j]).min(limit).max(-limit);
+        let ve = var * x.energy[j];
+        let up = ve / (ve + curve) * far;
+        let am = b.a0[j] * exp(up * (std::f32::consts::LN_10 / 20.0));
+        let power = am * am;
+        let q = 1.0 / (1.0 + c.evm * power * b.iv[j]);
+        let g = 2.0 * am * q;
+        let (zr, zi) = (g * b.r[j] + x.kr[j], g * b.i[j] + x.ki[j]);
+        let z = (zr * zr + zi * zi).sqrt();
+        let (on, on_b) = (z - x.k[j] + c.ln_old, bessel(z) * x.reference[j]);
+        let (new, new_b) = (g * b.ax[j] + c.ln_new, bessel(g * b.ax[j]));
+        let old = 2.0 * (on - new) >= ln_rough(on_b) - ln_rough(new_b);
+        let (best, best_b) = if old { (on, on_b) } else { (new, new_b) };
+        let ll = best
+            - power * b.l[j] * q
+            - up * up / (2.0 * var)
+            - 0.5 * ln_near(best_b * (1.0 + ve / curve))
+            + 0.25;
+        [ll, up, g, if old { 1.0 } else { 0.0 }]
+    }
+
+    #[test]
+    fn the_evidence_of_a_block_is_that_of_each_mark_at_any_place() {
+        let mut rng = cw_core::rng::Rng::from_seed(34);
+        let (mut went_on, mut anew, mut far) = (0, 0, 0);
+        for _ in 0..200 {
+            let mut any =
+                |from: f64, to: f64| -> V { std::array::from_fn(|_| rng.range(from, to) as f32) };
+            let mut b = Block {
+                r: any(-300.0, 300.0),
+                i: any(-300.0, 300.0),
+                l: any(1.0, 3e5),
+                iv: any(1.0, 1e4),
+                meas: any(-70.0, -20.0),
+                lev0: any(-50.0, -30.0),
+                ..Block::default()
+            };
+            b.a0 = b.lev0.map(|x| 10f32.powf(x / 20.0));
+            b.ax = std::array::from_fn(|j| b.r[j].hypot(b.i[j]));
+            let mut x = Before {
+                energy: any(0.0, 100.0),
+                kr: any(-20.0, 20.0),
+                ki: any(-20.0, 20.0),
+                k: any(0.0, 0.0),
+                reference: any(0.05, 1.0),
+            };
+            x.k = std::array::from_fn(|j| x.kr[j].hypot(x.ki[j]));
+            let mut var = any(0.1, 40.0);
+            for shift in 0..LANES {
+                let all = moved(&b, &LAW, &x, &var, 0.25, 12.0);
+                for j in 0..LANES {
+                    let one = moved_one(&b, &x, j, var[j], 12.0);
+                    let block = all.map(|o| o[j].to_bits());
+                    assert_eq!(block, one.map(f32::to_bits), "{shift} {j}");
+                    went_on += usize::from(one[3] > 0.5);
+                    anew += usize::from(one[3] < 0.5);
+                    far += usize::from((b.meas[j] - b.lev0[j]).abs() > 12.0);
+                }
+                // the same marks, each one place further
+                let fields = [
+                    &mut b.r,
+                    &mut b.i,
+                    &mut b.ax,
+                    &mut b.l,
+                    &mut b.iv,
+                    &mut b.meas,
+                ];
+                let more = [
+                    &mut b.lev0,
+                    &mut b.a0,
+                    &mut x.energy,
+                    &mut x.kr,
+                    &mut x.ki,
+                    &mut x.k,
+                ];
+                for o in fields.into_iter().chain(more) {
+                    o.rotate_right(1);
+                }
+                x.reference.rotate_right(1);
+                var.rotate_right(1);
+            }
+        }
+        // every branch was taken many times
+        assert!(
+            went_on > 1000 && anew > 1000 && far > 1000,
+            "{went_on} {anew} {far}"
+        );
+    }
 
     #[test]
     fn a_mark_hidden_by_a_fade_costs_at_most_the_limit() {

@@ -7,7 +7,9 @@
 //! - strength: green from [`S5_DB`] (the least `snr_db` at which the neural decoder's CER is at most 5 %), yellow from [`S10_DB`] (CER at
 //!   most 10 %), red below (the measurement is `docs/results/t498-progi-sygnalizatora.md`);
 //! - the light of a station is the worse of the two; without a reading of the speed or of the strength it is grey ("?");
-//! - a light changes only after [`CONFIRM_STATUSES`] consecutive statuses (1,5 s) with the new light, so it does not flicker.
+//! - a light changes only after [`CONFIRM_STATUSES`] consecutive statuses (1,5 s) with the new light, so it does not flicker;
+//! - the word beside the light ([`reach`]) and the reason are those of the reading the light stands for, never of a newer one that
+//!   the light has not followed yet (T67.33a: a green "OK" stood beside "too weak"). The numbers of a row are always the newest.
 //!
 //! The text of a station is never part of this: the card shows frequency, speed and strength only.
 
@@ -261,8 +263,12 @@ pub struct Station {
     pub snr_db: Option<f32>,
     /// The light that is shown (after the confirmation of three statuses).
     pub grade: Grade,
-    /// The two measures of the latest status (for the reason in the tooltip).
+    /// The two measures of the reading that the light stands for: the latest one with this light (for the word and the reason).
     pub verdict: Verdict,
+    /// The speed of that reading, WPM (the number of the reason).
+    pub read_wpm: Option<f32>,
+    /// The strength of that reading, dB.
+    pub read_snr_db: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -270,8 +276,9 @@ struct Entry {
     freq_hz: f64,
     wpm: Option<f32>,
     snr_db: Option<f32>,
-    shown: Grade,
-    verdict: Verdict,
+    /// The reading that the light stands for: its verdict, speed and strength.
+    shown: Verdict,
+    read: (Option<f32>, Option<f32>),
     /// A different light seen in consecutive statuses and how many times.
     pending: Option<(Grade, u8)>,
 }
@@ -305,14 +312,15 @@ impl StationBoard {
         }
         self.limits = limits;
         for e in self.chans.values_mut() {
-            e.verdict = assess(&limits, e.wpm, e.snr_db);
-            e.shown = e.verdict.grade;
+            e.shown = assess(&limits, e.wpm, e.snr_db);
+            e.read = (e.wpm, e.snr_db);
             e.pending = None;
         }
     }
 
     /// A status of the engine: `(channel, frequency, speed, strength)` of the open channels. Channels that are not in it are forgotten; a new
     /// channel gets its light at once, a known one changes its light after [`CONFIRM_STATUSES`] consecutive statuses with the new light.
+    /// The verdict (word and reason) changes together with the light; while the light stays, it follows each status.
     pub fn on_status(
         &mut self,
         channels: impl IntoIterator<Item = (u32, f64, Option<f32>, Option<f32>)>,
@@ -329,8 +337,8 @@ impl StationBoard {
                             freq_hz,
                             wpm,
                             snr_db,
-                            shown: verdict.grade,
-                            verdict,
+                            shown: verdict,
+                            read: (wpm, snr_db),
                             pending: None,
                         },
                     );
@@ -339,8 +347,9 @@ impl StationBoard {
                     e.freq_hz = freq_hz;
                     e.wpm = wpm;
                     e.snr_db = snr_db;
-                    e.verdict = verdict;
-                    if verdict.grade == e.shown {
+                    if verdict.grade == e.shown.grade {
+                        e.shown = verdict;
+                        e.read = (wpm, snr_db);
                         e.pending = None;
                     } else {
                         let n = match e.pending {
@@ -348,7 +357,8 @@ impl StationBoard {
                             _ => 1,
                         };
                         if n >= CONFIRM_STATUSES {
-                            e.shown = verdict.grade;
+                            e.shown = verdict;
+                            e.read = (wpm, snr_db);
                             e.pending = None;
                         } else {
                             e.pending = Some((verdict.grade, n));
@@ -370,8 +380,10 @@ impl StationBoard {
                 freq_hz: e.freq_hz,
                 wpm: e.wpm,
                 snr_db: e.snr_db,
-                grade: e.shown,
-                verdict: e.verdict,
+                grade: e.shown.grade,
+                verdict: e.shown,
+                read_wpm: e.read.0,
+                read_snr_db: e.read.1,
             })
             .collect();
         v.sort_by(|a, b| {
@@ -483,12 +495,45 @@ mod tests {
         assert_eq!(b.stations()[0].grade, Grade::Ok);
         b.on_status([hard]);
         assert_eq!(b.stations()[0].grade, Grade::Hard);
-        // the reason is the latest status, the light the confirmed one
         assert_eq!(b.stations()[0].verdict.tempo, Part::Bad);
         // a channel that is not in the status is gone
         b.on_status([(8, 700.0, None, None)]);
         let s = b.stations();
         assert_eq!((s.len(), s[0].channel, s[0].grade), (1, 8, Grade::Unknown));
+    }
+
+    #[test]
+    fn the_word_and_the_reason_are_of_the_reading_the_light_stands_for() {
+        let mut b = StationBoard::new(lim());
+        let status = |wpm: f32, snr: f32| (7u32, 600.0, Some(wpm), Some(snr));
+        let row = |b: &StationBoard| {
+            let s = b.stations().remove(0);
+            (s.grade, reach(&s.verdict), s.read_snr_db, s.snr_db)
+        };
+        b.on_status([status(15.0, 25.0)]);
+        // the strength falls under the limit: the number is new at once, the word waits with the light
+        for _ in 1..CONFIRM_STATUSES {
+            b.on_status([status(15.0, 9.5)]);
+            let held = (Grade::Ok, Some(Reach::InReach), Some(25.0), Some(9.5));
+            assert_eq!(row(&b), held);
+        }
+        b.on_status([status(15.0, 9.5)]);
+        let weak = (Grade::Hard, Some(Reach::TooWeak), Some(9.5), Some(9.5));
+        assert_eq!(row(&b), weak);
+        // and back: no reason with a number that is within the limit
+        b.on_status([status(15.0, 25.0)]);
+        let held = (Grade::Hard, Some(Reach::TooWeak), Some(9.5), Some(25.0));
+        assert_eq!(row(&b), held);
+        // the same light for another reason needs no waiting
+        b.on_status([status(40.0, 25.0)]);
+        let fast = (Grade::Hard, Some(Reach::TooFast), Some(25.0), Some(25.0));
+        assert_eq!(row(&b), fast);
+        // a strength that swings round the limit never shows a light and a word that disagree
+        for k in 0..20 {
+            b.on_status([status(15.0, if k % 2 == 0 { 9.5 } else { 25.0 })]);
+            let (grade, word, ..) = row(&b);
+            assert_eq!(grade == Grade::Ok, word == Some(Reach::InReach), "{k}");
+        }
     }
 
     #[test]

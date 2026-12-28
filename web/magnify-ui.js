@@ -294,7 +294,7 @@ export class MagnifyUi {
     if (!this.open) return;
     this.place();
     const avail = this.available();
-    $('mg-sel').textContent = !avail ? t('mg_no_monitor') : this.sel ? t('mg_sel', lenS(this.sel).toFixed(1), Math.round(this.sel.fLo), Math.round(this.sel.fHi)) : t('mg_hint');
+    $('mg-sel').textContent = !avail ? t('mg_no_monitor_page') : this.sel ? t('mg_sel', lenS(this.sel).toFixed(1), Math.round(this.sel.fLo), Math.round(this.sel.fHi)) : t('mg_hint');
     $('mg-sel').classList.toggle('mg-error', !avail);
     $('mg-note').textContent = this.refusal ? t(refusalKey(this.refusal)) : '';
     $('mg-note').hidden = !this.refusal;

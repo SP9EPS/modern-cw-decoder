@@ -73,7 +73,7 @@ fn opts(jobs: usize) -> DecodeOptions {
 
 #[test]
 fn scan_then_decode_gives_the_calls_and_does_not_depend_on_jobs() {
-    let d = std::env::temp_dir().join(format!("cw-iq-layer-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-layer-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -131,7 +131,7 @@ fn usable_band_follows_the_filter_attribute() {
 }
 
 fn write_scene_for_meta() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cw-iq-meta-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-meta-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let p = d.join("m.wav");
     let spec = IqHeader {
@@ -199,7 +199,7 @@ fn memory_context(memory: bool, from_memory: bool) -> Arc<TrackContext> {
 
 #[test]
 fn a_reader_over_memory_gives_the_same_scan_and_decoding_as_the_file() {
-    let d = std::env::temp_dir().join(format!("cw-iq-mem-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-mem-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -235,7 +235,7 @@ fn a_reader_over_memory_gives_the_same_scan_and_decoding_as_the_file() {
 
 #[test]
 fn progress_is_reported_in_order_and_cancel_stops_every_pass() {
-    let d = std::env::temp_dir().join(format!("cw-iq-prog-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-prog-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -300,7 +300,7 @@ fn progress_is_reported_in_order_and_cancel_stops_every_pass() {
 /// between two reports is one track of one block (about 0.1 s in a browser) and not all the tracks of a block.
 #[test]
 fn decoding_without_threads_reports_after_every_track_of_a_block() {
-    let d = std::env::temp_dir().join(format!("cw-iq-fine-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-fine-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -335,7 +335,7 @@ fn decoding_without_threads_reports_after_every_track_of_a_block() {
 
 #[test]
 fn the_channel_memory_decoding_shares_one_reader_and_can_be_cancelled() {
-    let d = std::env::temp_dir().join(format!("cw-iq-chain-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-chain-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -390,7 +390,7 @@ fn the_channel_memory_decoding_shares_one_reader_and_can_be_cancelled() {
 
 #[test]
 fn cancel_inside_one_long_chain_with_one_job_stops_between_blocks() {
-    let d = std::env::temp_dir().join(format!("cw-iq-midchain-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-midchain-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -433,7 +433,7 @@ fn cancel_inside_one_long_chain_with_one_job_stops_between_blocks() {
 
 #[test]
 fn cancel_with_two_jobs_is_seen_while_no_chain_has_finished() {
-    let d = std::env::temp_dir().join(format!("cw-iq-midchain2-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-midchain2-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -488,7 +488,7 @@ impl std::io::Seek for Flaky {
 #[test]
 fn an_error_of_one_decoding_thread_stops_the_others() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let d = std::env::temp_dir().join(format!("cw-iq-fail-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-fail-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene(&d);
@@ -540,7 +540,7 @@ fn an_error_of_one_decoding_thread_stops_the_others() {
 
 #[test]
 fn a_24_bit_file_is_scanned_and_decoded_through_a_file_and_through_memory() {
-    let d = std::env::temp_dir().join(format!("cw-iq-s24-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-s24-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene_as(&d, SampleFormat::S24, 100_000);
@@ -574,7 +574,7 @@ fn a_24_bit_file_is_scanned_and_decoded_through_a_file_and_through_memory() {
 
 #[test]
 fn a_rate_the_decoder_cannot_take_is_refused_before_any_track_is_read() {
-    let d = std::env::temp_dir().join(format!("cw-iq-rate-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-iq-rate-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let p = write_scene_as(&d, SampleFormat::S16, 44_100);

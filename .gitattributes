@@ -5,3 +5,5 @@
 *.ttf binary
 *.gz binary
 testdata/shortcuts-*.txt text eol=lf
+# git apply takes a patch with the line ends of Windows for a damaged one
+*.patch text eol=lf

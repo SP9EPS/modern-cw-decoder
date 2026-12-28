@@ -422,7 +422,7 @@
  },
  {
   "id": "wrong-zone-flagged-by-engine-and-card",
-  "source": "zonecheck::tests (the sender's zone does not fit its country); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the engine still warns, the card only notes",
+  "source": "zonecheck::tests (the sender's zone does not fit its country); decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU): the engine still warns, the card only notes",
   "status": "ok",
   "own_call": "DL1ABC",
   "events": [
@@ -673,7 +673,7 @@
  },
  {
   "id": "late-warning-marks-the-exchange-that-was-wrong",
-  "source": "exchtracker::tests::a_late_zone_warning_marks_the_exchange_that_was_wrong_and_not_the_next_one (L7-2); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
+  "source": "exchtracker::tests::a_late_zone_warning_marks_the_exchange_that_was_wrong_and_not_the_next_one (L7-2); decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
   "status": "ok",
   "own_call": "DL1ABC",
   "events": [
@@ -798,7 +798,7 @@
  },
  {
   "id": "multi-zone-country-no-warning",
-  "source": "owner decision 2026-11-30: multi-zone countries (VE, VK, UA, W): no warning inside the country",
+  "source": "decision 2026-11-30: multi-zone countries (VE, VK, UA, W): no warning inside the country",
   "status": "ok",
   "note": "cty.dat has no CQ-zone overrides for VE7/VE1/VK6/UA0Y: per-call-area zones are not part of this work; VE has zones 1-5 and none of them is flagged",
   "own_call": "DL1ABC",
@@ -848,7 +848,7 @@
  },
  {
   "id": "multi-zone-country-wrong-for-the-country",
-  "source": "owner decision 2026-11-30 (a zone outside every zone of the country is still flagged); owner decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
+  "source": "decision 2026-11-30 (a zone outside every zone of the country is still flagged); decision 2026-12-01 (strong evidence narrower: only DE-named senders and the fresh run station of a CQ or TU)",
   "status": "ok",
   "own_call": "DL1ABC",
   "events": [
@@ -1187,7 +1187,7 @@
   "id": "a2-no-cq-three-callers-three-exchanges",
   "source": "L8-a2 (the existing test the_operator_who_runs_sees_the_callers_on_the_card, last block, blessed the merge)",
   "status": "ok",
-  "note": "R4-A3 (owner decision 4): TU DL1ABC twice names the run station; from then on the exchanges addressed to a caller are DL1ABC's (pinned S&P card); before: sender ?",
+  "note": "R4-A3 (decision 4): TU DL1ABC twice names the run station; from then on the exchanges addressed to a caller are DL1ABC's (pinned S&P card); before: sender ?",
   "own_call": "SP9XYZ",
   "events": [
    {
@@ -1317,7 +1317,7 @@
   "source": "L8-a3",
   "status": "known_wrong",
   "finding": "L8-a3",
-  "note": "OWNER DECISION PENDING on the rule (shorter memory, TU <CALL> names the run station); correct: no warning naming DL1ABC; R4-A3: the card no longer warns on the stale memory, it shows a quiet note (the engine still warns for the journal)",
+  "note": "DECISION PENDING on the rule (shorter memory, TU <CALL> names the run station); correct: no warning naming DL1ABC; R4-A3: the card no longer warns on the stale memory, it shows a quiet note (the engine still warns for the journal)",
   "own_call": "SP9XYZ",
   "events": [
    {
@@ -1500,9 +1500,8 @@
  {
   "id": "a12-serial-number-with-cut-numbers-is-not-a-callsign",
   "source": "L8-a12",
-  "status": "known_wrong",
-  "finding": "L8-a12",
-  "note": "A23 and TT1 count as callsigns in the sender rule; correct: two exchanges with numbers 23 and 11, no callsign A23",
+  "status": "ok",
+  "note": "two exchanges with the numbers 23 and 11, no callsign A23 (repaired in T67.46d)",
   "format": "rst_serial",
   "zones": false,
   "events": [
@@ -1530,40 +1529,7 @@
    {
     "sender": "A23"
    }
-  ],
-  "current": {
-   "card": {
-    "alts": [],
-    "field": "TT1",
-    "pinned": false,
-    "report": "5NN",
-    "seen": 2,
-    "sender": "A23",
-    "zone": "-"
-   },
-   "engine": [],
-   "previous": [
-    {
-     "alts": [],
-     "field": "A23",
-     "pinned": false,
-     "report": "5NN",
-     "seen": 1,
-     "sender": null,
-     "zone": "-"
-    },
-    {
-     "alts": [],
-     "field": "A23",
-     "pinned": false,
-     "report": "5NN",
-     "seen": 1,
-     "sender": "?",
-     "zone": "-"
-    }
-   ]
-  },
-  "ref": "L8-a12 (numer seryjny z cięciem cyfr), testdata/scenarios/REFERENCES.md"
+  ]
  },
  {
   "id": "a13-de-call-r-tu-keeps-its-sender",
@@ -1599,7 +1565,7 @@
  },
  {
   "id": "a6-agn-then-bare-repeat-attributed-to-the-caller",
-  "source": "L8-a6, owner decision 2026-11-30 (AGN repeat, rule 6 of sender.rs): the run station's bare repeat after the caller's AGN is the run station's",
+  "source": "L8-a6, decision 2026-11-30 (AGN repeat, rule 6 of sender.rs): the run station's bare repeat after the caller's AGN is the run station's",
   "status": "ok",
   "events": [
    {
@@ -1748,7 +1714,7 @@
  },
  {
   "id": "tu-call-in-two-overs-names-the-run-station",
-  "source": "owner decision 2026-11-30 (4): the same callsign after TU in at least two separate overs names the run station when no CQ was heard; sender::tests::tu_with_a_callsign_in_two_overs_names_the_run_station",
+  "source": "decision 2026-11-30 (4): the same callsign after TU in at least two separate overs names the run station when no CQ was heard; sender::tests::tu_with_a_callsign_in_two_overs_names_the_run_station",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [
@@ -1862,7 +1828,7 @@
  },
  {
   "id": "tu-call-in-one-over-is-not-enough",
-  "source": "owner decision 2026-11-30 (4): one over is not enough; sender::tests::tu_with_a_callsign_twice_in_one_over_is_not_enough",
+  "source": "decision 2026-11-30 (4): one over is not enough; sender::tests::tu_with_a_callsign_twice_in_one_over_is_not_enough",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [
@@ -1997,7 +1963,7 @@
  },
  {
   "id": "a1-test-first-is-the-cq-of-the-run-station",
-  "source": "T38.20 step A1 (owner decision 2026-12-04): TEST that begins an over opens the run station as CQ TEST does",
+  "source": "T38.20 step A1 (decision 2026-12-04): TEST that begins an over opens the run station as CQ TEST does",
   "status": "ok",
   "own_call": "SP9XYZ",
   "events": [

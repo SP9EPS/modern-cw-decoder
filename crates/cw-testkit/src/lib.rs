@@ -5,8 +5,50 @@
 use cw_core::rng::Rng;
 use std::f64::consts::PI;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const FS: f64 = 8000.0;
+
+/// The folder of the running test for its temporary files: use it in tests instead of `std::env::temp_dir()`. Each test has a folder of
+/// its own (its thread has), made at the first call and removed when the thread ends, also when the test fails. A file that several
+/// tests share must not be in it, and neither may a thread that the test starts ask for it: that thread gets a folder of its own.
+pub fn temp_dir() -> PathBuf {
+    thread_local!(static OWN: TempDir = TempDir::new());
+    OWN.with(|d| d.0.clone())
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let d = std::env::temp_dir().join(format!("cw-test-{}-{n}", std::process::id()));
+            // a folder that is there is not ours: a killed run with the same process number left it
+            match std::fs::create_dir(&d) {
+                Ok(()) => return TempDir(d),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("temp_dir: cannot make {}: {e}", d.display()),
+            }
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // a thread that the test left behind may still write into it for a moment
+        for _ in 0..50 {
+            match std::fs::remove_dir_all(&self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => return,
+            }
+        }
+        eprintln!("temp_dir: {} is left behind", self.0.display());
+    }
+}
 
 /// Sine of given amplitude/frequency at 8 kHz, phase 0.
 pub fn tone(freq_hz: f64, amplitude: f64, n: usize) -> Vec<f32> {
@@ -124,6 +166,27 @@ mod tests {
         let r = random_blocks(&d, 50, 4);
         assert!(r.iter().all(|s| !s.is_empty() && s.len() <= 50));
         assert_eq!(concat(&r), d);
+    }
+
+    #[test]
+    fn a_test_has_its_own_temporary_folder_and_leaves_nothing_also_when_it_fails() {
+        let run = |fails: bool| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let test = std::thread::spawn(move || {
+                let d = temp_dir();
+                assert_eq!(d, temp_dir(), "one folder for the whole test");
+                std::fs::create_dir(d.join("sub")).unwrap();
+                std::fs::write(d.join("sub/file"), "x").unwrap();
+                tell.send(d).unwrap();
+                assert!(!fails, "(the failure that this test wants)");
+            });
+            let failed = test.join().is_err();
+            (told.recv().unwrap(), failed)
+        };
+        let ((a, a_failed), (b, b_failed)) = (run(false), run(true));
+        assert_eq!((a_failed, b_failed), (false, true));
+        assert_ne!(a, b);
+        assert!(a.starts_with(std::env::temp_dir()) && !a.exists() && !b.exists());
     }
 
     #[test]

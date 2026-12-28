@@ -5,12 +5,13 @@ use super::calls::CallTree;
 use super::code::{dots, tokens};
 use super::config::SecondConfig;
 use super::fist::DOT_S;
+use super::glued;
 use super::language::{Language, Past, Word};
 use super::SecondChar;
 use crate::greedy::GreedyCtc;
 use cw_core::consts::VOCAB;
 use cw_core::morse;
-use cw_core::token::SPACE;
+use cw_core::token::{decode, SPACE};
 use std::ops::Range;
 
 /// The signs of a callsign: letters and digits.
@@ -191,7 +192,9 @@ pub(super) fn mend(
         if part[0].starts_transmission {
             before.0 = language.begin();
         }
-        let found = is_whole
+        // the report before a number may be in the part before
+        let is_number = k == 0 && cfg.number_after_report && glued::is_number(&decode(w));
+        let found = (is_whole && !is_number)
             .then(|| whole(language, calls, &odds, &known, cfg, before, part))
             .flatten();
         for &t in w.iter().chain(&[SPACE]) {
@@ -422,6 +425,29 @@ mod tests {
         assert_eq!(read(text, [true, false]), "EA4XYZ TU EA4XYZ TU A4XYZ");
         assert_eq!(read("A4XYZ", [true, false]), "A4XYZ");
         assert_eq!(read("A4XYZ", [false, true]), "A4XYZ");
+    }
+
+    /// T67.46a: a number after a report gets no sign in front, also when the report stands in the part of the transmission before (`E9TT`: invented).
+    #[test]
+    fn a_number_after_a_report_does_not_become_a_callsign() {
+        let every = CharTable::every_letter();
+        let calls = CallTree::new(["E9TT", "EA4XYZ"]);
+        for (number_after_report, texts) in [
+            (false, ["E9TT TU", "5NN E9TT", "TU E9TT", "EA4XYZ"]),
+            (true, ["9TT TU", "5NN 9TT", "TU E9TT", "EA4XYZ"]),
+        ] {
+            let cfg = SecondConfig {
+                number_after_report,
+                ..SecondConfig::default()
+            };
+            let language = Language::new(&every, &calls, None, None, &cfg);
+            for (text, want) in ["9TT TU", "5NN 9TT", "TU 9TT", "A4XYZ"].iter().zip(texts) {
+                let mut c = chars(text);
+                let voice = |_, _| Some(-3.0);
+                mend(&language, &calls, voice, "", &cfg, [true; 2], &mut c);
+                assert_eq!(super::super::tidy::text(&c), want, "{number_after_report}");
+            }
+        }
     }
 
     /// The rows of a network that writes the characters 10 ms after the start of the next one, a letter gap after their end when

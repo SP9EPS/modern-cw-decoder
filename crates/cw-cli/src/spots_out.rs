@@ -214,7 +214,7 @@ impl SpotsOut {
         }
     }
 
-    /// Takes the events of one block (`channels` is `Engine::channels()` after the block;
+    /// Takes the events of one block (`channels` is `Engine::channels_shown()` after the block;
     /// `now_s` the stream time) and publishes the spots that became due.
     pub fn block(
         &mut self,
@@ -256,6 +256,7 @@ impl SpotsOut {
                 EngineEvent::FinalText {
                     channel, t, chars, ..
                 } => readings.extend(self.live.final_text(*channel, *t, chars)),
+                EngineEvent::WordCut { channel, .. } => self.live.cut_word(*channel),
                 EngineEvent::ChannelClosed { channel, .. } => {
                     readings.extend(self.live.close_channel(*channel));
                     self.known.remove(channel);
@@ -351,7 +352,7 @@ mod tests {
             encode(text).unwrap().iter().enumerate().map(of).collect()
         };
         let spots = |second: bool| {
-            let dir = std::env::temp_dir();
+            let dir = cw_testkit::temp_dir();
             let path = dir.join(format!(
                 "cw-cli-spots-{}-{second}.jsonl",
                 std::process::id()

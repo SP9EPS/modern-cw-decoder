@@ -106,7 +106,7 @@ fn cells() -> Vec<RttyCell> {
 #[test]
 fn the_book_marks_the_callsigns_of_the_set_and_changes_nothing_else() {
     let book_calls = rtty_book();
-    let scp = std::env::temp_dir().join(format!("cw-rtty-marks-{}.scp", std::process::id()));
+    let scp = cw_testkit::temp_dir().join(format!("cw-rtty-marks-{}.scp", std::process::id()));
     std::fs::write(&scp, format!("# test\n{}\n", book_calls.join("\n"))).unwrap();
     let book = CallBook::from_calls(book_calls.iter().cloned());
 
@@ -190,7 +190,7 @@ fn a_book_that_cannot_be_read_gives_no_marks_and_no_error() {
     let book_calls = rtty_book();
     let clip = rtty_clip(&cell, 0, &book_calls);
     let (audio, _) = render(&clip.scenario).unwrap();
-    let missing = std::env::temp_dir().join("cw-rtty-marks-no-such-book.scp");
+    let missing = cw_testkit::temp_dir().join("cw-rtty-marks-no-such-book.scp");
     let ev = run(
         Engine::new(rtty_cfg(Some(book_only(missing)))).unwrap(),
         &audio,
@@ -238,7 +238,7 @@ fn set_receiver_rebuilds_once_with_the_receiver_and_its_context() {
             self.0 == 0
         }
     }
-    let missing = std::env::temp_dir().join("cw-rtty-marks-worker-no-such-book.scp");
+    let missing = cw_testkit::temp_dir().join("cw-rtty-marks-worker-no-such-book.scp");
     let (worker, events) = Worker::spawn(rtty_cfg(None), Box::new(Silence(80_000))).unwrap();
     let centre = 1800.0;
     worker.send(Command::SetReceiver(

@@ -20,7 +20,8 @@
 //!   silence of the key, by a closed channel or by a newer paragraph; only [`LearnModel::show_all`] ("R") and [`LearnModel::stop`] reveal
 //!   the text, and a replay shows what the sound has reached (the learner has heard it again).
 
-use crate::over::OverTracker;
+use crate::over::RowTracker;
+use crate::wf_letters::Stamp;
 use cw_core::decoder::DecodedChar;
 use cw_core::token::{token_str, BLANK, SPACE};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ pub const DEFAULT_LAG: u8 = 1;
 pub const TAIL_SILENCE_S: f64 = 3.0;
 /// The paragraphs of a channel the model keeps (older ones are dropped).
 const KEEP_PARAGRAPHS: usize = 6;
+/// The text of at most this many closed channels is kept, the newest ones: a contest of two days opens thousands (T67.35).
+const KEEP_CLOSED: usize = 64;
 /// The paragraphs a snapshot holds (the newest ones).
 pub const SHOWN_PARAGRAPHS: usize = 3;
 
@@ -198,7 +201,7 @@ struct RawChar {
 
 #[derive(Clone, Debug)]
 struct Chan {
-    over: OverTracker,
+    rows: RowTracker,
     chars: Vec<RawChar>,
     /// Index in `chars` of the first letter of each paragraph.
     starts: Vec<usize>,
@@ -208,17 +211,20 @@ struct Chan {
     now: f64,
     /// Everything with a time up to this is revealed for good.
     released_t: f64,
+    /// The channel was closed: nothing more comes.
+    closed: bool,
 }
 
 impl Chan {
-    fn new() -> Self {
+    fn new(stamp: Option<Stamp>) -> Self {
         Chan {
-            over: OverTracker::new(),
+            rows: RowTracker::new(stamp),
             chars: Vec::new(),
             starts: Vec::new(),
             silence: None,
             now: f64::NEG_INFINITY,
             released_t: f64::NEG_INFINITY,
+            closed: false,
         }
     }
 
@@ -260,6 +266,8 @@ fn text_of(token: u8) -> String {
 #[derive(Clone, Debug)]
 pub struct LearnModel {
     cfg: RevealConfig,
+    /// How the decoder of a new channel stamps its letters.
+    stamp: Option<Stamp>,
     chans: BTreeMap<u32, Chan>,
 }
 
@@ -274,8 +282,14 @@ impl LearnModel {
     pub fn new(cfg: RevealConfig) -> Self {
         LearnModel {
             cfg,
+            stamp: None,
             chans: BTreeMap::new(),
         }
+    }
+
+    /// How the decoder of the channels that open from now on stamps its letters (the rows of slow keying, [`RowTracker`]); `None`: RTTY.
+    pub fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        self.stamp = stamp;
     }
 
     /// The current configuration.
@@ -291,17 +305,18 @@ impl LearnModel {
 
     /// A decoded character of `channel`.
     pub fn on_char(&mut self, channel: u32, ch: &DecodedChar) {
-        let c = self.chans.entry(channel).or_insert_with(Chan::new);
+        let c = self
+            .chans
+            .entry(channel)
+            .or_insert_with(|| Chan::new(self.stamp));
         let is_space = ch.token == SPACE;
+        let row = c.rows.on_char(ch);
         if is_space {
-            if ch.line_break {
-                c.over.line_break(ch.time_s);
-            }
             // spaces before the first letter belong to nothing
             if c.starts.is_empty() {
                 return;
             }
-        } else if c.over.advance(ch.time_s, ch.time_s).new_paragraph {
+        } else if row {
             c.starts.push(c.chars.len());
         }
         c.chars.push(RawChar {
@@ -329,11 +344,26 @@ impl LearnModel {
 
     /// A channel was closed: its text is revealed (nothing more will come); not in the blind mode, where only "R" reveals.
     pub fn on_closed(&mut self, channel: u32) {
+        if let Some(c) = self.chans.get_mut(&channel) {
+            c.closed = true;
+        }
+        self.forget_closed();
         if self.cfg.unit == RevealUnit::Blind {
             return;
         }
         if let Some(c) = self.chans.get_mut(&channel) {
             c.release_all();
+        }
+    }
+
+    /// The closed channels that were heard longest ago go when there are more than [`KEEP_CLOSED`].
+    fn forget_closed(&mut self) {
+        let closed = self.chans.iter().filter(|(_, c)| c.closed);
+        let mut closed: Vec<(f64, u32)> = closed.map(|(id, c)| (c.last_time(), *id)).collect();
+        closed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let over = closed.len().saturating_sub(KEEP_CLOSED);
+        for (_, id) in &closed[..over] {
+            self.chans.remove(id);
         }
     }
 
@@ -475,6 +505,22 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_closed_channels_does_not_grow_for_ever_and_an_open_one_stays() {
+        let mut m = LearnModel::default();
+        let char_at = |t| DecodedChar::new(encode("E").unwrap()[0], t, 1.0);
+        m.on_char(0, &char_at(1.0)); // never closed
+        for id in 1..=(KEEP_CLOSED as u32 + 10) {
+            m.on_char(id, &char_at(2.0 + f64::from(id)));
+            m.on_closed(id);
+        }
+        assert_eq!(m.chans.len(), KEEP_CLOSED + 1);
+        assert_eq!(m.snapshot(0).rows.len(), 1);
+        assert!(m.snapshot(10).rows.is_empty(), "the oldest ones went");
+        assert_eq!(m.snapshot(11).rows.len(), 1);
+        assert_eq!(m.latest_channel(), Some(KEEP_CLOSED as u32 + 10));
+    }
+
+    #[test]
     fn characters_are_revealed_when_the_decoder_is_lag_letters_further() {
         let f = flags("AB CD");
         // 4 letters: the last 2 (C, D) are hidden, the prefix ends before C
@@ -530,6 +576,28 @@ mod tests {
             .iter()
             .map(|i| if i.revealed { i.text.as_str() } else { "." })
             .collect()
+    }
+
+    #[test]
+    fn a_slow_callsign_is_one_row_when_the_stamp_is_known() {
+        // 8 WPM, a letter stamped at its end: in a hand's spacing of 4 dots: the digit comes 3.15 s after the `P`
+        let send = |stamp: Option<Stamp>| {
+            let mut m = LearnModel::new(cfg(RevealUnit::Words, 1));
+            m.set_stamp(stamp);
+            let mut t = 1.0;
+            for token in encode("DE SP9ABC").unwrap() {
+                let dots = if token == SPACE {
+                    0.0
+                } else {
+                    crate::wf_letters::length_dots(token)
+                };
+                t += (dots + 4.0) * 0.15;
+                m.on_char(0, &DecodedChar::new(token, t, 0.9));
+            }
+            m.snapshot(0).rows.len()
+        };
+        assert_eq!(send(Some(Stamp::AfterEnd)), 1);
+        assert_eq!(send(None), 2, "RTTY keeps the fixed seconds");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! The digest covers the JSON of every scenario of the suite (all conditions, SNRs, speeds, clips
 //! 0 and 1) and the audio bits of six corner clips. Any change to the generator, the scenario
 //! format or the renderer that alters `synthetic-v1` changes it. Do not update the constants to
-//! make a test pass: a changed digest means the frozen suite changed (CLAUDE.md, SPEC §11).
+//! make a test pass: a changed digest means the frozen suite changed (SPEC §11).
 
 use cw_core::rng::mix;
 use cw_sim::bench::{bench_scenario, BENCH_CONDS, BENCH_SNRS, BENCH_WPMS};

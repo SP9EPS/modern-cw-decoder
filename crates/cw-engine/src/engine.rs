@@ -3,10 +3,11 @@
 use crate::copy_guard::{CopyGuard, CopyGuardConfig, MutedChannel, Peer};
 use crate::error::EngineError;
 use crate::final_text::{FinalTexts, Revised};
+use crate::foreign::learn_foreign;
 use crate::lookback::{Lookback, LOOKBACK_S};
 use crate::qrn_guard::{QrnDecision, QrnGuard, QrnGuardConfig, QrnMuted, QrnTrack};
 use crate::rtty_context::RttyAfter;
-use crate::run_filter::{filter_text, filter_tokens, RunFilter};
+use crate::run_filter::{filter_tokens, text_with, RunFilter, RunLog};
 use cw_classic::decoder::ClassicDecoder;
 use cw_core::decoder::{
     ChannelDecoder, ChannelMemory, DecodedChar, FeatFrame, JudgedTo, KeyRun, ProsignRule, Revision,
@@ -21,6 +22,7 @@ use cw_dsp::detector::{Detector, DetectorConfig, Track};
 use cw_dsp::resample::Resampler;
 use cw_dsp::spectrum::SpectrumAnalyzer;
 use cw_lang::cty::CtyTable;
+use cw_lang::exchtracker::is_numeric_format;
 use cw_lang::turns::{FastTurns, FAST_AFTER_S, FAST_BEFORE_S};
 use cw_lang::zonecheck::{ZoneChecker, ZoneWarning};
 use cw_lang::{
@@ -52,6 +54,18 @@ const END_PAD_BAND_HZ: (f64, f64) = (300.0, 2700.0);
 const END_MARK_LEVEL: f32 = 3.5;
 /// See [`END_MARK_LEVEL`].
 const END_MARK_FRAMES: u32 = 3;
+/// An element after so long without one is told at once ([`EngineEvent::KeyDown`]), seconds: longer than the space between two letters at 15 WPM.
+const KEY_REST_S: f64 = 0.3;
+/// A word is over after this silence, in dots (the space between two words): one that the program ends sooner is cut ([`EngineEvent::WordCut`]).
+const CUT_GAP_DOTS: f64 = 7.0;
+/// The speed for it while the decoder knows none, and the silence that ends a word of RTTY (two characters).
+const CUT_WPM: f32 = 20.0;
+const CUT_RTTY_S: f64 = 0.4;
+/// The neural decoder gives a letter only when it has heard what follows. A channel that closes sooner after its last element, seconds, without that
+/// letter ends in the middle of a word too (a change of the mode puts no noise after the sound): `SP9AB` of a whole `SP9ABC`.
+const CUT_UNREAD_S: f64 = 0.8;
+/// A last letter stamped at most so many dots before the end of its last element is read; the letter before it ended at least three dots and an element ago.
+const CUT_STAMP_DOTS: f64 = 2.0;
 /// Seed of the end-of-stream noise (`cw_core::rng`, SPEC §4): the same every time.
 const END_PAD_SEED: u64 = 0x454E_445F_5041_4421;
 
@@ -181,20 +195,38 @@ fn push_revisions(
     decoder: &mut dyn ChannelDecoder,
     channel: u32,
     start_time_s: f64,
+    runs: Option<&RunLog>,
     events: &mut Vec<EngineEvent>,
 ) {
     let mut revs: Vec<Revision> = Vec::new();
     decoder.take_revisions(&mut revs);
     for r in revs {
-        events.push(revision_event(r, channel, start_time_s));
+        events.extend(revision_event(r, channel, start_time_s, runs));
     }
 }
 
-/// The event of one revision (times become stream times).
-fn revision_event(r: Revision, channel: u32, start_time_s: f64) -> EngineEvent {
-    // the revision must not bring back a run of `T` the character filter dropped (T31.1)
-    let raw_tokens = filter_tokens(&r.raw_tokens);
-    let ctx_tokens = filter_tokens(&r.ctx_tokens);
+/// The event of one revision (times become stream times). `None` when the filter of the characters leaves nothing of it (with a second opinion).
+fn revision_event(
+    r: Revision,
+    channel: u32,
+    start_time_s: f64,
+    runs: Option<&RunLog>,
+) -> Option<EngineEvent> {
+    // the revision must not bring back a run of `T` the character filter dropped (T31.1); with a second opinion it counts on where that did (T67.33e)
+    let new_text =
+        |t: &[u8]| runs.map_or_else(|| filter_tokens(t), |log| log.text(r.t_start, t, r.second));
+    let raw_tokens = match runs {
+        Some(log) => log.raw(r.t_start, &r.raw_tokens),
+        None => filter_tokens(&r.raw_tokens),
+    };
+    let ctx_tokens = new_text(&r.ctx_tokens);
+    // what the revision changed was dropped: it would only take the marks of the letters away
+    let is_nothing = raw_tokens.is_empty() || (!r.second && r.raw_tokens != r.ctx_tokens);
+    if runs.is_some() && raw_tokens == ctx_tokens && is_nothing {
+        return None;
+    }
+    let alternatives = r.alternatives.iter();
+    let alternatives = alternatives.map(|a| text_with(a, new_text)).collect();
     let raw = if raw_tokens.len() == r.raw_tokens.len() {
         r.raw
     } else {
@@ -212,18 +244,19 @@ fn revision_event(r: Revision, channel: u32, start_time_s: f64) -> EngineEvent {
         .filter_map(|t| timed.find(|x| x.0 == t))
         .map(|x| start_time_s + x.1)
         .collect();
-    EngineEvent::Revision {
+    Some(EngineEvent::Revision {
         channel,
         t_start: start_time_s + r.t_start,
         t_end: start_time_s + r.t_end,
         raw,
         ctx,
-        alternatives: r.alternatives.iter().map(|a| filter_text(a)).collect(),
+        alternatives,
         raw_tokens,
         ctx_tokens,
         ctx_times,
         second: r.second,
-    }
+        apart: r.apart,
+    })
 }
 
 pub use cw_decode::context::ROLLING_HORIZON_S;
@@ -247,6 +280,7 @@ fn push_rolling(
     start_time_s: f64,
     now_s: f64,
     late: &mut LateCount,
+    runs: Option<&RunLog>,
     events: &mut Vec<EngineEvent>,
 ) {
     let mut revs: Vec<Revision> = Vec::new();
@@ -256,7 +290,7 @@ fn push_rolling(
             late.total += 1;
             late.since_settled = late.since_settled.saturating_add(1);
         } else {
-            events.push(revision_event(r, channel, start_time_s));
+            events.extend(revision_event(r, channel, start_time_s, runs));
         }
     }
     if let Some(t) = decoder.take_settled() {
@@ -279,10 +313,12 @@ fn push_channel_revisions(c: &mut Chan, events: &mut Vec<EngineEvent>) {
             c.start_time_s,
             now_s,
             &mut c.late,
+            c.runs.as_ref(),
             events,
         );
     } else {
-        push_revisions(c.decoder.as_mut(), c.id, c.start_time_s, events);
+        let runs = c.runs.as_ref();
+        push_revisions(c.decoder.as_mut(), c.id, c.start_time_s, runs, events);
     }
     if c.second {
         if let Some(to) = c.decoder.take_judged() {
@@ -381,7 +417,13 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
             let p = &s.lm_path;
             let own = NgramModel::load(p).map_err(|e| ctx(&p.display().to_string(), &e))?;
             let talk = Some((&lm, words.as_deref()));
-            Some(Arc::new(second_reader(&own, book.as_deref(), talk, s)?))
+            let reader = second_reader(&own, book.as_deref(), talk, s, &c.profile)?;
+            // only one station has a language, and only in a conversation
+            if let Some(p) = s.foreign.as_ref().filter(|_| s.talk && s.in_parts) {
+                let lm = NgramModel::load(p).map_err(|e| ctx(&p.display().to_string(), &e))?;
+                learn_foreign(&reader, &lm)?;
+            }
+            Some(Arc::new(reader))
         }
         None => None,
     };
@@ -491,19 +533,23 @@ pub struct EngineParts {
 /// The reader of the second opinion (SPEC §35) from its character model and an optional callsign book, with the limits of `opinion`
 /// (its path is not used). `talk` = the language model of conversations and the ordinary words, those of the context: used only for a
 /// conversation ([`SecondOpinion::talk`]). The other settings are those of [`SecondConfig::default`] or, for a conversation, of
-/// [`SecondConfig::talk`].
+/// [`SecondConfig::talk`]. With a `profile` of a contest whose exchange is a number no callsign is looked for right after a report
+/// ([`SecondConfig::number_after_report`]).
 pub fn second_reader(
     lm: &NgramModel,
     book: Option<&CallBook>,
     talk: Option<(&NgramModel, Option<&WordList>)>,
     opinion: &SecondOpinion,
+    profile: &ContextProfile,
 ) -> Result<SecondReader, EngineError> {
     let wrong = |e| EngineError::Context(format!("the second opinion: {e}"));
     let talk = talk.filter(|_| opinion.talk);
-    let cfg = match talk {
+    let mut cfg = match talk {
         Some(_) => SecondConfig::talk(),
         None => SecondConfig::default(),
     };
+    cfg.number_after_report = has_number(profile);
+    cfg.later_sound = cfg.by_hand && opinion.in_parts && opinion.later_sound;
     let power = cfg.word_power;
     let table = CharTable::witten_bell(lm, SECOND_MIX).map_err(wrong)?;
     let calls = book.map_or_else(CallTree::default, |b| CallTree::new(b.iter()));
@@ -522,17 +568,22 @@ pub fn second_reader(
     Ok(reader)
 }
 
+/// Whether what follows a report is a number in the traffic of `profile`.
+fn has_number(profile: &ContextProfile) -> bool {
+    matches!(profile, ContextProfile::Contest { exchange } if is_numeric_format(exchange))
+}
+
 /// Share of "every letter is possible" in the character model of the second opinion.
 const SECOND_MIX: f64 = 0.2;
 /// The same in the character model of conversations.
-const SECOND_TALK_MIX: f64 = 0.05;
+pub(crate) const SECOND_TALK_MIX: f64 = 0.05;
 
 /// Which decoder runs on each channel.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecoderKind {
     /// Classic threshold decoder.
     Classic,
-    /// Neural model (loaded once by `Engine::new`); speed comes from a classic decoder.
+    /// Neural model (loaded once by `Engine::new`); the speed that the rules of decoding use comes from a classic decoder, the one the screens show from the model (SPEC §3.1a).
     Neural {
         /// Directory with `model.onnx` and `model.json`.
         model_dir: PathBuf,
@@ -566,12 +617,20 @@ impl ChannelDecoder for NeuralWithSpeed {
         self.classic.wpm()
     }
 
+    fn shown_wpm(&self) -> Option<f32> {
+        self.neural.shown_wpm()
+    }
+
     fn key_silence_s(&self) -> Option<f64> {
         self.neural.key_silence_s()
     }
 
     fn take_revisions(&mut self, out: &mut Vec<Revision>) {
         self.neural.take_revisions(out);
+    }
+
+    fn hurry(&mut self) {
+        self.neural.hurry();
     }
 
     fn settle_context(&mut self) {
@@ -628,6 +687,10 @@ impl ChannelDecoder for NeuralWithSpeed {
 
     fn sound_cut(&mut self) {
         self.neural.sound_cut();
+    }
+
+    fn foreign_readings(&self) -> u64 {
+        self.neural.foreign_readings()
     }
 
     fn take_error(&mut self) -> Option<String> {
@@ -714,15 +777,25 @@ pub struct SecondOpinion {
     /// The reader knows conversations as well: the language model and the word lists of the context, with the settings for them. It also reads
     /// what was keyed by hand and the network is sure of. [`rolling_context`] turns it on.
     pub talk: bool,
-    /// Read a transmission in parts of 2 to 5 s while it goes on, so that the corrections come soon (T67.29; SPEC §35, "Części"). For an engine that listens
-    /// to one station: with [`Mode::Multi`] it is ignored. `false` reads whole transmissions, or the segments of [`ContextConfig::rolling`]
+    /// Read a transmission in parts of 2 to 5 s while it goes on, so that the corrections come soon (T67.29; SPEC §35, "Części"), of one station and of
+    /// each channel of [`Mode::Multi`] (T67.32). `false` reads whole transmissions, or the segments of [`ContextConfig::rolling`]
     /// (the tracks of a band and of an IQ file).
     pub in_parts: bool,
+    /// With [`SecondOpinion::talk`] and [`SecondOpinion::in_parts`]: a segment of a conversation is read together with two seconds of the sound after it
+    /// (T74.1b; SPEC §35, "Dźwięk za granicą"). `false` reads it as soon as it is over.
+    pub later_sound: bool,
+    /// Where another station sends at the same time within about 35 Hz, the text of the network stays (T67.40; SPEC §35, "Obca stacja obok"). For an engine
+    /// that listens to one station: with [`Mode::Multi`] it is ignored. `false` for the tracks of a band and of an IQ file.
+    pub one_station: bool,
+    /// The language model of the conversations that are not in English ([`crate::FOREIGN_LM_FILE`]; SPEC §35, "Język rozmowy"): used with `talk` and
+    /// `in_parts` once the words of a station have told that it speaks another language. `None` = every conversation is read as an English one.
+    pub foreign: Option<PathBuf>,
 }
 
 /// File name of the character model of the second opinion (`models/`).
 pub const SECOND_LM_FILE: &str = "lm-v1.json";
-/// How long a second reading waits for its turn, seconds (see [`SecondOpinion::at_once`]).
+/// How long a second reading waits for its turn, seconds (see [`SecondOpinion::at_once`]); with [`Mode::Multi`] it is
+/// [`MANY_WAIT`](cw_decode::second::MANY_WAIT).
 pub const SECOND_WAIT_S: f64 = 0.5;
 
 /// Language model of a context profile when [`ContextConfig::lm_mode`] is on (T38.4, stage 3):
@@ -1028,6 +1101,9 @@ pub enum EngineEvent {
         /// Whether `ctx` is the text of the second opinion (T67.7). It may then be empty (nobody sent what the network wrote)
         /// and the same as `raw` (both decoders read the same); its characters are certain, the others of a revision are not.
         second: bool,
+        /// Whether `ctx` begins with a space only because of a long silence before the transmission (SPEC §35, T67.23). What reads callsigns
+        /// from the final text does without it.
+        apart: bool,
     },
     /// The text of a channel before `t` has been searched by the context and its revisions, if any,
     /// have been reported (T48.3; only with [`ContextConfig::rolling`] and the general profile,
@@ -1060,6 +1136,16 @@ pub enum EngineEvent {
         /// Candidates of the callsigns in the final text, like [`EngineEvent::CallCandidate`], with numbers of their own.
         calls: Vec<CallCandidate>,
     },
+    /// The program itself ended the reading of a channel in the middle of a word: another mode or tone, other settings, Stop, the end of an IQ file or of
+    /// its selection ([`Engine::end_here`]). It comes after the last characters and before the last [`EngineEvent::FinalText`] and
+    /// [`EngineEvent::ChannelClosed`] of the channel. The text keeps the letters; the word is no callsign, no report and no name for
+    /// whoever collects words ([`DecodedChar::word_cut`]). Without it `DL1ABC` that was cut stood on the list of callsigns as `DL1A`.
+    WordCut {
+        /// Channel id.
+        channel: u32,
+        /// Stream time of the last character.
+        time_s: f64,
+    },
     /// Zones of a finished transmission that do not fit the sender's country (T10.4; only in the
     /// contest profile with a CQ zone and a country file). The text is not changed.
     ZoneWarnings {
@@ -1079,6 +1165,15 @@ pub enum EngineEvent {
     /// event with the same `id` replaces the earlier one. Times are stream times. Sent for every
     /// such word, also when heard once (`seen == 1`). Does not change the other events.
     CallCandidate(CallCandidate),
+    /// The key of a channel went down after a rest of at least 0.3 s (T67.46d; only after [`Engine::set_key_runs`], like [`EngineEvent::KeyRun`]). It is read
+    /// from the level on the tone, not from the model, which looks 0.2 s ahead: the DX card has to say at once that the station sends again, and the run of
+    /// that key-down comes 0.3 s after its end. Now and then it is a click of the noise: then no run follows.
+    KeyDown {
+        /// Channel number.
+        channel: u32,
+        /// When it went down, stream time.
+        t: f64,
+    },
     /// One stretch of key-down of a channel's key mask (T49.6; only after [`Engine::set_key_runs`], never otherwise, and only
     /// from a decoder with a key mask: the neural one). Times are stream times. It is sent when the key mask goes up again,
     /// a few milliseconds after the end of the element and before the character it belongs to. It only reads the key mask: the
@@ -1146,6 +1241,8 @@ struct Chan {
     zone: Option<ZoneChecker>,
     /// Drops runs of `T` from the decoder's characters (T31.1).
     run_filter: RunFilter,
+    /// The runs that it saw, for the revisions (T67.33e); only with a second opinion.
+    runs: Option<RunLog>,
     /// Scratch space of the run filter.
     kept: Vec<DecodedChar>,
     /// What the interference guard collects until it decides on this channel (T31.2); `None`
@@ -1153,6 +1250,8 @@ struct Chan {
     qrn: Option<QrnTrack>,
     /// End of the last non-space character reported (T37.1); `-inf` before the first.
     last_char_s: f64,
+    /// No word is open: the last character was a space, or there was none.
+    word_over: bool,
     /// Letters and digits reported so far (not spaces): the speed estimate counts as a measurement from [`WPM_MIN_CHARS`] of them.
     chars_out: u32,
     /// Whether the decoder stamps a character with its start (classic) rather than just after
@@ -1164,6 +1263,8 @@ struct Chan {
     last_mark_s: f64,
     /// Consecutive feature frames at or above `END_MARK_LEVEL` so far.
     mark_run: u32,
+    /// The key-downs after a rest are told (`KeyDown`).
+    tell_key_down: bool,
     /// Rows of the finished transmissions not yet handed out (P2; empty unless
     /// [`Engine::set_keep_rows`] is on).
     rows: Vec<TransmissionRows>,
@@ -1256,7 +1357,11 @@ pub const WPM_MIN_CHARS: u32 = 3;
 fn emit_chars(c: &mut Chan, chars: &mut Vec<DecodedChar>, events: &mut Vec<EngineEvent>) {
     c.kept.clear();
     for ch in chars.drain(..) {
+        let time_s = ch.time_s;
         c.run_filter.push(ch, &mut c.kept);
+        if let Some(log) = &mut c.runs {
+            log.note(time_s, &c.run_filter);
+        }
     }
     // T37.1: the end of a character. The neural decoder stamps it just after its end; the
     // classic one with its start, so there the end is the moment it is reported (the channel's
@@ -1264,7 +1369,8 @@ fn emit_chars(c: &mut Chan, chars: &mut Vec<DecodedChar>, events: &mut Vec<Engin
     let reported_s = c.start_time_s + cw_core::timing::frame_time(c.frame_index).max(0.0);
     for ch in c.kept.drain(..) {
         let time_s = c.start_time_s + ch.time_s;
-        if ch.token != cw_core::token::SPACE {
+        c.word_over = ch.token == SPACE;
+        if !c.word_over {
             let end = if c.stamps_start { reported_s } else { time_s };
             c.last_char_s = c.last_char_s.max(end);
             c.chars_out = c.chars_out.saturating_add(1);
@@ -1274,6 +1380,43 @@ fn emit_chars(c: &mut Chan, chars: &mut Vec<DecodedChar>, events: &mut Vec<Engin
             ch: DecodedChar { time_s, ..ch },
         });
     }
+}
+
+/// The program ends the reading of `c` at `now_s`, after its last characters: an [`EngineEvent::WordCut`] when a word is open, its key down less than
+/// a word gap ago. It stands before a space that the decoder read only from what follows that key (the noise at the end of the stream, T37.4), so that
+/// this space ends no word. The events before `from` were handed out already.
+fn cut_word(c: &Chan, now_s: f64, from: usize, events: &mut Vec<EngineEvent>) {
+    let dot_s = 1.2 / f64::from(c.decoder.wpm().unwrap_or(CUT_WPM).max(5.0));
+    let silent_s = now_s - c.last_mark_s;
+    let unread = c.last_char_s < c.last_mark_s - CUT_STAMP_DOTS * dot_s && silent_s < CUT_UNREAD_S;
+    if silent_s >= CUT_GAP_DOTS * dot_s && !unread {
+        return;
+    }
+    let mut at = events.len();
+    if c.word_over {
+        for (i, e) in events.iter().enumerate().skip(from).rev() {
+            match e {
+                EngineEvent::Char { channel, ch } if *channel == c.id => {
+                    if ch.token != SPACE {
+                        break;
+                    }
+                    if ch.time_s <= c.last_mark_s {
+                        return; // the word was over before that key
+                    }
+                    at = i;
+                }
+                _ => {}
+            }
+        }
+        if at == events.len() {
+            return;
+        }
+    }
+    let cut = EngineEvent::WordCut {
+        channel: c.id,
+        time_s: c.last_char_s,
+    };
+    events.insert(at, cut);
 }
 
 /// Reports the key-down stretches a decoder collected as events (T49.6; none unless [`Engine::set_key_runs`] is on).
@@ -1316,7 +1459,13 @@ fn feed_channel(
         if 4.0 * f[1] >= END_MARK_LEVEL {
             c.mark_run += 1;
             if c.mark_run >= END_MARK_FRAMES {
-                c.last_mark_s = c.start_time_s + cw_core::timing::frame_time(c.frame_index);
+                let t = c.start_time_s + cw_core::timing::frame_time(c.frame_index);
+                // (the first one may be the swing of the filter as the channel opens)
+                let rested = c.last_mark_s.is_finite() && t - c.last_mark_s >= KEY_REST_S;
+                if c.tell_key_down && rested {
+                    events.push(EngineEvent::KeyDown { channel: c.id, t });
+                }
+                c.last_mark_s = t;
             }
         } else {
             c.mark_run = 0;
@@ -1352,9 +1501,23 @@ struct RttyChannel {
     after: Option<RttyAfter>,
     id: u32,
     start_s: f64,
+    /// The time of the last character that is no space.
+    last_s: f64,
+    /// A word is open: the last character was no space.
+    in_word: bool,
 }
 
 impl RttyChannel {
+    /// The channel closes at `now_s`: after its last characters, in the middle of a word when the program closes it (`ends_here`).
+    fn closed(&self, now_s: f64, ends_here: bool, events: &mut Vec<EngineEvent>) {
+        let (channel, time_s) = (self.id, now_s);
+        if ends_here && self.in_word && now_s - self.last_s < CUT_RTTY_S {
+            let time_s = self.last_s;
+            events.push(EngineEvent::WordCut { channel, time_s });
+        }
+        events.push(EngineEvent::ChannelClosed { channel, time_s });
+    }
+
     /// Reports the characters the decoder has given, then the revisions that are ready.
     fn emit(&mut self, now_s: Option<f64>, events: &mut Vec<EngineEvent>) {
         if let Some(after) = &mut self.after {
@@ -1366,6 +1529,10 @@ impl RttyChannel {
         }
         for mut ch in self.chars.drain(..).filter_map(|c| c.decoded()) {
             ch.time_s += self.start_s;
+            self.in_word = ch.token != SPACE;
+            if self.in_word {
+                self.last_s = ch.time_s;
+            }
             events.push(EngineEvent::Char {
                 channel: self.id,
                 ch,
@@ -1384,6 +1551,7 @@ impl RttyChannel {
                 ctx_tokens: r.ctx_tokens,
                 ctx_times: Vec::new(),
                 second: false,
+                apart: false,
             });
         }
     }
@@ -1432,6 +1600,10 @@ pub struct Engine {
     /// The callsigns that its channels hear, and whether this engine shares them among them.
     heard: HeardCalls,
     own_heard: bool,
+    /// What is closed now is closed by the program, not by the silence of the station ([`Engine::end_here`]).
+    ends_here: bool,
+    /// Where the events of the call that closes the channels begin.
+    closing_from: usize,
     resampler: Resampler,
     pending: Vec<f32>,
     spectrum: SpectrumAnalyzer,
@@ -1500,6 +1672,8 @@ pub struct Engine {
     detect: bool,
     /// Late revisions of the channels that are closed (see [`Engine::rolling_late`]).
     rolling_late_closed: u64,
+    /// The same for [`Engine::foreign_readings`].
+    foreign_closed: u64,
 }
 
 impl Engine {
@@ -1620,6 +1794,8 @@ impl Engine {
             second,
             heard: parts.heard.unwrap_or_default(),
             own_heard,
+            ends_here: false,
+            closing_from: 0,
             resampler,
             pending: Vec::new(),
             spectrum: SpectrumAnalyzer::new(),
@@ -1659,6 +1835,7 @@ impl Engine {
             tone_rests_s: 0.0,
             detect: true,
             rolling_late_closed: 0,
+            foreign_closed: 0,
             rtty_decision: cw_rtty::Decision::default(),
         };
         let mut ev = Vec::new();
@@ -1677,6 +1854,13 @@ impl Engine {
     /// [`ContextConfig::rolling`].
     pub fn rolling_late(&self) -> u64 {
         self.rolling_late_closed + self.channels.iter().map(|c| c.late.total).sum::<u64>()
+    }
+
+    /// How many second readings were made with the knowledge of conversations that are not in English ([`SecondOpinion::foreign`]), over all channels,
+    /// closed ones included.
+    pub fn foreign_readings(&self) -> u64 {
+        let open = self.channels.iter().map(|c| c.decoder.foreign_readings());
+        self.foreign_closed + open.sum::<u64>()
     }
 
     /// Audio at cfg.sample_rate, mono, any block size.
@@ -1748,6 +1932,7 @@ impl Engine {
     /// End of stream: flush decoders, close channels.
     pub fn finish(&mut self, events: &mut Vec<EngineEvent>) {
         let from = events.len();
+        self.closing_from = from;
         self.finish_inner(events);
         self.track_calls(events, from);
         // words still open at the end of the stream
@@ -1790,6 +1975,7 @@ impl Engine {
         config: cw_rtty::RttyConfig,
         events: &mut Vec<EngineEvent>,
     ) -> Result<(), EngineError> {
+        let ends_here = std::mem::take(&mut self.ends_here);
         if self.rtty.is_none() {
             return Err(EngineError::Context(
                 "the engine has no RTTY receiver".into(),
@@ -1797,7 +1983,10 @@ impl Engine {
         }
         let decoder = cw_rtty::RttyDecoder::new(&config, self.rtty_decision)?;
         let from = events.len();
+        self.ends_here = ends_here;
+        self.closing_from = from;
         self.finish_inner(events);
+        self.ends_here = false;
         self.track_calls(events, from);
         self.cfg.rtty = Some(config.clone());
         self.open_rtty(config, decoder, events);
@@ -1833,12 +2022,15 @@ impl Engine {
             chars: Vec::new(),
             id,
             start_s,
+            last_s: f64::NEG_INFINITY,
+            in_word: false,
         });
     }
 
     /// Close all channels, switch mode and run its start action. Ignored by an engine with the RTTY receiver, and, for a mode
     /// other than `Fixed`, by an engine whose track detection was stopped ([`Engine::stop_track_detection`]).
     pub fn set_mode(&mut self, mode: Mode, events: &mut Vec<EngineEvent>) {
+        let ends_here = std::mem::take(&mut self.ends_here);
         if self.rtty.is_some() {
             // the RTTY channel is fixed; retune with `tune_rtty` or `Command::SetRtty`
             return;
@@ -1850,7 +2042,10 @@ impl Engine {
         let from = events.len();
         events.append(&mut self.queued);
         let guard_from = events.len();
+        self.ends_here = ends_here;
+        self.closing_from = from;
         self.close_all(events);
+        self.ends_here = false;
         self.apply_copy_guard(guard_from, events);
         self.apply_qrn_guard(guard_from, events);
         if let Some(g) = self.copy_guard.as_mut() {
@@ -1893,6 +2088,11 @@ impl Engine {
                         .map_or(0.0, |x| x.1);
                     updates.extend(self.tracker.push(*channel, f, ch));
                 }
+                EngineEvent::WordCut { channel, time_s } => {
+                    let _ = self
+                        .tracker
+                        .push(*channel, 0.0, &DecodedChar::word_cut(*time_s));
+                }
                 EngineEvent::ChannelClosed { channel, .. } => {
                     updates.extend(self.tracker.end_channel(*channel));
                     self.call_freqs.retain(|x| x.0 != *channel);
@@ -1917,6 +2117,12 @@ impl Engine {
         let Some(finals) = &mut self.finals else {
             return;
         };
+        // the text of a channel that closes comes in parts: each of them has to know that the last word is cut
+        for e in &events[from..] {
+            if let EngineEvent::WordCut { channel, .. } = e {
+                finals.cut(*channel);
+            }
+        }
         // the tones of the channels that are opened here
         let mut opened: Vec<(u32, f64)> = Vec::new();
         for i in from..events.len() {
@@ -1937,6 +2143,7 @@ impl Engine {
                     raw_tokens,
                     ctx_tokens,
                     second,
+                    apart,
                     ..
                 } => finals.revision(
                     *channel,
@@ -1946,6 +2153,7 @@ impl Engine {
                         raw_tokens,
                         ctx_tokens,
                         second: *second,
+                        apart: *apart,
                     },
                 ),
                 EngineEvent::FinalText {
@@ -1976,17 +2184,21 @@ impl Engine {
     /// Open channels with their current frequency and speed estimate: the decoder's own value, whatever was decoded (annotation,
     /// the wide-band tools and the bench features read it; the screens use [`Engine::channels_shown`]).
     pub fn channels(&self) -> Vec<ChannelInfo> {
-        self.channel_infos(0)
+        self.channel_infos(0, |d| d.wpm())
     }
 
     /// The open channels as the screens show them (PL-2, R5c RC5-4): the speed is left out until [`WPM_MIN_CHARS`] letters and digits
     /// of the channel were reported, since the estimate of a decoder that decoded nothing is its starting value (20 WPM), not a
-    /// measurement. Everything else is [`Engine::channels`].
+    /// measurement, and it is the one of [`ChannelDecoder::shown_wpm`] (T67.33f). Everything else is [`Engine::channels`].
     pub fn channels_shown(&self) -> Vec<ChannelInfo> {
-        self.channel_infos(WPM_MIN_CHARS)
+        self.channel_infos(WPM_MIN_CHARS, |d| d.shown_wpm())
     }
 
-    fn channel_infos(&self, min_chars: u32) -> Vec<ChannelInfo> {
+    fn channel_infos(
+        &self,
+        min_chars: u32,
+        wpm: fn(&dyn ChannelDecoder) -> Option<f32>,
+    ) -> Vec<ChannelInfo> {
         if let (Some(r), Some(cfg)) = (&self.rtty, &self.cfg.rtty) {
             return vec![ChannelInfo {
                 channel: r.id,
@@ -2002,7 +2214,7 @@ impl Engine {
             .map(|c| ChannelInfo {
                 channel: c.id,
                 freq_hz: c.channel.freq_hz(),
-                wpm: c.decoder.wpm().filter(|_| c.chars_out >= min_chars),
+                wpm: wpm(c.decoder.as_ref()).filter(|_| c.chars_out >= min_chars),
                 key_silence_s: c.decoder.key_silence_s(),
                 snr_db: c
                     .track_id
@@ -2073,7 +2285,10 @@ impl Engine {
             + self
                 .channels
                 .iter()
-                .map(|c| c.channel.debug_buffer_bytes() + c.decoder.debug_buffer_bytes())
+                .map(|c| {
+                    let runs = c.runs.as_ref().map_or(0, RunLog::debug_buffer_bytes);
+                    c.channel.debug_buffer_bytes() + c.decoder.debug_buffer_bytes() + runs
+                })
                 .sum::<usize>()
     }
 
@@ -2128,6 +2343,14 @@ impl Engine {
         let samples = self.spectrum.total_samples();
         let now = samples.div_ceil(cw_dsp::spectrum::SPEC_HOP as u64);
         self.blind_until_row = self.blind_until_row.max(now + rows);
+    }
+
+    /// The program ends the reading here, whatever the stations are sending: the last word of a channel that the next call closes ([`Engine::finish`],
+    /// [`Engine::set_mode`], [`Engine::leave_band`] or [`Engine::tune_rtty`]) is cut in the middle when its key was down a moment ago
+    /// ([`EngineEvent::WordCut`]). The end of a sound file is no such place. The text is the same with this call and without it, and without it nothing is
+    /// different at all.
+    pub fn end_here(&mut self) {
+        self.ends_here = true;
     }
 
     /// The sound of every channel is cut here (the dial was turned, samples are missing, the channel is taken away from a station that
@@ -2221,6 +2444,7 @@ impl Engine {
     /// signals are forgotten with the audio, and `mode` starts as with [`Engine::set_mode`]. Ignored by an engine with the RTTY receiver.
     pub fn leave_band(&mut self, mode: Mode, events: &mut Vec<EngineEvent>) {
         if self.rtty.is_some() {
+            self.ends_here = false;
             return;
         }
         self.detector.forget();
@@ -2276,6 +2500,7 @@ impl Engine {
         self.key_runs = on;
         for c in &mut self.channels {
             c.decoder.set_key_runs(on);
+            c.tell_key_down = on && !c.stamps_start;
         }
     }
 
@@ -2428,10 +2653,13 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|c| c.rolling && matches!(c.profile, ContextProfile::General));
         let in_parts = self.scorer.is_some()
-            && !matches!(self.cfg.mode, Mode::Multi { .. })
             && (self.cfg.context.as_ref())
                 .and_then(|c| c.second.as_ref())
                 .is_some_and(|s| s.in_parts);
+        let one_station = !matches!(self.cfg.mode, Mode::Multi { .. })
+            && (self.cfg.context.as_ref())
+                .and_then(|c| c.second.as_ref())
+                .is_some_and(|s| s.one_station);
         let mut decoder: Box<dyn ChannelDecoder> = match &self.model {
             Some(m) => Box::new(NeuralWithSpeed {
                 neural: match &self.scorer {
@@ -2450,7 +2678,9 @@ impl Engine {
                         let decoder = match &self.second {
                             Some(r) => decoder
                                 .with_second(Arc::clone(r), self.heard.channel())
-                                .with_parts(in_parts),
+                                .with_parts(in_parts)
+                                .with_one_station(one_station)
+                                .one_of_many(matches!(self.cfg.mode, Mode::Multi { .. })),
                             None => decoder,
                         };
                         match &self.cfg.context {
@@ -2495,16 +2725,22 @@ impl Engine {
             track_id,
             frame_index: 0,
             zone: self.cty.as_ref().map(|t| ZoneChecker::new(Arc::clone(t))),
-            run_filter: RunFilter::new(),
+            run_filter: match self.second {
+                Some(_) => RunFilter::spaces_at_once(),
+                None => RunFilter::new(),
+            },
+            runs: self.second.is_some().then(RunLog::default),
             kept: Vec::new(),
             qrn: (self.qrn_guard.is_some() && matches!(self.cfg.mode, Mode::Multi { .. }))
                 .then(QrnTrack::new),
             last_char_s: f64::NEG_INFINITY,
+            word_over: true,
             chars_out: 0,
             stamps_start: self.model.is_none(),
             opened_at_s: now,
             last_mark_s: f64::NEG_INFINITY,
             mark_run: 0,
+            tell_key_down: self.key_runs && self.model.is_some(),
             rows: Vec::new(),
             rolling,
             second: self.second.is_some(),
@@ -2558,12 +2794,16 @@ impl Engine {
             events,
         );
         self.rolling_late_closed += c.late.total;
+        self.foreign_closed += c.decoder.foreign_readings();
         if let Some(m) = c.decoder.take_memory() {
             self.memory_out = Some(m.shifted(c.start_time_s));
         }
         c.decoder.take_rows(&mut c.rows);
         let rows = channel_rows(c.id, c.start_time_s, c.rows.drain(..));
         self.rows_closed.extend(rows);
+        if self.ends_here {
+            cut_word(&c, self.stream_time_s(), self.closing_from, events);
+        }
         if c.second {
             // nothing comes any more: the rest of the text
             events.push(judged_event(
@@ -2606,6 +2846,7 @@ impl Engine {
         // only the neural decoder looks ahead; the classic one reports its last character at the
         // flush and would turn the noise into extra characters (classic gate, T37.4)
         for c in self.channels.iter_mut().filter(|c| wants(c)) {
+            let last_mark_s = c.last_mark_s; // of the station, not of the noise
             for block in pad.chunks(CHUNK) {
                 feed_channel(
                     c,
@@ -2617,6 +2858,7 @@ impl Engine {
                     events,
                 );
             }
+            c.last_mark_s = last_mark_s;
         }
     }
 
@@ -2624,10 +2866,7 @@ impl Engine {
         if let Some(mut r) = self.rtty.take() {
             r.decoder.flush(&mut r.chars);
             r.emit(None, events);
-            events.push(EngineEvent::ChannelClosed {
-                channel: r.id,
-                time_s: self.stream_time_s(),
-            });
+            r.closed(self.stream_time_s(), self.ends_here, events);
         }
         while !self.channels.is_empty() {
             let _ = self.close_index(0, events);
@@ -2864,6 +3103,8 @@ impl Engine {
             if live {
                 i += 1;
             } else {
+                // the others go on
+                self.channels[i].decoder.hurry();
                 let _ = self.close_index(i, events);
             }
         }
@@ -2962,6 +3203,23 @@ mod tests {
             context: None,
         })
         .unwrap()
+    }
+
+    /// T67.46a: only a contest with a number after the report keeps callsigns away from there.
+    #[test]
+    fn a_contest_with_numbers_has_a_number_after_the_report() {
+        use cw_lang::ExchangeFormat::{RstAny, RstList, RstPower, RstSerial, RstZone};
+        for (exchange, want) in [
+            (RstSerial, true),
+            (RstPower, true),
+            (RstZone, true),
+            (RstAny, false),
+            (RstList(vec!["MA".into()]), false),
+        ] {
+            assert_eq!(has_number(&ContextProfile::Contest { exchange }), want);
+        }
+        assert!(!has_number(&ContextProfile::General));
+        assert!(!has_number(&ContextProfile::Dx { dx_call: None }));
     }
 
     #[test]
@@ -3366,7 +3624,162 @@ mod tests {
             ctx_tokens: Vec::new(),
             ctx_times: Vec::new(),
             second: false,
+            apart: false,
         }
+    }
+
+    /// The characters and the revisions of a channel with a second opinion whose text is cut at every `|`: every part is `raw` and becomes `ctx`.
+    /// The revision of a part comes `late` characters after its end.
+    fn revised_parts(raw: &str, ctx: &str, late: usize) -> (Vec<DecodedChar>, Vec<EngineEvent>) {
+        struct Parts(Vec<DecodedChar>, Vec<(usize, Revision)>, usize);
+        impl ChannelDecoder for Parts {
+            fn push_frame(&mut self, _: u64, _: &FeatFrame, out: &mut Vec<DecodedChar>) {
+                out.extend(self.0.get(self.2).cloned());
+                self.2 += 1;
+            }
+            fn flush(&mut self, _: &mut Vec<DecodedChar>) {}
+            fn wpm(&self) -> Option<f32> {
+                None
+            }
+            fn take_revisions(&mut self, out: &mut Vec<Revision>) {
+                let at = self.2;
+                let (now, later) = std::mem::take(&mut self.1)
+                    .into_iter()
+                    .partition(|r| r.0 <= at);
+                self.1 = later;
+                let now: Vec<(usize, Revision)> = now;
+                out.extend(now.into_iter().map(|r| r.1));
+            }
+        }
+        // `encode` leaves the spaces at the ends out; here they count
+        let token = |c: char| match c {
+            ' ' => SPACE,
+            c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+        };
+        let tokens = |t: &str| t.chars().map(token).collect::<Vec<u8>>();
+        let (mut chars, mut revs) = (Vec::new(), Vec::new());
+        for (raw, ctx) in raw.split('|').zip(ctx.split('|')) {
+            let from = chars.len() as f64;
+            for t in tokens(raw) {
+                chars.push(DecodedChar::new(t, chars.len() as f64 * 0.2, 0.6));
+            }
+            let revision = Revision {
+                raw: raw.into(),
+                ctx: ctx.into(),
+                raw_tokens: tokens(raw),
+                ctx_tokens: tokens(ctx),
+                alternatives: vec![raw.into()],
+                second: true,
+                ..rev(from * 0.2, (chars.len() as f64 - 1.0) * 0.2)
+            };
+            revs.push((chars.len() + late, revision));
+        }
+        let mut e = Engine::new(EngineConfig {
+            sample_rate: 8000,
+            rtty: None,
+            mode: Mode::Fixed { freq_hz: 600.0 },
+            decoder: DecoderKind::Classic,
+            afc: false,
+            emit_spectrum: false,
+            capture_features: false,
+            context: None,
+        })
+        .unwrap();
+        let mut ev = Vec::new();
+        e.push_audio(&[0.0; 800], &mut ev);
+        ev.clear();
+        let c = &mut e.channels[0];
+        c.decoder = Box::new(Parts(chars, revs, 0));
+        c.runs = Some(RunLog::default());
+        c.run_filter = RunFilter::spaces_at_once();
+        e.push_audio(&[0.0; 8000], &mut ev);
+        let shown = ev.iter().filter_map(|x| match x {
+            EngineEvent::Char { ch, .. } => Some(ch.clone()),
+            _ => None,
+        });
+        (shown.collect(), ev)
+    }
+
+    /// The program (`cw-app`, revision.rs) and the page (`tools/web/test-transcript-marks.mjs`) show the same cases: what they get is in the file.
+    #[test]
+    fn the_correction_of_a_part_that_begins_in_a_run_of_t_has_its_place_in_the_text() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../testdata/ui/run-of-t.json")).unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() >= 9);
+        for c in cases {
+            let of = |key: &str| c[key].as_str().unwrap();
+            for late in [0, 1, 3, 20] {
+                let (chars, ev) = revised_parts(of("raw"), of("ctx"), late);
+                let ms = |s: f64| (s * 1000.0).round() as i64;
+                let shown = chars
+                    .iter()
+                    .map(|c| serde_json::json!([decode(&[c.token]), ms(c.time_s)]));
+                let shown: Vec<serde_json::Value> = shown.collect();
+                assert_eq!(serde_json::json!(shown), c["chars"], "{} {late}", c["raw"]);
+                let own: Vec<u8> = chars.iter().map(|c| c.token).collect();
+                assert_eq!(decode(&own), of("first"));
+                // every revision finds its raw text, also when all is there; the characters of no part keep their place
+                let (mut now, mut from, mut told) = (Vec::new(), 0, Vec::new());
+                for e in &ev {
+                    let EngineEvent::Revision {
+                        t_start,
+                        t_end,
+                        raw,
+                        ctx,
+                        raw_tokens,
+                        ctx_tokens,
+                        ..
+                    } = e
+                    else {
+                        continue;
+                    };
+                    told.push(serde_json::json!({"t_start": ms(*t_start), "t_end": ms(*t_end), "raw": raw, "ctx": ctx}));
+                    let at = cw_lang::revised::stretch(&chars, *t_start, *t_end);
+                    assert_eq!(&own[at.clone()], raw_tokens, "{} {late}", c["raw"]);
+                    now.extend(&own[from..at.start]);
+                    now.extend(ctx_tokens);
+                    from = at.end;
+                }
+                assert_eq!(
+                    serde_json::json!(told),
+                    c["revisions"],
+                    "{} {late}",
+                    c["raw"]
+                );
+                assert_eq!(decode(&now), of("last"), "{} {late}", c["raw"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_revision_of_which_the_filter_leaves_nothing_is_not_reported() {
+        let tokens = |t: &str| cw_core::token::encode(t).unwrap();
+        let (mut f, mut log) = (RunFilter::spaces_at_once(), RunLog::default());
+        for (i, t) in tokens("TTTTTT TT").into_iter().enumerate() {
+            f.push(DecodedChar::new(t, 0.2 * i as f64, 0.6), &mut Vec::new());
+            log.note(0.2 * i as f64, &f);
+        }
+        // the context puts a space before a text after two seconds; the filter has reported that space
+        let spaced = [vec![SPACE], tokens("K1ABC")].concat();
+        let of = |ctx: &[u8], second: bool, log: Option<&RunLog>| {
+            let revision = Revision {
+                raw: "K1ABC".into(),
+                ctx: decode(ctx),
+                raw_tokens: tokens("K1ABC"),
+                ctx_tokens: ctx.to_vec(),
+                second,
+                ..rev(3.6, 4.4)
+            };
+            revision_event(revision, 0, 0.0, log).is_some()
+        };
+        assert!(!of(&spaced, false, Some(&log)));
+        // letters that the second opinion has judged, a text that nobody has changed, and one with a change are told
+        assert!(of(&spaced, true, Some(&log)));
+        assert!(of(&tokens("K1ABC"), false, Some(&log)));
+        assert!(of(&tokens("K1ABD"), false, Some(&log)));
+        // without a second opinion everything is as it was
+        assert!(of(&spaced, false, None));
     }
 
     #[test]
@@ -3378,7 +3791,7 @@ mod tests {
             settled: Some(12.0),
         };
         let (mut late, mut ev) = (LateCount::default(), Vec::new());
-        push_rolling(&mut d, 4, 100.0, 114.0, &mut late, &mut ev);
+        push_rolling(&mut d, 4, 100.0, 114.0, &mut late, None, &mut ev);
         // 114 - 102 = 12.0 s is still allowed, 114 - 90 = 24 s is not
         assert_eq!(ev.len(), 3, "{ev:?}");
         assert!(matches!(&ev[0], EngineEvent::Revision { t_start, .. } if *t_start == 102.0));
@@ -3397,7 +3810,7 @@ mod tests {
             settled: None,
         };
         let mut ev = Vec::new();
-        push_rolling(&mut d, 4, 100.0, 114.001, &mut late, &mut ev);
+        push_rolling(&mut d, 4, 100.0, 114.001, &mut late, None, &mut ev);
         assert!(ev.is_empty(), "no Settled without a new settled time");
         assert_eq!((late.total, late.since_settled), (2, 1));
         // the count goes out with the next Settled, once
@@ -3405,7 +3818,7 @@ mod tests {
             revs: Vec::new(),
             settled: Some(13.0),
         };
-        push_rolling(&mut d, 4, 100.0, 114.5, &mut late, &mut ev);
+        push_rolling(&mut d, 4, 100.0, 114.5, &mut late, None, &mut ev);
         assert!(matches!(&ev[0], EngineEvent::Settled { late: 1, .. }));
         assert_eq!((late.total, late.since_settled), (2, 0));
     }
@@ -3417,7 +3830,7 @@ mod tests {
             settled: Some(1.0),
         };
         let mut ev = Vec::new();
-        push_revisions(&mut d, 1, 100.0, &mut ev);
+        push_revisions(&mut d, 1, 100.0, None, &mut ev);
         assert_eq!(ev.len(), 1, "an old revision is reported as before");
         assert_eq!(d.settled, Some(1.0));
     }
@@ -3575,10 +3988,13 @@ mod tests {
             at_once: 2,
             talk: false,
             in_parts: true,
+            later_sound: true,
+            one_station: true,
+            foreign: None,
         });
         let second = rolling_context(two, PathBuf::from("m.json"), None, None).second;
         let second = second.unwrap();
-        assert!(second.talk && second.in_parts && second.at_once == 2);
+        assert!(second.talk && second.in_parts && second.one_station && second.at_once == 2);
         assert_eq!(second.lm_path, PathBuf::from("models/lm-v1.json"));
         // no word list: no bonus and no lists at all, the rest as before
         let n = rolling_context(

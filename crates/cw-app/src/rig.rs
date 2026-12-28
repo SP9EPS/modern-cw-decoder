@@ -578,6 +578,18 @@ impl crate::app::CwApp {
         }
     }
 
+    /// The tone that is decoded, Hz: that of the CW signal, or the mark in RTTY. With several signals there is no such tone (the field of the
+    /// tone is off and keeps an old value): the listening tone.
+    pub(crate) fn decoded_tone_hz(&self) -> f64 {
+        if self.extra.rtty_enabled {
+            self.extra.rtty.mark_hz()
+        } else if self.mode == crate::settings::ModeChoice::Multi {
+            crate::sdr_ui::SDR_LISTEN_TONE_HZ
+        } else {
+            self.freq_hz
+        }
+    }
+
     /// Whether an SDR receives in the receiver mode: its dial is then the frequency source of the window (the source "SDR", T44.13).
     pub(crate) fn sdr_receiving(&self) -> bool {
         self.sdr.is_some() && self.extra.sdr.mode == crate::sdr::MODE_RECEIVER
@@ -712,7 +724,14 @@ impl crate::app::CwApp {
                 } else {
                     mode
                 };
-                let mut t = fill(txt().rig_status_qrg, &[&khz_text(r.state.freq_hz), mode]);
+                // of an SDR it is the signal that is decoded (T67.33b), as in its strip; the reading keeps the dial and the tone of 600 Hz
+                let hz = match self.sdr.as_ref().filter(|_| self.sdr_receiving()) {
+                    Some(run) => {
+                        crate::sdr::rf_of_tone(run.handle.dial_hz(), self.decoded_tone_hz())
+                    }
+                    None => r.state.freq_hz,
+                };
+                let mut t = fill(txt().rig_status_qrg, &[&khz_text(hz), mode]);
                 if r.stale() {
                     t = fill(txt().rig_status_stale, &[&t]);
                     // why: N1MM is silent, or sends something else
@@ -1279,6 +1298,8 @@ impl crate::app::CwApp {
             // back on the own frequency: the one signal of the window is the one at the listening tone, not the station it left
             let moved_hz = crate::sdr_ui::SDR_LISTEN_TONE_HZ - self.freq_hz;
             self.freq_hz = crate::sdr_ui::SDR_LISTEN_TONE_HZ;
+            let reach_hz = self.extra.capture_hz;
+            self.state.exch.tune_to(self.freq_hz, reach_hz);
             self.state.exch.tune_signal(moved_hz, 0.0);
             self.note_sent_mode();
             if self.worker.is_some() {
@@ -1609,7 +1630,7 @@ pub(crate) mod tests {
             let file = format!("cw-app-{}-jump-label", std::process::id());
             let settings = crate::settings::Settings::default();
             let mut app =
-                crate::app::CwApp::with_settings(settings, std::env::temp_dir().join(file));
+                crate::app::CwApp::with_settings(settings, cw_testkit::temp_dir().join(file));
             app.mode = crate::settings::ModeChoice::Single;
             app.extra.rig_pitch_hz = 600.0;
             app.step_freq_to(app.freq_hz + 10.0);
@@ -1690,7 +1711,7 @@ pub(crate) mod tests {
             let file = format!("cw-app-{}-dial-{n}", std::process::id());
             let settings = crate::settings::Settings::default();
             let mut app =
-                crate::app::CwApp::with_settings(settings, std::env::temp_dir().join(file));
+                crate::app::CwApp::with_settings(settings, cw_testkit::temp_dir().join(file));
             (app.mode, app.freq_hz) = (mode, 600.0);
             (app.extra.rig_source, app.extra.rig_addr) = ("rigctld".into(), addr);
             (app.extra.rig_tune, app.extra.rig_pitch_hz) = (true, 600.0);
@@ -1965,9 +1986,21 @@ pub(crate) mod tests {
         let closed = cw_engine::EngineEvent::ChannelClosed { channel, time_s };
         w.app.apply_event(closed);
         w.frames(1000, |_| false);
-        // the readings of three seconds are missing
+        // the readings of three seconds are missing: the program sees none until the radio has told of the turn. (A reading from before the
+        // turn that is taken after the three seconds would end the gap, and the turn after it would be one that a reading showed.)
+        *w.dial.lock().unwrap() += 250;
+        let dial = *w.dial.lock().unwrap() as f64;
+        let told = |a: &crate::app::CwApp| {
+            let state = a.rig.as_ref().and_then(|r| r.status().state);
+            state.is_some_and(|s| (s.freq_hz - dial).abs() < 0.5)
+        };
+        let end = Instant::now() + Duration::from_secs(20);
+        while !told(&w.app) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told(&w.app), "the radio never told of the turn");
         w.app.dial_clock -= Duration::from_secs(3);
-        w.turn(250);
+        w.turn(0); // the readings after it are taken
         for (channel, freq_hz) in [(51, 900.0), (52, 650.0)] {
             open(&mut w, channel, freq_hz);
             w.say(channel, "TEST");

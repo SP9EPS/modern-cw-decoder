@@ -305,6 +305,10 @@ impl ChannelWords {
     pub fn push(&mut self, channel: u32, ch: &DecodedChar) -> Vec<Word> {
         let f = self.feeds.entry(channel).or_default();
         let mut out = Vec::new();
+        if ch.is_word_cut() {
+            let _ = f.take();
+            return out;
+        }
         if ch.token == SPACE {
             out.extend(f.take());
             return out;

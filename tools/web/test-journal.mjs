@@ -42,8 +42,8 @@ try {
   check('the journal has the callsigns found', j.lines.some((l) => l.ev === 'call'));
   check('no audio in the journal', !j.lines.some((l) => 'samples' in l || 'audio' in l));
 
-  // the page shows a full journal (the 20 MB limit itself is tested natively)
-  await page.evaluate(() => window.__cw.worker.dispatchEvent(new MessageEvent('message', { data: { type: 'journalfull' } })));
+  // the page shows a full journal (a really full one is at the end)
+  await page.evaluate(() => window.__cw.worker.dispatchEvent(new MessageEvent('message', { data: { type: 'journalfull', size: 60 * 1048576 } })));
   await page.waitForTimeout(300);
   await page.shot('t188-journal.png');
   await page.evaluate(() => {
@@ -66,10 +66,32 @@ try {
   const txt = await page.evaluate(() => window.__cw.transcript.plainText());
   check('the mark is also in the text file', txt.includes('⚑ źle zdekodowane'), JSON.stringify(txt));
 
-  // the limit: the page says so (the 20 MB limit itself is tested natively)
-  await page.evaluate(() => window.__cw.worker.dispatchEvent(new MessageEvent('message', { data: { type: 'journalfull' } })));
+  // the limit: the page says so (a really full one is at the end)
+  await page.evaluate(() => window.__cw.worker.dispatchEvent(new MessageEvent('message', { data: { type: 'journalfull', size: 60 * 1048576 } })));
   await page.waitForTimeout(100);
-  check('a full journal is shown on the page', (await page.isVisible('#warning-banner')) && (await page.textContent('#warning-banner')).includes('20 MB'), await page.textContent('#warning-banner'));
+  check('a full journal is shown on the page', (await page.isVisible('#warning-banner')) && (await page.textContent('#warning-banner')).includes('60 MB'), await page.textContent('#warning-banner'));
+  // T67.35b: a journal that is really filled up, in the running decoder: 60 MB of whole lines, and the decoder goes on
+  await page.click('#clear-btn');
+  await page.keyboard.press('Control+Shift+Enter');
+  await page.waitForFunction(() => window.__cw.state === 'running', null, { timeout: 15000 });
+  await page.evaluate(() => {
+    document.getElementById('warning-banner').hidden = true;
+    const text = 'x'.repeat(100_000);
+    for (let i = 0; i < 700; i++) window.__cw.worker.postMessage({ type: 'mark', kind: 'note', text });
+  });
+  await page.waitForFunction(() => !document.getElementById('warning-banner').hidden, null, { timeout: 30000 }).catch(() => {});
+  check('a journal of 60 MB says by itself that it is full', (await page.textContent('#warning-banner')).includes('60 MB'), await page.textContent('#warning-banner'));
+  const t0 = await page.evaluate(() => window.__cw.stats.streamTime);
+  await page.waitForTimeout(1500);
+  const t1 = await page.evaluate(() => window.__cw.stats.streamTime);
+  check('the decoder goes on with a full journal', t1 > t0, `${t0} ${t1}`);
+  const full = await download(page);
+  const notes = full.lines.filter((l) => l.ev === 'mark' && l.text.length === 100_000).length;
+  check('the full journal is downloaded whole: about 60 MB, every line reads back', notes >= 620 && notes <= 630 && full.lines[0].ev === 'header', String(notes));
+  await page.keyboard.press('Control+Shift+Enter');
+  await page.waitForFunction(() => window.__cw.state === 'idle', null, { timeout: 15000 });
+  const stopped = await download(page);
+  check('and also after Stop', stopped.lines.filter((l) => l.ev === 'mark').length === notes, String(stopped.lines.length));
   check('no page errors', page.errors.length === 0, page.errors.join(' | '));
 } catch (e) {
   check('test ran to the end', false, String(e.stack || e));

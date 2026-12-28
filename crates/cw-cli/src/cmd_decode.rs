@@ -386,7 +386,7 @@ fn decode(a: &DecodeArgs, mut tnc: Option<&mut TncOut>) -> Result<Vec<ChanOut>> 
         if let Some(sp) = spots.as_mut() {
             sp.block(
                 &events[first_new..],
-                &engine.channels(),
+                &engine.channels_shown(),
                 engine.stream_time_s(),
             )?;
         }

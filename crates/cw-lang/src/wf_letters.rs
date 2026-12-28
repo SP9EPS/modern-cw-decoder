@@ -19,7 +19,7 @@ mod lines;
 pub use lines::{line_places, LineLetter, LineView, LineWord, PictureLine, LINE_H, LINE_TOP};
 
 use crate::alert::Highlight;
-use crate::over::OverTracker;
+use crate::over::RowTracker;
 use crate::owncall::OwnCallKind;
 use crate::revised::match_map;
 use crate::turns::{FastTurns, TextTurns};
@@ -38,7 +38,7 @@ pub const DEFAULT_WPM: f64 = 25.0;
 /// The length of a dot of a station is the median of what the distances between its last letters say, so many of them.
 const SPEED_LETTERS: usize = 7;
 /// The lengths of a dot believed, seconds: 60 to 5 WPM.
-const DOT_LIMITS_S: (f64, f64) = (0.02, 0.24);
+pub(crate) const DOT_LIMITS_S: (f64, f64) = (0.02, 0.24);
 /// The pause between two letters of a word, dots.
 const LETTER_GAP_DOTS: f64 = 3.0;
 /// The neural decoder stamps a letter this many dots after its end (measured: `docs/results/func6-czas-liter.md`).
@@ -177,7 +177,7 @@ struct Station {
     revised: Vec<Revised>,
     /// The ends of its words, oldest first.
     ended: VecDeque<Ended>,
-    over: OverTracker,
+    rows: RowTracker,
     dots: DotMeter,
     stamp: Stamp,
     open: bool,
@@ -193,8 +193,9 @@ pub(crate) struct DotMeter {
 }
 
 impl DotMeter {
-    /// The length of a dot, seconds. It comes from the letters themselves: the speed that the program shows is measured on the signal, and
-    /// on a weak one it can be several times too high (`docs/results/func6-uklad-liter.md`).
+    /// The length of a dot, seconds. It comes from the distances between the letters themselves, so that it stands also while the
+    /// program has no speed to show. (The shown speed was several times too high on a weak signal when this was written, `docs/results/func6-uklad-liter.md`;
+    /// T67.33f repaired it.)
     pub(crate) fn dot_s(&self) -> f64 {
         let mut dots: Vec<f64> = self.dots_s.iter().copied().collect();
         dots.sort_by(f64::total_cmp);
@@ -210,19 +211,28 @@ impl DotMeter {
     }
 
     /// The letter `token` was read at `time_s` right after `prev` (its token and its stamp) of the same word: how long is a dot?
-    pub(crate) fn measure(&mut self, prev: (u8, f64), token: u8, time_s: f64, stamp: Stamp) {
+    /// `None` when the distance is not that of two letters.
+    pub(crate) fn measure(
+        &mut self,
+        prev: (u8, f64),
+        token: u8,
+        time_s: f64,
+        stamp: Stamp,
+    ) -> Option<f64> {
         // from stamp to stamp there is a whole letter and a pause
         let letter = match stamp {
             Stamp::AfterEnd => token,
             Stamp::Start => prev.0,
         };
         let dot_s = (time_s - prev.1) / (length_dots(letter) + LETTER_GAP_DOTS);
-        if (DOT_LIMITS_S.0..=DOT_LIMITS_S.1).contains(&dot_s) {
-            self.dots_s.push_back(dot_s);
-            if self.dots_s.len() > SPEED_LETTERS {
-                self.dots_s.pop_front();
-            }
+        if !(DOT_LIMITS_S.0..=DOT_LIMITS_S.1).contains(&dot_s) {
+            return None;
         }
+        self.dots_s.push_back(dot_s);
+        if self.dots_s.len() > SPEED_LETTERS {
+            self.dots_s.pop_front();
+        }
+        Some(dot_s)
     }
 }
 
@@ -561,6 +571,7 @@ impl LetterLog {
     pub fn on_opened(&mut self, channel: u32, stamp: Stamp) {
         let st = self.stations.entry(channel).or_default();
         st.stamp = stamp;
+        st.rows.set_stamp(Some(stamp));
         st.open = true;
     }
 
@@ -571,6 +582,7 @@ impl LetterLog {
         };
         self.version += 1;
         if ch.token == SPACE {
+            st.rows.on_char(ch);
             let dot_s = st.dot_s();
             if let (Stamp::AfterEnd, Some(Item::Letter(l))) = (st.stamp, st.items.back_mut()) {
                 l.late_s = late_s(l.time_s, ch.time_s, dot_s);
@@ -583,7 +595,7 @@ impl LetterLog {
         st.tone_hz = Some(freq_hz);
         // a pause that begins a paragraph of the text ends the word, also without a space
         let last_s = st.items.back().map(Item::time_s);
-        if st.over.advance(ch.time_s, ch.time_s).new_paragraph {
+        if st.rows.on_char(ch) {
             if let Some(t) = last_s {
                 st.items.push_back(Item::Gap((t + ch.time_s) / 2.0));
             }
@@ -634,7 +646,7 @@ impl LetterLog {
         self.ends.forget(channel);
         self.word_ended(channel);
         if let Some(st) = self.stations.get_mut(&channel) {
-            st.over.reset();
+            st.rows.reset();
             st.dots = DotMeter::default();
             st.open = false;
             self.version += 1;

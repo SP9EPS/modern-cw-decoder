@@ -2,7 +2,7 @@
 // the contest, the DX station). The decoder computes everything (cw-web, `cards` message); this
 // file only draws it. Texts come from `strings.js`, colours from the CSS variables.
 
-import { qsoSteps, fieldState, fieldMark, exchangeComplete, endingChannel, channelOfCall } from './exchcard.js';
+import { qsoSteps, fieldState, fieldMark, exchangeComplete, endingChannel, channelOfStation, listedSpans, onceSpan } from './exchcard.js';
 import { forecastText } from './radar.js';
 import { rawLine, secondTip } from './transcript.js';
 import { ChipSlots, FreezeHold, FREEZE_HOLD_MS, FREEZE_REST_MS } from './chipslots.js';
@@ -34,6 +34,13 @@ export function displayWorthy(masked) {
   const len = [...masked].length;
   const unknown = [...masked].filter((c) => c === '?').length;
   return unknown <= 2 && 3 * unknown <= len;
+}
+
+/** A node of the exchange as one line with the bar between the two stations in an element of its own: on a phone each station has its row there (T67.50). */
+function barApart(node) {
+  const bar = typeof node === 'string' ? node : node.nodeType === 3 ? node.data : '';
+  const at = bar.indexOf(' | ');
+  return at < 0 ? [node] : [bar.slice(0, at), el('span', 'line-bar', ' | '), bar.slice(at + 3)];
 }
 
 /** The chips worth showing in the order of `mode` (`newest` or `surest`), the input is not changed. */
@@ -198,6 +205,7 @@ export class SideCards {
     this.mouseFocus = false; // the focus on the card came from the mouse, not from the keyboard
     this.rebuilding = false; // the list gives the focus back to its chip
     this.forceCalls = false; // a click on the sort button redraws the list even while it is frozen
+    this.only = null; // the channel that the text is narrowed to (the list over the text): its exchange is the one of the line (T67.50c)
     this.channel = null; // the channel whose card is shown while the cards are per channel (null = the one that spoke last)
     this.build();
   }
@@ -216,6 +224,11 @@ export class SideCards {
       this.chips.reorder(this.sort);
       this.forceCalls = true;
       this.render();
+      this.callsList.scrollLeft = 0; // on a phone the list is one row that scrolls sideways: the first of the new order is seen
+    });
+    // there a callsign reached by the keyboard is shown whole (not one under a pointer: it must not move before the click)
+    q('#calls-list').addEventListener('focusin', (e) => {
+      if (!this.rebuilding && e.target.matches(':focus-visible')) e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
     // the freeze (T38.17): a pointer or a finger on the card keeps the chips where they are; a finger's up counts as leaving.
     // The keyboard freezes the list too (UX38-4): a focus on a chip holds the list until the focus leaves the card.
@@ -280,6 +293,7 @@ export class SideCards {
     document.getElementById('exchange-line-swap').addEventListener('click', () => this.swapClicked());
     // the list of channel cards: one Tab stop, the arrows move the choice (RU-8)
     q('#channels-follow').addEventListener('click', () => {
+      this.only = null;
       this.channel = null;
       this.render();
     });
@@ -309,6 +323,20 @@ export class SideCards {
       const s = this.data && this.data.dx && this.data.dx.suggest;
       if (s) this.h.setDxCall(s);
     });
+  }
+
+  /** What the cards show, of every area, for {@link showStopped}. */
+  taken() {
+    return { data: this.data, channel: this.channel, drawn: { ...this.drawn } };
+  }
+
+  /** The cards of a session that is over: those of {@link taken}, or the empty ones of every area (`empty`: area -> data) with nothing chosen. */
+  showStopped({ data, channel, drawn }) {
+    this.data = data;
+    this.channel = channel;
+    this.drawn = drawn;
+    for (const d of Object.values(drawn)) this.renderBody(d);
+    this.render();
   }
 
   /** The cards of the area that `d` is of, whichever area is seen. */
@@ -409,15 +437,20 @@ export class SideCards {
       // the run area that is the operator himself with nothing sent says nothing in the line (RU5-14)
       const mine = (this.h.myCall ? this.h.myCall() : '').trim().toUpperCase();
       const lineShown = mine && shown.run.call === mine && !shown.run.report && !shown.run.field ? { ...shown, run: { ...shown.run, call: null, to: null } } : shown;
-      const text0 = areasLine(lineShown, (k, ...a) => this.t(k, ...a));
-      const text1 = chosenCard && text0 ? `${Math.round(chosenCard.hz)}: ${text0}` : text0;
+      // the channel of the text has no card (it closed, nothing was read on it, or the cards per channel are switched off and the exchange is
+      // of all stations together): no exchange of another station in its place
+      const other = this.only !== null && !(chosenCard && (chosenCard.channel === this.only || (chosenCard.was || []).includes(this.only)));
+      const text0 = other ? '' : areasLine(lineShown, (k, ...a) => this.t(k, ...a));
+      const text1 = chosenCard && text0 ? `${this.h.freq(chosenCard.hz)}: ${text0}` : text0;
       // the one-line form says the roles are swapped by hand while X can take it back, as the program's line does (D-2, UX38-6, CR38-4)
       const text = text1 && shown.swapped && shown.swappable && this.h.running() ? `${text1} · ${this.swapNote(true)}` : text1;
       // the mark has the colour of the warning, and its title says what the check found
       const warned = [shown.run, shown.caller].find((a) => a.zone_ok === false);
+      const listed = [...listedSpans(text, lineShown.run, lineShown.caller), ...onceSpan(text, lineShown.caller)];
       line.replaceChildren(
         ...text.split('⚠').flatMap((part, i, all) => {
-          const nodes = [document.createTextNode(part)];
+          const at = all.slice(0, i).reduce((n, p) => n + p.length + 1, 0);
+          const nodes = this.listedNodes(part, at, listed, true).flatMap(barApart);
           if (i < all.length - 1) {
             const mark = el('span', 'zone-sign', '⚠');
             const zn = warned && warned.zone_note;
@@ -451,12 +484,23 @@ export class SideCards {
     }
     parts.push(`${x.rate_per_hour === null ? '—' : x.rate_per_hour}/h`);
     line.querySelector('#dx-line-text').textContent = parts.join(' · ');
-    const sug = line.querySelector('#dx-line-suggest');
-    sug.hidden = !x.suggest || x.suggest === dxFieldValue();
-    if (x.suggest) {
-      sug.querySelector('span').textContent = this.t('card_dx_suggest', x.suggest);
-      sug.querySelector('button').textContent = this.t('card_dx_suggest_btn');
-    }
+    const ask = this.dxCallWanted(x);
+    line.querySelector('#dx-line-free').classList.toggle('on', Boolean(x.free));
+    this.renderSuggest(line.querySelector('#dx-line-btn'), x);
+    // the button with a callsign says all that the request does, and with both the line of a phone would have two rows (T67.50)
+    line.querySelector('#dx-line-enter').hidden = !ask || !line.querySelector('#dx-line-btn').hidden;
+    // the place of "call now" is kept, but not beside the hint: that takes it
+    line.querySelector('#dx-line-free').hidden = ask || (!x.free && !line.querySelector('#dx-line-btn').hidden);
+  }
+
+  /** The hint of a callsign for the DX field, `ZL7DX: Ustaw`, one button (the program's `cards::suggest_button`); its tip asks the whole question. */
+  renderSuggest(b, x) {
+    // a suggestion already in the field is gone at once, not when the engine sends the next view (review T66.12: a stopped file sends none)
+    b.hidden = !x.suggest || x.suggest === dxFieldValue();
+    if (!x.suggest) return;
+    const words = `${x.suggest}: ${this.t('card_dx_suggest_btn')}`;
+    if (b.textContent !== words) b.textContent = words; // a text that is replaced while the button is held takes the click with it
+    b.title = this.t('card_dx_suggest', x.suggest);
   }
 
   /** The pointer or a finger entered (`over`) or left the calls card: the list freezes, and thaws a moment after the leave (T38.17). */
@@ -535,6 +579,7 @@ export class SideCards {
     const fadeEnd = this.h.fadeEnd ? this.h.fadeEnd() : FADE_END_S;
     if (!frozen) this.chips.update(d ? d.calls : [], now, Math.max(fadeEnd, FADE_START_S), this.h.chipsMax ? this.h.chipsMax() : 12);
     this.sortBtn.textContent = this.t(this.sort === 'newest' ? 'sort_newest' : 'sort_surest');
+    this.sortBtn.dataset.sort = this.sort;
     this.sortBtn.title = this.t('sort_tip');
     const list = this.callsList;
     // read before the rebuild: replaceChildren takes the focus away with the chip that has it
@@ -559,26 +604,29 @@ export class SideCards {
       const rest = el('span', 'chip-rest', chipLabel(c).slice(c.call.length));
       b.append(call, rest);
       b.title = c.country ? `${c.country}` : this.t('card_copy_tip');
+      if (c.alts.length) b.title += `\n${c.alts.join(', ')}`; // under a short callsign not all of them may have room
       b.addEventListener('click', () => this.h.copy(c.call));
       wrap.append(b);
-      if (c.alts.length) {
-        const alts = el('div', 'chip-alts');
-        for (const a of c.alts) {
-          const x = el('button', 'chip-alt', a);
-          x.type = 'button';
-          x.addEventListener('click', () => this.h.copy(a));
-          alts.append(x);
-        }
-        wrap.append(alts);
+      // every chip keeps the room of a second spelling under it, as wide as the chip: when one comes, or goes, nothing moves (T67.46b)
+      const alts = el('div', 'chip-alts');
+      const shownOnly = matchMedia('(max-width: 600px)').matches; // on a phone it is only shown (style.css), for the keyboard too
+      for (const a of c.alts) {
+        const x = el('button', 'chip-alt', a);
+        x.type = 'button';
+        x.addEventListener('click', () => this.h.copy(a));
+        if (shownOnly) x.tabIndex = -1;
+        alts.append(x);
       }
+      wrap.append(alts);
       list.append(wrap);
     }
+    this.h.callsDrawn?.();
     if (focused) {
       const again = list.querySelector(`button.chip[data-key="${CSS.escape(focusKey)}"]`);
       const chipsNow = list.querySelectorAll('button.chip');
       const next = again || chipsNow[Math.min(Math.max(focusAt, 0), chipsNow.length - 1)];
       this.rebuilding = true;
-      next?.focus();
+      next?.focus({ preventScroll: true }); // the list scrolls in a low window: it stays where the operator put it
       this.rebuilding = false;
       // no chip is left to hold the focus (an empty list): the freeze it caused ends now, not at the next pointer event (CR38-3)
       if (!next) this.freezeChanged(false);
@@ -628,6 +676,22 @@ export class SideCards {
     return { run: c.run, caller: c.caller, previous: c.previous, swapped: c.swapped, swappable: c.swappable };
   }
 
+  /** `text`, which begins at `at` of a line, with dots under its callsigns of the list (`listed` of `listedSpans`) and their tips (T67.20). */
+  listedNodes(text, at, listed, read = false) {
+    const nodes = [];
+    let done = 0;
+    for (const s of listed.filter((x) => x.from >= at && x.to <= at + text.length)) {
+      const call = el('span', s.byEar ? 'by-ear' : 'listed', text.slice(s.from - at, s.to - at));
+      call.title = s.byEar ? this.t('card_by_ear') : this.t('card_from_list', s.read);
+      nodes.push(document.createTextNode(text.slice(done, s.from - at)), call);
+      // in one line there is no room under it: what the card has read stands after it (T67.46d)
+      if (read && !s.byEar) nodes.push(el('small', 'read-after', ` ${s.read}`));
+      done = s.to - at;
+    }
+    nodes.push(document.createTextNode(text.slice(done)));
+    return nodes;
+  }
+
   /** One line of the list: the frequency right-aligned, the run station and the caller with what they sent, a sign for a zone that does not fit (RU-18). */
   channelLine(c) {
     const li = el('li');
@@ -647,8 +711,17 @@ export class SideCards {
     return li;
   }
 
+  /** The text shows one channel only, or all again (`null`): the cards are of that channel, and the line has never the exchange of another one. */
+  narrow(channel) {
+    if (channel === this.only) return;
+    this.only = channel;
+    this.channel = channel;
+    this.render();
+  }
+
   /** The card of a channel was picked (a click, an arrow): it stays until another is picked or the toggle asks to follow. */
   pick(channel, focus = true) {
+    this.only = null;
     this.channel = channel;
     this.render();
     if (focus) this.exch.root.querySelector(`#exchange-channels button.chan[data-ch="${channel}"]`)?.focus();
@@ -668,6 +741,8 @@ export class SideCards {
     if (list.length === 0) return { run: x.run, caller: x.caller, previous: x.previous, swapped: x.swapped, swappable: x.swappable };
     // the picked channel has no card any more (closed for 60 s): back to following the last speaker, the toggle says so (RC5-5, RU5-8)
     let lostFocus = false;
+    // the channel of the text has a card (again)
+    if (this.only !== null && list.some((c) => c.channel === this.only || (c.was || []).includes(this.only))) this.channel = this.only;
     if (this.channel !== null && !list.some((c) => c.channel === this.channel || (c.was || []).includes(this.channel))) {
       this.channel = null;
       lostFocus = true;
@@ -689,9 +764,11 @@ export class SideCards {
       const li = have.get(key) || this.channelLine(c);
       const b = li.firstChild;
       const q = (cls) => b.querySelector(`.${cls}`);
-      q('chan-hz').textContent = String(Math.round(c.hz));
-      q('chan-run').textContent = ` ${c.row.run}`;
-      q('chan-caller').textContent = c.row.caller;
+      q('chan-hz').textContent = this.h.freq(c.hz);
+      const [run, caller] = [` ${c.row.run}`, c.row.caller];
+      q('chan-run').replaceChildren(...this.listedNodes(run, 0, listedSpans(run, c.run, null)));
+      q('chan-caller').replaceChildren(...this.listedNodes(caller, 0, [...listedSpans(caller, c.caller, null), ...onceSpan(caller, c.caller)]));
+      const tips = [c.run, c.caller].filter((a) => a && a.read && a.call).map((a) => `, ${a.call}: ${this.t('card_from_list', a.read)}`).join('') + (c.caller?.by_ear ? `, ${this.t('card_by_ear')}` : '');
       // the sign stands after the field it belongs to (RU5-9)
       for (const [cls, on] of [['chan-runwarn', c.row.run_warn ?? false], ['chan-warn', c.row.caller_warn ?? c.row.warn]]) {
         const w = q(cls);
@@ -702,7 +779,7 @@ export class SideCards {
       const age = c.closed_for === null || c.closed_for === undefined ? '' : this.ago(c.closed_for);
       q('chan-age').textContent = age ? ` · ${age}` : '';
       b.classList.toggle('closed', Boolean(age));
-      b.setAttribute('aria-label', `${Math.round(c.hz)} Hz, ${c.row.run}, ${c.row.caller}${c.row.warn ? ' ⚠' : ''}${age ? `, ${age}` : ''}`);
+      b.setAttribute('aria-label', `${this.h.freq(c.hz, true)}, ${c.row.run}, ${c.row.caller}${c.row.warn ? ' ⚠' : ''}${age ? `, ${age}` : ''}${tips}`);
       b.classList.toggle('selected', c === chosen);
       b.setAttribute('aria-selected', c === chosen ? 'true' : 'false');
       b.tabIndex = c === chosen ? 0 : -1;
@@ -775,9 +852,10 @@ export class SideCards {
     fields.style.setProperty('--xrole-w', `${Math.ceil(roleW) + 2}px`);
     const shown = this.renderChannels(x);
     // the roles on the waterfall labels follow the areas shown (T66.6; a swap changes both places)
-    const was = `${this.lastShown?.run?.call}|${this.lastShown?.caller?.call}`;
+    const names = (s) => [s?.run, s?.caller].map((a) => `${a?.call} ${a?.read}`).join('|');
+    const was = names(this.lastShown);
     this.lastShown = shown;
-    if (was !== `${shown.run?.call}|${shown.caller?.call}`) this.h.shownChanged?.();
+    if (was !== names(shown)) this.h.shownChanged?.();
     // M66 (T66.6): the steps of the QSO (facts of the areas) and, in a line of its own, the supposed end
     fields.append(this.stepsBlock(shown));
     const captions = { zone: 'card_zone', serial: 'card_serial', power: 'card_power', field: 'card_field' };
@@ -796,7 +874,7 @@ export class SideCards {
       capRow.append(el('h3', 'area-cap', this.t(capKey)));
       // the station chip: a station of the queue is chosen in the Radar by a click (M66)
       const radar = this.h.radar ? this.h.radar() : null;
-      const chip = channelOfCall(radar?.rows, a.call);
+      const chip = channelOfStation(radar?.rows, a);
       if (chip !== null && this.h.selectable?.(chip)) {
         const b = el('button', 'station-chip', a.call);
         b.type = 'button';
@@ -825,17 +903,21 @@ export class SideCards {
         const col = el('div', 'xf');
         const capEl = el('div', 'cap', cap);
         // the state of the field with a shape besides the colour: sure, unsure (another reading beside it) or missing
-        const st = fieldState(value, i === 2 ? (a.alts || []).length : i === 3 ? (a.alts2 || []).length : 0);
+        // (a callsign of the list is not what the card has read: nobody calls it sure, T67.46d)
+        const st = i === 0 && a.read ? 'unsure' : fieldState(value, i === 2 ? (a.alts || []).length : i === 3 ? (a.alts2 || []).length : 0);
         const [glyph, wordKey] = fieldMark(st);
         // drawn by CSS (`::after`), so the caption text stays the caption: the tests and a reader read "RST", the shape stands beside it
         capEl.dataset.mark = glyph;
         capEl.classList.add('fstate', st);
-        capEl.title = this.t(wordKey);
+        // the number of the caller that was read in one transmission only (T67.45): a colour of its own, `1×` under it and the tip
+        const byEar = i === 2 && a.by_ear === true;
+        capEl.title = this.t(byEar && st === 'sure' ? 'card_by_ear' : wordKey);
         col.append(capEl);
         // the card writes the state as a word under the value of a tile (`✓ sure`), drawn by CSS from here; the callsign's state frames the area
         // only where the field is not sure: "✓ sure" under every tile is noise (UX review of M66, 2026-12-21); a space keeps the line's height
-        col.dataset.note = st === 'sure' ? '\u00a0' : `${glyph} ${this.t(wordKey)}`;
+        col.dataset.note = st === 'sure' ? (byEar ? '1×' : '\u00a0') : `${glyph} ${this.t(wordKey)}`;
         col.classList.add(`st-${st}`);
+        if (byEar) col.classList.add('by-ear');
         if (i === 0) area.classList.add(`call-${st}`);
         const big = el('div', 'bigrow');
         const v = el('button', `big${warn ? ' warn' : ''}`, value);
@@ -844,7 +926,8 @@ export class SideCards {
         const unjudged = Boolean(copy) && (a.unjudged || []).includes(VALUE_NAMES[i]);
         v.title = this.t('card_copy_tip');
         v.setAttribute('aria-label', `${cap}: ${value}`); // the column as well as the value ("RST: 5NN", T61.4)
-        v.addEventListener('click', () => copy && this.h.copy(copy, unjudged));
+        v.addEventListener('click', () => copy && this.h.copy(copy, unjudged, i === 0 ? a.read : null));
+        if (i === 0) v.style.setProperty('--letters', String(value.length)); // a long callsign gets smaller letters in a low window (style.css)
         big.append(v);
         if (i === 2 && fieldSent) big.append(el('span', 'sent', fieldSent));
         if (warn) {
@@ -852,7 +935,20 @@ export class SideCards {
           w.title = zn ? this.t('zone_mismatch', zn.zone, zn.call, zn.allowed.join(', ')) : this.t('card_zone_warn');
           big.append(w);
         }
-        if (mark && copy) {
+        if (i === 0 && a.read) {
+          // nobody knows the callsign that the card has read, so it shows that of the list (T67.20): dots under it; a line and a first reading beside it
+          // belong to the second opinion
+          const tip = this.t('card_from_list', a.read);
+          v.classList.add('listed');
+          v.title = `${tip}\n${this.t('card_copy_tip')}`;
+          v.setAttribute('aria-label', `${cap}: ${value}, ${tip}`);
+          // what it has read stands under it as long as it does, small as the other spellings on the list (T67.46d); the row stays as high as it was
+          const read = el('div', 'read-as', a.read);
+          read.title = tip;
+          read.setAttribute('aria-hidden', 'true');
+          big.classList.add('has-read');
+          big.append(read);
+        } else if (mark && copy) {
           // underlined as a word of a revision in the text (a value that has a line of its own keeps that: a wrong zone, and an unsure value in a low window,
           // style.css); the first reading stands beside it, in the room that is left; the tip says it first, then how to copy the value, as the program's
           const tip = firstTip(mark, (...k) => this.t(...k));
@@ -866,6 +962,10 @@ export class SideCards {
         } else if (unjudged) {
           v.title = `${this.t('card_first_tip')}\n${this.t('card_copy_tip')}`;
           v.setAttribute('aria-label', `${cap}: ${value}, ${this.t('first_reading')}`);
+        }
+        if (byEar) {
+          v.title = `${this.t('card_by_ear')}\n${v.title}`;
+          v.setAttribute('aria-label', `${v.getAttribute('aria-label')}, ${this.t('card_by_ear')}`);
         }
         // a callsign that its column cuts (a low window) stands whole at the head of its tip, as in the program
         if (i === 0) {
@@ -1011,8 +1111,11 @@ export class SideCards {
     const box = root.querySelector('#dx-listens');
     if (!l) {
       box.replaceChildren(Object.assign(document.createElement('span'), { className: 'dx-none', textContent: this.t('card_dx_listens_none') }));
+      // beside "call now" it would send the operator to the frequency of the DX station; the word that says where comes a moment later
+      box.style.visibility = x.free ? 'hidden' : '';
       return;
     }
+    box.style.visibility = '';
     const age = now - l.t;
     const val = Object.assign(document.createElement('span'), { className: age >= 120 ? 'dx-val stale' : 'dx-val', textContent: l.text, title: this.t('card_dx_listens', l.text, this.ago(age)) });
     const ageEl = Object.assign(document.createElement('small'), { className: 'dx-age', textContent: this.ago(age) });
@@ -1053,23 +1156,38 @@ export class SideCards {
     line.title = tip;
   }
 
+  /**
+   * The field of the DX callsign is empty in CW: in the place of "call now" stands the request for it. Among several signals nobody knows which is the DX
+   * station, and with one "call now" stays dark after `CQ ZL7DX ZL7DX UP` and `TU ZL7DX UP` (T67.50: the card says why).
+   */
+  dxCallWanted(x) {
+    return !(x && x.free) && this.h.readsCw() && !dxFieldValue();
+  }
+
+  /**
+   * "Call now" of the DX card (its line keeps its room, T67.46a). While no callsign is typed, its place asks for the callsign
+   * (T67.46d). The page calls this too when the field or the mode changes, before any sound.
+   */
+  renderDxSign(x = this.data && this.data.dx) {
+    const root = this.dx.root;
+    const free = Boolean(x && x.free);
+    const ask = this.dxCallWanted(x);
+    root.querySelector('#dx-now').classList.toggle('free', free);
+    root.querySelector('#dx-free').hidden = ask;
+    root.querySelector('#dx-enter').hidden = !ask;
+    this.renderDxLine(); // the same words stand there
+  }
+
   renderDx(x) {
     const root = this.dx.root;
-    root.querySelector('#dx-free').hidden = !x.free;
-    root.querySelector('#dx-free span').textContent = this.t('card_dx_free');
+    this.renderDxSign(x);
     this.renderDxListen(x);
     // the caption row under the title: the DX station's report, once it was heard (T39.54, as the program)
     const rst = root.querySelector('#dx-rst');
     rst.hidden = !x.rst;
     rst.textContent = x.rst ? `${this.t('card_rst')} ${x.rst}` : '';
     root.querySelector('#dx-rate').textContent = this.t('card_dx_rate', x.rate_per_hour === null ? '—' : String(x.rate_per_hour));
-    const sug = root.querySelector('#dx-suggest');
-    // a suggestion already in the field is gone at once, not when the engine sends the next view (review T66.12: a stopped file sends none)
-    sug.hidden = !x.suggest || x.suggest === dxFieldValue();
-    if (x.suggest) {
-      sug.querySelector('span').textContent = this.t('card_dx_suggest', x.suggest);
-      sug.querySelector('button').textContent = this.t('card_dx_suggest_btn');
-    }
+    this.renderSuggest(root.querySelector('#dx-suggest-btn'), x);
     root.querySelector('#dx-worked-title').textContent = this.t('card_dx_worked');
     root.querySelector('#dx-worked').dataset.empty = this.t('none');
     root.querySelector('#dx-worked').replaceChildren(

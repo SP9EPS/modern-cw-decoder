@@ -399,7 +399,7 @@ fn run_rows(row: &Value) -> bool {
 }
 
 /// The automaton's expectation overrides (round 4): each row's `expect` is merged with the patch for the automaton only. The rows of
-/// `testdata/scenarios/` are not changed (that table is the old card's). Each patch names the decision it follows (the entry "decyzje właściciela do listy P8", 2026-12-04).
+/// `testdata/scenarios/` are not changed (that table is the old card's). Each patch names the decision it follows (the entry "decyzje do listy P8", 2026-12-04).
 const OVERRIDES: [(&str, &str, &str); 18] = [
     // decision 3: after `TU`, a new CQ moves the last exchange to the list at once; the card is empty
     (
@@ -497,7 +497,7 @@ const OVERRIDES: [(&str, &str, &str); 18] = [
         r#"{"card": {"sender": null, "evidence": "none"}}"#,
         "QUESTIONS 2026-12-04, round 6, point 2 (the P8 list, 5.1); the zone warning stays (W)",
     ),
-    // round 9 (QUESTIONS 2026-12-04, "runda 8: decyzje właściciela", point 1: the pin holds in an open QSO, no `TU`): after the run station
+    // round 9 (QUESTIONS 2026-12-04, "runda 8: decyzje", point 1: the pin holds in an open QSO, no `TU`): after the run station
     // CQ DL1ABC and its exchange `S52AB 5NN 14`, the card stays on the run station (pinned, as the old card does while the operator is not
     // the CQ station). The bare `5NN 14 14` 60 s later is no sure sender: the automaton shows it as `?` in the caller area and in the list,
     // not on the card (its old expectation `card ?` was written for the card without the pin). The forbid is kept: no `S52AB` on the card.
@@ -507,7 +507,7 @@ const OVERRIDES: [(&str, &str, &str); 18] = [
     (
         "a6-agn-too-late-names-nobody",
         r#"{"card": {"sender": "DL1ABC"}, "areas": {"caller": {"call": "?"}}}"#,
-        "QUESTIONS 2026-12-04, runda 8: decyzje właściciela, point 1 (pin in an open QSO) and the session's decision on the row (rounds 7-9 review, round 10 item 6)",
+        "QUESTIONS 2026-12-04, runda 8: decyzje, point 1 (pin in an open QSO) and the session's decision on the row (rounds 7-9 review, round 10 item 6)",
     ),
 ];
 
@@ -676,7 +676,7 @@ fn normal_path(p: &str) -> String {
 /// Z-słaby class (a weak reading is `?` with its reason, plan B 2.5), the rows whose break is a key outside the automaton (W: `seen`,
 /// `hint`, `zone`, `pinned`), and the rows of `OVERRIDES` with the zone key (W). Any other broken `ok` row fails the test and is printed
 /// (CRB6-6, round 7). A row that breaks on a path outside its own list fails too (round 10, CRB9-4: the list is exact per row).
-const APPROVED_LISTEN: [(&str, &str, &[&str]); 17] = [
+const APPROVED_LISTEN: [(&str, &str, &[&str]); 18] = [
     // Z-słaby (P8 2.1)
     (
         "roles-caller-heard-once-is-weak",
@@ -753,7 +753,13 @@ const APPROVED_LISTEN: [(&str, &str, &[&str]); 17] = [
         "T57.3: the fix is in the exchange tracker of the default card; the automaton is frozen (digest 0xe16b52397b44761f)",
         &[".card.field", ".card.seen"],
     ),
-    // do B5, decyzja właściciela 2026-12-04 runda 8 (the two rows differ only by the zone warning, which the engine makes, not the card)
+    // T67.46d (2026-12-28): as T57.3: the default card reads `5NN A23` as a number since the fix; the frozen automaton does not take it and shows `?`
+    (
+        "a12-serial-number-with-cut-numbers-is-not-a-callsign",
+        "T67.46d: the fix is in the sender rule with the number of the report, which the default card gives; the automaton is frozen",
+        &[".card.sender"],
+    ),
+    // do B5, decyzja 2026-12-04 runda 8 (the two rows differ only by the zone warning, which the engine makes, not the card)
     (
         "rtty-without-line-break-same-over",
         "do B5 (runda 8, zone key)",
@@ -785,7 +791,7 @@ const APPROVED_RUN: [(&str, &str, &[&str]); 4] = [
         "W (hint only)",
         &[".card.hint"],
     ),
-    // do B5, decyzja właściciela 2026-12-04 runda 8 (the stan „czekam” of D-3 is not implemented yet)
+    // do B5, decyzja 2026-12-04 runda 8 (the stan „czekam” of D-3 is not implemented yet)
     (
         "late-warning-marks-the-exchange-that-was-wrong",
         "do B5 (runda 8, stan „czekam”)",

@@ -46,6 +46,9 @@ pub const OPEN_MIN_CHARS: usize = 42;
 /// Most characters of a clip's text (the first sentence is kept within it as well when possible).
 pub const OPEN_MAX_CHARS: usize = 78;
 
+/// Lines that one text of [`gen_own_text`] is made of at most.
+const OWN_LINES: usize = 8;
+
 const SENTENCES: &str = include_str!("ragchew_open_sentences.txt");
 const NAMES: &str = include_str!("ragchew_open_names.txt");
 const TOWNS: &str = include_str!("ragchew_open_towns.txt");
@@ -365,6 +368,55 @@ pub(crate) fn finish_text(
     })
 }
 
+/// One over of sentences that are not those of the corpus, for a measurement (T74.3, T74.5): `texts` = a few sentences a line, joined by
+/// `=`, with the slots of [`SLOTS`]. It begins at a sentence of a line drawn at random and goes on with the next lines while the text has at most
+/// `max_chars` characters; a word is never cut, a sentence may be. `None` as for [`gen_open_text`], and without a line.
+pub fn gen_own_text(
+    texts: &[String],
+    max_chars: usize,
+    rng: &mut Rng,
+    is_known: &dyn Fn(&str) -> bool,
+) -> Option<TrafficText> {
+    let slots = draw_slots(rng)?;
+    if texts.is_empty() {
+        return None;
+    }
+    let at = rng.int_range(0, texts.len() as i64) as usize;
+    let mut words: Vec<String> = Vec::new();
+    let mut starts = Vec::new();
+    for k in 0..OWN_LINES {
+        if k > 0 {
+            words.push("=".into());
+        }
+        let line = fill(&texts[(at + k) % texts.len()], &slots);
+        for w in line.split_whitespace() {
+            if k == 0 && words.last().is_none_or(|w| w == "=") {
+                starts.push(words.len());
+            }
+            words.push(w.to_string());
+        }
+    }
+    if starts.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for w in &words[*rng.pick(&starts)..] {
+        if text.len() + 1 + w.len() > max_chars {
+            break;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(w);
+    }
+    finish_text(
+        text.trim_end_matches(" =").to_string(),
+        slots,
+        rng,
+        is_known,
+    )
+}
+
 /// A clip of the suite. `hand` selects the half (hand fist or machine keying), `snr_idx` the index
 /// in `BENCH_SNRS`, `wpm_idx` the index in [`OPEN_WPMS`] (out of range is clamped), `clip` the clip
 /// in its cell. The channel is that of `synthetic-v1/awgn` (carrier, tuning error, lead-in and
@@ -376,6 +428,31 @@ pub fn open_scenario(
     clip: u32,
     is_known: &dyn Fn(&str) -> bool,
 ) -> Option<(Scenario, TrafficText)> {
+    let text = |rng: &mut Rng| gen_open_text(OPEN_MIN_CHARS, OPEN_MAX_CHARS, rng, is_known);
+    scenario_with(hand, snr_idx, wpm_idx, clip, text)
+}
+
+/// The clip of [`open_scenario`] with a text of [`gen_own_text`] in place of the one of the corpus: the same speeds, SNRs and seeds.
+pub fn own_scenario(
+    texts: &[String],
+    hand: bool,
+    snr_idx: usize,
+    wpm_idx: usize,
+    clip: u32,
+    is_known: &dyn Fn(&str) -> bool,
+) -> Option<(Scenario, TrafficText)> {
+    let text = |rng: &mut Rng| gen_own_text(texts, OPEN_MAX_CHARS, rng, is_known);
+    scenario_with(hand, snr_idx, wpm_idx, clip, text)
+}
+
+/// A clip whose text `text` draws.
+fn scenario_with(
+    hand: bool,
+    snr_idx: usize,
+    wpm_idx: usize,
+    clip: u32,
+    text: impl FnOnce(&mut Rng) -> Option<TrafficText>,
+) -> Option<(Scenario, TrafficText)> {
     let wpm_idx = wpm_idx.min(OPEN_WPMS.len() - 1);
     let wpm = OPEN_WPMS[wpm_idx];
     let base = if hand {
@@ -385,7 +462,7 @@ pub fn open_scenario(
     };
     let mut sc = seeded_scenario(base, BenchCond::Awgn, snr_idx, wpm_idx, clip);
     let mut rng = Rng::from_seed(mix(sc.seed ^ 0x0BE9_C4E3)).fork(905);
-    let text = gen_open_text(OPEN_MIN_CHARS, OPEN_MAX_CHARS, &mut rng, is_known)?;
+    let text = text(&mut rng)?;
     sc.primary.fist = if hand {
         let mut r = rng.fork(906);
         let kind = if r.bool(0.5) {
@@ -538,6 +615,29 @@ mod tests {
                 assert!(w.contains(&c.as_str()), "{c} in {}", t.text);
             }
         }
+    }
+
+    #[test]
+    fn own_texts_take_the_place_of_the_corpus_and_change_nothing_else() {
+        let texts = ["ALFA BRAVO {name} = CHARLIE {rst}", "DELTA {mycall}"].map(String::from);
+        let mut firsts = BTreeSet::new();
+        for clip in 0..20 {
+            let (own, t) = own_scenario(&texts, true, 4, 1, clip, &none).unwrap();
+            let (open, _) = open_scenario(true, 4, 1, clip, &none).unwrap();
+            assert!(t.text.len() <= OPEN_MAX_CHARS && encode(&t.text).is_ok());
+            assert!(
+                !t.text.contains('{') && !t.text.ends_with('='),
+                "{}",
+                t.text
+            );
+            assert_eq!((own.seed, own.snr_db), (open.seed, open.snr_db));
+            assert_eq!(t.callsigns.len(), usize::from(t.text.contains("DELTA")));
+            firsts.insert(t.text.split(' ').next().unwrap().to_string());
+        }
+        // it begins at any sentence, not only at that of a line
+        let want = ["ALFA", "CHARLIE", "DELTA"].map(String::from);
+        assert_eq!(firsts, BTreeSet::from(want));
+        assert!(own_scenario(&[], true, 4, 1, 0, &none).is_none());
     }
 
     #[test]

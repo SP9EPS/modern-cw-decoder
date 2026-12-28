@@ -117,7 +117,7 @@ mod tests {
     use crate::wav::read_wav;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cw-engine-rec-{}-{name}", std::process::id()))
+        cw_testkit::temp_dir().join(format!("cw-engine-rec-{}-{name}", std::process::id()))
     }
 
     #[test]

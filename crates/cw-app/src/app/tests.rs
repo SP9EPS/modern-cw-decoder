@@ -3,7 +3,7 @@ use crate::settings::ExchangeChoice;
 use crate::settings_ui::SettingsTab;
 
 fn app_in(dir: &str, settings: Settings) -> CwApp {
-    let d = std::env::temp_dir().join(format!("cw-app-{}-{dir}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-{}-{dir}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     CwApp::with_settings(settings, d.join("settings.json"))
 }
@@ -81,6 +81,50 @@ fn side_panel_width(app: &mut CwApp) -> f32 {
     });
     out.textures_delta.clear();
     taken
+}
+
+/// T67.38a: the notes made the panel as narrow as they are, that width was stored as if it had been dragged, and the exchange card came up in it.
+#[test]
+fn each_card_has_the_width_of_its_area_and_no_card_makes_its_panel_narrower() {
+    let mut app = app_in("side-widths", Settings::default());
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let width = |app: &mut CwApp, card: &str, px: f32| {
+        app.extra.side_card = card.into();
+        app.extra.side_px = px;
+        let mut taken = 0.0;
+        for _ in 0..5 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let before = ui.available_width();
+                app.side_panel(ui);
+                taken = before - ui.available_width();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            (app.extra.side_px - px).abs() < 0.6,
+            "{card}: stored {}",
+            app.extra.side_px
+        );
+        taken
+    };
+    let usual = crate::settings::SIDE_PX_DEFAULT;
+    for (card, px) in [
+        ("qso", usual),
+        ("exchange", 340.0),
+        ("dx", usual),
+        ("qso", usual),
+    ] {
+        let w = width(&mut app, card, px);
+        assert!((w - px).abs() < 0.6, "{card}: {w} and not {px}");
+    }
 }
 
 #[test]
@@ -217,7 +261,7 @@ fn the_status_bar_warns_only_for_the_many_signals_mode_of_a_single_ok_contest() 
 #[test]
 fn a_mark_goes_to_the_transcript_and_to_the_session_log() {
     use cw_engine::eventlog::{read_log, LogRecord};
-    let d = std::env::temp_dir().join(format!("cw-app-mark-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-mark-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let mut app = app_in("mark", Settings::default());
     // no session log: it is marked in the window, and the bar says that nothing is written
@@ -245,7 +289,7 @@ fn a_mark_goes_to_the_transcript_and_to_the_session_log() {
 fn a_session_folder_that_cannot_be_written_is_a_message_and_nothing_else() {
     // a folder below a regular file cannot be created on any system (a made-up absolute
     // path can: on Windows "/proc/..." is a creatable folder on the current drive)
-    let blocker = std::env::temp_dir().join(format!("cw-app-{}-no-such-dir", std::process::id()));
+    let blocker = cw_testkit::temp_dir().join(format!("cw-app-{}-no-such-dir", std::process::id()));
     std::fs::write(&blocker, b"").unwrap();
     let unwritable = blocker.join("sessions").to_string_lossy().into_owned();
     let mut app = app_in(
@@ -278,7 +322,7 @@ fn a_session_folder_that_cannot_be_written_is_a_message_and_nothing_else() {
 #[test]
 fn an_alarm_is_written_to_the_session_log() {
     use cw_engine::eventlog::{read_log, LogRecord};
-    let d = std::env::temp_dir().join(format!("cw-app-alarm-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-alarm-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let mut app = app_in(
         "alarm",
@@ -327,7 +371,7 @@ fn both_readings_of_a_call_are_in_the_session_log() {
     use cw_core::decoder::DecodedChar;
     use cw_core::token::{encode, SPACE};
     use cw_engine::eventlog::{read_log, LogRecord};
-    let d = std::env::temp_dir().join(format!("cw-app-two-alarms-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-two-alarms-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let settings = Settings {
         my_call: "SP9XYZ".into(),
@@ -387,7 +431,7 @@ fn wait_tnc_open(app: &mut CwApp) {
 #[cfg(unix)]
 #[test]
 fn tnc_port_is_open_only_while_decoding_in_single_mode() {
-    let d = std::env::temp_dir().join(format!("cw-app-tnc-wire-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-tnc-wire-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let port = cw_testkit::FifoCapture::new(d.join("com16"));
@@ -425,7 +469,7 @@ fn tnc_port_is_open_only_while_decoding_in_single_mode() {
 #[test]
 fn disconnect_closes_the_port_at_once_and_connect_opens_it_again() {
     use crate::tnc::TncState;
-    let d = std::env::temp_dir().join(format!("cw-app-tnc-btn-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-tnc-btn-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let port = cw_testkit::FifoCapture::new(d.join("com17"));
@@ -495,7 +539,7 @@ fn disconnect_closes_the_port_at_once_and_connect_opens_it_again() {
 fn the_banner_of_a_silent_tnc_port_goes_away_when_the_other_side_comes_back() {
     use crate::error_ui::Fix;
     use crate::tnc::TncState;
-    let d = std::env::temp_dir().join(format!("cw-app-tnc-back-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-tnc-back-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let fifo = d.join("com15");
@@ -574,7 +618,7 @@ fn a_tnc_error_is_forgotten_when_the_port_is_not_wanted() {
 #[test]
 fn events_are_received_without_the_ui_running() {
     let mut app = app_in("hidden-drain", Settings::default());
-    let wav = std::env::temp_dir().join(format!("cw-app-hidden-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-hidden-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * 4], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
@@ -598,7 +642,7 @@ fn events_are_received_without_the_ui_running() {
 
 #[test]
 fn the_exchange_card_knows_the_format_without_the_settings_window() {
-    let d = std::env::temp_dir().join(format!("cw-app-exch-fmt-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-exch-fmt-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let mut s = Settings::default();
     s.normalize_workspaces();
@@ -620,7 +664,7 @@ fn the_exchange_card_knows_the_format_without_the_settings_window() {
 
 #[test]
 fn switching_the_area_gives_the_profile_of_that_area_and_keeps_the_text() {
-    let d = std::env::temp_dir().join(format!("cw-app-ws-switch-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-ws-switch-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let mut s = Settings::default();
     s.normalize_workspaces();
@@ -689,7 +733,7 @@ fn decoder_choice_is_remembered_per_mode() {
 
 #[test]
 fn default_settings_without_models_say_so_and_with_small_model_use_it() {
-    let d = std::env::temp_dir().join(format!("cw-app-t151-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-t151-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let m = d.join("models").join("cw-v1-s-v7");
     std::fs::create_dir_all(&m).unwrap();
@@ -773,7 +817,7 @@ fn a_local_rtty_wav_reaches_the_desktop_transcript() {
     use cw_sim::rtty::{render, RttyScenario};
     let text = "CQ TEST RTTY CQ TEST RTTY";
     let (audio, _) = render(&RttyScenario::clean(text, 21)).unwrap();
-    let wav = std::env::temp_dir().join(format!("cw-app-rtty-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-rtty-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &audio, 8000).unwrap();
     let mut app = app_in(
         "rtty-file",
@@ -1035,7 +1079,7 @@ fn the_tnc_is_not_opened_in_rtty() {
     };
     let mut app = app_in("rtty-tnc", settings);
     // a running engine is what `tnc_wanted` looks at: start one on 2 s of silence
-    let wav = std::env::temp_dir().join(format!("cw-app-rtty-tnc-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-rtty-tnc-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
@@ -1088,6 +1132,7 @@ fn rtty_text_keeps_the_confidence_of_the_decoder_and_has_no_runner_up_marks() {
         alarm: None,
         unsettled: false,
         turned: false,
+        begins: false,
         alt: None,
         second: None,
     };
@@ -1483,6 +1528,123 @@ fn clearing_the_text_can_be_undone_for_ten_seconds() {
 }
 
 #[test]
+fn a_signal_that_a_clear_took_away_is_not_the_picked_one_of_the_table() {
+    let mut app = app_in("picked-signal", Settings::default());
+    assert!(!app.picked_signal_is_there(), "none is picked");
+    app.state.apply(EngineEvent::ChannelOpened {
+        channel: 0,
+        freq_hz: 600.0,
+        time_s: 0.0,
+    });
+    app.multi_selected = Some(0);
+    assert!(app.picked_signal_is_there());
+    app.state.apply(EngineEvent::ChannelClosed {
+        channel: 0,
+        time_s: 5.0,
+    });
+    assert!(app.picked_signal_is_there(), "its text is still there");
+    app.clear_text();
+    assert!(!app.picked_signal_is_there());
+    app.undo_clear_text();
+    assert!(app.picked_signal_is_there());
+}
+
+/// T67.33c: the window itself: with no signal picked, or one that a Clear took away, all the signals are in sight.
+#[test]
+fn the_window_shows_the_whole_table_while_no_signal_is_picked() {
+    fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) if clip.contains_rect(t.visual_bounding_rect()) => {
+                out.push(t.galley.text().into());
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut app = app_in("whole-table", Settings::default());
+    app.mode = ModeChoice::Multi;
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    let tones: Vec<u32> = (0..16).map(|k| 505 + 111 * k).collect();
+    let in_sight = |app: &mut CwApp| {
+        let mut all = Vec::new();
+        for _ in 0..3 {
+            let size = egui::vec2(1366.0, 768.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.main_layout(ui, app.effective_decoder()));
+            out.textures_delta.clear();
+            all.clear();
+            let shapes = out.shapes.iter();
+            shapes.for_each(|c| texts(&c.shape, c.clip_rect, &mut all));
+        }
+        let shown = |hz: &&u32| all.iter().any(|t| *t == hz.to_string());
+        tones.iter().filter(shown).count()
+    };
+    let hear = |app: &mut CwApp, at: f64| {
+        for (channel, hz) in (0..).zip(&tones) {
+            channel_opens(app, channel, f64::from(*hz));
+            channel_says(app, channel, at, "CQ TEST DL5QSL TEST ");
+        }
+    };
+    hear(&mut app, 1.0);
+    assert_eq!(in_sight(&mut app), tones.len(), "none is picked");
+    app.multi_selected = Some(0);
+    let picked = in_sight(&mut app);
+    assert!((1..tones.len()).contains(&picked), "{picked}");
+    for channel in 0..16 {
+        channel_closes(&mut app, channel, 20.0);
+    }
+    app.clear_text();
+    for (channel, hz) in (20..).zip(&tones) {
+        channel_opens(&mut app, channel, f64::from(*hz));
+    }
+    assert_eq!(in_sight(&mut app), tones.len(), "the picked one is gone");
+}
+
+/// T67.33c: the undo of a Clear and the picked signal end with their session. The channels of the next one have the same numbers, so its first station got
+/// the text and the card of the one from before.
+#[test]
+fn a_new_session_has_nothing_of_the_undo_and_of_the_picked_signal_before() {
+    let mut app = app_in("undo-session", Settings::default());
+    let wav = std::env::temp_dir().join(format!("cw-app-undo-session-{}.wav", std::process::id()));
+    cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
+    channel_opens(&mut app, 0, 600.0);
+    channel_says(&mut app, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+    app.multi_selected = Some(0);
+    app.clear_text();
+    app.wav_path = wav.to_string_lossy().into_owned();
+    app.start_file();
+    assert!(app.worker.is_some(), "{:?}", app.ui_error);
+    channel_opens(&mut app, 0, 700.0);
+    assert!(!app.picked_signal_is_there());
+    app.undo_clear_text();
+    assert!(app.state.text_is_empty());
+    assert!(app.state.exch.areas(None).run.call.is_none());
+}
+
+/// T67.33c: a playback that begins anew (a jump back in an IQ file) gives the text again, and the undo of a Clear put the same text beside it.
+#[test]
+fn a_playback_that_begins_anew_ends_the_undo() {
+    let mut app = app_in("undo-playback", Settings::default());
+    for anew in [false, true] {
+        app.state.reset_playback();
+        channel_opens(&mut app, 0, 600.0);
+        channel_says(&mut app, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        app.clear_text();
+        if anew {
+            app.state.reset_playback();
+        }
+        app.drop_old_undo();
+        assert_eq!(app.clear_undo.is_none(), anew);
+        app.undo_clear_text();
+        assert_eq!(app.state.text_is_empty(), anew);
+    }
+}
+
+#[test]
 fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
     let mut app = app_in("wav-dialog", Settings::default());
     app.play_chosen_file(None);
@@ -1491,7 +1653,7 @@ fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
         "nothing chosen, nothing played"
     );
     // the dialog answers (a file that does not exist: the start stops at reading it)
-    let missing = std::env::temp_dir().join("cw-app-no-such-file.wav");
+    let missing = cw_testkit::temp_dir().join("cw-app-no-such-file.wav");
     let answer = missing.clone();
     app.wav_picker
         .open_with(Box::new(move || Some(answer)), || {});
@@ -1522,7 +1684,7 @@ fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
 #[test]
 fn the_afc_checkbox_reaches_a_running_engine_without_a_restart() {
     let mut app = app_in("afc-live", Settings::default());
-    let wav = std::env::temp_dir().join(format!("cw-app-afc-live-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-afc-live-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
@@ -1661,7 +1823,7 @@ fn a_second_file_over_the_text_of_a_capture_keeps_that_text_and_its_clock() {
     });
     app.state.stream_time_s = 20.0;
     app.state.begin_session();
-    let d = std::env::temp_dir().join(format!("cw-app-{}-second-file-wav", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-{}-second-file-wav", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let wav = d.join("silence.wav");
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
@@ -1741,7 +1903,7 @@ fn a_file_opened_long_after_the_earlier_one_has_the_wall_clock_of_its_start() {
         ch: cw_core::decoder::DecodedChar::new(1, 3.0, 0.9),
     });
     app.state.stream_time_s = 20.0;
-    let d = std::env::temp_dir().join(format!("cw-app-{}-later-file-wav", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-{}-later-file-wav", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let wav = d.join("silence.wav");
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
@@ -2303,6 +2465,7 @@ fn the_compact_bar_takes_the_exchange_line_of_the_channel_of_its_text() {
         ctx_tokens: Vec::new(),
         ctx_times: Vec::new(),
         second: true,
+        apart: false,
     });
     let (channel, text) = bar(&mut app);
     assert_eq!(channel, Some(0), "{text}");
@@ -2415,7 +2578,7 @@ fn a_tuning_takes_no_callsign_of_another_station_to_the_tone() {
     let mut app = app_in("label-tuned", Settings::default());
     app.mode = ModeChoice::Multi;
     // a running engine is what gets the mode: one on 2 s of silence
-    let wav = std::env::temp_dir().join(format!("cw-app-label-tuned-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-label-tuned-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
@@ -2501,13 +2664,124 @@ fn a_new_session_does_not_take_its_channels_for_those_of_the_old_one() {
     }
 }
 
+/// T67.33c: the exchange card follows a tuning in the window: it hides the station before when that one is out of reach, and one that can still be heard stays.
+#[test]
+fn the_exchange_card_is_of_the_station_that_was_tuned_to() {
+    for (hz, reach, stays) in [
+        (640.0, 100.0, true),
+        (900.0, 100.0, false),
+        (900.0, 400.0, true),
+    ] {
+        let mut app = app_in("card-tuned", Settings::default());
+        app.extra.capture_hz = reach;
+        app.mode = ModeChoice::Single;
+        app.freq_hz = 600.0;
+        app.note_sent_mode();
+        channel_opens(&mut app, 0, 600.0);
+        channel_says(&mut app, 0, 1.0, "CQ TEST DL5QSL DL5QSL TEST ");
+        let run = |app: &CwApp| app.state.exch.areas(None).run.call;
+        assert_eq!(run(&app).as_deref(), Some("DL5QSL"));
+        app.freq_hz = hz;
+        app.tune_cards(hz, hz - 600.0, 0.0);
+        assert_eq!(
+            run(&app).is_some(),
+            stays,
+            "{hz} {reach}, before a signal is there"
+        );
+        app.note_sent_mode();
+        channel_closes(&mut app, 0, 6.0);
+        channel_opens(&mut app, 1, hz);
+        assert_eq!(run(&app).is_some(), stays, "{hz} {reach}");
+        // the radio on another band: nobody from before is there
+        app.state.leave();
+        channel_closes(&mut app, 1, 7.0);
+        channel_opens(&mut app, 2, hz);
+        assert!(run(&app).is_none());
+    }
+}
+
+/// An app with a silent file that plays, for what only a running engine is told.
+fn app_that_runs(name: &str) -> CwApp {
+    let mut app = app_in(name, Settings::default());
+    let wav = std::env::temp_dir().join(format!("cw-app-{name}-{}.wav", std::process::id()));
+    cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
+    app.wav_path = wav.to_string_lossy().into_owned();
+    app.start_file();
+    assert!(app.worker.is_some(), "{:?}", app.ui_error);
+    app
+}
+
+/// The same with the pair of RTTY, which is tuned by its own setting.
+#[test]
+fn the_exchange_card_follows_the_tuning_of_the_rtty_pair() {
+    for (from, by, stays) in [
+        (ModeChoice::Single, 30.0, true),
+        (ModeChoice::Single, 250.0, false),
+        (ModeChoice::Multi, 30.0, true),
+        (ModeChoice::Multi, 400.0, false),
+    ] {
+        let mut app = app_that_runs("card-tuned-rtty");
+        // the capture range of CW is none of RTTY
+        app.extra.capture_hz = 300.0;
+        app.set_mode(from);
+        app.sync_engine(app.effective_decoder());
+        app.set_rtty(true);
+        app.sync_engine(app.effective_decoder());
+        let hz = app.extra.rtty.center_hz;
+        channel_opens(&mut app, 0, hz);
+        channel_says(&mut app, 0, 1.0, "CQ TEST DE DL5QSL DL5QSL CQ ");
+        let run = |app: &CwApp| app.state.exch.areas(None).run.call;
+        assert_eq!(run(&app).as_deref(), Some("DL5QSL"));
+        assert!(app.set_rtty_center(hz - by));
+        app.sync_engine(app.effective_decoder());
+        channel_closes(&mut app, 0, 6.0);
+        channel_opens(&mut app, 1, hz - by);
+        assert_eq!(run(&app).is_some(), stays, "{from:?} {by}");
+    }
+}
+
+/// From many signals to RTTY and back the window has one signal, and so has the engine: it is told when RTTY goes on, for it keeps its last mode.
+#[test]
+fn rtty_from_many_signals_leaves_the_engine_with_one() {
+    let mut app = app_that_runs("rtty-from-many");
+    app.set_mode(ModeChoice::Multi);
+    app.sync_engine(app.effective_decoder());
+    assert!(!app.sent_one_signal);
+    app.set_rtty(true);
+    app.sync_engine(app.effective_decoder());
+    assert!(app.sent_one_signal && !app.pending_mode_send);
+    app.set_rtty(false);
+    app.sync_engine(app.effective_decoder());
+    assert!(app.sent_one_signal && app.mode == ModeChoice::Single);
+}
+
+/// T67.33c: a change between CW and RTTY empties the exchange card, also at the very tone of the station before.
+#[test]
+fn the_exchange_card_is_not_of_the_other_receiver() {
+    let mut app = app_that_runs("card-receiver");
+    let run = |app: &CwApp| app.state.exch.areas(None).run.call;
+    let hz = app.freq_hz;
+    for (channel, rtty) in [(0, true), (1, false)] {
+        channel_opens(&mut app, channel, hz);
+        let t0 = 1.0 + 20.0 * f64::from(channel);
+        channel_says(&mut app, channel, t0, "CQ TEST DE DL5QSL DL5QSL CQ ");
+        assert_eq!(run(&app).as_deref(), Some("DL5QSL"), "{rtty}");
+        app.toggle_rtty();
+        assert_eq!(app.extra.rtty_enabled, rtty);
+        app.sync_engine(app.effective_decoder());
+        channel_closes(&mut app, channel, t0 + 5.0);
+        channel_opens(&mut app, channel + 1, hz);
+        assert!(run(&app).is_none(), "{rtty}");
+    }
+}
+
 /// The UX review of T39.36: a step of the arrow keys or of the wheel is fine tuning and leaves the callsign at the tone. In a long QSO it would be gone
 /// until the station gives it again, and with it the mark of the DX station.
 #[test]
 fn a_step_of_the_keys_or_of_the_wheel_leaves_the_callsign_at_the_tone() {
     use egui::{Key, Modifiers};
     let mut app = app_in("label-step", Settings::default());
-    let wav = std::env::temp_dir().join(format!("cw-app-label-step-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-label-step-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
@@ -2606,9 +2880,9 @@ fn long_transcript_events(chars: usize) -> Vec<cw_engine::EngineEvent> {
 #[ignore = "measurement (T39.55): prints frame times, run with --ignored --nocapture"]
 fn frame_time_of_a_long_transcript() {
     let frames: usize = 120;
-    for limit in [4000_usize, 20_000] {
+    for limit in [4000_usize, 20_000, 100_000] {
         let d =
-            std::env::temp_dir().join(format!("cw-app-frametime-{limit}-{}", std::process::id()));
+            cw_testkit::temp_dir().join(format!("cw-app-frametime-{limit}-{}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         let mut s = Settings::default();
         s.normalize_workspaces();
@@ -2620,7 +2894,7 @@ fn frame_time_of_a_long_transcript() {
             time_s: 0.0,
         });
         // more text than either limit keeps, so the transcript is full at the limit
-        for ev in long_transcript_events(60_000) {
+        for ev in long_transcript_events(120_000) {
             app.state.apply(ev);
         }
         app.drain_events();
@@ -2667,6 +2941,220 @@ fn a_new_session_or_file_keeps_the_picture_speed_of_the_setting() {
     assert_eq!(app.state.waterfall.column_s(), 0.25);
     app.extra.wf_speed = 0;
     assert_ne!(app.fresh_state().waterfall.column_s(), 0.25);
+}
+
+/// T67.20: the cards know the callsign book after the models are read and in the state of every new session or file, and Clear keeps it. The card and the text
+/// for the clipboard have the callsign of the list then.
+#[test]
+fn the_cards_know_the_callsign_book_in_every_new_session() {
+    use cw_core::decoder::DecodedChar;
+    let d = std::env::temp_dir().join(format!("cw-app-t6720-book-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let scp = d.join("MASTER.SCP");
+    std::fs::write(&scp, "SP8ABC\nDL1ABC\n").unwrap();
+    let settings = Settings {
+        scp_path: scp.to_str().unwrap().into(),
+        workspace: "contest".into(),
+        ..Settings::default()
+    };
+    let mut app = app_in("t6720", settings);
+    let contact = |app: &mut CwApp, t0: f64| {
+        let state = &mut app.state;
+        state.apply(EngineEvent::ChannelOpened {
+            channel: 0,
+            freq_hz: 600.0,
+            time_s: t0,
+        });
+        // the callsigns of the list, and then two letters of the first one are read wrong
+        for (i, call) in ["DL1ABC", "SP8ABC"].into_iter().enumerate() {
+            let c = cw_lang::CallCandidate {
+                id: i as u32,
+                t_first: t0,
+                t_last: t0,
+                ..cw_lang::CallCandidate::named(call, 0)
+            };
+            state.apply(EngineEvent::CallCandidate(c));
+        }
+        let text = cw_core::token::encode("CQ TEST DK1AXC TEST").unwrap();
+        for (i, token) in text.into_iter().chain([cw_core::token::SPACE]).enumerate() {
+            let ch = DecodedChar::new(token, t0 + 1.0 + 0.1 * i as f64, 0.9);
+            state.apply(EngineEvent::Char { channel: 0, ch });
+        }
+        app.state.exch.set_tone_calls(Vec::new(), true);
+        let areas = app.exchange_areas();
+        let read = app.state.exch.read_on(None, &areas);
+        (areas.run.call, read[0].clone())
+    };
+    let listed = (Some("DL1ABC".to_string()), Some("DK1AXC".to_string()));
+    app.state.radar_on = true;
+    assert_eq!(contact(&mut app, 1.0), listed, "at the start");
+    // the queue has what was read, and is told what the card shows for that station; the lines of text know it too
+    let rows = app.radar_frame().queue_rows;
+    let row = rows.first().and_then(|r| r.call.as_ref());
+    assert_eq!(row.map(|c| c.text.as_str()), Some("DK1AXC"));
+    let of_card = app.listed_of(None);
+    assert_eq!(of_card[1], None);
+    let station = app.listed_stations(&rows, &[]);
+    assert_eq!(station.get(&0), of_card[0].as_ref());
+    assert_eq!(station.get(&0).map(|l| l.shown.as_str()), Some("DL1ABC"));
+    app.state = app.fresh_state();
+    assert_eq!(contact(&mut app, 1.0), listed, "a new session");
+    app.state.clear_text();
+    assert_eq!(contact(&mut app, 60.0), listed, "after a Clear");
+    app.extra.scp_path = d.join("NONE.SCP").to_str().unwrap().into();
+    app.exe_dir = None;
+    app.cwd = d.clone();
+    app.refresh_models();
+    app.state = app.fresh_state();
+    let read = (Some("DK1AXC".to_string()), None);
+    assert_eq!(contact(&mut app, 1.0), read, "without a book");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.20, an app in the area `workspace` whose card shows two callsigns of the list: DL1ABC, which it has read as DK1AXC, and the caller SP8ABC, read as
+/// SM8AEC, who sent a report. Returns it with the folder of its callsign book.
+fn app_with_listed_calls(dir: &str, workspace: crate::workspace::Workspace) -> (CwApp, PathBuf) {
+    let d = std::env::temp_dir().join(format!("cw-app-t6720-{dir}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let scp = d.join("MASTER.SCP");
+    std::fs::write(&scp, "SP8ABC\nDL1ABC\n").unwrap();
+    let settings = Settings {
+        scp_path: scp.to_str().unwrap().into(),
+        ..Settings::default()
+    };
+    let mut app = app_in(dir, settings);
+    app.switch_workspace(workspace);
+    let dx = workspace == crate::workspace::Workspace::Dx;
+    app.extra.side_card = if dx { "dx" } else { "exchange" }.into();
+    app.state.radar_on = true;
+    // a session that hears silence: a list of a stopped receiver proposes nothing
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = crate::demo::DemoSource::with_rate(vec![0.0; 80_000], 1.0, 8000);
+    app.worker = Some(Worker::spawn(cfg, Box::new(silence)).unwrap().0);
+    let state = &mut app.state;
+    state.apply(EngineEvent::ChannelOpened {
+        channel: 0,
+        freq_hz: 600.0,
+        time_s: 0.0,
+    });
+    for (id, call) in (0..).zip(["DL1ABC", "SP8ABC"]) {
+        let call = cw_lang::CallCandidate {
+            id,
+            t_first: 0.5,
+            t_last: 0.5,
+            ..cw_lang::CallCandidate::named(call, 0)
+        };
+        state.apply(EngineEvent::CallCandidate(call));
+    }
+    state.exch.set_tone_calls(Vec::new(), true);
+    for (t0, text) in [
+        (1.0, "CQ TEST DK1AXC DK1AXC TEST"),
+        (6.0, "SM8AEC 5NN 14"),
+        (10.0, "5NN 15"),
+        (14.0, "TU DK1AXC TEST"),
+    ] {
+        let text = cw_core::token::encode(text).unwrap();
+        for (i, token) in text.into_iter().chain([cw_core::token::SPACE]).enumerate() {
+            let ch = cw_core::decoder::DecodedChar::new(token, t0 + 0.1 * i as f64, 0.9);
+            state.apply(EngineEvent::Char { channel: 0, ch });
+        }
+        state.exch.tick(t0 + 3.0);
+        state.stream_time_s = t0 + 3.0;
+    }
+    (app, d)
+}
+
+/// A frame of the panel beside the text: its texts and the middles of its circles.
+type SideShapes = (Vec<(String, egui::Rect)>, Vec<egui::Pos2>);
+
+fn side_shapes(app: &mut CwApp, ctx: &egui::Context, events: Vec<egui::Event>) -> SideShapes {
+    fn all(shape: &egui::Shape, out: &mut SideShapes) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let at = t.visual_bounding_rect();
+                out.0.push((t.galley.text().into(), at));
+            }
+            egui::Shape::Circle(c) => out.1.push(c.center),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| all(s, out)),
+            _ => {}
+        }
+    }
+    let size = egui::vec2(1366.0, 1000.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.side_panel(ui));
+    out.textures_delta.clear();
+    let mut shapes = SideShapes::default();
+    out.shapes.iter().for_each(|c| all(&c.shape, &mut shapes));
+    shapes
+}
+
+/// T67.20: the DX card has the report of the DX station by the callsign that stands on the exchange card and by the one that it has read.
+#[test]
+fn the_dx_card_has_the_report_of_a_station_whose_callsign_is_of_the_list() {
+    let (mut app, d) = app_with_listed_calls("dx", crate::workspace::Workspace::Dx);
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    for (dx, sent) in [("SP8ABC", true), ("SM8AEC", true), ("SP8ABD", false)] {
+        app.extra.dx_call = dx.into();
+        side_shapes(&mut app, &ctx, vec![]);
+        let (texts, _) = side_shapes(&mut app, &ctx, vec![]);
+        let report = texts.iter().any(|t| t.0.contains("5NN"));
+        assert_eq!(report, sent, "{dx}: {texts:?}");
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.20: on the panel of the Contest area a callsign of the list has its dots and its tooltip, and the chip of its station, which the Radar knows by the
+/// callsign that was read.
+#[test]
+fn the_side_panel_marks_a_callsign_of_the_list_and_finds_its_station() {
+    let (mut app, d) = app_with_listed_calls("side", crate::workspace::Workspace::Contest);
+    let ctx = egui::Context::default();
+    crate::glyphs::install(&ctx);
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    side_shapes(&mut app, &ctx, vec![]);
+    let (texts, dots) = side_shapes(&mut app, &ctx, vec![]);
+    let mut calls = texts.iter().filter(|t| t.0 == "DL1ABC").map(|t| t.1);
+    // the chip stands in the caption of the area, over the callsign
+    let (chip, call) = (calls.next().unwrap(), calls.next().unwrap());
+    assert!(chip.bottom() < call.top() && chip.height() < call.height());
+    let under = egui::Rect::from_min_max(call.left_center(), call.right_bottom()).expand(8.0);
+    let of_call = dots.iter().filter(|p| under.contains(**p)).count();
+    assert!(of_call > 8, "{call:?} {dots:?}");
+    let over = |at: egui::Rect| vec![egui::Event::PointerMoved(at.center())];
+    side_shapes(&mut app, &ctx, over(call));
+    side_shapes(&mut app, &ctx, vec![]);
+    let (texts, _) = side_shapes(&mut app, &ctx, vec![]);
+    let tip = crate::listed::tip("DK1AXC");
+    assert!(texts.iter().any(|t| t.0.contains(&tip)), "{texts:?}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// T67.20: the quiz asks about the callsign that stands in the text, not about that of the list.
+#[test]
+fn the_quiz_asks_about_the_callsign_that_was_read() {
+    let (mut app, d) = app_with_listed_calls("quiz", crate::workspace::Workspace::Learn);
+    app.extra.learn_quiz = true;
+    app.learn_quiz_step(true, true);
+    for (t0, text) in [(20.0, "SM8AEC 5NN 14 "), (24.0, "5NN 15 ")] {
+        for (t, token) in (0..).zip(cw_core::token::encode(text).unwrap()) {
+            let ch = cw_core::decoder::DecodedChar::new(token, t0 + 0.1 * f64::from(t), 0.9);
+            app.state.apply(EngineEvent::Char { channel: 0, ch });
+        }
+        app.state.exch.tick(t0 + 3.0);
+    }
+    app.state.exch.tick(30.0);
+    app.state.stream_time_s = 30.0;
+    assert_eq!(app.exchange_areas().caller.call.as_deref(), Some("SP8ABC"));
+    app.learn_quiz_step(true, true);
+    let asked = app.state.quiz.hold_call();
+    assert!(matches!(asked, Some("SM8AEC" | "DK1AXC")), "{asked:?}");
+    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -2848,7 +3336,7 @@ fn write_iq_file(
 #[test]
 fn an_iq_file_opens_in_its_panel_and_a_wav_or_a_capture_takes_the_place_back() {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-iq-open-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-open-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-open", Settings::default());
@@ -2899,7 +3387,7 @@ fn an_iq_file_opens_in_its_panel_and_a_wav_or_a_capture_takes_the_place_back() {
 #[test]
 fn a_file_opened_while_the_band_is_received_ends_the_band() {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-band-file-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-band-file-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut s = Settings {
@@ -2930,12 +3418,17 @@ fn a_file_opened_while_the_band_is_received_ends_the_band() {
     assert!(app.band.is_some() && !app.iq_panel_shown());
     app.stop();
     assert!(app.band.is_none() && app.iq_panel_shown());
+    // the last table of the band is read before the file that stayed open, and a file that is opened takes its place (T67.50a)
+    app.band_ui.stopped = true;
+    assert!(app.band_shown() && !app.iq_panel_shown());
+    app.start_file();
+    assert!(!app.band_shown() && app.iq_panel_shown());
     std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
 fn a_file_that_does_not_open_says_why_in_the_words_of_the_page() {
-    let d = std::env::temp_dir().join(format!("cw-app-bad-wav-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-bad-wav-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("bad-wav", Settings::default());
@@ -2994,7 +3487,7 @@ fn plain_stereo_wav(code: u16, bits: u16, rate: u32, frames: usize) -> Vec<u8> {
 #[test]
 fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-iq-both-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-both-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-both", Settings::default());
@@ -3066,7 +3559,7 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
 
 #[test]
 fn the_offer_of_iq_follows_every_attempt_to_open_a_file() {
-    let d = std::env::temp_dir().join(format!("cw-app-iq-offer-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-offer-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-offer", Settings::default());
@@ -3110,7 +3603,7 @@ fn the_offer_of_iq_follows_every_attempt_to_open_a_file() {
 
 #[test]
 fn the_frequency_typed_survives_the_way_to_audio_and_back() {
-    let d = std::env::temp_dir().join(format!("cw-app-iq-typed-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-typed-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-typed", Settings::default());
@@ -3140,7 +3633,7 @@ fn the_frequency_typed_survives_the_way_to_audio_and_back() {
 #[test]
 fn the_compact_bar_names_an_open_iq_file_in_both_forms_and_the_lists_of_rates_agree() {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-iq-bar-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-bar-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-bar", Settings::default());
@@ -3164,7 +3657,7 @@ fn the_compact_bar_names_an_open_iq_file_in_both_forms_and_the_lists_of_rates_ag
 #[test]
 fn an_iq_file_without_a_centre_frequency_takes_one_typed() {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-iq-center-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-center-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-center", Settings::default());
@@ -3189,7 +3682,7 @@ fn an_iq_file_without_a_centre_frequency_takes_one_typed() {
 fn an_iq_file_the_view_cannot_take_is_refused_with_its_reason_and_one_the_decoder_cannot_take_opens(
 ) {
     use cw_iq::iqfile::SampleFormat;
-    let d = std::env::temp_dir().join(format!("cw-app-iq-refuse-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iq-refuse-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-refuse", Settings::default());
@@ -3287,7 +3780,7 @@ fn open_wide(app: &mut CwApp, path: &std::path::Path) -> egui::Context {
 
 #[test]
 fn an_iq_file_is_drawn_as_the_wide_view_and_a_tone_is_in_its_column() {
-    let d = std::env::temp_dir().join(format!("cw-app-wide-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-wide-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     // the cache of the indexes of this test is its own folder (not the user's)
@@ -3321,7 +3814,7 @@ fn an_iq_file_is_drawn_as_the_wide_view_and_a_tone_is_in_its_column() {
 #[test]
 fn a_zoom_of_the_time_while_the_playback_follows_the_marker_keeps_the_following_and_the_marker_where_it_is(
 ) {
-    let d = std::env::temp_dir().join(format!("cw-app-widezoomfollow-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widezoomfollow-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-zoom-follow", Settings::default());
@@ -3355,7 +3848,7 @@ fn a_zoom_of_the_time_while_the_playback_follows_the_marker_keeps_the_following_
 
 #[test]
 fn the_keys_of_an_iq_file_move_the_view_and_the_tuning_keys_do_nothing_there() {
-    let d = std::env::temp_dir().join(format!("cw-app-widekeys-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widekeys-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-keys", Settings::default());
@@ -3413,7 +3906,7 @@ fn the_keys_of_an_iq_file_move_the_view_and_the_tuning_keys_do_nothing_there() {
 
 #[test]
 fn the_settings_of_the_audio_waterfall_are_inactive_while_an_iq_file_is_shown() {
-    let d = std::env::temp_dir().join(format!("cw-app-widesettings-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widesettings-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-settings", Settings::default());
@@ -3463,7 +3956,7 @@ fn mouse(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
 
 #[test]
 fn the_cancel_button_of_the_build_takes_the_click_and_esc_stops_the_build() {
-    let d = std::env::temp_dir().join(format!("cw-app-widecancel-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widecancel-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-cancel", Settings::default());
@@ -3506,6 +3999,48 @@ fn the_cancel_button_of_the_build_takes_the_click_and_esc_stops_the_build() {
     // with nothing to stop Esc is not the view's
     app.wide = None;
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// B2 of the second UX review: the panel of an IQ file keeps its height from frame to frame, and the fields of the stretch stand in it whole. The
+/// row of the fields was higher than its place, and the panel grew with every frame until no line of text was left under it.
+#[test]
+fn the_panel_of_an_iq_file_keeps_its_height_and_its_fields_are_whole() {
+    let mut app = app_in("wide-height", Settings::default());
+    let iq = crate::iqrun::tests::scene_file("wide-height", 3.0);
+    let ctx = open_wide(&mut app, &iq);
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 768.0),
+            )),
+            ..Default::default()
+        };
+        let mut fields = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = egui::Panel::top("iq")
+                .resizable(true)
+                .default_size(400.0)
+                .size_range(60.0..=614.0)
+                .show(ui, |ui| app.waterfall_panel(ui));
+            heights.push(r.response.rect.height());
+            fields.push(r.response.rect.bottom());
+        });
+        out.textures_delta.clear();
+        let bottom = fields[0];
+        let frames = out.shapes.iter().filter_map(|s| match &s.shape {
+            // the frames of the fields and buttons of the last row
+            egui::Shape::Rect(r) if r.rect.height() < 40.0 && r.rect.bottom() > bottom - 40.0 => {
+                Some(r.rect.bottom())
+            }
+            _ => None,
+        });
+        let lowest = frames.fold(0.0, f32::max);
+        assert!(lowest > 0.0 && lowest < bottom - 1.0, "{lowest} {bottom}");
+    }
+    let (first, last) = (heights[1], heights[39]);
+    assert!((first - last).abs() < 0.5, "{heights:?}");
 }
 
 /// T43.4c: "Decode selection" in the row under the bar runs the scan and decoding, the playback gives the text to the window as
@@ -3561,7 +4096,7 @@ fn the_run_row_decodes_a_file_and_plays_it_into_the_window() {
 /// double click clears it.
 #[test]
 fn a_shift_drag_in_the_picture_selects_the_stretch_and_the_band() {
-    let d = std::env::temp_dir().join(format!("cw-app-wideselect-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-wideselect-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-select", Settings::default());
@@ -3628,7 +4163,7 @@ fn a_shift_drag_in_the_picture_selects_the_stretch_and_the_band() {
 
 #[test]
 fn the_map_moves_the_time_only_and_a_double_click_leaves_the_marker() {
-    let d = std::env::temp_dir().join(format!("cw-app-widemap-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widemap-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-map", Settings::default());
@@ -3692,7 +4227,7 @@ fn the_map_moves_the_time_only_and_a_double_click_leaves_the_marker() {
 
 #[test]
 fn the_data_of_the_file_start_closed_so_that_they_do_not_cover_the_picture() {
-    let d = std::env::temp_dir().join(format!("cw-app-wideinfo-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-wideinfo-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-info", Settings::default());
@@ -3711,7 +4246,7 @@ fn the_data_of_the_file_start_closed_so_that_they_do_not_cover_the_picture() {
 
 #[test]
 fn a_live_source_started_over_an_open_file_keeps_its_index_and_its_view() {
-    let d = std::env::temp_dir().join(format!("cw-app-widelive-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-widelive-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("wide-live", Settings::default());
@@ -3752,7 +4287,7 @@ fn a_live_source_started_over_an_open_file_keeps_its_index_and_its_view() {
 /// when the file closes; the area (the profile) is not touched.
 #[test]
 fn an_iq_file_takes_the_all_view_and_the_view_comes_back_when_it_closes() {
-    let d = std::env::temp_dir().join(format!("cw-app-iqmode-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-iqmode-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("iq-mode", Settings::default());
@@ -3886,7 +4421,7 @@ fn the_second_opinion_switch_says_why_it_is_off_and_works_in_every_area() {
 /// T48.5b: an IQ file being decoded greys the switch out with its own reason (as the page does), whatever else holds.
 #[test]
 fn an_iq_file_greys_the_rolling_switch_out_with_its_own_reason() {
-    let d = std::env::temp_dir().join(format!("cw-app-rolling-iq-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-rolling-iq-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("rolling-iq", Settings::default());
@@ -3919,7 +4454,7 @@ fn the_reception_state_follows_what_the_window_has() {
     let i = app.rx_inputs();
     assert!(!i.running && !i.file && !i.overload && !i.started);
     // a file plays (an engine without a capture, SDR or band): its overload is not a state
-    let wav = std::env::temp_dir().join(format!("cw-app-rx-state-{}.wav", std::process::id()));
+    let wav = cw_testkit::temp_dir().join(format!("cw-app-rx-state-{}.wav", std::process::id()));
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
@@ -3937,7 +4472,7 @@ fn the_reception_state_follows_what_the_window_has() {
 #[test]
 fn an_iq_file_that_plays_in_the_wide_view_is_a_file_for_the_reception_state() {
     use crate::rxstate::{rx_state, RxState};
-    let d = std::env::temp_dir().join(format!("cw-app-rx-iq-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-rx-iq-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(&d).unwrap();
     let mut app = app_in("rx-iq", Settings::default());
@@ -4578,7 +5113,7 @@ fn tab_and_the_arrows_in_the_mark_window_never_leave_it_and_esc_gives_the_focus_
 #[test]
 fn a_mark_window_left_open_to_the_end_of_the_run_is_saved_with_its_text() {
     use cw_engine::eventlog::{read_log, LogRecord};
-    let d = std::env::temp_dir().join(format!("cw-app-markwin-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-markwin-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     let mut app = app_in("mark-end", Settings::default());
     app.session = Some(
@@ -4734,7 +5269,7 @@ fn a_mark_window_saved_at_the_end_of_the_run_gives_the_focus_back_to_its_opener(
 
 /// A mono file of silence of `seconds` at 8 kHz, in a folder of the test.
 fn silent_file(dir: &str, name: &str, seconds: usize) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cw-app-{}-{dir}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-{}-{dir}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let wav = d.join(name);
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * seconds], 8000).unwrap();
@@ -4834,7 +5369,7 @@ fn a_paused_file_keeps_its_place_and_an_ended_one_leaves_start_to_the_capture() 
 fn a_24_bit_file_plays_as_audio_and_the_channel_setting_applies_to_a_file() {
     // T55.2: a 24-bit mono file plays (it was refused with a message that said 24-bit is supported)
     let mut app = app_in("wav24", Settings::default());
-    let d = std::env::temp_dir().join(format!("cw-app-{}-wav24-d", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-app-{}-wav24-d", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let frames = 8000usize;
     let mut v = b"RIFF".to_vec();
@@ -5105,8 +5640,14 @@ fn the_buttons_of_the_queue_stand_over_the_exchange_card_and_act() {
         let found = all.iter().find(|t| t.0 == text);
         found.unwrap_or_else(|| panic!("{text} is not drawn")).1
     };
+    // before the first station the card is one line, with the exchange card right under it (T67.33a)
     frame(&mut app, vec![]);
-    let empty = at(&frame(&mut app, vec![]), txt().sap_q_next);
+    let all = frame(&mut app, vec![]);
+    let drawn = |all: &[(String, egui::Rect)], text: &str| all.iter().any(|t| t.0 == text);
+    assert!(drawn(&all, txt().next_empty) && !drawn(&all, txt().sap_q_next));
+    let title = at(&all, txt().next_title);
+    let card = at(&all, txt().card_exchange);
+    assert!(card.top() - title.top() < 70.0, "{title:?} {card:?}");
     // a session that hears silence (a list of a stopped receiver proposes nothing) and a station that has called CQ
     let mut cfg = Settings::default().to_engine_config(8000);
     cfg.decoder = DecoderKind::Classic;
@@ -5128,6 +5669,17 @@ fn the_buttons_of_the_queue_stand_over_the_exchange_card_and_act() {
         t += 0.2;
     }
     app.state.stream_time_s = t;
+    frame(&mut app, vec![]);
+    let first = at(&frame(&mut app, vec![]), txt().sap_q_next);
+    // the stations are gone (a retune): the card stays open and its buttons where they are
+    let heard = app.state.radar.clone();
+    app.state.radar.reset();
+    frame(&mut app, vec![]);
+    let all = frame(&mut app, vec![]);
+    assert!(drawn(&all, txt().next_none) && !drawn(&all, txt().next_empty));
+    let empty = at(&all, txt().sap_q_next);
+    assert!((first.top() - empty.top()).abs() < 0.5);
+    app.state.radar = heard;
     for collapsed in [false, true] {
         app.extra.radar_collapsed = collapsed;
         frame(&mut app, vec![]);
@@ -5158,9 +5710,15 @@ fn the_buttons_of_the_queue_stand_over_the_exchange_card_and_act() {
     app.extra.radar_collapsed = false;
     frame(&mut app, vec![]);
     assert!(!app.radar_reveal, "the open card has taken it");
+    // the session ends without a station: one line again
+    app.state.radar.reset();
+    app.worker = None;
+    frame(&mut app, vec![]);
+    let all = frame(&mut app, vec![]);
+    assert!(drawn(&all, txt().next_empty) && !drawn(&all, txt().sap_q_next));
 }
 
-/// The card of the next stations has one height whatever it says: the buttons and the cards under it stay where they are (decision
+/// The card of the next stations has one height whatever it says, once it is open: the buttons and the cards under it stay where they are (decision
 /// 2026-12-22), with three stations or none, a lost or a pinned one, one left out, and whatever the check of the radio says.
 #[test]
 fn the_card_of_the_next_stations_keeps_its_height_and_its_buttons() {
@@ -5189,6 +5747,11 @@ fn the_card_of_the_next_stations_keeps_its_height_and_its_buttons() {
         tone: crate::rig::NoteTone::Warn,
         sdr_off: false,
         home: None,
+    };
+    // the card may show another callsign for a station: its line takes the place of the level (T67.20)
+    let shown = |r: &cw_lang::radar::RadarRow| {
+        let (shown, read) = ("DL1ABC".into(), "DL1ABD".into());
+        (r.channel, cw_lang::exch_card::ListedCall { shown, read })
     };
     for window_h in [900.0, 690.0] {
         for radio in [false, true] {
@@ -5222,6 +5785,7 @@ fn the_card_of_the_next_stations_keeps_its_height_and_its_buttons() {
                     )),
                     ..Default::default()
                 };
+                let listed = rows.iter().take(k).map(shown).collect();
                 let mut h = 0.0;
                 let mut out = ctx.run_ui(input, |ui| {
                     ui.set_width(300.0);
@@ -5232,6 +5796,8 @@ fn the_card_of_the_next_stations_keeps_its_height_and_its_buttons() {
                             &view,
                             radio.then_some(&here),
                             &|r| format!("{:.0}", r.freq_hz),
+                            &listed,
+                            true,
                             &theme,
                         )
                     });
@@ -5561,7 +6127,7 @@ fn the_check_after_a_tuning_says_who_is_there_and_the_queue_goes_on() {
     use crate::rig::NoteTone::{Good, Warn};
     use cw_engine::eventlog::{read_log, LogRecord};
     let mut app = app_in("tune-check", Settings::default());
-    let dir = std::env::temp_dir().join(format!("cw-app-tune-check-log-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-app-tune-check-log-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     app.extra.workspace = crate::workspace::Workspace::Contest.as_str().into();
     app.state.radar_on = true;
@@ -6281,7 +6847,7 @@ fn the_panel_goes_on_listening_at_the_place_and_a_key_shows_the_others() {
 /// FUNC7.5: a settings file that can be neither read nor renamed is not written over, neither by a change nor at the exit.
 #[test]
 fn an_unreadable_settings_file_that_cannot_be_set_aside_stays() {
-    let dir = std::env::temp_dir().join(format!("cw-app-held-{}", std::process::id()));
+    let dir = cw_testkit::temp_dir().join(format!("cw-app-held-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("s.json.bak/full")).unwrap(); // the rename to .bak fails
     let path = dir.join("s.json");
     std::fs::write(&path, b"\xff precious").unwrap();
@@ -6307,4 +6873,218 @@ fn an_unreadable_settings_file_that_cannot_be_set_aside_stays() {
     assert!(!told(&app) && app.settings_note.is_some());
     assert!(Settings::load_checked(&path).1.is_none() && path.exists());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// T67.38a (finding 2): a station at 1100 Hz while the decoder listens at 600 Hz gets one line in the empty text area, after ten seconds, in the
+/// one-signal view of CW only, and it goes with the first letter.
+#[test]
+fn a_clear_signal_at_another_tone_is_named_in_the_empty_text_area_only() {
+    let mut app = app_in("elsewhere", Settings::default());
+    app.mode = ModeChoice::Single;
+    app.extra.rtty_enabled = false;
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 800],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+    app.test_live = true;
+    app.sent_freq_hz = 600.0;
+    // the key goes down for 0.16 s and up for 0.13 s
+    let keyed = |app: &mut CwApp, from: usize, to: usize| {
+        for row in from..to {
+            let mut power = vec![1e-6f32; 513];
+            if row % 9 < 5 {
+                power[180..=182].copy_from_slice(&[1e-3, 1e-2, 1e-3]);
+            }
+            app.state.apply(EngineEvent::Spectrum {
+                time_s: (row as f64 + 0.5) * 0.032,
+                power,
+            });
+        }
+        app.state.stream_time_s = to as f64 * 0.032;
+    };
+    keyed(&mut app, 0, 250);
+    assert_eq!(app.elsewhere_line(), None, "eight seconds");
+    keyed(&mut app, 250, 420);
+    let line = crate::strings::fill(txt().tone_elsewhere, &["1410"]);
+    assert_eq!(app.elsewhere_line().as_deref(), Some(line.as_str()));
+    let span = app.extra.wf_span.clone();
+    app.extra.wf_span = "cw".into(); // 300 to 1200 Hz
+    assert_eq!(app.elsewhere_line(), None, "not in the picture");
+    app.extra.wf_span = "wide".into(); // to 2000 Hz
+    assert_eq!(app.elsewhere_line().as_deref(), Some(line.as_str()));
+    app.extra.wf_span = span;
+    app.mode = ModeChoice::Multi;
+    assert_eq!(app.elsewhere_line(), None, "every signal is decoded there");
+    app.mode = ModeChoice::Single;
+    app.extra.rtty_enabled = true;
+    assert_eq!(app.elsewhere_line(), None, "RTTY");
+    app.extra.rtty_enabled = false;
+    // T67.46b: also with a file that plays
+    app.test_live = false;
+    assert_eq!(app.elsewhere_line().as_deref(), Some(line.as_str()));
+    app.test_live = true;
+    app.sent_freq_hz = 1410.0;
+    assert_eq!(app.elsewhere_line(), None, "the operator clicked it");
+    app.sent_freq_hz = 600.0;
+    assert!(app.elsewhere_line().is_some());
+    app.state.apply(EngineEvent::ChannelOpened {
+        channel: 0,
+        freq_hz: 600.0,
+        time_s: 13.0,
+    });
+    let letter = cw_core::token::encode("E").unwrap()[0];
+    app.state.apply(EngineEvent::Char {
+        channel: 0,
+        ch: cw_core::decoder::DecodedChar::new(letter, 13.4, 1.0),
+    });
+    assert_eq!(app.elsewhere_line(), None, "a letter came");
+    keyed(&mut app, 420, 900);
+    assert_eq!(app.elsewhere_line(), None, "the text stands there");
+}
+
+/// T67.46b (A6, A10): the empty text field says how to begin before the first start, and with a silent or too quiet input what to check, also in a small
+/// window whose status bar hides it; with text there it says nothing.
+#[test]
+fn t6746b_the_empty_text_field_says_how_to_begin_and_that_no_sound_comes() {
+    use crate::statusbar::SILENT_DBFS;
+    let mut app = app_in("empty-text", Settings::default());
+    assert_eq!(app.empty_text_line().as_deref(), Some(txt().tut_begin_text));
+    app.mode = crate::settings::ModeChoice::Multi;
+    assert_eq!(
+        app.empty_text_line(),
+        None,
+        "many signals: nothing to click"
+    );
+    app.mode = crate::settings::ModeChoice::Single;
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let source = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 800],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, source).unwrap().0);
+    app.test_live = true;
+    app.state.stream_time_s = 5.0;
+    let at = |app: &mut CwApp, s: f64, dbfs: f32| {
+        app.state.input_peak_dbfs = dbfs;
+        app.level_clock.tick(s, true, dbfs);
+        app.ui_time_s = s;
+    };
+    at(&mut app, 1.0, -20.0);
+    assert_eq!(app.empty_text_line(), None, "it hears and waits");
+    at(&mut app, 2.0, SILENT_DBFS);
+    at(&mut app, 20.0, SILENT_DBFS);
+    let silent = app.empty_text_line().unwrap_or_default();
+    assert_eq!(silent.to_lowercase(), txt().level_silent.to_lowercase());
+    assert!(silent.starts_with(char::is_uppercase), "{silent}");
+    app.extra.rtty_enabled = true;
+    assert_eq!(
+        app.empty_text_line(),
+        Some(silent),
+        "RTTY hears nothing too"
+    );
+    assert!(app.empty_text_warns());
+    app.extra.rtty_enabled = false;
+    at(&mut app, 21.0, -20.0);
+    assert_eq!(app.empty_text_line(), None, "the sound is back");
+    // stopped after a start: how to begin is known
+    app.worker = None;
+    assert_eq!(app.empty_text_line(), None);
+}
+
+/// T67.38a (finding 5): no sound at all for five seconds: the place of the level says so and the speed is "--"; a file may be silent.
+#[test]
+fn an_input_without_any_sound_is_named_and_shows_no_speed() {
+    use crate::statusbar::{level_place_text, LevelWord, SILENT_DBFS};
+    let mut app = app_in("no-sound", Settings::default());
+    let mut cfg = Settings::default().to_engine_config(8000);
+    cfg.decoder = DecoderKind::Classic;
+    let silence = Box::new(crate::demo::DemoSource::with_rate(
+        vec![0.0; 800],
+        1.0,
+        8000,
+    ));
+    app.worker = Some(Worker::spawn(cfg, silence).unwrap().0);
+    app.test_live = true;
+    app.state.apply(EngineEvent::ChannelOpened {
+        channel: 0,
+        freq_hz: 600.0,
+        time_s: 0.0,
+    });
+    app.state.channels[0].wpm = Some(24.0);
+    app.state.stream_time_s = 20.0;
+    app.state.input_peak_dbfs = -20.0;
+    app.level_clock.tick(10.0, true, -20.0);
+    app.ui_time_s = 10.0;
+    assert_eq!(app.current_wpm_text(), "24");
+    app.state.input_peak_dbfs = SILENT_DBFS;
+    app.level_clock.tick(14.9, true, SILENT_DBFS);
+    app.ui_time_s = 14.9;
+    assert_eq!(app.level_word_now(), None, "a moment of silence");
+    assert_eq!(app.current_wpm_text(), "24");
+    app.ui_time_s = 15.0;
+    assert_eq!(app.level_word_now(), Some(LevelWord::Silent));
+    assert_eq!(level_place_text(LevelWord::Silent), txt().level_silent);
+    assert_eq!(app.current_wpm_text(), txt().no_wpm);
+    // the sentence is read whole in the lowest window with the longest name of an input: it stands before all that is cut at the right
+    app.source_rate = Some(48_000);
+    app.input_name =
+        "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)".into();
+    fn right_of(shape: &egui::Shape, text: &str) -> Option<f32> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.visual_bounding_rect().right())
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|s| right_of(s, text)),
+            _ => None,
+        }
+    }
+    for lang in crate::strings::Lang::ALL {
+        crate::strings::with_lang(lang, || {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 40.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.status_bar(ui);
+            });
+            let seen = out.shapes.iter().find_map(|s| {
+                let right = right_of(&s.shape, txt().level_silent)?;
+                Some(right <= s.clip_rect.right())
+            });
+            assert_eq!(seen, Some(true), "{lang:?}");
+            out.textures_delta.clear();
+        });
+    }
+    app.test_live = false;
+    assert_eq!(app.level_word_now(), None, "a file");
+    assert_eq!(app.current_wpm_text(), "24");
+}
+
+/// T67.38a (finding 18): the card "Next stations" names an RTTY station by the tone of the Mark field, in both polarities; CW stays as it is.
+#[test]
+fn an_rtty_station_is_named_by_its_mark_as_in_the_field() {
+    let mut app = app_in("rtty-mark-name", Settings::default());
+    app.extra.rtty.center_hz = 2210.0;
+    app.extra.rtty.shift_hz = 170.0;
+    let mut bank = cw_lang::radar::RadarBoard::default();
+    bank.on_opened(1, 2210.0, 0.0);
+    let mut row = bank.rows(1.0, true).remove(0);
+    row.mode = cw_lang::radar::RadarMode::Rtty;
+    for (reverse, says) in [(false, "2125 Hz"), (true, "2295 Hz")] {
+        app.extra.rtty.reverse = reverse;
+        assert_eq!(app.station_place(&row), says);
+        assert_eq!(says, format!("{:.0} Hz", app.extra.rtty.mark_hz()));
+    }
+    row.mode = cw_lang::radar::RadarMode::Cw;
+    assert_eq!(app.station_place(&row), "2210 Hz");
 }

@@ -20,7 +20,7 @@ fn fails_with(args: &[&str], word: &str) {
 }
 
 fn clip(tag: &str) -> String {
-    let d = std::env::temp_dir().join(format!("cw-cli-args-{}-{tag}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-cli-args-{}-{tag}", std::process::id()));
     let o = cli(&[
         "gen",
         "--out",
@@ -107,7 +107,7 @@ fn bridge_sdr_dial_outside_the_api_range_is_refused() {
 #[test]
 fn bench_without_clips_and_empty_gate_compare_fail() {
     fails_with(&["bench", "--clips", "0"], "--clips");
-    let d = std::env::temp_dir().join(format!("cw-cli-args-gate-{}", std::process::id()));
+    let d = cw_testkit::temp_dir().join(format!("cw-cli-args-gate-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let f = d.join("empty.json");
     std::fs::write(
@@ -117,6 +117,12 @@ fn bench_without_clips_and_empty_gate_compare_fail() {
     .unwrap();
     let p = f.to_str().unwrap();
     fails_with(&["gate-compare", p, p], "no cells");
+}
+
+#[test]
+fn bench_hears_later_sound_only_in_conversations_with_a_second_opinion() {
+    let bench = ["bench", "--suite", "synthetic-v1", "--later-sound"];
+    fails_with(&bench, "--later-sound needs --rolling and --second-lm");
 }
 
 #[test]

@@ -453,6 +453,15 @@ pub struct ContextArgs {
     /// also what a hand keyed and the network is sure of. Off by default; the programs have it on.
     #[arg(long, value_name = "FILE")]
     pub second_lm: Option<PathBuf>,
+    /// With `--rolling --second-lm`: a segment is read again when two seconds of the sound after it have come, not as soon as it is over (T74.1b; SPEC §35,
+    /// "Dźwięk za granicą"). For the general profile. Off by default, as in the programs.
+    #[arg(long)]
+    pub later_sound: bool,
+    /// Conversations that are not in English, for `--second-lm` with `--rolling` (T74.5): their language model
+    /// (`models/lm-ragchew-foreign-v2.json`). The second opinion takes it in place of `--lm` once the words of the station have told that it speaks
+    /// another language. Without `--rolling` it is not used.
+    #[arg(long, value_name = "FILE")]
+    pub second_foreign: Option<PathBuf>,
     /// Word list and rewards of the word scorer (T48.7).
     #[command(flatten)]
     pub words: WordsArgs,
@@ -563,13 +572,22 @@ pub fn rolling_applies(profile: &ContextProfile) -> bool {
 }
 
 /// The second opinion of `--second-lm`: every transmission that needs one is read again, however long it takes; with `--rolling` it
-/// knows conversations as well, as in the programs. A transmission is read in parts, as for one station in the programs.
-pub(crate) fn second_opinion(lm: Option<&Path>, rolling: bool) -> Option<SecondOpinion> {
+/// knows conversations as well, as in the programs. A transmission is read in parts, as in the programs.
+/// `foreign` = the file of `--second-foreign`, `later_sound` = [`SecondOpinion::later_sound`].
+pub(crate) fn second_opinion(
+    lm: Option<&Path>,
+    rolling: bool,
+    foreign: Option<&Path>,
+    later_sound: bool,
+) -> Option<SecondOpinion> {
     lm.map(|p| SecondOpinion {
         lm_path: p.to_path_buf(),
         at_once: 0,
         talk: rolling,
         in_parts: true,
+        later_sound,
+        one_station: true,
+        foreign: foreign.map(Path::to_path_buf),
     })
 }
 
@@ -593,11 +611,11 @@ impl ContextArgs {
     }
 
     /// [`ContextArgs::config`] for the tracks of a band (the `iq` commands of `cw-lab`): the second opinion reads whole transmissions, as the
-    /// programs do there. With `parts` it reads them in parts, as the programs do for one station; an error without `--second-lm`.
+    /// programs do there. With `parts` it reads them in parts, as the live programs do; an error without `--second-lm`.
     pub fn config_of_tracks(&self, parts: bool) -> Result<Option<ContextConfig>> {
         let mut config = self.config()?;
         match config.as_mut().and_then(|c| c.second.as_mut()) {
-            Some(second) => second.in_parts = parts,
+            Some(second) => (second.in_parts, second.one_station) = (parts, false),
             None if parts => bail!("--second-parts needs --second-lm"),
             None => {}
         }
@@ -633,8 +651,17 @@ impl ContextArgs {
             if self.second_lm.is_some() {
                 bail!("--second-lm needs --context");
             }
+            if self.second_foreign.is_some() {
+                bail!("--second-foreign needs --second-lm");
+            }
+            if self.later_sound {
+                bail!("--later-sound needs --context");
+            }
             self.words.need_context()?;
             return Ok(None);
+        }
+        if self.later_sound && !(self.rolling && self.second_lm.is_some()) {
+            bail!("--later-sound needs --rolling and --second-lm");
         }
         check_context_weights(self.lm_weight, self.call_bonus)?;
         let lm_path = self.lm.clone().context("--context needs --lm FILE")?;
@@ -656,6 +683,9 @@ impl ContextArgs {
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         };
         let rolling = self.rolling && rolling_applies(&profile);
+        if self.second_foreign.is_some() && self.second_lm.is_none() {
+            bail!("--second-foreign needs --second-lm");
+        }
         self.words.check()?;
         let mut cfg = ContextConfig {
             cty_path: self.cty.clone(),
@@ -674,7 +704,12 @@ impl ContextArgs {
             abbrev_path: None,
             word_bonus: 0.0,
             word_letter_bonus: 0.0,
-            second: second_opinion(self.second_lm.as_deref(), rolling),
+            second: second_opinion(
+                self.second_lm.as_deref(),
+                rolling,
+                self.second_foreign.as_deref(),
+                self.later_sound,
+            ),
         };
         self.words.apply(&mut cfg);
         cfg.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -812,6 +847,8 @@ mod tests {
             memory: false,
             rolling: false,
             second_lm: None,
+            later_sound: false,
+            second_foreign: None,
             words: WordsArgs::default(),
         }
     }
@@ -834,7 +871,30 @@ mod tests {
             assert!(parts(a.config().unwrap()));
             assert!(!parts(a.config_of_tracks(false).unwrap()));
             assert!(parts(a.config_of_tracks(true).unwrap()));
+            // where another station is close the first reading stays, but only for one station
+            let one = |c: Option<ContextConfig>| c.unwrap().second.unwrap().one_station;
+            assert!(one(a.config().unwrap()));
+            assert!(!one(a.config_of_tracks(false).unwrap()));
+            assert!(!one(a.config_of_tracks(true).unwrap()));
         }
+    }
+
+    #[test]
+    fn a_conversation_hears_what_comes_after_a_segment_only_when_told_to() {
+        let mut a = ctx_args();
+        a.later_sound = true;
+        assert!(a.config().is_err());
+        a.context = true;
+        a.lm = Some(PathBuf::from("lm.json"));
+        let missing = "--later-sound needs --rolling and --second-lm";
+        assert_eq!(a.config().unwrap_err().to_string(), missing);
+        a.second_lm = Some(PathBuf::from("models/lm-v1.json"));
+        assert_eq!(a.config().unwrap_err().to_string(), missing);
+        a.rolling = true;
+        let later = |a: &ContextArgs| a.config().unwrap().unwrap().second.unwrap().later_sound;
+        assert!(later(&a));
+        a.later_sound = false;
+        assert!(!later(&a));
     }
 
     #[test]
@@ -852,7 +912,15 @@ mod tests {
             (Some(second.lm_path), second.at_once),
             (a.second_lm.clone(), 0)
         );
+        a.second_foreign = Some(PathBuf::from("foreign.json"));
+        let second = a.config().unwrap().unwrap().second.unwrap();
+        assert_eq!(second.foreign, a.second_foreign);
         a.second_lm = None;
+        assert_eq!(
+            a.config().unwrap_err().to_string(),
+            "--second-foreign needs --second-lm"
+        );
+        a.second_foreign = None;
         assert_eq!(a.config().unwrap().unwrap().second, None);
     }
 

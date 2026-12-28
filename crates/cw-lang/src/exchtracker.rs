@@ -6,14 +6,18 @@ use crate::cty::CtyTable;
 use crate::exchange::{cut_number, is_report, ExchangeFormat};
 use crate::over::OverTracker;
 use crate::profile::valid_call;
+use crate::rest::RestMeter;
 use crate::roles::{Evidence, Role};
+use crate::runname::RunNames;
 use crate::sender::{
     is_operator_call, may_be_station, same_station, Attribution, SenderRule, CQ_CALL_MEMORY_S,
 };
 use crate::turns::FastTurns;
+use crate::wf_letters::Stamp;
 use crate::wordfeed::{ChannelWords, Word};
-use crate::words::is_call_lookalike;
+use crate::words::{is_call_lookalike, PROC_WORDS};
 use cw_core::decoder::DecodedChar;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The gap constants live in [`crate::over`] (re-exported here for the users that always had them from this module).
@@ -34,12 +38,13 @@ pub struct ExchangeView {
     pub field: Option<String>,
     /// How many times it was heard.
     pub field_seen: u32,
+    /// It was heard so in more than one transmission (T67.45): `128 128` of one hand is one reading.
+    pub field_again: bool,
     /// Up to two other values (most heard first, then the newest).
     pub field_alts: Vec<String>,
     /// Stream time of the last word of the exchange.
     pub t_last: f64,
-    /// Stream time of the start of the transmission the exchange began in: the time the text shows for its paragraph (the
-    /// list of previous exchanges uses it, so that a line is found in the text by its time).
+    /// Stream time of the start of the transmission the exchange began in: the time the text shows for its paragraph.
     pub t_start: f64,
     /// Stream time of the start of its first word. Fast stations make no pauses: the exchanges of many contacts are in one paragraph.
     pub t_first: f64,
@@ -52,6 +57,10 @@ pub struct ExchangeView {
     pub zone_note: Option<ZoneNote>,
     /// True when `call` is the sender the text names (`<to> DE <from>`), not just the callsign heard last.
     pub call_is_sender: bool,
+    /// What the text has as the sender where `call` is another callsign, that of the list: a correction, or another station one letter away (T67.46d).
+    pub read: Option<String>,
+    /// The callsign was read so more than once in the contact: no similar one takes its place (T67.46a).
+    pub call_repeated: bool,
     /// The card is pinned to the CQ station: this is the
     /// CQ station's exchange, not the last one heard (L7-B2).
     pub pinned: bool,
@@ -106,6 +115,10 @@ struct Value {
     text: String,
     seen: u32,
     t: f64,
+    /// The transmission in which it was heard first ([`SenderRule::turn_no`]).
+    turn: u32,
+    /// Another transmission had it too.
+    again: bool,
 }
 
 /// The readings of a field, most heard first; a tie goes to the newer value.
@@ -129,6 +142,8 @@ struct Current {
     t_first: f64,
     /// The sender of the exchange (as received), by the rule of [`crate::sender`].
     sender: Option<String>,
+    /// The callsign in `sender` was read so more than once in the contact.
+    repeated: bool,
     /// The card is pinned to the CQ station and this is its exchange.
     pinned: bool,
     /// The callsign that stood in front of the report (as received): another one in front of the next report is another QSO.
@@ -152,6 +167,7 @@ impl Current {
             report: self.report.clone(),
             field: order.first().map(|v| v.text.clone()),
             field_seen: order.first().map_or(0, |v| v.seen),
+            field_again: order.first().is_some_and(|v| v.again),
             field_alts: order
                 .iter()
                 .skip(1)
@@ -164,6 +180,11 @@ impl Current {
             zone_ok: None,
             zone_note: None,
             call_is_sender: self.sender.is_some(),
+            read: self
+                .sender
+                .clone()
+                .filter(|s| self.call.as_ref() != Some(s)),
+            call_repeated: self.repeated && self.call == self.sender,
             pinned: self.pinned,
             role: self.role,
             evidence: self.evidence,
@@ -179,26 +200,29 @@ impl Current {
         }
     }
 
-    fn vote(&mut self, text: &str, t: f64) {
-        vote_in(&mut self.values, text, t);
+    fn vote(&mut self, text: &str, t: f64, turn: u32) {
+        vote_in(&mut self.values, text, t, turn);
     }
 
-    fn vote2(&mut self, text: &str, t: f64) {
-        vote_in(&mut self.values2, text, t);
+    fn vote2(&mut self, text: &str, t: f64, turn: u32) {
+        vote_in(&mut self.values2, text, t, turn);
     }
 }
 
-/// One more hearing of `text` among the readings of a field.
-fn vote_in(values: &mut Vec<Value>, text: &str, t: f64) {
+/// One more hearing of `text` among the readings of a field, in the transmission `turn`.
+fn vote_in(values: &mut Vec<Value>, text: &str, t: f64, turn: u32) {
     match values.iter_mut().find(|v| v.text == text) {
         Some(v) => {
             v.seen += 1;
             v.t = t;
+            v.again |= v.turn != turn;
         }
         None => values.push(Value {
             text: text.to_string(),
             seen: 1,
             t,
+            turn,
+            again: false,
         }),
     }
 }
@@ -208,6 +232,10 @@ fn vote_in(values: &mut Vec<Value>, text: &str, t: f64) {
 pub(crate) struct ExchangeTracker {
     format: ExchangeFormat,
     words: ChannelWords,
+    /// The silences between the words of the channels that are open.
+    rests: BTreeMap<u32, RestMeter>,
+    /// When the decoder stamps a letter; `None`: RTTY, whose letters say nothing of the key.
+    stamp: Option<Stamp>,
     cur: Option<Current>,
     call: Option<String>,
     /// Shared with the copies of the tracker: a card that reads its text again ([`crate::reread`]) is copied with each transmission.
@@ -248,6 +276,8 @@ pub(crate) struct ExchangeTracker {
     /// The operator ran (the CQ station was the operator) and when last something was heard of that run: the run area keeps
     /// his callsign while the run goes on, however long ago the CQ was (RC-7).
     own_run_t: Option<f64>,
+    /// The operator's callsign was heard while another station ran ([`ExchangeTracker::own_contact`]).
+    own_contact: Option<OwnContact>,
     /// The line of the last `CQ` (RTTY, T38.6b review 4): `None` when no `CQ` line is open, `Some(false)` while it has no word of
     /// the shape of a callsign, `Some(true)` once it has one (`CQ TEST DL1A,`, the call garbled). A line break after such a line
     /// ends the window even before a `DE`, since the `DE` line is then the caller's.
@@ -270,6 +300,12 @@ pub(crate) struct ExchangeTracker {
     /// The callsign that a station signed its transmission with last, the end of that, and whether it signed the one before with it too
     /// ([`ExchangeTracker::signed`]).
     signed: Option<(String, f64, bool)>,
+    /// The callsigns that the station that calls CQ was read with ([`ExchangeTracker::certain_run`]).
+    run_names: RunNames,
+    /// When the transmission of the last word began, a short rest of the key too, and the last `CQ` in it (without one the same).
+    turn_from: (f64, f64),
+    /// The last word, if it was the callsign of the station that calls CQ.
+    after_run: Option<String>,
     /// What was heard since the callsign in `alone`.
     calling: Calling,
     /// The last callsign that was a transmission of its own, and its end.
@@ -278,6 +314,33 @@ pub(crate) struct ExchangeTracker {
     alone_before: Option<(String, f64)>,
     /// The callsign in `alone` when its station sent the newest report, and the end of that report ([`ExchangeTracker::sent_alone`]).
     reported: Option<(String, f64)>,
+}
+
+/// A contact of the operator with the station that runs: his callsign was heard (T67.46a).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OwnContact {
+    /// When it was heard first, stream time.
+    from_s: f64,
+    /// When it was heard last.
+    pub last_s: f64,
+    /// When another caller was heard after it.
+    until_s: Option<f64>,
+}
+
+impl OwnContact {
+    /// Whether the exchange `v`, whose sender is not known, is the operator's: nobody else called in between.
+    pub fn has(&self, v: &ExchangeView) -> bool {
+        v.role != Role::Run
+            && !v.call_is_sender
+            && v.report.is_some()
+            && v.t_first > self.from_s
+            && self.until_s.is_none_or(|t| v.t_first < t)
+    }
+
+    /// Whether the exchange `v` ended before the contact began: it is that of another one.
+    pub fn is_after(&self, v: &ExchangeView) -> bool {
+        v.t_last < self.from_s
+    }
 }
 
 /// A report that waits for the word after it.
@@ -292,6 +355,9 @@ struct Waiting {
 
 /// How many callsigns that were only called the tracker keeps ([`ExchangeTracker::only_called`]).
 const CALLED_KEPT: usize = 8;
+/// So many finished exchanges are kept, four times as many as anyone asks for ([`crate::qso::AREA_SCAN`], [`crate::quiz::SESSION_SCAN`]): the card of a
+/// whole band finishes tens of thousands in a contest of two days, and it is copied with each transmission that waits for a second opinion (T67.35).
+const HISTORY_KEPT: usize = 256;
 
 /// The words read of a transmission that a station signs with its callsign (`TU SP5QTH TEST`), each with the end of the last one.
 #[derive(Clone, Debug, Default)]
@@ -410,6 +476,8 @@ impl ExchangeTracker {
         ExchangeTracker {
             format,
             words: ChannelWords::new(),
+            rests: BTreeMap::new(),
+            stamp: Some(Stamp::AfterEnd),
             cur: None,
             call: None,
             history: Vec::new(),
@@ -429,6 +497,7 @@ impl ExchangeTracker {
             turns: FastTurns::default(),
             run_before_forget: None,
             own_run_t: None,
+            own_contact: None,
             cq_line_call: None,
             qso_ends: 0,
             exch_ends: 0,
@@ -439,6 +508,9 @@ impl ExchangeTracker {
             called: std::collections::VecDeque::new(),
             signing: Signing::No,
             signed: None,
+            run_names: RunNames::default(),
+            turn_from: (0.0, 0.0),
+            after_run: None,
             calling: Calling::No,
             alone: None,
             alone_before: None,
@@ -513,6 +585,10 @@ impl ExchangeTracker {
         self.forgot_at = Some(self.now_s);
         self.forgot_armed = false;
         self.own_run_t = None;
+        // his contact stays on the card as the exchanges do, and nothing that comes later belongs to it
+        if let Some(c) = self.own_contact.as_mut() {
+            c.until_s.get_or_insert(self.now_s);
+        }
         if let Some(old) = self.side.take() {
             self.finish(old.view());
         }
@@ -538,6 +614,7 @@ impl ExchangeTracker {
         self.run_before_forget = None;
         self.call = None;
         (self.signing, self.signed) = (Signing::No, None);
+        self.run_names.clear();
         (self.calling, self.reported) = (Calling::No, None);
         (self.alone, self.alone_before) = (None, None);
     }
@@ -604,6 +681,19 @@ impl ExchangeTracker {
         self.own_call.as_deref()
     }
 
+    /// When the decoder stamps its letters: by default as the neural decoder does; `None` for RTTY.
+    pub fn set_stamp(&mut self, stamp: Option<Stamp>) {
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.rests.clear();
+        }
+    }
+
+    /// See [`ExchangeTracker::set_stamp`].
+    pub fn stamp(&self) -> Option<Stamp> {
+        self.stamp
+    }
+
     /// The country table: in a contest with CQ zones it tells whose a zone is that both stations of a contact may have sent ([`SenderRule::set_zones`]).
     pub fn set_zones(&mut self, zones: Option<&Arc<CtyTable>>) {
         self.zones = zones.cloned();
@@ -624,7 +714,9 @@ impl ExchangeTracker {
             let called = std::mem::take(&mut self.called);
             let turns = std::mem::take(&mut self.turns);
             let zones = self.zones.take();
+            let stamp = self.stamp;
             *self = ExchangeTracker::new(format);
+            self.stamp = stamp;
             self.set_zones(zones.as_ref());
             self.called = called;
             self.turns = turns;
@@ -650,14 +742,32 @@ impl ExchangeTracker {
         }
         self.call = text.clone();
         let run = self.run_station().map(str::to_string);
+        self.note_repeated();
         if let Some(c) = self.active_mut() {
             match (&c.sender, &text) {
                 (Some(from), Some(t)) => {
-                    if shows_as(t, from, c.role, run.as_deref()) {
+                    if c.repeated {
+                        c.call = c.sender.clone();
+                    } else if shows_as(t, from, c.role, run.as_deref()) {
                         c.call = Some(t.clone());
                     }
                 }
                 _ => c.call = text,
+            }
+        }
+    }
+
+    /// Whether the callsign `call` was read so more than once in the contact of now: a similar one is that of another station (T67.46a).
+    pub fn repeated(&self, call: &str) -> bool {
+        self.rule.read_again(call)
+    }
+
+    /// The same for the sender of the exchange of now, which remembers it: the `TU` ends the contact and not the exchange.
+    fn note_repeated(&mut self) {
+        let sender = self.active_mut().and_then(|c| c.sender.clone());
+        if sender.is_some_and(|s| self.repeated(&s)) {
+            if let Some(c) = self.active_mut() {
+                c.repeated = true;
             }
         }
     }
@@ -728,7 +838,11 @@ impl ExchangeTracker {
             self.open.push(channel);
         }
         for w in self.words.push(channel, ch) {
-            self.word(&w);
+            self.word_of(channel, &w);
+        }
+        if let Some(stamp) = self.stamp.filter(|_| !ch.is_word_cut()) {
+            let rests = self.rests.entry(channel).or_default();
+            rests.push(ch.token, ch.time_s, stamp);
         }
         // an RTTY carriage return or line feed ends the transmission at once (L8-a8)
         if ch.line_break {
@@ -744,8 +858,11 @@ impl ExchangeTracker {
     /// Stream time advanced.
     pub fn tick(&mut self, now_s: f64) {
         self.now_s = self.now_s.max(now_s);
-        for (_, w) in self.words.tick(now_s) {
-            self.word(&w);
+        for (channel, w) in self.words.tick(now_s) {
+            self.word_of(channel, &w);
+            if let Some(rests) = self.rests.get_mut(&channel) {
+                rests.end_word();
+            }
         }
     }
 
@@ -790,9 +907,15 @@ impl ExchangeTracker {
             .any(|(c, end)| *end > t && !same_station(c, call))
     }
 
-    /// Reads one word for [`ExchangeTracker::sent_alone`]. `first`: it begins a transmission; `gap`: the pause before it; `report`: what the rule
+    /// Reads one word for [`ExchangeTracker::sent_alone`]. `first`: it begins a transmission; `number`: it is the number of the report before it; `gap`: the pause before it; `report`: what the rule
     /// says of it when it is one.
-    fn note_alone(&mut self, w: &Word, first: bool, gap: f64, report: Option<&Attribution>) {
+    fn note_alone(
+        &mut self,
+        w: &Word,
+        (first, number): (bool, bool),
+        gap: f64,
+        report: Option<&Attribution>,
+    ) {
         use Calling::{Answer, Call, No, Report};
         let text = w.text.as_str();
         // the callsign is all of the transmission this word belongs to
@@ -814,6 +937,7 @@ impl ExchangeTracker {
             self.calling = Report;
         } else if valid_call(text)
             && is_call_shaped(text)
+            && !number
             && !self.is_own(text)
             && (first
                 || bare
@@ -881,6 +1005,8 @@ impl ExchangeTracker {
                 if follows(end) && !self.only_called(&c) && !self.is_own(&c) =>
             {
                 let again = self.signed() == Some(&c);
+                let (from, cq) = self.turn_from;
+                self.run_names.read(&c, (from.min(end), cq.min(end)), end);
                 self.signed = Some((c, w.t_end, again));
                 Signing::No
             }
@@ -915,6 +1041,77 @@ impl ExchangeTracker {
             // it was a caller between the `TU` and the `TEST` of the station it called
             self.signed.take_if(|(c, _, _)| same_station(c, lead));
         }
+    }
+
+    /// The contact of the operator that began last, while another station runs; his callsign was read letter by letter in the text, a portable suffix aside.
+    pub fn own_contact(&self) -> Option<&OwnContact> {
+        self.own_contact.as_ref()
+    }
+
+    /// Reads one word for [`ExchangeTracker::own_contact`].
+    fn note_own(&mut self, w: &Word) {
+        let text = w.text.as_str();
+        if !is_call_shaped(text) {
+            return;
+        }
+        let plain = crate::sender::without_portable_suffix;
+        let is_it = |own: &String| plain(own) == plain(text);
+        if self.own_call.as_ref().is_some_and(is_it) {
+            match self.own_contact.as_mut().filter(|c| c.until_s.is_none()) {
+                Some(c) => c.last_s = w.t_end,
+                None => {
+                    self.own_contact = Some(OwnContact {
+                        from_s: w.t_start,
+                        last_s: w.t_end,
+                        until_s: None,
+                    });
+                }
+            }
+        } else if let Some(c) = self.own_contact {
+            let runs = self.run_station().is_some_and(|r| same_station(r, text));
+            if c.until_s.is_none() && !runs {
+                self.own_contact = Some(OwnContact {
+                    until_s: Some(w.t_start),
+                    ..c
+                });
+            }
+        }
+    }
+
+    /// Reads one word for [`ExchangeTracker::certain_run`], after the rule: the callsign of the station that calls CQ, wherever it stands. The word right
+    /// after it in the same transmission is one too if the station was read so before (`CQ TEST DL1ABK DL1ABC`), alone or as the end of the callsign,
+    /// which a gap has cut (`CQ TEST DL1AB C`). The `K` of `CQ DL1ABC K` and the start of a `TEST` are no letters of a callsign, even if they were read so once.
+    fn note_run(&mut self, w: &Word) {
+        let text = w.text.as_str();
+        let call = valid_call(text) && is_call_shaped(text) && !self.is_own(text);
+        let is_it = call && self.rule.cq_station(w.t_end) == Some(text);
+        let before = std::mem::replace(&mut self.after_run, is_it.then(|| text.to_string()));
+        if is_it {
+            self.run_names.read(text, self.turn_from, w.t_end);
+        } else if let Some(before) = before.filter(|_| w.t_start > self.turn_from.0) {
+            let whole = before + text;
+            let is_word = PROC_WORDS.contains(&text) || "TEST".starts_with(text);
+            if self.run_names.has(text) {
+                self.run_names.read(text, self.turn_from, w.t_end);
+            } else if self.run_names.has(&whole) && !is_word {
+                self.run_names.read(&whole, self.turn_from, w.t_end);
+            }
+        }
+    }
+
+    /// Whether the station that calls CQ was read as `call` lately.
+    pub(crate) fn ran_as(&self, call: &str) -> bool {
+        self.run_names.has(call)
+    }
+
+    /// The callsign that the station that calls CQ, whose newest reading is `now`, was read with in two transmissions ([`RunNames::certain`]).
+    pub(crate) fn certain_run(
+        &self,
+        now: &str,
+        alike: impl Fn(&str, &str) -> bool,
+        known: impl Fn(&str) -> bool,
+    ) -> Option<&str> {
+        self.run_names.certain(now, self.now_s, alike, known)
     }
 
     /// The latest stream time the tracker knows (the newest tick or the end of the newest word).
@@ -958,8 +1155,9 @@ impl ExchangeTracker {
     /// track may come back): only the word being typed is finished.
     pub fn flush_channel(&mut self, channel: u32) {
         if let Some(w) = self.words.end_channel(channel) {
-            self.word(&w);
+            self.word_of(channel, &w);
         }
+        self.rests.remove(&channel);
         self.read_waiting(None);
         self.open.retain(|c| *c != channel);
     }
@@ -1016,6 +1214,7 @@ impl ExchangeTracker {
             .history
             .partition_point(|h| (h.t_start, h.t_last) <= (view.t_start, view.t_last));
         self.history.insert(at, Arc::new(view));
+        self.keep_history(HISTORY_KEPT);
     }
 
     /// A new exchange of `from` (the sender the rule found, if any), whose first word begins at `t_first`: the callsign in the reading the tracker has of it.
@@ -1027,11 +1226,12 @@ impl ExchangeTracker {
         evidence: Evidence,
     ) -> Current {
         let run = self.run_station().map(str::to_string);
+        let repeated = from.as_deref().is_some_and(|f| self.repeated(f));
         let call = match &from {
             Some(f) => Some(
                 self.call
                     .clone()
-                    .filter(|c| shows_as(c, f, role, run.as_deref()))
+                    .filter(|c| !repeated && shows_as(c, f, role, run.as_deref()))
                     .unwrap_or_else(|| f.clone()),
             ),
             None => self.call.clone(),
@@ -1039,6 +1239,7 @@ impl ExchangeTracker {
         Current {
             call,
             sender: from,
+            repeated,
             lead: None,
             sealed: false,
             role,
@@ -1067,7 +1268,21 @@ impl ExchangeTracker {
         }
     }
 
+    /// A word of `channel` is over.
+    fn word_of(&mut self, channel: u32, w: &Word) {
+        let rests = self.stamp.zip(self.rests.get(&channel));
+        let turn = rests.is_some_and(|(stamp, r)| !w.prosign && r.turn_before(w.t_start, stamp));
+        self.read_word(w, turn);
+    }
+
+    /// A word that no turn came before.
+    #[cfg(test)]
     fn word(&mut self, w: &Word) {
+        self.read_word(w, false);
+    }
+
+    /// `turn`: the pause before the word is longer than between two words of one hand.
+    fn read_word(&mut self, w: &Word, turn: bool) {
         if self.waiting.is_some() {
             // the number of a report is the word after it in the same transmission
             let after = !self.over.begins_over(w.t_start) && !self.turns.hides(w.t_start, w.t_end);
@@ -1112,6 +1327,8 @@ impl ExchangeTracker {
                 gap
             };
             self.rule.new_over_after(gap);
+        } else if turn {
+            self.rule.turn();
         }
         // (T38.20 step A1, CRA-2) a callsign after a `TEST` that began an over opens a QSO as a `CQ` does: the QSO count goes up the same way
         if self
@@ -1132,8 +1349,12 @@ impl ExchangeTracker {
             self.cq_line_call = Some(true);
         }
         self.now_s = self.now_s.max(w.t_end);
-        if self.forgot_at.is_some_and(|f| w.t_start > f) {
+        if self.forgot_at.is_some_and(|f| w.t_start > f) && !self.forgot_armed {
             self.forgot_armed = true;
+            self.run_names.clear();
+        }
+        if turn || boundary.new_over {
+            self.turn_from = (w.t_start, w.t_start);
         }
         // the operator runs while the CQ station is he; any word heard during the run keeps it going (RC-7)
         if self
@@ -1150,7 +1371,16 @@ impl ExchangeTracker {
         {
             self.own_run_t = Some(w.t_end);
         }
+        // (`5NN 38N`: it has the shape of a callsign)
+        let number = self.is_number(&w.text);
+        let of_report = self.rule.number_of_report(&w.text, w.t_start, number);
         self.note_signed(w);
+        if w.text == "CQ" {
+            self.turn_from.1 = w.t_start;
+        }
+        if !of_report {
+            self.note_own(w);
+        }
         if w.prosign {
             self.rule.prosign();
             return;
@@ -1178,10 +1408,15 @@ impl ExchangeTracker {
             .filter(|(r, f)| is_report(r) && self.format.field_matches(f));
         let report = is_report(text) || glued.is_some();
         let number = glued.map(|(_, f)| f).or(number);
+        let of_report = !report
+            && self
+                .rule
+                .number_of_report(text, w.t_start, number.is_some());
         let attribution = self
             .rule
             .feed_with(text, w.t_start, w.t_end, report, number);
-        self.note_alone(w, new_paragraph, gap, attribution.as_ref());
+        self.note_run(w);
+        self.note_alone(w, (new_paragraph, of_report), gap, attribution.as_ref());
         if let Some(att) = attribution {
             self.note_called(&att);
             // who sent it: the one rule of `crate::sender`, the same the zone check applies
@@ -1278,6 +1513,7 @@ impl ExchangeTracker {
                     }
                 }
             }
+            let turn = self.rule.turn_no();
             if let Some(c) = self.active_mut() {
                 c.agn_repeat = evidence == Evidence::RunAgn;
                 if c.agn_repeat {
@@ -1292,7 +1528,7 @@ impl ExchangeTracker {
                 c.awaiting_field = true;
                 c.last_was_field = false;
                 if let Some((_, f)) = glued {
-                    c.vote(f, w.t_end);
+                    c.vote(f, w.t_end, turn);
                     c.awaiting_field = false;
                     c.last_was_field = true;
                 }
@@ -1304,6 +1540,7 @@ impl ExchangeTracker {
         if self.skip_own {
             return;
         }
+        let turn = self.rule.turn_no();
         let Some(c) = self.active_mut() else { return };
         if w.t_start - c.t_last > EXCHANGE_WINDOW_S {
             return;
@@ -1332,12 +1569,12 @@ impl ExchangeTracker {
             if format.is_second_field(text) {
                 let known = c.values2.iter().any(|v| v.text == text);
                 if !(c.agn_repeat && !known && !c.values2.is_empty()) {
-                    c.vote2(text, w.t_end);
+                    c.vote2(text, w.t_end, turn);
                 }
             } else {
                 let known = c.values.iter().any(|v| v.text == text);
                 if !(c.agn_repeat && !known && !c.values.is_empty()) {
-                    c.vote(text, w.t_end);
+                    c.vote(text, w.t_end, turn);
                 }
             }
             c.t_last = w.t_end;
@@ -1374,6 +1611,73 @@ mod tests {
             t.word(&word);
         }
         t
+    }
+
+    /// T67.45: a number read again counts only from another transmission (the count of `SenderRule::turn_no`), and only the same number.
+    #[test]
+    fn t6745_a_number_is_read_again_only_in_another_transmission() {
+        let again = |parts: &[(f64, &str)]| {
+            let v = run(ExchangeFormat::RstSerial, parts).view().unwrap();
+            (v.field, v.field_seen, v.field_again)
+        };
+        let is = |n: &str, seen, twice| (Some(n.to_string()), seen, twice);
+        assert_eq!(again(&[(1.0, "5NN 300 ")]), is("300", 1, false));
+        assert_eq!(again(&[(1.0, "5NN 300 300 ")]), is("300", 2, false));
+        let later = [(1.0, "5NN 300 "), (12.0, "300 300 ")];
+        assert_eq!(again(&later), is("300", 3, true));
+        // another number in the other transmission does not confirm this one
+        let other = [(1.0, "5NN 300 300 "), (12.0, "5NN 301 ")];
+        let (_, _, twice) = again(&other);
+        assert!(!twice);
+    }
+
+    #[test]
+    fn a_cut_number_is_not_the_caller() {
+        let parts = |numbers: &'static str| {
+            [
+                (0.0, "CQ TEST DL1ABC DL1ABC TEST "),
+                (12.0, "HA6GIA "),
+                (17.0, numbers),
+                (26.0, "5NN A6T3 "),
+            ]
+        };
+        for numbers in [
+            "HA6GIA 5NN 38N ",
+            "HA6GIA 5NN NR 38N ",
+            "HA6GIA 5NN 38N 38N ",
+            "HA6GIA 5NN 38N NR 38N ",
+            "HA6GIA 5NN 38N BK 38N ",
+        ] {
+            let t = run(ExchangeFormat::RstSerial, &parts(numbers));
+            // (the card stays with the station that runs, the caller is beside it)
+            let v = t.side.as_ref().map(Current::view).expect("the caller");
+            assert_eq!(v.call.as_deref(), Some("HA6GIA"), "{numbers}");
+            let run = t.view().expect("the station that runs");
+            assert_eq!(run.call.as_deref(), Some("DL1ABC"), "{numbers}");
+            // (the card reads no field after `NR`)
+            let field = (!numbers.contains("5NN NR")).then_some("38N");
+            assert_eq!(run.field.as_deref(), field, "{numbers}");
+            assert_eq!(v.field.as_deref(), Some("A6T3"), "{numbers}");
+        }
+        // a report glued to its number has it already: what follows is a callsign
+        for glued in ["K1XX 5NN001 9A5N 5NN 002 ", "K1XX 5NN 001 9A5N 5NN 002 "] {
+            let t = run(ExchangeFormat::RstSerial, &[(1.0, glued)]);
+            assert!(t.only_called("9A5N"), "{glued}");
+        }
+        // a callsign of digits and cut digits after the pause between two transmissions
+        let own = |pause: f64| {
+            let mut t = ExchangeTracker::new(ExchangeFormat::RstSerial);
+            let mut words = ChannelWords::new();
+            t.set_own_call("SP9XYZ");
+            for (at, text) in [(0.0, "SP9XYZ 5NN "), (pause, "9A5N "), (pause + 6.0, "K ")] {
+                for w in feed_chars(&mut words, 0, at, text) {
+                    t.word(&w);
+                }
+            }
+            t.own_contact().and_then(|c| c.until_s).is_some()
+        };
+        assert!(own(12.0), "another station sends");
+        assert!(!own(1.3), "the number of the report");
     }
 
     /// Feeds the words of a QSO through the tracker the way the cards do: the callsign tracker gives
@@ -2518,6 +2822,57 @@ mod tests {
         assert_eq!(t.rule.cq_station(5.0), None);
     }
 
+    /// Pushes the words as a station keys them with dots of `dot_s` seconds, `rest_s` after the last key-up (`end`): the stamps of the neural decoder.
+    fn key(t: &mut ExchangeTracker, end: &mut f64, rest_s: f64, dot_s: f64, text: &str) {
+        let mut at = *end + rest_s;
+        for token in cw_core::token::encode(text).unwrap() {
+            if token == cw_core::token::SPACE {
+                t.push(0, &DecodedChar::new(token, *end + 8.0 * dot_s, 0.9));
+                at += 4.0 * dot_s;
+                continue;
+            }
+            *end = at + crate::wf_letters::length_dots(token) * dot_s;
+            t.push(0, &DecodedChar::new(token, *end + 3.0 * dot_s, 0.9));
+            at = *end + 3.0 * dot_s;
+        }
+        let space = DecodedChar::new(cw_core::token::SPACE, *end + 8.0 * dot_s, 0.9);
+        t.push(0, &space);
+    }
+
+    #[test]
+    fn a_callsign_repeated_after_a_short_pause_was_read_twice() {
+        // T67.46d: the caller sends his callsign, the run station answers with it 0.8 s later
+        let repeated = |stamp: Option<Stamp>, rest_s: f64, dot_s: f64| {
+            let mut t = ExchangeTracker::new(ExchangeFormat::RstSerial);
+            t.set_stamp(stamp);
+            let mut end = 1.0;
+            key(&mut t, &mut end, 1.0, dot_s, "CQ TEST DL1ABC");
+            key(&mut t, &mut end, 1.0, dot_s, "K1ABD");
+            key(&mut t, &mut end, rest_s, dot_s, "K1ABD 5NN 428");
+            t.repeated("K1ABD")
+        };
+        let neural = Some(Stamp::AfterEnd);
+        for rest_s in [0.8, 0.9, 1.0, 1.2, 1.5, 1.7, 2.5] {
+            assert!(repeated(neural, rest_s, 0.04), "{rest_s} s at 30 WPM");
+        }
+        // one hand, also a slow one and one that leaves long spaces
+        for (rest_s, dot_s) in [(0.28, 0.04), (0.5, 0.04), (0.47, 0.067), (0.85, 0.067)] {
+            assert!(!repeated(neural, rest_s, dot_s), "{rest_s} s, dot {dot_s}");
+        }
+        // RTTY knows only the over
+        assert!(!repeated(None, 1.0, 0.04));
+        assert!(repeated(None, 2.5, 0.04));
+    }
+
+    #[test]
+    fn the_stamp_of_the_letters_stays_with_another_format() {
+        let mut t = ExchangeTracker::new(ExchangeFormat::RstSerial);
+        assert_eq!(t.stamp(), Some(Stamp::AfterEnd));
+        t.set_stamp(None);
+        t.set_format(ExchangeFormat::RstZone);
+        assert_eq!(t.stamp(), None);
+    }
+
     #[test]
     fn a_line_break_ends_the_transmission_at_once_for_the_sender_rule() {
         // L8-a8: RTTY, the answer comes after a carriage return and less than the pause after the exchange
@@ -3121,6 +3476,30 @@ mod tests {
         let v = t.view().expect("an exchange");
         assert_eq!(v.field.as_deref(), Some("14"));
         assert_eq!(v.field2.as_deref(), Some("R"), "{v:?}");
+    }
+
+    #[test]
+    fn a_long_contest_keeps_the_newest_exchanges_only() {
+        let text: Vec<(f64, String)> = (0..HISTORY_KEPT + 20)
+            .map(|i| {
+                let call = format!("S5{}{}", i % 10, ["AB", "CD", "EF"][i % 3]);
+                (
+                    10.0 + 30.0 * i as f64,
+                    format!("{call} 5NN {} ", 1 + i % 40),
+                )
+            })
+            .collect();
+        let parts: Vec<(f64, &str)> = text.iter().map(|(t, s)| (*t, s.as_str())).collect();
+        let mut t = ExchangeTracker::new(spdx());
+        feed_parts(&mut t, &parts);
+        assert_eq!(t.history().len(), HISTORY_KEPT);
+        // the newest one is the last but one that was sent (the last one is on the card)
+        let newest = t.history().last().map(|v| v.t_start);
+        assert!(newest.is_some_and(|s| (s - parts[parts.len() - 2].0).abs() < 5.0));
+        assert_eq!(
+            t.recent(crate::qso::AREA_SCAN).len(),
+            crate::qso::AREA_SCAN + 1
+        );
     }
 
     #[test]

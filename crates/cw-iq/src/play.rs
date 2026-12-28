@@ -155,7 +155,7 @@ fn rank_of(ev: &EngineEvent) -> u8 {
         EngineEvent::ChannelOpened { .. } => 0,
         EngineEvent::Char { .. } => 1,
         EngineEvent::Revision { .. } => 2,
-        EngineEvent::ZoneWarnings { .. } => 3,
+        EngineEvent::ZoneWarnings { .. } | EngineEvent::WordCut { .. } => 3,
         EngineEvent::FinalText { .. } => 4,
         EngineEvent::CallCandidate(_) => 5,
         EngineEvent::ChannelClosed { .. } => 6,
@@ -401,6 +401,23 @@ impl Plan {
                         track,
                         seq,
                         ev,
+                    });
+                    seq += 1;
+                }
+                EngineEvent::WordCut { time_s, .. } => {
+                    let Some(s) = seg_at(track, *time_s) else {
+                        continue;
+                    };
+                    let t = time_s.min(s.close);
+                    items.push(Item {
+                        t,
+                        rank: rank_of(&e.event),
+                        track,
+                        seq,
+                        ev: EngineEvent::WordCut {
+                            channel: s.channel,
+                            time_s: t,
+                        },
                     });
                     seq += 1;
                 }
@@ -679,6 +696,18 @@ mod tests {
             hits: 20,
             gaps: vec![],
         }
+    }
+
+    /// A centre frequency that is typed later gives the tracks their radio frequencies; without one they have none.
+    #[test]
+    fn a_typed_centre_gives_the_tracks_their_radio_frequencies() {
+        let mut tracks = vec![line(1, 10.0), line(2, 20.0)];
+        tracks[1].bb_hz = -20_000.0;
+        crate::scan::set_center(&mut tracks, Some(7_030_000.0));
+        assert!((tracks[1].rf_hz.unwrap() - 7_010_000.0).abs() < 1e-6);
+        assert!((tracks[0].rf_hz.unwrap() - 7_030_000.0 - tracks[0].bb_hz).abs() < 1e-6);
+        crate::scan::set_center(&mut tracks, None);
+        assert!(tracks.iter().all(|t| t.rf_hz.is_none()));
     }
 
     fn opened(p: &Plan) -> Vec<(u32, f64)> {

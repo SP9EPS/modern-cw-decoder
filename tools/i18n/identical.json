@@ -193,11 +193,13 @@
  ],
  "ru": [
   "sc_rtty",
+  "sdr_rec_state",
   "wf_look_viridis",
   "wf_preset_crt"
  ],
  "uk": [
   "sc_rtty",
+  "sdr_rec_state",
   "wf_look_viridis",
   "wf_preset_crt"
  ],
@@ -265,7 +267,9 @@
   "radar_summary",
   "mg_stop",
   "here_radio",
-  "replay_btn"
+  "replay_btn",
+  "transcript_label",
+  "contest_label"
  ],
  "sv": [
   "start",

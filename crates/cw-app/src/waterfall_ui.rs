@@ -161,6 +161,22 @@ pub(crate) fn note_from(at: f32, trace: f32, left: bool, w: f32, edges: (f32, f3
     }
 }
 
+/// The text of the label of a station whose callsign is known: the mark of the queue, `DX` for the DX station, the role where it is known (M66, T66.6),
+/// the callsign and, at the full level, the seconds left. The page has the same order (`[1] CQ DL1ABC`, T67.50c).
+fn station_label(
+    level: LabelLevel,
+    tag: Option<&str>,
+    dx: bool,
+    role: Option<&str>,
+    call: &str,
+    left_s: Option<u32>,
+) -> String {
+    let words = [dx.then_some("DX"), role, Some(call)];
+    let who: Vec<&str> = words.into_iter().flatten().collect();
+    // no points: they order the queue and are not shown (T66.12b)
+    cw_lang::wf_label::label_text(level, tag, &who.join(" "), left_s)
+}
+
 /// The width of the label strip of the horizontal view in characters (T39.39): a callsign with its `CQ` fits.
 pub(crate) const LABEL_CHARS: usize = 14;
 
@@ -285,6 +301,13 @@ struct Marker {
     fill: Option<egui::Color32>,
 }
 
+/// Text of the status bar as a sentence of its own: it begins with a capital letter.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
+}
+
 impl CwApp {
     /// What a click at `hz` means with the confirmed tracks seen in the picture (T39.67): a track within 30 Hz takes the
     /// click; the "station out of reach" case exists only in the one-signal view, the only one with a capture range.
@@ -296,6 +319,63 @@ impl CwApp {
             f64::INFINITY
         };
         self.state.tracks.resolve(hz, capture)
+    }
+
+    /// The line of the empty text area when a clear signal is somewhere else than where the decoder listens (T67.38a): in the one-signal view of
+    /// CW with a live input or a sound file that plays, when nothing was decoded for [`crate::rxstate::WAIT_S`] and no text is there.
+    pub(crate) fn elsewhere_line(&mut self) -> Option<String> {
+        let single = self.mode == ModeChoice::Single && !self.extra.rtty_enabled;
+        let here = self.band.is_none() && !self.wide_view_shown() && self.worker.is_some();
+        let rx = self.rx_inputs();
+        // (for the state a file is "playing", whatever it has; the operator looks at the same empty text, T67.46b)
+        let waits = match crate::rxstate::rx_state(&rx) {
+            crate::rxstate::RxState::File => rx.quiet_s >= crate::rxstate::WAIT_S,
+            state => state == crate::rxstate::RxState::Waiting,
+        };
+        if !(single && here && waits && self.state.session_begun())
+            || !self.state.copy_is_empty(self.revised_shown())
+        {
+            return None;
+        }
+        // the operator is told to click it: only what the picture shows
+        let shown = crate::waterfall::span_hz(self.shown_span());
+        let hz = self
+            .state
+            .tracks
+            .elsewhere(self.sent_freq_hz, self.extra.capture_hz, shown)?;
+        let tens = format!("{:.0}", (hz / 10.0).round() * 10.0);
+        Some(crate::strings::fill(txt().tone_elsewhere, &[&tens]))
+    }
+
+    /// What the empty text area of one CW signal says (T67.46b), the first that is true: where a signal is that nobody listens to ([`Self::elsewhere_line`]),
+    /// that the input is silent or too quiet, and before the first start how to begin.
+    pub(crate) fn empty_text_line(&mut self) -> Option<String> {
+        use crate::statusbar::{level_place_text, LevelWord};
+        let elsewhere = self.elsewhere_line();
+        if elsewhere.is_some() {
+            return elsewhere;
+        }
+        let single = self.mode == ModeChoice::Single;
+        if !single || self.band.is_some() || !self.state.copy_is_empty(self.revised_shown()) {
+            return None;
+        }
+        match self.level_word_now() {
+            Some(LevelWord::Silent) => Some(sentence(txt().level_silent)),
+            Some(LevelWord::Quiet) => {
+                let word = sentence(&level_place_text(LevelWord::Quiet));
+                Some(format!("{word}. {}", txt().level_quiet_tip))
+            }
+            _ => (self.worker.is_none() && !self.state.session_begun() && !self.extra.rtty_enabled)
+                .then(|| txt().tut_begin_text.to_string()),
+        }
+    }
+
+    /// Whether [`Self::empty_text_line`] names a fault of the input, which is in the colour of a warning, as in the status bar.
+    pub(crate) fn empty_text_warns(&mut self) -> bool {
+        use crate::statusbar::LevelWord;
+        let level = self.level_word_now();
+        self.elsewhere_line().is_none()
+            && matches!(level, Some(LevelWord::Silent | LevelWord::Quiet))
     }
 
     /// The text at the cursor on the tone `hz` (CW): the tone, in the dimmed part with the words that a click there tunes nothing (T39.61), and for a
@@ -376,8 +456,7 @@ impl CwApp {
         }
         if self.mode != ModeChoice::Single {
             self.mode = ModeChoice::Single;
-            // text of earlier signals does not belong to the other view
-            self.state.channels.retain(|c| !c.closed);
+            self.leave_the_text();
         }
         self.freq_hz = hz;
         self.clear_cw_note();
@@ -1158,9 +1237,11 @@ impl CwApp {
             + 2.0 * ui.spacing().button_padding.x
             + 2.0;
         let width = text_w.max(92.0).min(bar.width() * 0.4);
+        // (the row of the view of an IQ file is higher: there it is as high as its neighbours)
+        let height = (bar.height() - 4.0).clamp(22.0, 28.0);
         let rect = egui::Rect::from_min_size(
             egui::pos2(bar.right() - width - 4.0, bar.top() + 2.0),
-            egui::vec2(width, 22.0),
+            egui::vec2(width, height),
         );
         self.wf_panel_button_rect = rect;
         let open = self.extra.wf_panel_open;
@@ -1168,7 +1249,7 @@ impl CwApp {
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 // the bar is 26 points: a button of the 28 points of the calm look would stand out of it and the panel would grow
                 // by the difference on every frame (T51.8)
-                ui.spacing_mut().interact_size.y = 22.0;
+                ui.spacing_mut().interact_size.y = height;
                 // a framed button (also when it is shut: a frameless text would read as a label on the bar)
                 ui.add(
                     egui::Button::new(txt().wf_panel_button)
@@ -1217,6 +1298,7 @@ impl CwApp {
             .current_pos(at)
             .default_size([WF_PANEL_W, 360.0_f32.min(room)])
             .max_height(room)
+            .max_width(screen.width() - 2.0 * WF_PANEL_EDGE)
             .show(ctx, |ui| {
                 // the bar is always drawn: the last row is cut when the window is short, and the bar says it scrolls (T39.34; the thin
                 // style, because the default floating bar of egui is transparent at rest, U17)
@@ -1235,7 +1317,12 @@ impl CwApp {
                     .is_some_and(|r| r.layer_id == ui.layer_id());
                 had_focus && ui.input(|i| i.key_pressed(egui::Key::Escape))
             });
-        let rect_corner = win.as_ref().map(|r| r.response.rect.right_top());
+        // a window pulled wider grows to the left of that corner: it goes to the right again instead of out of the screen (T67.51)
+        let rect_corner = win.as_ref().map(|r| {
+            let rect = r.response.rect;
+            let right = rect.right().min(screen.right());
+            egui::pos2(right.max(screen.left() + rect.width()), rect.top())
+        });
         self.wf_panel_layer = win.as_ref().map(|r| r.response.layer_id);
         let closed = win.and_then(|r| r.inner).unwrap_or(false);
         if !open || closed {
@@ -1436,26 +1523,18 @@ impl CwApp {
                 let full = match (level, call) {
                     (LabelLevel::Off, _) => None,
                     (_, Some(call)) => {
-                        // no points: they order the queue and are not shown (T66.12b)
-                        let text = cw_lang::wf_label::label_text(
+                        let left = st.and_then(|x| x.left_s);
+                        let text = station_label(
                             level,
                             queue.as_deref(),
+                            // the DX station of the DX card carries `DX` (M66, T66.7)
+                            dx_free.is_some(),
+                            role,
                             call,
-                            st.and_then(|x| x.left_s),
+                            left,
                         );
-                        // the role stands in front, only where it is known (M66, T66.6)
-                        let text = match role {
-                            Some(r) => format!("{r} {text}"),
-                            None => text,
-                        };
-                        let text = if st.is_some_and(|x| x.worked) {
+                        Some(if st.is_some_and(|x| x.worked) {
                             format!("{text} {}", crate::n1mm::WORKED_MARK)
-                        } else {
-                            text
-                        };
-                        // the DX station of the DX card carries `DX` (M66, T66.7)
-                        Some(if dx_free.is_some() {
-                            format!("DX {text}")
                         } else {
                             text
                         })
@@ -2285,7 +2364,9 @@ impl CwApp {
             egui::TextStyle::Small.resolve(ui.style()),
             self.theme.error,
         );
-        let at = egui::pos2(left_top.x, left_top.y + 4.0);
+        // (in a narrow window the meter stands at the right edge: the word goes to the left from there, T67.51)
+        let last_x = ui.ctx().content_rect().right() - galley.size().x - 6.0;
+        let at = egui::pos2(left_top.x.min(last_x), left_top.y + 4.0);
         let boxed = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 1.0));
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -2406,13 +2487,25 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
 
+    /// T67.50c, c4: one order of the words in both editions (the page: `tools/web/test-chosen-channel.mjs`).
+    #[test]
+    fn the_mark_of_the_queue_stands_first_then_the_role_and_the_callsign() {
+        let label = |tag, dx, role| {
+            super::station_label(super::LabelLevel::Full, tag, dx, role, "DL1ABC", Some(6))
+        };
+        assert_eq!(label(Some("1"), false, Some("CQ")), "[1] CQ DL1ABC 6s");
+        assert_eq!(label(Some("P"), true, None), "[P] DX DL1ABC 6s");
+        assert_eq!(label(None, false, Some("CQ")), "CQ DL1ABC 6s");
+        assert_eq!(label(Some("2"), false, None), "[2] DL1ABC 6s");
+    }
+
     /// T39.67: the click snaps to a confirmed track within 30 Hz and a station beyond the capture range is named
     /// (the same rows and capture on the page give the same answers: `tools/web/test-snap.mjs`).
     #[test]
     fn a_click_snaps_to_a_confirmed_track_and_a_far_station_is_named() {
         use cw_engine::waterfall::ClickTarget;
         use cw_engine::EngineEvent;
-        let dir = std::env::temp_dir().join(format!("cw-app-snap-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-snap-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -2535,6 +2628,7 @@ mod tests {
                 freshness: cw_lang::radar::Freshness::Live,
                 closed_for_s: None,
                 wpm: Some(24.0),
+                last_wpm: None,
                 baud: None,
                 shift_hz: None,
                 snr_db: Some(15.0),
@@ -2598,6 +2692,15 @@ mod tests {
         app.listen_to(2500.0);
         assert!((app.freq_hz - 2500.0).abs() < 1e-9);
         assert!(app.mode == ModeChoice::Single);
+        // the text of the other view is read from its newest row, whatever was scrolled to there before
+        let taken = |app: &mut CwApp| std::mem::take(&mut app.transcript.jump);
+        assert!(taken(&mut app));
+        app.listen_to(2400.0);
+        assert!(!taken(&mut app), "the same view: the reader stays");
+        app.toggle_one_many();
+        app.transcript.jump = false;
+        app.toggle_one_many();
+        assert!(taken(&mut app));
     }
 
     #[test]
@@ -2652,7 +2755,7 @@ mod tests {
             (LABEL_GAP - 5.0).abs() < 1e-6,
             "as LABEL_GAP of web/waterfall.js"
         );
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-label-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-label-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -2943,7 +3046,7 @@ mod tests {
     #[test]
     fn a_wide_name_of_the_panel_button_does_not_grow_the_waterfall() {
         use crate::strings::{with_lang, Lang};
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-wide-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-wide-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         for lang in [Lang::Ja, Lang::De, Lang::Ru, Lang::Zh, Lang::Ko] {
             with_lang(lang, || {
@@ -2970,7 +3073,7 @@ mod tests {
     /// allocation and the picture is what remains above the axis, so the panel keeps the height it was given.
     #[test]
     fn a_short_waterfall_keeps_its_height_and_does_not_overflow() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-short-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-short-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3037,7 +3140,7 @@ mod tests {
     #[test]
     fn the_edge_flash_shows_a_keyed_station_when_the_setting_is_on() {
         // T38.18 reproduction: a station at 700 Hz keys (the newest row is loud at its bin) with the setting on
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-flash-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-flash-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3071,7 +3174,7 @@ mod tests {
     fn the_edge_flash_shows_the_tuned_station_before_its_channel_opens() {
         // T38.18: a station keys on the tuned frequency of the single mode while the decoder has not opened a channel
         let dir =
-            std::env::temp_dir().join(format!("cw-app-wf-flash-tuned-{}", std::process::id()));
+            cw_testkit::temp_dir().join(format!("cw-app-wf-flash-tuned-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3129,7 +3232,7 @@ mod tests {
     }
 
     fn rtty_app(name: &str) -> CwApp {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-{name}-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3276,7 +3379,7 @@ mod tests {
     /// the vertical view, along the height) with short marks at the edges; the time runs along the width.
     #[test]
     fn the_horizontal_view_draws_each_tone_across_the_picture_at_its_height() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-horiz-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-horiz-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3363,7 +3466,7 @@ mod tests {
     /// list is empty in RTTY (as `#wf-labels-sr` of the page).
     #[test]
     fn t6611_the_labels_of_the_waterfall_are_a_list_for_the_reader() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-sr-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-sr-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3641,7 +3744,7 @@ mod tests {
     /// the edge stops at the edge; and the next opening starts at the right edge again.
     #[test]
     fn the_settings_window_opens_at_the_right_edge_and_is_dragged_by_its_title() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-dock-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-dock-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3756,7 +3859,7 @@ mod tests {
     /// the frame has no backdrop over the screen, and a change made in it is drawn at once (the look of the picture follows).
     #[test]
     fn the_settings_panel_is_not_modal_and_applies_at_once() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-panel-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-panel-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),
@@ -3829,7 +3932,7 @@ mod tests {
     /// events (nothing here calls `request_focus`); the panel is closed by a real Esc event in the next frame.
     #[test]
     fn esc_closes_the_settings_panel_when_the_tab_key_moved_the_focus_into_it() {
-        let dir = std::env::temp_dir().join(format!("cw-app-wf-esc-{}", std::process::id()));
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-wf-esc-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let mut app = CwApp::with_settings(
             crate::settings::Settings::default(),

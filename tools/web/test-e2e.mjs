@@ -3,13 +3,13 @@
 //   E2E-2  Chromium's fake audio device plays the same clip (microphone path, worklet, pool)
 // Both must show SP9ABC in the text. usage: node tools/web/test-e2e.mjs
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startServer } from './serve.mjs';
 import { readWav, upsample, wavBuffer } from './lib.mjs';
 import { setMode, withSettings, openSettings, closeSettings } from './ui.mjs';
+import { tempDir } from './tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -24,7 +24,7 @@ const check = (name, ok, detail = '') => {
 const clip8k = readWav(fs.readFileSync(path.join(root, 'testdata/web/cq-sp9abc-8k.wav')));
 const clip48k = upsample(clip8k.samples, clip8k.rate, 48000);
 const WANT = 'CQ CQ DE SP9ABC SP9ABC K';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-e2e-'));
+const tmp = tempDir('cw-e2e-');
 const server = await startServer({ root: path.join(root, 'web') });
 
 async function openPage(browser) {

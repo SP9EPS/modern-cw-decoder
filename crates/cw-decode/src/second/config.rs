@@ -88,6 +88,11 @@ pub struct SecondConfig {
     pub cut_share: f64,
     /// Whether a callsign and what is sent next to it, written as one word, become words of their own.
     pub divide: bool,
+    /// Whether a long silence between two transmissions gets a space that nobody has written (T67.23).
+    pub silence_space: bool,
+    /// Whether a segment or a part of a conversation ([`SecondConfig::by_hand`]) is read when two seconds of the sound after it have come (T74.1b; SPEC §35,
+    /// "Dźwięk za granicą"). Only where transmissions are cut into parts.
+    pub later_sound: bool,
     /// Histories kept for every state of the final pass.
     pub hist: usize,
     /// Whether a channel expects keying by hand. Then it also reads the stretches of which the network is sure, and those by hand get the
@@ -125,6 +130,9 @@ pub struct SecondConfig {
     pub p_list: f64,
     /// Chance that a word repeats the last callsign of the list.
     pub p_rep: f64,
+    /// Whether the word right after a report (`5NN`, `599`, `ENN`) is a number of a contest and never a callsign of the list or the last one
+    /// again: otherwise a number sent short (`9TT`) gets a letter in front and is a callsign.
+    pub number_after_report: bool,
     /// Chance that a text is a conversation, for a reader that knows them ([`crate::second::SecondReader::with_talk`]).
     pub p_talk: f64,
     /// Chance that a word begins with this chance anew, whatever the words before it tell.
@@ -208,6 +216,8 @@ impl Default for SecondConfig {
             cut_word: 2.5,
             cut_share: 0.7,
             divide: true,
+            silence_space: true,
+            later_sound: false,
             hist: 4,
             by_hand: false,
             sure_loss: 3.0,
@@ -225,6 +235,7 @@ impl Default for SecondConfig {
             gap_rel: 0.5,
             p_list: 0.3,
             p_rep: 0.1,
+            number_after_report: false,
             p_talk: 0.7,
             p_turn: 0.05,
             talk_list: 0.12,

@@ -35,12 +35,18 @@ export function markOf(grade) {
   return { ok: ['●', 'stations_ok'], borderline: ['▲', 'stations_borderline'], hard: ['■', 'stations_hard'] }[grade] || ['?', null];
 }
 
+/** The speed or the strength has no reading now, whatever light is still shown (`Verdict.grade` of `cw_lang::station_grade`). */
+function noReading(row) {
+  return row.grade === 'unknown' || row.tempo === 'unknown' || row.strength === 'unknown';
+}
+
 /**
  * The key of the word of the class of a station (M66, T66.8a; `cw_lang::station_grade::reach`): within reach, too fast, too weak or both; null while the
- * light is grey. A part that is not `ok` (even slightly beyond the limit) counts.
+ * light is grey. A part that is not `ok` (even slightly beyond the limit) counts. A part without a reading is never "too fast" or "too weak"
+ * (T67.33f); the session sends the parts of the reading that the light stands for, so the word goes together with the light (T67.33a).
  */
 export function reachKey(row) {
-  if (!row || row.grade === 'unknown') return null;
+  if (!row || noReading(row)) return null;
   const fast = row.tempo !== 'ok';
   const weak = row.strength !== 'ok';
   return fast && weak ? 'stations_reach_both' : fast ? 'stations_reach_fast' : weak ? 'stations_reach_weak' : 'stations_reach_ok';
@@ -60,14 +66,17 @@ export function oneDecimal(x, comma = false) {
   return comma ? s.replace('.', ',') : s;
 }
 
-/** The reason of the light, e.g. "42 WPM at a limit of 18" (`data` is the object of `take_stations`; `t` translates a key of strings.js; `comma`: the decimal comma). */
+/**
+ * The reason of the light, e.g. "42 WPM at a limit of 18" (`data` is the object of `take_stations`; `t` translates a key of strings.js; `comma`: the decimal
+ * comma). Its numbers are those of the reading the light stands for (`read_wpm`, `read_snr_db`); the ones of the row can already be newer (T67.33a).
+ */
 export function reasonText(row, data, t, comma = false) {
-  if (row.grade === 'unknown') return t('stations_why_unknown');
+  if (noReading(row)) return t('stations_why_unknown');
   const why = [];
-  if (row.tempo !== 'ok') why.push(t('stations_why_tempo', String(Math.round(row.wpm ?? 0)), String(Math.round(data.max_wpm))));
+  if (row.tempo !== 'ok') why.push(t('stations_why_tempo', String(Math.round(row.read_wpm ?? row.wpm ?? 0)), String(Math.round(data.max_wpm))));
   if (row.strength !== 'ok') {
     const limit = row.strength === 'bad' ? data.border_snr_db : data.min_snr_db;
-    why.push(t('stations_why_strength', oneDecimal(row.snr_db ?? 0, comma), oneDecimal(limit, comma)));
+    why.push(t('stations_why_strength', oneDecimal(row.read_snr_db ?? row.snr_db ?? 0, comma), oneDecimal(limit, comma)));
   }
   return why.length ? why.join('; ') : t('stations_why_ok');
 }

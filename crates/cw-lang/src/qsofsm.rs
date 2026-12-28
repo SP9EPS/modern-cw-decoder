@@ -2310,6 +2310,8 @@ fn exchange_view(x: &Exch) -> Option<ExchangeView> {
         report: Some(report.clone()),
         field: x.field(),
         field_seen: x.field_seen(),
+        // the frozen automaton does not count transmissions
+        field_again: x.field_seen() > 1,
         field_alts: x.field_alts(),
         field2: x.field2(),
         field2_seen: most_heard(&x.votes2).map_or(0, |v| v.1),

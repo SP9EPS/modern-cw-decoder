@@ -4,16 +4,16 @@
 // usage: node tools/web/test-film-file.mjs [FILE.html ...]   (FILE: more film files, e.g. of `CW_FILM_OUT=FILE cargo test -p cw-app a_contact_becomes`)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { start, root } from './harness.mjs';
 import { MARK, TEMPLATE, template } from './film-file.mjs';
+import { tempDir } from './tmp.mjs';
 
 const t = await start('film file');
 const { check } = t;
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'film-file-'));
+const dir = tempDir('film-file-');
 const shots = process.env.WEB_SHOTS_DIR ? path.resolve(root, process.env.WEB_SHOTS_DIR) : '';
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 const TIMES = [0, 1.5, 4, 6.6, 8, 9.3, 10.1, 11, 12.5, 14, 16, 18];
@@ -139,5 +139,4 @@ try {
 } catch (e) {
   check('the test ran to its end', false, e.stack);
 }
-fs.rmSync(dir, { recursive: true, force: true });
 await t.finish();

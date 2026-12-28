@@ -4,12 +4,14 @@
 //! not know on which frequency the station listens.
 
 use crate::exchange::is_report;
-use crate::over::{Boundary, OverTracker};
+use crate::over::{Boundary, OverTracker, OVER_GAP_S};
 use crate::reread::{Reader, Reread, Step};
 use crate::wordfeed::{ChannelWords, Word};
 use crate::words::{classify, masked_call_ok, WordKind};
 use cw_core::decoder::DecodedChar;
-use std::collections::BTreeMap;
+use cw_core::token::token_str;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, VecDeque};
 
 pub use crate::over::PARAGRAPH_GAP_S;
 /// The report after a callsign counts when it comes within this long, in the same paragraph.
@@ -24,22 +26,44 @@ pub const WORKED_KEPT: usize = 15;
 pub const PARTIAL_COMPLETE_S: f64 = 60.0;
 /// A callsign that corrects the one listed last comes within this many seconds of it.
 pub const CORRECTION_S: f64 = 20.0;
-/// The "free now" pill shows this long after a CQ, QRZ or TU (4 s since T39.48; was 2 s).
+/// "Call now" shows at most this long after the end of the transmission with the CQ, QRZ or TU (4 s since T39.48; was 2 s).
 pub const FREE_SHOWN_S: f64 = 4.0;
+/// The DX station has finished sending when its key was at rest for so many of its dots and [`KEY_TOLD_S`] more: a word space and a dash after it have ten
+/// (the end of a rest of 0.3 s is told at once by `EngineEvent::KeyDown`, but from 30 WPM up a word space is shorter) [P].
+const FREE_AFTER_DOTS: f64 = 10.0;
+/// A key-down is told so long after its end, at every speed, seconds: 0.33 s and a block of sound [P].
+const KEY_TOLD_S: f64 = 0.37;
+/// The same after its last letter where the decoder says nothing of the key, seconds [P].
+const FREE_AFTER_LETTER_S: f64 = 1.0;
+/// A key that went down after a rest puts "call now" out at once, and for so long if no key-down follows: then it was a click [P].
+const KEY_DOWN_WAITS_S: f64 = 0.6;
+/// A key that went up so long before the end of the CQ, QRZ or TU did not send it, seconds [P].
+const KEY_STALE_S: f64 = 1.0;
+/// A key-down shorter than so many dots is a click of the noise.
+const KEY_LEAST_DOTS: f64 = 0.4;
+/// The speed is that of so many key-downs.
+const DOWNS_KEPT: usize = 24;
+/// The keys of so many channels are kept.
+const KEYS_KEPT: usize = 64;
 /// Paragraphs with the same callsign needed to suggest it as the DX station.
 pub const SUGGEST_AFTER: u32 = 3;
 /// How many callsigns that named their sender are kept with their channel.
 const SENDERS_KEPT: usize = 64;
+/// Signals at most so far from each other are at one tone, Hz [P].
+const SAME_TONE_HZ: f64 = 50.0;
+/// The callsign of the DX station comes at most so long after its `CQ` or `TU`, seconds [P].
+const NAMED_AFTER_S: f64 = 10.0;
+/// The watch is told of a tone when it moved by more than this, Hz.
+const TONE_STEP_HZ: f64 = 5.0;
 
 /// A station the DX answered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DxWorked {
     /// The callsign as heard (`SP9?` when only a part was).
     pub call: String,
-    /// Stream time of the callsign.
+    /// Stream time of the callsign: the one the list shows (T67.46a).
     pub t: f64,
-    /// Stream time of the start of the transmission the callsign is in: the time the text shows for its paragraph, and the
-    /// one the list shows (L7-B4).
+    /// Stream time of the start of the transmission the callsign is in: the time the text shows for its paragraph.
     pub t_start: f64,
     /// The callsign is incomplete (ends with `?`).
     pub partial: bool,
@@ -65,6 +89,8 @@ pub struct DxView {
     pub rate_per_min: f32,
     /// Stream time of the last `CQ`, `QRZ` or `TU`.
     pub last_cq_or_qrz_t: Option<f64>,
+    /// It is free to be called now: when it finished the transmission with that word, stream time (T67.46d).
+    pub free_since: Option<f64>,
     /// A callsign that looks like the DX station while none is set.
     pub suggest: Option<String>,
 }
@@ -167,11 +193,69 @@ struct Own {
     last: Option<String>,
     /// Whether the transmission gave a report before any callsign (`None`: neither yet).
     report_first: Option<bool>,
+    /// The CQ that it calls.
+    cq: CqCall,
+}
+
+/// A CQ while it is being called: from `CQ` to a word that ends it, or to the next transmission.
+#[derive(Clone, Debug, Default)]
+struct CqCall {
+    open: bool,
+    /// The callsign that was the word before.
+    last: Option<String>,
+}
+
+impl CqCall {
+    /// Takes the next word of its channel; the callsign when this CQ gives the same whole one twice in a row.
+    fn word(&mut self, w: &Word, new_over: bool) -> Option<String> {
+        let last = self.last.take();
+        self.open &= !new_over;
+        match w.text.as_str() {
+            "CQ" => self.open = true,
+            "UP" | "DN" | "QSX" | "QRX" | "QRZ" | "QRZ?" | "TU" | "K" | "KN" | "AR" | "SK"
+            | "BK" => self.open = false,
+            text if is_report(text) || split_up_word(text).is_some() => self.open = false,
+            text if self.open => {
+                self.last = call_of(text, &w.masked)
+                    .filter(|(_, partial)| !partial)
+                    .map(|(call, _)| call);
+                return last.filter(|c| self.last.as_ref() == Some(c));
+            }
+            _ => {}
+        }
+        None
+    }
 }
 
 /// Follows the words of the DX station. It reads the text again when the second opinion has judged it ([`Reread`], T67.16).
 #[derive(Clone, Debug, Default)]
-pub struct DxWatch(Reread<Rhythm>);
+pub struct DxWatch {
+    rhythm: Reread<Rhythm>,
+    /// The keys of the channels. They are heard once and not judged later, so they are no part of what is read again.
+    keys: BTreeMap<u32, Key>,
+}
+
+/// What is known of the key of a channel.
+#[derive(Clone, Debug, Default)]
+struct Key {
+    /// The transmission of now (pauses up to 1.5 s) began, stream time.
+    over_s: Option<f64>,
+    /// The key went up last, stream time.
+    up_s: Option<f64>,
+    /// The key went down after a rest, stream time: known before the end of that key-down.
+    down_s: Option<f64>,
+    /// How long the key was down the last times, seconds, the newest last.
+    downs_s: VecDeque<f64>,
+}
+
+impl Key {
+    /// The length of a dot, seconds: a quarter of the key-downs of a text are shorter than most of its dots or as long. `None` before the first.
+    fn dot_s(&self) -> Option<f64> {
+        let mut downs: Vec<f64> = self.downs_s.iter().copied().collect();
+        downs.sort_by(f64::total_cmp);
+        downs.get(downs.len() / 4).copied()
+    }
+}
 
 /// What the watch is told besides the text.
 #[derive(Clone, Debug)]
@@ -180,6 +264,8 @@ enum DxTold {
     DxCall(Option<String>),
     /// The key silence of a channel.
     KeySilence(u32, Option<f64>),
+    /// The tone of a channel, Hz.
+    Tone(u32, f64),
     /// A channel closed.
     End(u32),
 }
@@ -191,16 +277,25 @@ struct Rhythm {
     words: ChannelWords,
     /// The open channels that sent something.
     own: BTreeMap<u32, Own>,
+    /// The tone of each channel, Hz, and when it was told or sent something last. A closed one is known as long as a station is.
+    tones: BTreeMap<u32, (f64, f64)>,
+    now_s: f64,
+    /// The channel and the time of the last `CQ`, `QRZ` or `TU` that was not of the DX station as far as was known then.
+    cq_waits: Option<(u32, f64)>,
     /// The callsigns that named their sender (at most [`SENDERS_KEPT`]).
     senders: BTreeMap<String, Sender>,
     worked: Vec<DxWorked>,
     /// Times of the stations worked in the last [`RATE_WINDOW_S`]: trimmed by time, not by
     /// count, so that the rate is not capped by [`WORKED_KEPT`].
     worked_times: Vec<f64>,
-    /// The callsign after `DE` in the latest paragraph with a CQ or QRZ (a hint at once).
+    /// The callsign after `DE` in the latest paragraph with a CQ or QRZ, or that a CQ gave twice in a row (a hint at once).
     cq_hint: Option<String>,
     listening: Option<DxListen>,
     last_cq: Option<f64>,
+    /// The channel and the time of that word while the station has given no report and called nobody since.
+    closing: Option<(u32, f64)>,
+    /// When a letter was sent last at its tone.
+    said: Option<f64>,
     pending: Option<Pending>,
     /// A fragment of a callsign that got a report (`DL5? 5NN`) without the fragment's `?`, and when.
     partial_report: Option<(String, f64)>,
@@ -238,17 +333,21 @@ fn call_of(text: &str, masked: &str) -> Option<(String, bool)> {
 impl DxWatch {
     /// A watch for the station `dx_call` (its own callsign is never in the list).
     pub fn new(dx_call: Option<String>) -> Self {
-        DxWatch(Reread::new(Rhythm {
+        let rhythm = Reread::new(Rhythm {
             dx_call: dx_call
                 .map(|c| c.trim().to_uppercase())
                 .filter(|c| !c.is_empty()),
             over: OverTracker::new(),
             ..Rhythm::default()
-        }))
+        });
+        DxWatch {
+            rhythm,
+            keys: BTreeMap::new(),
+        }
     }
 
     fn tell(&mut self, what: DxTold) {
-        self.0.take(Step::Told(what), false);
+        self.rhythm.take(Step::Told(what), false);
     }
 
     /// Another DX callsign; the lists are kept.
@@ -256,14 +355,14 @@ impl DxWatch {
         let call = dx_call
             .map(|c| c.trim().to_uppercase())
             .filter(|c| !c.is_empty());
-        if call != self.0.dx_call {
+        if call != self.rhythm.dx_call {
             self.tell(DxTold::DxCall(call));
         }
     }
 
     /// The DX callsign the watch knows (upper case), if any.
     pub fn dx_call(&self) -> Option<&str> {
-        self.0.dx_call.as_deref()
+        self.rhythm.dx_call.as_deref()
     }
 
     /// The DX callsign and the channel it was heard on last, at stream time `now_s`: it was read there as the callsign of the sender (after `CQ`,
@@ -272,7 +371,7 @@ impl DxWatch {
     /// transmission that gave a report before any callsign (`R 5NN TU ZL7DX`, the answer of the station that was called), and while the channel of
     /// the station is open, on another one only when it comes again in a later transmission. The channel may have closed since.
     pub fn station(&self, now_s: f64) -> Option<(&str, u32)> {
-        self.0.station(now_s)
+        self.rhythm.station(now_s)
     }
 
     /// One decoded character.
@@ -282,13 +381,13 @@ impl DxWatch {
 
     /// [`DxWatch::push`] for a character that `waits` for the second opinion: it counts until [`DxWatch::final_text`] brings the judged text.
     pub fn hear(&mut self, channel: u32, ch: &DecodedChar, waits: bool) {
-        self.0.take(Step::Char(channel, ch.clone()), waits);
+        self.rhythm.take(Step::Char(channel, ch.clone()), waits);
     }
 
     /// The second opinion has judged the text of `channel` up to `t`; `chars` is its final text since the last time. From the next [`DxWatch::tick`] on the
     /// watch says what it would say had it read that from the beginning.
     pub fn final_text(&mut self, channel: u32, t: f64, chars: &[DecodedChar]) {
-        self.0.judged(channel, t, chars, &[]);
+        self.rhythm.judged(channel, t, chars, &[]);
     }
 
     /// The key silence of `channel` for its word feed (T38.6, [`ChannelWords::set_key_silence`]).
@@ -296,20 +395,103 @@ impl DxWatch {
         self.tell(DxTold::KeySilence(channel, silence_s));
     }
 
+    /// The key of `channel` was down from `t_start` to `t_end`, stream time (`EngineEvent::KeyRun`): by it the station has finished sending, or sends again.
+    pub fn key_run(&mut self, channel: u32, t_start: f64, t_end: f64) {
+        if !self.keys.contains_key(&channel) && self.keys.len() >= KEYS_KEPT {
+            // (the station that sends now has the newest)
+            let oldest = self
+                .keys
+                .iter()
+                .min_by(|a, b| a.1.up_s.partial_cmp(&b.1.up_s).unwrap_or(Ordering::Equal))
+                .map(|(c, _)| *c);
+            oldest.and_then(|c| self.keys.remove(&c));
+        }
+        let key = self.keys.entry(channel).or_default();
+        let down_s = t_end - t_start;
+        if key.downs_s.len() >= DOWNS_KEPT {
+            key.downs_s.pop_front();
+        }
+        // (each of them says how fast it sends: after a dash that came first a dot would look like a click)
+        key.downs_s.push_back(down_s);
+        if key.dot_s().is_some_and(|dot| down_s < KEY_LEAST_DOTS * dot) {
+            return;
+        }
+        if key.up_s.is_none_or(|up| t_start - up > OVER_GAP_S) {
+            key.over_s = Some(t_start);
+        }
+        key.up_s = Some(t_end);
+    }
+
+    /// The key of `channel` went down at `t` after a rest (`EngineEvent::KeyDown`): the station sends again.
+    pub fn key_down(&mut self, channel: u32, t: f64) {
+        if let Some(key) = self.keys.get_mut(&channel) {
+            key.down_s = Some(t);
+        }
+    }
+
+    /// The tones of the channels, Hz ([`crate::qso::QsoBank::tones`]): with many signals only the one at the tone of the DX station says that it is free
+    /// (T67.46a).
+    pub fn set_tones(&mut self, tones: impl IntoIterator<Item = (u32, f64)>) {
+        for (channel, hz) in tones {
+            let known = self.rhythm.tones.get(&channel);
+            if known.is_none_or(|(at, _)| (at - hz).abs() > TONE_STEP_HZ) {
+                self.tell(DxTold::Tone(channel, hz));
+            }
+        }
+    }
+
     /// Stream time advanced.
     pub fn tick(&mut self, now_s: f64) {
-        self.0.take(Step::Time(now_s), false);
+        self.rhythm.take(Step::Time(now_s), false);
     }
 
     /// A channel closed.
     pub fn end_channel(&mut self, channel: u32) {
-        self.0.close(channel);
+        self.rhythm.close(channel);
         self.tell(DxTold::End(channel));
+        // (its last key-down is still that of the station)
+        self.keys.retain(|c, k| *c != channel || k.up_s.is_some());
     }
 
     /// The view at stream time `now_s`.
     pub fn view(&self, now_s: f64) -> DxView {
-        self.0.view(now_s)
+        DxView {
+            free_since: self.free_since(now_s),
+            ..self.rhythm.view(now_s)
+        }
+    }
+
+    /// The end of the transmission after which the station is free at `now_s`.
+    fn free_since(&self, now_s: f64) -> Option<f64> {
+        let (channel, closed_s) = self.rhythm.closing?;
+        let here = |c: &&u32| self.rhythm.one_tone(**c, channel);
+        let begins = |k: &Key| {
+            let after = |t: &f64| k.up_s.is_none_or(|up| *t > up);
+            let down_s = k.down_s.filter(after);
+            down_s.is_some_and(|t| now_s - t < KEY_DOWN_WAITS_S)
+        };
+        if self.keys.iter().any(|(c, k)| here(&c) && begins(k)) {
+            return None;
+        }
+        let keys = self.keys.iter().filter(|(c, _)| here(c)).map(|(_, k)| k);
+        let last = keys
+            // (an older one is of a channel from before a change of the decoder, which may say nothing of the key now)
+            .filter(|k| k.up_s.is_some_and(|up| up >= closed_s - KEY_STALE_S))
+            .max_by(|a, b| a.up_s.partial_cmp(&b.up_s).unwrap_or(Ordering::Equal));
+        let (end_s, rest_s) = match last.and_then(|k| Some((k.up_s?, k))) {
+            Some((up_s, key)) => {
+                if key.over_s.is_some_and(|t| closed_s < t) {
+                    return None;
+                }
+                (
+                    up_s,
+                    KEY_TOLD_S + FREE_AFTER_DOTS * key.dot_s().unwrap_or(0.0),
+                )
+            }
+            None => (self.rhythm.said?.max(closed_s), FREE_AFTER_LETTER_S),
+        };
+        let rest = now_s - end_s;
+        (rest >= rest_s && rest < FREE_SHOWN_S).then_some(end_s)
     }
 }
 
@@ -321,6 +503,7 @@ impl Reader for Rhythm {
             Step::Char(channel, ch) => self.push(*channel, ch),
             Step::Call(_) => {}
             Step::Time(now_s) => {
+                self.now_s = *now_s;
                 for (channel, w) in self.words.tick(*now_s) {
                     self.word_on(channel, &w);
                 }
@@ -328,6 +511,12 @@ impl Reader for Rhythm {
             Step::Told(DxTold::DxCall(call)) => self.dx_call = call.clone(),
             Step::Told(DxTold::KeySilence(channel, silence_s)) => {
                 self.words.set_key_silence(*channel, *silence_s)
+            }
+            Step::Told(DxTold::Tone(channel, hz)) => {
+                let (now, own) = (self.now_s, &self.own);
+                self.tones
+                    .retain(|c, (_, t)| own.contains_key(c) || now - *t <= LISTEN_VALID_S);
+                self.tones.insert(*channel, (*hz, now));
             }
             Step::Told(DxTold::End(channel)) => {
                 if let Some(w) = self.words.end_channel(*channel) {
@@ -350,6 +539,10 @@ impl Rhythm {
     }
 
     fn push(&mut self, channel: u32, ch: &DecodedChar) {
+        let is_letter = token_str(ch.token).is_none_or(|t| !t.trim().is_empty());
+        if is_letter && !ch.is_word_cut() && self.at_dx(channel, ch.time_s) {
+            self.said = Some(ch.time_s);
+        }
         for w in self.words.push(channel, ch) {
             self.word_on(channel, &w);
         }
@@ -375,7 +568,60 @@ impl Rhythm {
             return;
         }
         let b = self.over.advance(w.t_start, w.t_end);
+        let free_t = self.last_cq;
         self.word(w, b);
+        if !self.at_dx(channel, w.t_end) {
+            if self.last_cq != free_t {
+                self.cq_waits = self.last_cq.map(|t| (channel, t));
+            }
+            self.last_cq = free_t;
+        } else if let Some((_, t)) = self.cq_waits.take_if(|(on, _)| *on == channel) {
+            // `CQ DE ZL7DX`: the callsign says whose word that was
+            let named = Some(t).filter(|t| w.t_end - t <= NAMED_AFTER_S);
+            self.last_cq = self.last_cq.into_iter().chain(named).reduce(f64::max);
+            if let Some(t) = named {
+                self.closing = Some((channel, t));
+            }
+        }
+        self.close_with(channel, w, free_t);
+    }
+
+    /// The word of `channel`, after which the last `CQ`, `QRZ` or `TU` was not that of `before_s` any more, says whether the station is through with everybody.
+    fn close_with(&mut self, channel: u32, w: &Word, before_s: Option<f64>) {
+        if !self.at_dx(channel, w.t_end) {
+            return;
+        }
+        self.said = self.said.into_iter().chain([w.t_end]).reduce(f64::max);
+        if self.last_cq == Some(w.t_end) && self.last_cq != before_s {
+            self.closing = Some((channel, w.t_end));
+            return;
+        }
+        let call = call_of(&w.text, &w.masked);
+        let other = call.is_some_and(|(c, _)| !self.is_dx(&c));
+        if other || classify(&w.text) == WordKind::Report {
+            self.closing = None;
+        }
+    }
+
+    /// Whether the two channels are at one tone.
+    fn one_tone(&self, a: u32, b: u32) -> bool {
+        let hz = |c: &u32| self.tones.get(c).map(|t| t.0);
+        a == b || matches!((hz(&a), hz(&b)), (Some(x), Some(y)) if (x - y).abs() <= SAME_TONE_HZ)
+    }
+
+    /// Whether `channel` is at the tone of the DX station: a caller's `TU 5NN` at another one does not make the station free, also while the channel of the
+    /// station is closed. Until it is known where the station is, only a signal that is alone can be it. Without tones there is one signal.
+    fn at_dx(&mut self, channel: u32, now_s: f64) -> bool {
+        let Some((hz, t)) = self.tones.get_mut(&channel) else {
+            return true;
+        };
+        *t = now_s;
+        let hz = *hz;
+        let far = |(at, _): &(f64, f64)| (at - hz).abs() > SAME_TONE_HZ;
+        match self.station(now_s) {
+            Some((_, on)) => on == channel || !self.tones.get(&on).is_some_and(far),
+            None => !self.tones.values().any(far),
+        }
     }
 
     /// Notes the callsign the sender of `channel` gave as its own ([`DxWatch::station`]).
@@ -391,9 +637,14 @@ impl Rhythm {
         }
         let before = own.last.take();
         let text = w.text.as_str();
+        // `CQ ZL7DX ZL7DX UP`: a callsign that a CQ gives twice in a row is a candidate at once, as the one after `CQ DE` (T67.45)
+        if let Some(call) = own.cq.word(w, b.new_over) {
+            self.cq_hint = Some(call);
+        }
+        let own = self.own.entry(channel).or_default();
         let (call, by) = match text {
             "UP" | "DN" | "QSX" => (before, Naming::Own),
-            "QRZ" => {
+            "QRZ" | "QRZ?" => {
                 own.named = Naming::Own;
                 (before, Naming::Own)
             }
@@ -480,6 +731,7 @@ impl Rhythm {
                 .filter(|l| now_s - l.t <= LISTEN_VALID_S),
             rate_per_min: (recent as f64 / (RATE_WINDOW_S / 60.0)) as f32,
             last_cq_or_qrz_t: self.last_cq,
+            free_since: None,
             suggest,
         }
     }
@@ -543,7 +795,7 @@ impl Rhythm {
             return;
         }
         match text {
-            "CQ" | "QRZ" => {
+            "CQ" | "QRZ" | "QRZ?" => {
                 self.last_cq = Some(w.t_end);
                 self.para_has_cq = true;
                 return;
@@ -685,11 +937,11 @@ mod tests {
         let mut feed = ChannelWords::new();
         for (t0, text) in parts {
             for w in feed_chars(&mut feed, 0, *t0, text) {
-                d.0.model().word_on(0, &w);
+                d.rhythm.model().word_on(0, &w);
             }
         }
         if let Some(w) = feed.end_channel(0) {
-            d.0.model().word_on(0, &w);
+            d.rhythm.model().word_on(0, &w);
         }
         d
     }
@@ -741,8 +993,8 @@ mod tests {
     }
 
     #[test]
-    fn the_time_of_a_worked_station_in_the_list_is_the_start_of_its_transmission() {
-        // L7-B4: `UP CQ DE ZL7DX` is one transmission, the callsign comes later in it; the list shows the time of the start
+    fn a_worked_station_has_the_time_of_its_callsign_and_of_the_start_of_the_transmission() {
+        // `UP CQ DE ZL7DX` is one transmission, the callsign comes later in it; the list shows the time of the callsign
         let d = watch(Some("ZL7DX"), &[(30.0, "UP "), (31.0, "SP9XYZ 5NN ")]);
         let w = &d.view(60.0).worked[0];
         assert!((w.t_start - 30.0).abs() < 0.5, "{w:?}");
@@ -807,7 +1059,7 @@ mod tests {
                 words.extend(feed.push(0, &DecodedChar::new(tok, 1.0 + 0.1 * i as f64, k)));
             }
             for w in &words {
-                d.0.model().word_on(0, w);
+                d.rhythm.model().word_on(0, w);
             }
             assert_eq!(d.view(5.0).worked.len(), worked, "conf {conf}");
         }
@@ -941,6 +1193,45 @@ mod tests {
         assert_eq!(v.suggest.as_deref(), Some("ZL7DX"));
     }
 
+    /// T67.45: `CQ ZL7DX ZL7DX UP` names the station that calls as `CQ DE ZL7DX` does.
+    #[test]
+    fn t6745_a_callsign_twice_in_one_cq_is_suggested() {
+        let hint = |dx, parts: &[(f64, &str)]| watch(dx, parts).view(40.0).suggest;
+        let dx = Some("ZL7DX".to_string());
+        for cq in [
+            "CQ ZL7DX ZL7DX UP ",
+            "CQ CQ DX ZL7DX ZL7DX ",
+            "CQ TEST ZL7DX ZL7DX TEST ",
+        ] {
+            assert_eq!(hint(None, &[(1.0, cq)]), dx, "{cq}");
+            assert_eq!(hint(Some("ZL7DX"), &[(1.0, cq)]), None, "{cq}");
+        }
+        // once, two callsigns, a caller that gives its own twice, one after the CQ has ended, in the next transmission or without a CQ
+        for parts in [
+            &[(1.0, "CQ ZL7DX UP ")][..],
+            &[(1.0, "CQ ZL7DX ZL7DY UP ")],
+            &[(1.0, "CQ ZL7DX UP SP8ABC SP8ABC ")],
+            &[(1.0, "CQ ZL7DX K SP8ABC SP8ABC ")],
+            &[(1.0, "CQ ZL7DX "), (12.0, "SP8ABC SP8ABC ")],
+            &[(1.0, "ZL7DX TU SP8ABC SP8ABC 5NN ")],
+        ] {
+            assert_eq!(hint(None, parts), None, "{parts:?}");
+        }
+        // two signals at once: the words of one do not part those of the other
+        let mut d = DxWatch::new(None);
+        let mut feed = ChannelWords::new();
+        for (ch, t0, text) in [
+            (0, 1.0, "CQ ZL7DX "),
+            (1, 1.5, "DL1ABC "),
+            (0, 2.2, "ZL7DX "),
+        ] {
+            for w in feed_chars(&mut feed, ch, t0, text) {
+                d.rhythm.model().word_on(ch, &w);
+            }
+        }
+        assert_eq!(d.view(20.0).suggest, dx);
+    }
+
     #[test]
     fn the_list_keeps_the_last_fifteen() {
         let parts: Vec<(f64, String)> = (0..20)
@@ -1029,6 +1320,7 @@ mod tests {
             (vec!["ZL7DX UP 2"], true),
             (vec!["ZL7DX UP5"], true),
             (vec!["ZL7DX QRZ"], true),
+            (vec!["ZL7DX QRZ?"], true),
             (vec!["QRZ ZL7DX"], true),
             // a caller of the pile-up, the callsign alone, a part of it, and another station
             (vec!["ZL7DX DE SP9QSO"], false),
@@ -1067,7 +1359,7 @@ mod tests {
             );
             say(&mut d, &[(4, 20.0 + 5.0 * i as f64, &format!("CQ {call}"))]);
         }
-        assert!(d.0.senders.len() <= SENDERS_KEPT);
+        assert!(d.rhythm.senders.len() <= SENDERS_KEPT);
     }
 
     #[test]
@@ -1129,6 +1421,122 @@ mod tests {
         }
     }
 
+    /// The key of channel 0 from `from` to `to`: dots of 0.05 s with as long between them, as at 24 WPM.
+    fn keyed(d: &mut DxWatch, from: f64, to: f64) {
+        d.key_down(0, from);
+        let mut t = from;
+        while t < to - 1e-6 {
+            d.key_run(0, t, t + 0.05);
+            t += 0.1;
+        }
+    }
+
+    #[test]
+    fn the_dx_station_is_free_when_it_has_finished_sending() {
+        let free = |d: &DxWatch, t: f64| d.view(t).free_since.is_some();
+        // the word that lets the others call stands at the beginning: while the rest is sent nobody is to call
+        let mut d = watch(Some("ZL7DX"), &[(1.0, "TU ZL7DX UP ")]);
+        keyed(&mut d, 1.0, 1.5);
+        assert!(!free(&d, 1.8), "a space between two words is no end");
+        keyed(&mut d, 1.8, 3.0);
+        assert!(!free(&d, 3.6) && free(&d, 3.9) && free(&d, 6.8));
+        assert!(!free(&d, 7.1), "4 s after the end of the transmission");
+        assert!((d.view(4.0).free_since.unwrap() - 2.95).abs() < 0.01);
+        // a word more of the same transmission: free again after it
+        keyed(&mut d, 4.3, 4.4);
+        assert!(!free(&d, 4.31) && !free(&d, 5.1) && free(&d, 5.3));
+        // it sends again: out at once, before that key-down has ended; a click of the noise is forgotten
+        d.key_down(0, 5.5);
+        assert!(!free(&d, 5.52) && !free(&d, 6.0) && free(&d, 6.2));
+        // another transmission without such a word
+        keyed(&mut d, 8.0, 9.0);
+        assert!(!free(&d, 10.0));
+    }
+
+    /// A key-down is told 0.33 s after its end at every speed: a space and a dash that is not told yet are no end of the transmission.
+    #[test]
+    fn it_does_not_flash_between_the_words_at_any_speed() {
+        for wpm in [18.0, 22.0, 26.0, 30.0, 35.0] {
+            let dot = 1.2 / wpm;
+            let mut d = watch(Some("ZL7DX"), &[(1.0, "TU ZL7DX UP ")]);
+            for i in 0..20 {
+                let t = 1.0 + 2.0 * dot * f64::from(i);
+                d.key_run(0, t, t + dot);
+            }
+            let up = 1.0 + 39.0 * dot;
+            // (from 30 WPM up the end of a word space is not told at once)
+            let space = if 7.0 * dot < 0.3 { 7.0 } else { 3.0 };
+            let told = up + (space + 3.0) * dot + 0.33;
+            assert!(d.view(told).free_since.is_none(), "{wpm} WPM");
+            assert!(d.view(up + 1.1).free_since.is_some(), "{wpm} WPM");
+        }
+    }
+
+    #[test]
+    fn a_report_after_the_tu_keeps_the_others_waiting() {
+        for (text, free) in [
+            ("TU UP ", true),
+            ("QRZ? UP ", true),
+            ("TU SP9XYZ 5NN ", false),
+            ("TU SP9XYZ ", false),
+            ("5NN ", false),
+        ] {
+            let mut d = watch(Some("ZL7DX"), &[(1.0, text)]);
+            keyed(&mut d, 1.0, 3.0);
+            assert_eq!(d.view(4.0).free_since.is_some(), free, "{text}");
+        }
+    }
+
+    #[test]
+    fn without_the_key_the_last_letter_ends_the_transmission() {
+        // the classic decoder and RTTY
+        let d = watch(Some("ZL7DX"), &[(1.0, "TU ZL7DX UP ")]);
+        let end = d.rhythm.said.unwrap();
+        let free = |t: f64| d.view(t).free_since.is_some();
+        assert!(!free(end + 0.9) && free(end + 1.1) && free(end + 3.9) && !free(end + 4.1));
+        // in the middle of a word too: `TU` was read long ago, the letters of the callsign still come
+        let mut d = DxWatch::new(Some("ZL7DX".into()));
+        let chars = cw_core::token::encode("TU ZL7DX").unwrap();
+        for (i, tok) in chars.into_iter().enumerate() {
+            let t = 1.0 + 0.35 * i as f64;
+            d.push(0, &DecodedChar::new(tok, t, 0.9));
+            d.tick(t + 0.3);
+            assert!(d.view(t + 0.3).free_since.is_none(), "{i}");
+        }
+    }
+
+    #[test]
+    fn the_key_of_the_station_is_kept_and_an_old_one_says_nothing() {
+        let free = |d: &DxWatch, t: f64| d.view(t).free_since.is_some();
+        // the hundredth channel of a pile-up, and the station on the first
+        let mut d = watch(Some("ZL7DX"), &[(1.0, "TU ZL7DX UP ")]);
+        keyed(&mut d, 1.0, 2.0);
+        for channel in 1..100 {
+            d.key_run(channel, 0.1, 0.15);
+        }
+        keyed(&mut d, 2.0, 3.0);
+        assert!(d.keys.len() <= KEYS_KEPT && !free(&d, 3.6) && free(&d, 3.9));
+        d.key_down(0, 4.0);
+        assert!(!free(&d, 4.02));
+        // the key was told long before, then the classic decoder took over: the letters say when it has finished
+        let mut d = watch(Some("ZL7DX"), &[(60.0, "TU ZL7DX UP ")]);
+        keyed(&mut d, 1.0, 3.0);
+        let end = d.rhythm.said.unwrap();
+        assert!(!free(&d, end + 0.9) && free(&d, end + 1.1));
+    }
+
+    #[test]
+    fn the_first_dash_does_not_hide_the_dots_after_it() {
+        let mut d = watch(Some("ZL7DX"), &[(1.0, "TU ")]);
+        d.key_run(0, 1.0, 1.15);
+        for i in 0..6 {
+            let t = 1.3 + 0.1 * f64::from(i);
+            d.key_run(0, t, t + 0.05);
+        }
+        assert!((d.keys[&0].dot_s().unwrap() - 0.05).abs() < 1e-6);
+        assert!((d.keys[&0].up_s.unwrap() - 1.85).abs() < 1e-6);
+    }
+
     #[test]
     fn a_neighbour_does_not_make_the_dx_station_free() {
         let mut d = DxWatch::new(Some("ZL7DX".into()));
@@ -1163,5 +1571,46 @@ mod tests {
             d.view(65.0).listening.map(|l| l.text).as_deref(),
             Some("UP 3")
         );
+    }
+
+    /// A split pile-up in the mode with many signals (T67.46a): the callers send `TU 5NN` while the channel of the DX station is closed.
+    #[test]
+    fn a_caller_at_another_tone_does_not_make_the_dx_station_free() {
+        let free = |d: &DxWatch, t: f64| d.view(t).last_cq_or_qrz_t;
+        let mut d = DxWatch::new(Some("ZL7DX".into()));
+        d.set_tones([(0, 600.0), (1, 1400.0)]);
+        // nobody has said yet where the station is
+        say(&mut d, &[(1, 0.0, "TU 5NN")]);
+        assert_eq!(free(&d, 5.0), None);
+        say(&mut d, &[(0, 10.0, "CQ CQ DE ZL7DX UP")]);
+        let cq = free(&d, 15.0);
+        assert!(cq.is_some());
+        d.end_channel(0);
+        say(&mut d, &[(1, 20.0, "TU 5NN"), (1, 25.0, "CQ TEST DL1ABC")]);
+        assert_eq!(free(&d, 30.0), cq, "a caller");
+        // the station comes back on another channel at its tone
+        d.set_tones([(2, 612.0)]);
+        say(&mut d, &[(2, 40.0, "SP9QSO 5NN"), (2, 45.0, "TU")]);
+        let tu = free(&d, 50.0);
+        assert!(tu > cq);
+        // the dial moves the tones, also that of a channel that is closed
+        d.end_channel(2);
+        d.set_tones([(0, 1400.0), (2, 1412.0), (1, 2200.0)]);
+        say(&mut d, &[(1, 60.0, "TU 5NN")]);
+        assert_eq!(free(&d, 65.0), tu);
+        d.set_tones([(3, 1405.0)]);
+        say(&mut d, &[(3, 70.0, "TU")]);
+        assert!(free(&d, 75.0) > tu);
+        // one signal alone needs no callsign, and the tones of long ago are forgotten
+        let mut d = DxWatch::new(Some("ZL7DX".into()));
+        d.set_tones([(0, 600.0)]);
+        say(&mut d, &[(0, 1.0, "QRZ")]);
+        assert!(free(&d, 5.0).is_some());
+        for c in 1..500 {
+            d.tick(100.0 * f64::from(c));
+            d.set_tones([(c, 700.0 + f64::from(c))]);
+            d.end_channel(c);
+        }
+        assert!(d.rhythm.tones.len() < 10, "{}", d.rhythm.tones.len());
     }
 }

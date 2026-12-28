@@ -319,7 +319,7 @@ mod tests {
     use hound::{WavSpec, WavWriter};
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cw-dsp-wav-{}-{name}", std::process::id()))
+        cw_testkit::temp_dir().join(format!("cw-dsp-wav-{}-{name}", std::process::id()))
     }
 
     fn write(path: &Path, channels: u16, bits: u16, format: SampleFormat, frames: usize) {
