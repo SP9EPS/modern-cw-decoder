@@ -2578,6 +2578,7 @@ mod tests {
             snr_db_mean: 18.0,
             hits: 10,
             gaps: Vec::new(),
+            moves: Vec::new(),
         };
         let mut w = WideUi::building_forever(std::path::PathBuf::from("none.wav"));
         w.tracks = vec![line(1, 7_030_000.4), line(2, 7_060_000.0)];
@@ -2607,6 +2608,7 @@ mod tests {
             snr_db_mean: 18.0,
             hits: 10,
             gaps: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -2711,6 +2713,7 @@ mod tests {
             snr_db_mean: 18.0,
             hits: 10,
             gaps: Vec::new(),
+            moves: Vec::new(),
         };
         let tracks = [line(1, 110.0, 150.0, 250.0), line(2, 110.0, 190.0, 400.0)];
         let view = WideView {

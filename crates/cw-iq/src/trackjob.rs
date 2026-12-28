@@ -10,7 +10,7 @@ use crate::error::IqError;
 use crate::history::{Frames, BLOCK};
 use crate::live::{CloseReason, LiveEvent};
 use crate::spectrum::RowBuffers;
-use crate::trackdec::TrackContext;
+use crate::trackdec::{AfcRange, TrackContext};
 use cw_decode::Model;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,9 +30,16 @@ pub(crate) struct Common {
     pub(crate) context: Option<Arc<TrackContext>>,
     /// Frames of a segment of a track, whole blocks ([`crate::live::LiveConfig::segment_s`]).
     pub(crate) segment: u64,
+    /// How far the AFC of a decoder may go from the tone of its station.
+    pub(crate) afc: AfcRange,
 }
 
 impl Common {
+    /// The end of the segment that begins at `f0`: an aligned frame number, `segment` frames (whole blocks) after its start.
+    pub(crate) fn segment_end(&self, f0: u64) -> u64 {
+        (f0 + self.segment) / BLOCK * BLOCK
+    }
+
     fn ctx(&self, gain: f64, at: u64) -> Ctx<'_> {
         Ctx {
             model: &self.model,
@@ -44,6 +51,7 @@ impl Common {
             context: self.context.as_deref(),
             nbest: false,
             keep_events: true,
+            afc: self.afc,
         }
     }
 }
@@ -56,6 +64,8 @@ pub(crate) struct Active {
     pub(crate) snr: f64,
     /// Fixed when the track was opened.
     pub(crate) gain: f64,
+    /// What is reported before the events the decoder still keeps.
+    pub(crate) events: Vec<LiveEvent>,
 }
 
 /// The end of a track.
@@ -128,9 +138,8 @@ impl TrackJob {
 
     fn decode(&mut self, a: &mut Active, audio: &mut Vec<f32>) -> Result<(), IqError> {
         if let Some(to) = self.feed {
-            // a segment ends on an aligned frame number, `segment` frames (whole blocks) after its start
             loop {
-                let end = (a.work.f0 + self.common.segment) / BLOCK * BLOCK;
+                let end = self.common.segment_end(a.work.f0);
                 if to < end {
                     break;
                 }
@@ -140,7 +149,12 @@ impl TrackJob {
                     at: end,
                 };
                 a.end(&self.common, &self.frames, &e, audio, &mut self.fed)?;
-                a.work = Work::live(a.work.id, a.work.bb_hz, a.snr, end);
+                // a station that moved is no longer where its track was opened (T70.6)
+                a.moved(&self.common.ctx(a.gain, end), end);
+                a.work.move_to(end);
+                let moves = std::mem::take(&mut a.work.moves);
+                a.work = Work::live(a.work.id, a.work.tone, a.snr, end);
+                a.work.moves = moves;
                 a.fed = end;
             }
             let ctx = self.common.ctx(a.gain, self.total);
@@ -171,6 +185,7 @@ impl Active {
             let piece = frames.get(self.fed, end).ok_or_else(|| {
                 IqError::Invalid(format!("frames {}..{end} are not on record", self.fed))
             })?;
+            self.moved(ctx, self.fed);
             self.work.advance(ctx, self.fed, piece, audio)?;
             self.fed = end;
         }
@@ -204,8 +219,25 @@ impl Active {
         Ok(())
     }
 
+    /// Notes the new tone that the decoder takes at frame `at`, after what it has said so far: so the order of the events does not
+    /// depend on the cut of the input.
+    fn moved(&mut self, ctx: &Ctx<'_>, at: u64) {
+        let Some(&(frame, bb_hz)) = self.work.moves.iter().take_while(|m| m.0 <= at).last() else {
+            return;
+        };
+        self.events
+            .extend(self.work.pending.drain(..).map(LiveEvent::Engine));
+        self.events.push(LiveEvent::Moved {
+            track: self.work.id,
+            at_s: frame as f64 / f64::from(ctx.sample_rate),
+            bb_hz,
+            rf_hz: ctx.center_hz.map(|c| c + bb_hz),
+        });
+    }
+
     /// Hands over the events of the decoder.
     fn report(&mut self, out: &mut Vec<LiveEvent>) {
+        out.append(&mut self.events);
         out.extend(self.work.pending.drain(..).map(LiveEvent::Engine));
     }
 }
@@ -353,6 +385,7 @@ mod tests {
             center_hz: None,
             context: None,
             segment: 3 * BLOCK,
+            afc: AfcRange::default(),
         })
     }
 
@@ -362,6 +395,7 @@ mod tests {
             fed: f0,
             snr: 20.0,
             gain: 1.0,
+            events: Vec::new(),
         })
     }
 
@@ -512,6 +546,7 @@ mod tests {
             center_hz: None,
             context: Some(Arc::new(context())),
             segment: 1000 * BLOCK,
+            afc: AfcRange::default(),
         };
         let mut h = History::new(0);
         h.push(&station(48_000, 1000.0, 13.0), 1 << 30, 0);

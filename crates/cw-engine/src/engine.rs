@@ -1612,6 +1612,8 @@ pub struct Engine {
     next_id: u32,
     /// AFC capture mode override; `None` = by mode (on for `Single` and `Multi`, off for `Fixed`).
     afc_capture: Option<bool>,
+    /// See [`Engine::set_afc_range`].
+    afc_range: Option<f64>,
     /// Rule against invented prosigns and `<ERR>` for the neural decoder of every channel
     /// (T21.22); `None` = off (the default).
     prosign_rule: Option<ProsignRule>,
@@ -1806,6 +1808,7 @@ impl Engine {
             channels: Vec::new(),
             next_id: 0,
             afc_capture: None,
+            afc_range: None,
             prosign_rule: None,
             memory_book,
             memory_in,
@@ -2483,6 +2486,35 @@ impl Engine {
         }
     }
 
+    /// Keeps the AFC of a `Fixed` engine within `range_hz` of the frequency the channel is opened at (T70.6), so that a
+    /// stronger neighbour cannot pull the channel onto itself; `None` (the default) = no such limit, the same bits as before
+    /// this method existed. Applies to the open channel (around its present frequency) and to those opened later. `Single`
+    /// and `Multi` ignore it: the first follows one station, the second has the bounds of T29.2.
+    pub fn set_afc_range(&mut self, range_hz: Option<f64>) {
+        self.afc_range = range_hz;
+        if matches!(self.cfg.mode, Mode::Fixed { .. }) {
+            for c in &mut self.channels {
+                let f = c.channel.freq_hz();
+                c.channel.set_afc_bounds(range_hz.map(|r| (f - r, f + r)));
+            }
+        }
+    }
+
+    /// Moves the middle of the range of [`Engine::set_afc_range`] to `centre_hz` (T70.6): the station went there. The open channel comes
+    /// along to the edge of the range when it is outside. Nothing happens without a range or in another mode.
+    pub fn move_afc_range(&mut self, centre_hz: f64) {
+        let (Mode::Fixed { .. }, Some(r)) = (&self.cfg.mode, self.afc_range) else {
+            return;
+        };
+        for c in &mut self.channels {
+            let f = c.channel.freq_hz();
+            c.channel
+                .shift_freq(f.clamp(centre_hz - r, centre_hz + r) - f);
+            c.channel
+                .set_afc_bounds(Some((centre_hz - r, centre_hz + r)));
+        }
+    }
+
     /// Turns the prosign rule (T21.22) on or off for every open channel and for those opened
     /// later: with `Some`, the neural decoder emits a prosign or `<ERR>` only if its confidence
     /// reaches `min_conf` ([`ProsignRule`]). Default off; the classic decoder has no such tokens.
@@ -2716,6 +2748,8 @@ impl Engine {
         // the look-back audio fed below already lets AFC capture: the limit applies from the start
         if matches!(self.cfg.mode, Mode::Multi { .. }) {
             channel.set_afc_bounds(self.bounds_for(track_id, None));
+        } else if let (Mode::Fixed { .. }, Some(r)) = (&self.cfg.mode, self.afc_range) {
+            channel.set_afc_bounds(Some((freq_hz - r, freq_hz + r)));
         }
         self.channels.push(Chan {
             id,

@@ -660,7 +660,7 @@ impl Sound {
 
     /// The tones at which the station that sent these characters may be (Hz): that of the channel when the network wrote the last one, and
     /// that at the first one when it is another. A channel that comes from another station finds ours while the letters come, and a
-    /// stronger station nearby draws it away from ours; the text tells which of the two it was ([`Job::hear`]). `None` without a
+    /// stronger station nearby draws it away from ours (in the tracks of a band by no more than their AFC range, T70.6); the text tells which of the two it was ([`Job::hear`]). `None` without a
     /// character, and when neither is within the range of the reader for half of them: they are of several stations.
     fn tones(&self, chars: &[DecodedChar]) -> Option<(f64, Option<f64>)> {
         let cfg = &self.reader.cfg;

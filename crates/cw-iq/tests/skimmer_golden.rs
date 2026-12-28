@@ -10,7 +10,7 @@
 use cw_core::rng::Rng;
 use cw_iq::live::Frame;
 use cw_iq::skimmer::{AdcStage, Channelizer, SkimConfig, SkimmerBand, STEP, WINDOWS, WINDOW_RATE};
-use cw_iq::trackdec::load_model;
+use cw_iq::trackdec::{load_model, AfcRange};
 use cw_sim::iq::{render_iq, IqScene, IqStation};
 use rustfft::num_complex::Complex32;
 use std::f64::consts::PI;
@@ -136,28 +136,37 @@ fn the_skimmer_events_are_the_same() {
                 .map_or(&noise[..], |s| &s.1[..])
         })
         .collect();
-    let mut cfg = SkimConfig::new(7_100_000.0);
-    // fewer decoders than tracks: the budget is shared and tracks are shed
-    cfg.max_tracks = 30;
     let model = load_model(Path::new("../../models/cw-v1-s-v6")).unwrap();
-    let mut sk = SkimmerBand::new(cfg, model, false).unwrap();
-    let mut ev = Vec::new();
-    sk.push_windows(&frames, &mut ev).unwrap();
-    sk.finish(&mut ev).unwrap();
-    let mut h = SEED;
-    let mut closed = 0usize;
-    for e in &ev {
-        if matches!(e.event, cw_iq::live::LiveEvent::Closed { .. }) {
-            closed += 1;
+    // up to T44.31 the first was 0x2355_f968_e86e_797b: two tracks (20 characters) were opened and lost their decoder in the same step;
+    // they are not opened any more, everything else is the same (`docs/results/t4431-skimmer-tracone-tory.md`). The second is the
+    // skimmer since T70.6: the gate of 11 dB and the limit of the AFC.
+    for (before, want) in [
+        (true, 0xe7b0_e6be_edee_fa29u64),
+        (false, 0xfa01_2126_f81b_874c),
+    ] {
+        let mut cfg = SkimConfig::new(7_100_000.0);
+        // fewer decoders than tracks: the budget is shared and tracks are shed
+        cfg.max_tracks = 30;
+        if before {
+            (cfg.afc, cfg.gate_db) = (AfcRange(None), 12.0);
         }
-        fnv_bytes(&mut h, format!("{}:{:?}", e.window, e.event).as_bytes());
+        let mut sk = SkimmerBand::new(cfg, model.clone(), false).unwrap();
+        let mut ev = Vec::new();
+        sk.push_windows(&frames, &mut ev).unwrap();
+        sk.finish(&mut ev).unwrap();
+        let mut h = SEED;
+        let mut closed = 0usize;
+        for e in &ev {
+            if matches!(e.event, cw_iq::live::LiveEvent::Closed { .. }) {
+                closed += 1;
+            }
+            fnv_bytes(&mut h, format!("{}:{:?}", e.window, e.event).as_bytes());
+        }
+        println!(
+            "skimmer before {before}: {} events, {closed} closed, fingerprint {h:#018x}",
+            ev.len()
+        );
+        assert!(closed > 20, "only {closed} tracks closed");
+        assert_eq!(h, want, "before T70.6: {before}");
     }
-    println!(
-        "skimmer: {} events, {closed} closed, fingerprint {h:#018x}",
-        ev.len()
-    );
-    assert!(closed > 20, "only {closed} tracks closed");
-    // up to T44.31 it was 0x2355_f968_e86e_797b: two tracks (20 characters) were opened and lost their decoder in the same step;
-    // they are not opened any more, everything else is the same (`docs/results/t4431-skimmer-tracone-tory.md`)
-    assert_eq!(h, 0xe7b0_e6be_edee_fa29);
 }

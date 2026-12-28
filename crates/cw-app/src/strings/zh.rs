@@ -220,6 +220,7 @@ pub const ZH: Strings = Strings {
     sdr_src_card: "声卡或文件",
     sdr_src_sdr: "SDR 接收机",
     sdr_receiver: "接收机",
+    sdr_searching: "正在查找接收机…",
     sdr_demo: "演示（模拟接收机）",
     sdr_no_helper: "程序旁边没有 SDR 辅助程序。请按 SDR.md 安装 SoapySDR 和辅助程序。",
     sdr_no_device: "辅助程序没有发现 SDR 接收机。请连接后点击“刷新”。",

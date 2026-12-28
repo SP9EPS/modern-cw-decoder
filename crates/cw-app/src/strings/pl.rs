@@ -220,6 +220,7 @@ pub const PL: Strings = Strings {
     sdr_src_card: "Karta dźwiękowa lub plik",
     sdr_src_sdr: "Odbiornik SDR",
     sdr_receiver: "Odbiornik",
+    sdr_searching: "szukam odbiorników…",
     sdr_demo: "Pokaz (symulowany odbiornik)",
     sdr_no_helper: "Brak programu pomocniczego SDR obok programu. SoapySDR i pomocnika instaluje się według SDR.md.",
     sdr_no_device: "Pomocnik nie widzi żadnego odbiornika SDR. Podłącz go i naciśnij Odśwież.",

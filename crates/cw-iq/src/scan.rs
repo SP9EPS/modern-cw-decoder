@@ -1,7 +1,7 @@
 //! Detection of the tracks of a whole IQ file (T20.6, SPEC §12.9): the streaming scan. Writing the `*.tracks.jsonl` and
 //! `*.scan.json` files and the test-day guard stay in `cw-wide`.
 
-use crate::detect::{WideDetector, WideTrack};
+use crate::detect::{WideDetector, WideTrack, INSTANT_GATE_DB};
 use crate::error::IqError;
 use crate::iqfile::{IqMeta, IqReader};
 use crate::progress::{Flow, Phase, Progress};
@@ -55,6 +55,10 @@ pub struct TrackLine {
     /// (T20.18).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<[f64; 2]>,
+    /// The tone over time when the station moved, `[seconds, Hz]` ([`WideTrack::moves`]); absent from the file when it stood still, as in
+    /// the files of before (T70.6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<[f64; 2]>,
 }
 
 /// Gives `tracks` the nominal radio frequencies of a centre frequency that is not in the file (the user typed it), or takes them away (`None`).
@@ -89,6 +93,7 @@ pub fn track_line(t: &WideTrack, meta: &IqMeta, gaps: &[Gap]) -> TrackLine {
         snr_db_mean: t.snr_db_mean,
         hits: t.hits,
         gaps: gaps_of_track(gaps, meta.sample_rate, t.t_first, t.t_last),
+        moves: t.moves.clone(),
     }
 }
 
@@ -121,8 +126,18 @@ pub fn scan_reader<R: Read + Seek>(
     reader: &mut IqReader<R>,
     progress: &mut dyn FnMut(Progress) -> Flow,
 ) -> Result<ScanResult, IqError> {
+    scan_reader_gate(reader, INSTANT_GATE_DB, progress)
+}
+
+/// [`scan_reader`] with another instantaneous gate of the detector (T70.6, for measurements).
+pub fn scan_reader_gate<R: Read + Seek>(
+    reader: &mut IqReader<R>,
+    gate_db: f64,
+    progress: &mut dyn FnMut(Progress) -> Flow,
+) -> Result<ScanResult, IqError> {
     let stats = file_stats_progress(reader, progress)?;
     let mut run = ScanRun::new(reader, stats)?;
+    run.det.set_instant_gate_db(gate_db);
     while !run.step(reader)? {
         let (done, total) = run.progress();
         if progress(Progress {

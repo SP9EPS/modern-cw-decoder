@@ -220,6 +220,7 @@ pub const JA: Strings = Strings {
     sdr_src_card: "サウンドカードまたはファイル",
     sdr_src_sdr: "SDR受信機",
     sdr_receiver: "受信機",
+    sdr_searching: "受信機を探しています…",
     sdr_demo: "デモ（模擬受信機）",
     sdr_no_helper: "SDR補助プログラムがプログラムの隣にありません。SoapySDRと補助プログラムは SDR.md の手順でインストールします。",
     sdr_no_device: "補助プログラムはSDR受信機を認識していません。接続して「更新」を押してください。",

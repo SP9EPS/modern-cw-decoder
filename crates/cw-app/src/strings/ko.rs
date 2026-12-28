@@ -220,6 +220,7 @@ pub const KO: Strings = Strings {
     sdr_src_card: "사운드카드 또는 파일",
     sdr_src_sdr: "SDR 수신기",
     sdr_receiver: "수신기",
+    sdr_searching: "수신기를 찾는 중…",
     sdr_demo: "데모(모의 수신기)",
     sdr_no_helper: "프로그램 옆에 SDR 보조 프로그램이 없습니다. SoapySDR과 보조 프로그램은 SDR.md에 따라 설치합니다.",
     sdr_no_device: "보조 프로그램이 SDR 수신기를 찾지 못했습니다. 연결한 뒤 새로 고침을 누르세요.",

@@ -830,7 +830,7 @@ You can also record the IQ stream.
 2. Settings, **SDR**: switch on the SDR receiver, choose the device and the mode, set the
    dial frequency in kHz, then **Start**.
 3. To try it without hardware, choose the **Demo** receiver.
-4. In the **Band** mode a click anywhere in a row of the table listens to that signal. After Stop the table stays on the screen, marked as stopped.
+4. In the **Band** mode a click anywhere in a row of the table listens to that signal. When a station drifts, its frequency in the table goes with it (up to about 30 Hz behind). The spot for the logger is corrected only after a larger move or after 10 minutes. What you listen to stays where you clicked; when the tone runs away, click the row again. After Stop the table stays on the screen, marked as stopped.
 
 **Receivers the helper knows.** For **RTL-SDR**, **Airspy R2 / Mini** and **Airspy HF+** (through their SoapySDR
 modules) the helper has a profile: it runs the receiver at a rate the receiver can do (for example 2.4 MS/s for an

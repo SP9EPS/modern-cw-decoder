@@ -439,3 +439,18 @@ fn a_helper_process_streams_2_4_msps_without_loss() {
         .zip(&want)
         .all(|(a, b)| (a.0 - b.0).abs() <= 1.0 / 32768.0 && (a.1 - b.1).abs() <= 1.0 / 32768.0));
 }
+
+/// T44.37: a helper started without a console answers like any other, and `close` comes back only when its process is gone.
+#[test]
+fn a_hidden_helper_lists_its_devices_and_is_gone_after_close() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_cw-sdr-sim"));
+    let mut remote = cw_sdr::spec::spawn_hidden(exe, &[]).unwrap();
+    let list = remote.list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].label, "sim:1");
+    let id = remote.child_id().unwrap();
+    let process = std::path::PathBuf::from(format!("/proc/{id}"));
+    assert_eq!(process.exists(), cfg!(target_os = "linux"));
+    remote.close();
+    assert!(!process.exists());
+}

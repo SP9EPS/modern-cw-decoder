@@ -961,6 +961,7 @@ sdr_source | Källa
 sdr_src_card | Ljudkort eller fil
 sdr_src_sdr | SDR-mottagare
 sdr_receiver | Mottagare
+sdr_searching | söker efter mottagare…
 sdr_demo | Demo (simulerad mottagare)
 sdr_no_helper | SDR-hjälpprogrammet ligger inte bredvid programmet. SoapySDR och hjälpprogrammet installeras som SDR.md beskriver.
 sdr_no_device | Hjälpprogrammet ser ingen SDR-mottagare. Anslut en och tryck på Uppdatera.

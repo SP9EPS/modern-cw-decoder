@@ -56,6 +56,20 @@ impl Remote {
         self
     }
 
+    /// The number of the helper process, when this client started it.
+    pub fn child_id(&self) -> Option<u32> {
+        self.child.as_ref().map(std::process::Child::id)
+    }
+
+    /// Ends the helper and waits until it is gone (dropping the client does not wait), so that the next one does not meet it.
+    pub fn close(mut self) {
+        let child = self.child.take();
+        drop(self);
+        if let Some(child) = child {
+            reap(child);
+        }
+    }
+
     /// Waits for the hello of the helper and starts the thread that reads its messages.
     pub fn connect<R, W>(mut reader: R, writer: W) -> Result<Remote, WireError>
     where
@@ -152,24 +166,27 @@ impl Remote {
     }
 }
 
+/// Waits for a helper whose stdin is closed to end; one that does not within [`CHILD_GRACE`] is killed.
+fn reap(mut child: std::process::Child) {
+    let end = Instant::now() + CHILD_GRACE;
+    while Instant::now() < end {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for Remote {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
             // off this thread: the helper ends when its stdin closes (the writer drops right after this); a wedged one is killed
             let _ = std::thread::Builder::new()
                 .name("sdr-helper-reaper".to_string())
-                .spawn(move || {
-                    let end = std::time::Instant::now() + CHILD_GRACE;
-                    while std::time::Instant::now() < end {
-                        if matches!(child.try_wait(), Ok(Some(_))) {
-                            return;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                });
+                .spawn(move || reap(child));
         }
     }
 }

@@ -122,6 +122,7 @@ fn the_job_gives_the_tracks_and_the_transmissions_of_scan_and_decode() {
         let opts = JobOptions {
             jobs,
             keep_events: keep,
+
             ..JobOptions::default()
         };
         let (job, steps) = run_job(&p, opts, step);
@@ -142,6 +143,7 @@ fn the_events_of_the_tracks_say_what_the_transmissions_say() {
     let opts = JobOptions {
         jobs: 1,
         keep_events: true,
+
         ..JobOptions::default()
     };
     let mut reader = IqReader::open(&p).unwrap();
@@ -317,6 +319,7 @@ fn the_job_with_the_context_and_with_the_memory_gives_what_decode_gives() {
             jobs: 2,
             context: Some(ctx),
             keep_events: true,
+
             ..JobOptions::default()
         };
         let (mut job, _) = run_job(&p, opts, 1 << 18);
@@ -364,6 +367,7 @@ fn the_second_opinion_about_the_tracks_of_a_file_does_not_depend_on_the_threads(
             jobs,
             context: Some(ctx.clone()),
             keep_events: true,
+
             ..JobOptions::default()
         };
         let (mut job, _) = run_job(&p, opts, 1 << 18);

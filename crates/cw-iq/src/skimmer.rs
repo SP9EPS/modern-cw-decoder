@@ -21,9 +21,10 @@
 //! Not here (later tasks): the source (RX888 driver), spots, the window of the program, RTTY.
 
 use crate::bandpool::{rank_bands, shed_plan, Slot, Step};
+use crate::detect::INSTANT_GATE_DB;
 use crate::error::IqError;
 use crate::live::{Frame, LiveBand, LiveConfig, LiveEvent};
-use crate::trackdec::TrackContext;
+use crate::trackdec::{AfcRange, TrackContext};
 use crate::trackjob::{Plan, Tools};
 use cw_decode::Model;
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
@@ -380,6 +381,10 @@ pub struct SkimConfig {
     /// trial with a real receiver (T44.32): the carriers of broadcast stations are stronger than most CW stations and take the
     /// decoders.
     pub parts: Vec<(f64, f64)>,
+    /// How far the AFC of a track may go from its present tone ([`LiveConfig::afc`], T70.6).
+    pub afc: AfcRange,
+    /// The instantaneous gate of the detectors, dB ([`LiveConfig::gate_db`], T70.6).
+    pub gate_db: f64,
 }
 
 impl SkimConfig {
@@ -394,6 +399,8 @@ impl SkimConfig {
             rtty: false,
             stride: 1,
             parts: Vec::new(),
+            afc: AfcRange::default(),
+            gate_db: INSTANT_GATE_DB,
         }
     }
 }
@@ -523,6 +530,7 @@ impl SkimmerBand {
             lc.min_snr_db = cfg.min_snr_db;
             lc.context = cfg.context.clone();
             lc.rtty = cfg.rtty;
+            (lc.afc, lc.gate_db) = (cfg.afc, cfg.gate_db);
             let own = if cfg.stride == 2 {
                 STRIDE2_OWN_HALF_HZ
             } else {

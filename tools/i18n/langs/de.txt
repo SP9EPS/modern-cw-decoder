@@ -961,6 +961,7 @@ sdr_source | Quelle
 sdr_src_card | Soundkarte oder Datei
 sdr_src_sdr | SDR-Empfänger
 sdr_receiver | Empfänger
+sdr_searching | suche Empfänger…
 sdr_demo | Demo (simulierter Empfänger)
 sdr_no_helper | Das SDR-Hilfsprogramm liegt nicht neben dem Programm. SoapySDR und das Hilfsprogramm werden wie in SDR.md beschrieben installiert.
 sdr_no_device | Das Hilfsprogramm sieht keinen SDR-Empfänger. Anschließen und Aktualisieren drücken.

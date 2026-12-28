@@ -961,6 +961,7 @@ sdr_source | Fuente
 sdr_src_card | Tarjeta de sonido o archivo
 sdr_src_sdr | Receptor SDR
 sdr_receiver | Receptor
+sdr_searching | buscando receptores…
 sdr_demo | Demostración (receptor simulado)
 sdr_no_helper | El programa auxiliar SDR no está junto al programa. SoapySDR y el auxiliar se instalan como describe SDR.md.
 sdr_no_device | El auxiliar no ve ningún receptor SDR. Conéctalo y pulsa Actualizar.

@@ -9,7 +9,11 @@ use crate::strings::{fill, s as txt};
 use crate::topbar::{body_width, strip_line};
 use cw_engine::{EngineEvent, Worker};
 use cw_sdr::LinkState;
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How often the window looks for the answer of the search for receivers.
+const SEARCH_POLL: Duration = Duration::from_millis(100);
 
 /// The tone the signal under a click lands on after "Tune radio here" (the page's number too).
 pub const SDR_LISTEN_TONE_HZ: f64 = 600.0;
@@ -25,6 +29,8 @@ pub struct SdrUi {
     pub refused: Option<String>,
     /// The devices the helper listed at the last refresh.
     pub devices: Vec<DeviceLine>,
+    /// Where the answer of the search for receivers comes; `None` = none runs.
+    pub search: Option<mpsc::Receiver<sdr::DeviceList>>,
     /// Why the helper could not list them (the text for the person), or why the last start failed.
     pub note: Option<String>,
     /// The driver setting typed (bias tee and the like); never stored, never applied at a start.
@@ -185,6 +191,7 @@ impl CwApp {
 
     /// Once per frame: reads the state of the receiver four times a second and asks for the next frame in time.
     pub(crate) fn sdr_tick(&mut self, ctx: &egui::Context) {
+        self.sdr_search_tick(ctx);
         self.sdr_answers();
         let Some(run) = self.sdr.as_mut() else { return };
         run.poll(Instant::now(), false);
@@ -198,6 +205,27 @@ impl CwApp {
                 run.handle.record_stop();
             }
         }
+    }
+
+    /// Takes the answer of the search for receivers, also with the settings closed. It never changes the chosen receiver.
+    fn sdr_search_tick(&mut self, ctx: &egui::Context) {
+        let Some(search) = &self.sdr_ui.search else {
+            return;
+        };
+        let answer = match search.try_recv() {
+            Ok(a) => a,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(SEARCH_POLL);
+                return;
+            }
+            Err(e @ mpsc::TryRecvError::Disconnected) => Err(e.to_string()),
+        };
+        self.sdr_ui.search = None;
+        (self.sdr_ui.devices, self.sdr_ui.note) = match answer {
+            Ok(list) if list.is_empty() => (list, Some(txt().sdr_no_device.to_string())),
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(failure_text(&e))),
+        };
     }
 
     /// Takes the answers of the receiver to the changes asked for. After a refused jump of the dial the dial of the window and the tones of
@@ -457,10 +485,10 @@ impl CwApp {
         }
     }
 
-    /// The choice of the receiver with the button that looks for them again, and why that failed.
-    fn sdr_device_row(&mut self, ui: &mut egui::Ui, locked: bool) {
+    /// The choice of the receiver with the button that looks for them again, and why that failed. `locked`: why it cannot be changed now.
+    fn sdr_device_row(&mut self, ui: &mut egui::Ui, locked: Option<&str>) {
         let before = (self.extra.sdr.device.clone(), self.extra.sdr.label.clone());
-        ui.add_enabled_ui(!locked, |ui| {
+        ui.add_enabled_ui(locked.is_none(), |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, txt().sdr_receiver);
                 let shown = if self.extra.sdr.device == sdr::DEMO {
@@ -496,26 +524,40 @@ impl CwApp {
                         }
                     });
                 // the receiver is open while the decoder runs, and a second helper on it would fight for it: the whole row is locked
-                if ui.button(txt().refresh).clicked() {
-                    match sdr::list_devices(&self.extra.sdr, self.exe_dir.as_deref()) {
-                        Ok(list) if list.is_empty() => {
-                            self.sdr_ui.devices.clear();
-                            self.sdr_ui.note = Some(txt().sdr_no_device.to_string());
-                        }
-                        Ok(list) => {
-                            self.sdr_ui.devices = list;
-                            self.sdr_ui.note = None;
-                        }
-                        Err(e) => {
-                            self.sdr_ui.devices.clear();
-                            self.sdr_ui.note = Some(failure_text(&e));
-                        }
+                let searching = self.sdr_ui.search.is_some();
+                // during a search it only looks off: a disabled button would lose the focus and its place in the Tab order
+                let button = ui.scope(|ui| {
+                    if searching {
+                        ui.multiply_opacity(ui.visuals().disabled_alpha());
                     }
+                    ui.button(txt().refresh)
+                });
+                let mut refresh = button.inner;
+                if let Some(why) = locked {
+                    refresh = refresh.on_disabled_hover_text(why);
+                }
+                if refresh.clicked() && !searching {
+                    self.sdr_ui.note = None;
+                    self.sdr_ui.search =
+                        Some(sdr::start_search(&self.extra.sdr, self.exe_dir.as_deref()));
+                    ui.ctx().request_repaint_after(SEARCH_POLL);
+                }
+                // its place is there always: neither the row nor the window gets wider when it turns
+                let size = ui.text_style_height(&egui::TextStyle::Body);
+                let (_, wheel) = ui.allocate_space(egui::Vec2::splat(size));
+                if searching {
+                    egui::Spinner::new().paint_at(ui, wheel);
                 }
             });
         });
-        if let Some(n) = &self.sdr_ui.note {
+        // one line of its own for the words (beside the button they do not fit in most languages), there always, so that nothing below moves
+        if self.sdr_ui.search.is_some() {
+            ui.label(txt().sdr_searching);
+        } else if let Some(n) = &self.sdr_ui.note {
             ui.colored_label(self.theme.warn, n);
+        } else {
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            ui.allocate_space(egui::vec2(0.0, line));
         }
         if before != (self.extra.sdr.device.clone(), self.extra.sdr.label.clone()) {
             self.ears_forget_clock();
@@ -579,7 +621,7 @@ impl CwApp {
         if locked {
             ui.weak(txt().ears_locked);
         }
-        self.sdr_device_row(ui, locked);
+        self.sdr_device_row(ui, locked.then_some(txt().ears_locked));
         self.sdr_rate_gain_rows(ui, locked);
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
@@ -665,7 +707,7 @@ impl CwApp {
                     .on_hover_text(txt().sdr_rtty_tip);
             }
         });
-        self.sdr_device_row(ui, locked);
+        self.sdr_device_row(ui, locked.then_some(txt().device_locked_tip));
         // the dial
         ui.horizontal(|ui| {
             let band = self.extra.sdr.mode == sdr::MODE_BAND;
@@ -1178,6 +1220,7 @@ mod tests {
         app.stop();
         std::fs::remove_file(&wav).ok();
         assert_eq!(sdr::HELPER_TOUCHES.with(Cell::get), 0);
+        assert!(app.sdr_ui.search.is_none());
         assert!(app.sdr.is_none());
     }
 
@@ -1265,5 +1308,458 @@ mod tests {
         let rf = sdr::dial_text(rf, crate::strings::lang().decimal_comma());
         assert!(strip.iter().any(|t| t.contains(&rf)), "{strip:?}, not {rf}");
         app.stop();
+    }
+
+    /// T44.37: the search for receivers, with a stand-in helper that answers only when the test lets it.
+    #[cfg(unix)]
+    mod search {
+        use super::*;
+        use crate::strings::{with_lang, Lang};
+        use cw_sdr::proto::{encode_text, DeviceEntry, FrameKind, Hello, Reply, PROTO};
+        use std::path::{Path, PathBuf};
+
+        /// How long a test waits for what must come (the lock of the helpers is one for all the tests that run at once).
+        const LONG: Duration = Duration::from_secs(60);
+
+        /// The stand-in: notes its start in `started` and a second one beside it in `overlap`; lists its devices once `gate` exists.
+        const SCRIPT: &str = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+echo x >> started
+[ -e running ] && echo x >> overlap
+touch running
+cat hello.bin
+while read -r line; do
+  case "$line" in
+    *'"list"'*)
+      i=0
+      while [ ! -e gate ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
+      cat list.bin ;;
+    *'"open"'*) cat opened.bin ;;
+    *) cat ok.bin ;;
+  esac
+done
+rm running
+"#;
+
+        struct StandIn(PathBuf);
+
+        impl StandIn {
+            fn new(name: &str, answer: Reply) -> StandIn {
+                let d = cw_testkit::temp_dir()
+                    .join(format!("cw-app-search-{}-{name}", std::process::id()));
+                std::fs::remove_dir_all(&d).ok();
+                std::fs::create_dir_all(&d).unwrap();
+                let frame = |file: &str, kind, text: String| {
+                    let mut b = Vec::new();
+                    encode_text(&mut b, kind, &text);
+                    std::fs::write(d.join(file), b).unwrap();
+                };
+                let hello = Hello {
+                    proto: PROTO.into(),
+                    helper: "stand-in".into(),
+                };
+                let json = |r: &Reply| serde_json::to_string(r).unwrap();
+                frame(
+                    "hello.bin",
+                    FrameKind::Hello,
+                    serde_json::to_string(&hello).unwrap(),
+                );
+                let settings = cw_sdr::Settings {
+                    center_hz: sdr::center_for(sdr::DEFAULT_DIAL_HZ),
+                    sample_rate: 96_000,
+                    gain_db: None,
+                    agc: false,
+                    antenna: None,
+                };
+                let opened = Reply::Opened {
+                    name: "Stand-in A".into(),
+                    settings,
+                };
+                frame("list.bin", FrameKind::Reply, json(&answer));
+                frame("opened.bin", FrameKind::Reply, json(&opened));
+                frame(
+                    "ok.bin",
+                    FrameKind::Reply,
+                    json(&Reply::Ok { settings: None }),
+                );
+                // written by another process: a file this one has open for writing could not be started while another test forks
+                let done = std::process::Command::new("sh")
+                    .args([
+                        "-c",
+                        r#"printf '%s' "$1" > "$2" && chmod +x "$2""#,
+                        "sh",
+                        SCRIPT,
+                    ])
+                    .arg(d.join("helper"))
+                    .status()
+                    .unwrap();
+                assert!(done.success());
+                StandIn(d)
+            }
+
+            fn helper(&self) -> String {
+                self.0.join("helper").to_str().unwrap().into()
+            }
+
+            fn let_answer(&self) {
+                std::fs::write(self.0.join("gate"), "").unwrap();
+            }
+
+            fn count(&self, file: &str) -> usize {
+                std::fs::read_to_string(self.0.join(file)).map_or(0, |t| t.lines().count())
+            }
+        }
+
+        fn two_devices() -> Reply {
+            let dev = |x: &str| DeviceEntry {
+                label: format!("stand:{x}"),
+                name: format!("Stand-in {x}"),
+            };
+            Reply::List {
+                devices: vec![dev("A"), dev("B")],
+            }
+        }
+
+        /// The window with the SDR tab of the settings open.
+        struct Window {
+            app: CwApp,
+            ctx: egui::Context,
+            size: egui::Vec2,
+            texts: Vec<(String, egui::Rect)>,
+            /// The texts drawn paler than usual.
+            pale: Vec<String>,
+        }
+
+        impl Window {
+            fn new(name: &str, helper: &StandIn) -> Window {
+                let mut s = sdr_settings();
+                s.sdr.device = sdr::HELPER.into();
+                s.sdr.helper_path = helper.helper();
+                let mut app = app_in(&format!("search-{name}"), s);
+                app.settings_open = true;
+                app.settings_tab = crate::settings_ui::SettingsTab::Sdr;
+                let ctx = egui::Context::default();
+                crate::glyphs::install(&ctx);
+                let mut w = Window {
+                    app,
+                    ctx,
+                    size: egui::vec2(1000.0, 900.0),
+                    texts: Vec::new(),
+                    pale: Vec::new(),
+                };
+                w.frames(3);
+                w
+            }
+
+            fn frame(&mut self, events: Vec<egui::Event>) {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                    events,
+                    ..Default::default()
+                };
+                let app = &mut self.app;
+                let mut out = self.ctx.run_ui(input, |ui| {
+                    app.drain_while_hidden(ui.ctx());
+                    app.main_layout(ui, app.effective_decoder());
+                });
+                out.textures_delta.clear();
+                self.pale = (out.shapes.iter())
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.fallback_color != egui::Color32::PLACEHOLDER
+                                && !t.fallback_color.is_opaque() =>
+                        {
+                            Some(t.galley.text().to_string())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.texts = (out.shapes.iter())
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => {
+                            let cut = if t.galley.elided { " (cut)" } else { "" };
+                            Some((
+                                format!("{}{cut}", t.galley.text()),
+                                t.visual_bounding_rect(),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+
+            fn frames(&mut self, n: usize) {
+                for _ in 0..n {
+                    self.frame(Vec::new());
+                }
+            }
+
+            /// Where a text of the settings is drawn (the last one: the settings are over the window).
+            fn at(&self, text: &str) -> Option<egui::Rect> {
+                let found = self.texts.iter().rev().find(|(t, _)| t == text);
+                found.map(|(_, r)| *r)
+            }
+
+            fn click(&mut self, text: &str) {
+                let pos = self
+                    .at(text)
+                    .unwrap_or_else(|| panic!("{text}: {:?}", self.texts));
+                let pos = pos.center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                };
+                self.frame(vec![egui::Event::PointerMoved(pos)]);
+                self.frame(vec![button(true)]);
+                self.frame(vec![button(false)]);
+            }
+
+            fn until(&mut self, what: &str, done: impl Fn(&CwApp) -> bool) {
+                let t0 = Instant::now();
+                while !done(&self.app) {
+                    assert!(t0.elapsed() < LONG, "{what}");
+                    self.frame(Vec::new());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                self.frames(2);
+            }
+
+            fn until_answered(&mut self) {
+                self.until("no answer of the search", |a| a.sdr_ui.search.is_none());
+            }
+        }
+
+        fn wait_for(what: &str, done: impl Fn() -> bool) {
+            let t0 = Instant::now();
+            while !done() {
+                assert!(t0.elapsed() < LONG, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        fn the_window_works_while_receivers_are_looked_for() {
+            let helper = StandIn::new("works", two_devices());
+            let mut w = Window::new("works", &helper);
+            w.app.sdr_ui.note = Some("an old note".into());
+            w.frames(1);
+            assert!(w.at("an old note").is_some());
+            let chosen = w.app.extra.sdr.clone();
+            // the helper answers only after `let_answer`, so a click that waited for it would come back without a search
+            w.click(txt().refresh);
+            assert!(w.app.sdr_ui.search.is_some() && w.app.sdr_ui.devices.is_empty());
+            w.frames(1);
+            assert!(w.at(txt().sdr_searching).is_some(), "{:?}", w.texts);
+            assert!(w.at("an old note").is_none());
+            wait_for("the helper did not start", || helper.count("started") == 1);
+            // the button is off, the rest of the tab is not
+            w.click(txt().refresh);
+            w.click("192");
+            assert_eq!(w.app.extra.sdr.rate, 192_000);
+            assert!(w.app.sdr_ui.search.is_some());
+            helper.let_answer();
+            w.until_answered();
+            let names = |a: &CwApp| -> Vec<String> {
+                a.sdr_ui.devices.iter().map(|d| d.name.clone()).collect()
+            };
+            assert_eq!(names(&w.app), ["Stand-in A", "Stand-in B"]);
+            assert!(w.app.sdr_ui.note.is_none() && w.at(txt().sdr_searching).is_none());
+            assert_eq!(helper.count("started"), 1, "the second click started one");
+            // the chosen receiver is the one from before
+            let now = &w.app.extra.sdr;
+            assert_eq!((&now.device, &now.label), (&chosen.device, &chosen.label));
+            // a second search after the first
+            w.click(txt().refresh);
+            assert!(w.app.sdr_ui.search.is_some());
+            w.until_answered();
+            assert_eq!(names(&w.app).len(), 2);
+            assert_eq!(helper.count("started"), 2);
+            assert_eq!(helper.count("overlap"), 0);
+        }
+
+        /// The keyboard stays on the button: a search neither takes the focus away nor starts a second one.
+        #[test]
+        fn the_button_keeps_the_focus_during_a_search() {
+            let helper = StandIn::new("focus", two_devices());
+            let mut w = Window::new("focus", &helper);
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            };
+            let enter = |w: &mut Window| {
+                w.frame(vec![key(true)]);
+                w.frame(vec![key(false)]);
+            };
+            let focus = |w: &Window| w.ctx.memory(|m| m.focused());
+            // the first search, by the mouse, tells which widget the button is
+            helper.let_answer();
+            w.click(txt().refresh);
+            let hit = w.ctx.viewport(|v| v.interact_widgets.clicked);
+            let id = hit.expect("the button was clicked");
+            w.until_answered();
+            std::fs::remove_file(helper.0.join("gate")).unwrap();
+            w.ctx.memory_mut(|m| m.request_focus(id));
+            w.frames(2);
+            assert_eq!(focus(&w), Some(id));
+            enter(&mut w);
+            assert!(w.app.sdr_ui.search.is_some());
+            w.frames(2);
+            assert_eq!(focus(&w), Some(id), "the search took the focus");
+            let pale = |w: &Window| w.pale.iter().any(|t| t == txt().refresh);
+            assert!(pale(&w), "the button does not look off");
+            wait_for("the helper did not start", || helper.count("started") == 2);
+            enter(&mut w);
+            w.click(txt().refresh);
+            assert_eq!(focus(&w), Some(id));
+            helper.let_answer();
+            w.until_answered();
+            assert_eq!(helper.count("started"), 2, "a press started a second one");
+            assert!(!pale(&w));
+            assert_eq!(focus(&w), Some(id));
+            enter(&mut w);
+            assert!(
+                w.app.sdr_ui.search.is_some(),
+                "Enter starts the next search"
+            );
+            w.until_answered();
+            assert_eq!(helper.count("started"), 3);
+        }
+
+        #[test]
+        fn no_receiver_and_a_failure_are_said_as_before() {
+            let none = Reply::List {
+                devices: Vec::new(),
+            };
+            let bad = Reply::Error {
+                message: "the driver is broken".into(),
+            };
+            for (name, answer, said) in [
+                ("none", none, txt().sdr_no_device),
+                ("bad", bad, "the driver is broken"),
+            ] {
+                let helper = StandIn::new(name, answer);
+                helper.let_answer();
+                let mut w = Window::new(name, &helper);
+                w.app.sdr_ui.devices = vec![DeviceLine {
+                    label: "old".into(),
+                    name: "old".into(),
+                }];
+                w.click(txt().refresh);
+                w.until_answered();
+                let note = w.app.sdr_ui.note.clone().unwrap();
+                assert!(note.contains(said), "{note}");
+                assert!(w.app.sdr_ui.devices.is_empty());
+            }
+            let helper = StandIn::new("gone", two_devices());
+            let mut w = Window::new("gone", &helper);
+            w.app.extra.sdr.helper_path = "/nonexistent/helper".into();
+            w.click(txt().refresh);
+            w.until_answered();
+            assert_eq!(w.app.sdr_ui.note.as_deref(), Some(txt().sdr_no_helper));
+        }
+
+        #[test]
+        fn the_answer_is_taken_with_the_settings_closed() {
+            let helper = StandIn::new("closed", two_devices());
+            let mut w = Window::new("closed", &helper);
+            w.click(txt().refresh);
+            w.app.settings_open = false;
+            w.frames(2);
+            assert!(w.app.sdr_ui.search.is_some());
+            helper.let_answer();
+            w.until_answered();
+            assert_eq!(w.app.sdr_ui.devices.len(), 2);
+        }
+
+        #[test]
+        fn a_start_during_the_search_waits_for_it_and_works() {
+            let helper = StandIn::new("start", two_devices());
+            let mut w = Window::new("start", &helper);
+            w.click(txt().refresh);
+            wait_for("the helper did not start", || helper.count("started") == 1);
+            let gate = helper.0.join("gate");
+            let later = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::write(gate, "").unwrap();
+            });
+            w.app.start();
+            later.join().unwrap();
+            assert!(w.app.sdr.is_some(), "{:?}", w.app.ui_error);
+            assert_eq!(w.app.input_name, "Stand-in A");
+            w.until_answered();
+            assert_eq!(w.app.sdr_ui.devices.len(), 2);
+            assert_eq!(helper.count("started"), 2);
+            assert_eq!(helper.count("overlap"), 0, "two helpers at a time");
+            // while the receiver is open the button is off and says why
+            let started = helper.count("started");
+            w.click(txt().refresh);
+            assert!(w.app.sdr_ui.search.is_none());
+            w.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+            let tip = |w: &Window| {
+                let tips = w.texts.iter().filter(|(t, _)| t == txt().device_locked_tip);
+                tips.count()
+            };
+            let row = tip(&w);
+            w.until("no tip", |_| true);
+            w.frames(3);
+            assert!(tip(&w) >= row.max(1), "{:?}", w.texts);
+            assert_eq!(helper.count("started"), started);
+            w.app.stop();
+        }
+
+        /// The search moves nothing and widens nothing, in every language, also where a scaled screen leaves few points.
+        #[test]
+        fn the_search_does_not_move_the_settings() {
+            let helper = StandIn::new("still", two_devices());
+            for lang in Lang::ALL {
+                with_lang(lang, || {
+                    let mut w = Window::new("still", &helper);
+                    let long = "SDRplay Dev0 RSP1A 2105012345 (USB 3.0)";
+                    for size in [egui::vec2(1366.0, 768.0), egui::vec2(780.0, 439.0)] {
+                        for (device, label) in [(sdr::DEMO, ""), (sdr::HELPER, long)] {
+                            w.size = size;
+                            w.app.extra.sdr.device = device.into();
+                            w.app.extra.sdr.label = label.into();
+                            w.frames(4);
+                            let id = egui::Id::unique("settings-modal-rect");
+                            let place = |w: &Window| {
+                                let modal = w.ctx.data(|d| d.get_temp::<egui::Rect>(id));
+                                let texts = [txt().refresh, txt().sdr_dial].map(|s| w.at(s));
+                                [modal, texts[0], texts[1]].map(Option::unwrap)
+                            };
+                            let before = place(&w);
+                            let (_answer, search) = mpsc::channel();
+                            w.app.sdr_ui.search = Some(search);
+                            w.frames(4);
+                            for (now, old) in place(&w).into_iter().zip(before) {
+                                let moved =
+                                    (now.min - old.min).length() + (now.max - old.max).length();
+                                assert!(
+                                    moved < 0.5,
+                                    "{lang:?} {size:?} {device}: {old:?} to {now:?}"
+                                );
+                            }
+                            // the words are there and whole
+                            assert!(w.at(txt().sdr_searching).is_some(), "{lang:?} {size:?}");
+                            w.app.sdr_ui.search = None;
+                        }
+                    }
+                });
+            }
+        }
+
+        #[test]
+        fn a_search_is_counted_as_a_look_for_the_helper() {
+            sdr::HELPER_TOUCHES.with(|c| c.set(0));
+            let gone = Path::new("/nonexistent-dir");
+            let answer = sdr::start_search(&SdrSettings::default(), Some(gone));
+            assert_eq!(answer.recv().unwrap(), Err(sdr::HELPER.to_string()));
+            assert_eq!(sdr::HELPER_TOUCHES.with(Cell::get), 1);
+        }
     }
 }

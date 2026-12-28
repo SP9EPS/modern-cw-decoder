@@ -695,6 +695,7 @@ mod tests {
             snr_db_mean: snr,
             hits: 20,
             gaps: vec![],
+            moves: Vec::new(),
         }
     }
 

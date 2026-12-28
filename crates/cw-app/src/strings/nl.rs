@@ -220,6 +220,7 @@ pub const NL: Strings = Strings {
     sdr_src_card: "Geluidskaart of bestand",
     sdr_src_sdr: "SDR-ontvanger",
     sdr_receiver: "Ontvanger",
+    sdr_searching: "ontvangers zoeken…",
     sdr_demo: "Demo (gesimuleerde ontvanger)",
     sdr_no_helper: "Het SDR-hulpprogramma staat niet naast het programma. SoapySDR en het hulpprogramma installeer je zoals SDR.md beschrijft.",
     sdr_no_device: "Het hulpprogramma ziet geen SDR-ontvanger. Sluit er een aan en druk op Vernieuwen.",

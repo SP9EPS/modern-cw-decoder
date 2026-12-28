@@ -827,7 +827,7 @@ Możesz też nagrywać strumień IQ.
 2. Ustawienia, karta **SDR**: włącz odbiornik SDR, wybierz urządzenie i tryb, ustaw częstotliwość
    w kHz, potem **Start**.
 3. By wypróbować bez sprzętu, wybierz odbiornik **Demo**.
-4. W trybie **Pasmo** kliknięcie w dowolne miejsce wiersza tabeli włącza odsłuch tego sygnału. Po Stop tabela zostaje na ekranie, oznaczona jako zatrzymana.
+4. W trybie **Pasmo** kliknięcie w dowolne miejsce wiersza tabeli włącza odsłuch tego sygnału. Gdy stacja płynie, jej częstotliwość w tabeli idzie za nią (z opóźnieniem do ok. 30 Hz). Spot do loggera jest poprawiany dopiero po większym ruchu albo po 10 minutach. Odsłuch zostaje tam, gdzie było kliknięcie; gdy ton ucieknie, kliknij wiersz jeszcze raz. Po Stop tabela zostaje na ekranie, oznaczona jako zatrzymana.
 
 **Odbiorniki znane pomocnikowi.** Dla **RTL-SDR**, **Airspy R2 / Mini** i **Airspy HF+** (przez ich moduły SoapySDR)
 pomocnik ma profil: uruchamia odbiornik z szybkością, którą ten potrafi (np. 2,4 MS/s dla RTL-SDR), sprowadza strumień do

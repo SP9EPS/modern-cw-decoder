@@ -319,7 +319,7 @@ Możesz też [zbudować go samodzielnie](guide/building.md).
 | program, a odbiornik jest inny (na przykład HackRF) | `ModernCwDecoder-windows-x64.zip`; SoapySDR i sterownik instalujesz osobno |
 | wersję w przeglądarce, a odbiornik jest z pierwszego wiersza | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: sam most między SDR a stroną |
 
-Obie paczki SDR są nowe i nie były jeszcze sprawdzone z prawdziwym odbiornikiem. Kolejne kroki (po angielsku): [SDR](guide/sdr.md).
+Obie paczki SDR są nowe. Program sprawdzono na Windows z odbiornikiem SDRplay RSP1A; pozostałych odbiorników i paczki z samym mostem jeszcze nie. Kolejne kroki (po angielsku): [SDR](guide/sdr.md).
 
 Przy aktualizacji rozpakuj nowe archiwum i używaj całego nowego katalogu, nie samego `cw-app.exe`: nowa
 wersja może mieć nowe pliki modelu i danych. Ustawienia są osobno, w `%APPDATA%\ModernCwDecoder`.

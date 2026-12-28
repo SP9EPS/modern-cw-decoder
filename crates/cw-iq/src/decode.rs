@@ -10,7 +10,9 @@ use crate::iqfile::IqReader;
 use crate::progress::{Flow, Phase, Progress};
 use crate::scan::TrackLine;
 use crate::stats::{gaps_overlapping, normalization_gain, normalization_level, Gap};
-use crate::trackdec::{TrackContext, TrackDecoder, TrackRevision, TRACK_PITCH_HZ, TRACK_WIDTH_HZ};
+use crate::trackdec::{
+    AfcRange, TrackContext, TrackDecoder, TrackRevision, TRACK_PITCH_HZ, TRACK_WIDTH_HZ,
+};
 use cw_core::decoder::{ChannelMemory, DecodedChar};
 use cw_core::score::{callsign_shaped, normalize_for_scoring};
 use cw_core::token::{decode, token_str, SPACE};
@@ -21,6 +23,7 @@ use cw_engine::{ContextConfig, ContextProfile};
 use cw_lang::revised::{kept_letters, takes_all, WordBorders};
 use cw_lang::words::{mask_low_confidence, masked_call_ok, CALL_MIN_CONF};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{Read, Seek};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,6 +102,15 @@ pub struct TxHeader {
     /// The context the transmissions were decoded with; absent when there was none (T38.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TxContext>,
+    /// The copies are told by the strength of their tracks ([`CopyOrder::Track`]); written only then (T70.4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copies_by_track: bool,
+    /// The gate of the detector that found the tracks, dB, copied from the tracks file; absent = 12 dB, as before T70.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_db: Option<f64>,
+    /// How far the AFC of a track might go, Hz ([`AfcRange`]); absent = without a limit, as before T70.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub afc_range_hz: Option<f64>,
 }
 
 /// The context of a `*.tx.jsonl` file (T38.3), as given on the command line. The file names are
@@ -308,6 +320,8 @@ pub struct DecodeOptions {
     /// Keep the events of the engines of the tracks (T43.4a), for [`DecodeRun::take_events`]; only keeps data: the
     /// transmissions do not change.
     pub keep_events: bool,
+    /// How far the AFC of a track may go (T70.6).
+    pub afc: AfcRange,
 }
 
 /// Header line of a `*.nbest.jsonl` file (P2).
@@ -378,7 +392,12 @@ pub struct TracksDecoded {
 
 pub(crate) struct Work {
     pub(crate) id: u32,
+    /// Where the conversion is tuned.
     pub(crate) bb_hz: f64,
+    /// Where the station is now: the middle of the range of the AFC.
+    pub(crate) tone: f64,
+    /// Where it goes: `(from this frame, Hz)`, in the order of time.
+    pub(crate) moves: VecDeque<(u64, f64)>,
     pub(crate) snr: f64,
     pub(crate) f0: u64,
     pub(crate) f1: u64,
@@ -412,6 +431,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) nbest: bool,
     /// Whether the decoders keep the events of their engines ([`DecodeOptions::keep_events`]).
     pub(crate) keep_events: bool,
+    /// How far the AFC of the decoders may go.
+    pub(crate) afc: AfcRange,
 }
 
 /// Slack of the comparison of a revision's time with a transmission's.
@@ -847,6 +868,8 @@ impl Work {
         Work {
             id,
             bb_hz,
+            tone: bb_hz,
+            moves: VecDeque::new(),
             snr,
             f0,
             f1: u64::MAX,
@@ -859,6 +882,18 @@ impl Work {
             memory_out: None,
             nbest: Vec::new(),
             pending: Vec::new(),
+        }
+    }
+
+    /// The last tone that is known, also one the decoder has not come to yet.
+    pub(crate) fn last_tone(&self) -> f64 {
+        self.moves.back().map_or(self.tone, |m| m.1)
+    }
+
+    /// The station is where it is at frame `at`.
+    pub(crate) fn move_to(&mut self, at: u64) {
+        while self.moves.front().is_some_and(|m| m.0 <= at) {
+            self.tone = self.moves.pop_front().map_or(self.tone, |m| m.1);
         }
     }
 
@@ -891,6 +926,9 @@ impl Work {
                     )?,
                     None => TrackDecoder::new(ctx.model.clone())?,
                 });
+                if let Some(d) = self.dec.as_mut() {
+                    d.set_afc_range(ctx.afc);
+                }
                 if ctx.nbest {
                     if let Some(d) = self.dec.as_mut() {
                         d.keep_nbest(NBEST_BEAM, NBEST_N);
@@ -902,7 +940,12 @@ impl Work {
                     }
                 }
             }
+            let before = self.tone;
+            self.move_to(lo);
             if let (Some(ddc), Some(dec)) = (self.ddc.as_mut(), self.dec.as_mut()) {
+                if self.tone != before {
+                    dec.follow(TRACK_PITCH_HZ + self.tone - self.bb_hz);
+                }
                 audio.clear();
                 ddc.process(
                     &block[(lo - block_start) as usize..(hi - block_start) as usize],
@@ -981,18 +1024,37 @@ fn contains_run(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// What says which of two transmissions with the same text is the copy (T70.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyOrder {
+    /// The one with the lower `level`. A track beside a loud station is often pulled onto it (AFC): both hear the same signal,
+    /// their levels are equal but for some hundredths, and chance says which one is the copy.
+    #[default]
+    Level,
+    /// The one on the weaker track (`snr_db`, the peak-to-floor ratio the detector measured).
+    Track,
+}
+
 /// Marks transmissions that repeat a stronger one of another track: within [`DUP_MAX_HZ`] in
 /// frequency, overlapping in time by at least [`DUP_MIN_OVERLAP`] of the shorter one, and with
 /// the same text after normalisation or one containing the other; the one with the lower `level`
 /// (a missing level is the lowest) points at the strongest of its stronger neighbours. Nothing
 /// is removed.
 pub fn mark_duplicates(tx: &mut [TxLine]) {
+    mark_duplicates_by(tx, CopyOrder::Level);
+}
+
+/// [`mark_duplicates`] with the chosen order of strength. Marks that are there already are made anew.
+pub fn mark_duplicates_by(tx: &mut [TxLine], order_by: CopyOrder) {
     let toks: Vec<Vec<u8>> = tx
         .iter()
         .map(|t| normalize_for_scoring(t.text_raw.as_deref().unwrap_or(&t.text)))
         .collect();
     let freq = |t: &TxLine| t.rf_hz.unwrap_or(t.bb_hz);
-    let lvl = |t: &TxLine| t.level.unwrap_or(f64::NEG_INFINITY);
+    let lvl = |t: &TxLine| match order_by {
+        CopyOrder::Level => t.level.unwrap_or(f64::NEG_INFINITY),
+        CopyOrder::Track => t.snr_db,
+    };
     let mut order: Vec<usize> = (0..tx.len()).collect();
     order.sort_by(|&a, &b| tx[a].t_start.total_cmp(&tx[b].t_start));
     let mut best: Vec<Option<usize>> = vec![None; tx.len()];
@@ -1040,12 +1102,10 @@ pub fn mark_duplicates(tx: &mut [TxLine]) {
         }
     }
     for (k, b) in best.iter().enumerate() {
-        if let Some(s) = b {
-            tx[k].dup_of = Some(TxRef {
-                track: tx[*s].track,
-                seq: tx[*s].seq,
-            });
-        }
+        tx[k].dup_of = b.map(|s| TxRef {
+            track: tx[s].track,
+            seq: tx[s].seq,
+        });
     }
 }
 
@@ -1471,6 +1531,7 @@ pub struct DecodeRun {
     context: Option<Arc<TrackContext>>,
     nbest: bool,
     keep_events: bool,
+    afc: AfcRange,
     jobs: usize,
     sample_rate: u32,
     gain: f64,
@@ -1517,9 +1578,14 @@ impl DecodeRun {
             let Some((f0, f1)) = track_window(t, lo_s, hi_s, fs, meta.frames) else {
                 continue;
             };
+            // the first tone is that of the seconds before the first hit too
+            let from =
+                |(k, m): (usize, &[f64; 2])| ((k > 0) as u64 * (m[0] * fs).round() as u64, m[1]);
             works.push(Work {
                 id: t.id,
                 bb_hz: t.bb_hz,
+                tone: t.bb_hz,
+                moves: t.moves.iter().enumerate().map(from).collect(),
                 snr: t.snr_db_mean,
                 f0,
                 f1,
@@ -1556,6 +1622,7 @@ impl DecodeRun {
             context,
             nbest: opts.nbest,
             keep_events: opts.keep_events,
+            afc: opts.afc,
             jobs: opts.jobs.max(1),
             sample_rate: meta.sample_rate,
             gain,
@@ -1638,6 +1705,7 @@ impl DecodeRun {
             context: self.context.as_deref(),
             nbest: self.nbest,
             keep_events: self.keep_events,
+            afc: self.afc,
         };
         if self.works.is_empty() {
             self.done = true;
@@ -1849,6 +1917,7 @@ mod tests {
             snr_db_mean: 8.0,
             hits: 10,
             gaps: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -1993,6 +2062,32 @@ mod tests {
         mark_duplicates(&mut s);
         assert!(s.iter().all(|t| t.dup_of.is_none()));
         mark_duplicates(&mut []);
+    }
+
+    #[test]
+    fn a_copy_can_be_told_by_the_strength_of_the_tracks() {
+        // the track beside the station was pulled onto it, hears the same signal and has, by chance, the higher level
+        let mut v = vec![
+            line(1, 0, 10.0, 20.0, 7_010_000.0, Some(5.31), "CQ TEST SP9ABC"),
+            line(2, 0, 10.0, 20.0, 7_010_050.0, Some(5.36), "CQ TEST SP9ABC"),
+            line(3, 0, 10.0, 20.0, 7_010_100.0, None, "TEST SP9ABC"),
+        ];
+        (v[0].snr_db, v[1].snr_db, v[2].snr_db) = (25.0, 11.0, 14.0);
+        mark_duplicates(&mut v);
+        assert_eq!(v[0].dup_of, Some(TxRef { track: 2, seq: 0 }));
+        assert_eq!(v[1].dup_of, None);
+        // the marks are made anew, and every copy points at the strongest one
+        mark_duplicates_by(&mut v, CopyOrder::Track);
+        assert_eq!(v[0].dup_of, None);
+        assert_eq!(v[1].dup_of, Some(TxRef { track: 1, seq: 0 }));
+        assert_eq!(v[2].dup_of, Some(TxRef { track: 1, seq: 0 }));
+        // equal tracks: the later one is the copy, as with the level
+        v[1].snr_db = 25.0;
+        mark_duplicates_by(&mut v, CopyOrder::Track);
+        assert_eq!(v[0].dup_of, None);
+        assert_eq!(v[1].dup_of, Some(TxRef { track: 1, seq: 0 }));
+        mark_duplicates_by(&mut v, CopyOrder::Level);
+        assert_eq!(v[0].dup_of, Some(TxRef { track: 2, seq: 0 }));
     }
 
     #[test]
@@ -2492,6 +2587,7 @@ mod memory_chain_tests {
             snr_db_mean: 8.0,
             hits: 10,
             gaps: Vec::new(),
+            moves: Vec::new(),
         }
     }
 

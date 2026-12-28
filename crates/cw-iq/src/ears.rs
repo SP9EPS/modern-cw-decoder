@@ -133,6 +133,12 @@ impl BandEars {
                     },
                 );
             }
+            // the look at the band every second gives the row its new tone
+            LiveEvent::Moved { track, bb_hz, .. } => {
+                if let Some(o) = self.open.get_mut(track) {
+                    o.bb_hz = *bb_hz;
+                }
+            }
             LiveEvent::Engine(t) => {
                 if let Some(o) = self.open.get_mut(&t.track) {
                     o.last_s = o.last_s.max(t.time_s);

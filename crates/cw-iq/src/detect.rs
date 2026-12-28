@@ -5,6 +5,7 @@
 //! `cw-dsp` is not touched.
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 /// Seconds of simple averaging at the start (the product: 66 rows of 32 ms).
 pub const SIMPLE_AVG_S: f64 = 2.112;
@@ -40,9 +41,20 @@ pub const DROP_AFTER_S: f64 = 15.0;
 /// the floor within `INSTANT_HALF_BINS` bins of it. The exponential average alone keeps a strong
 /// signal "present" for about ten seconds after it stops; this gate ends the track when the
 /// signal ends (a deviation from `cw_dsp::detector`, which has no such gate).
-pub const INSTANT_GATE_DB: f64 = 12.0;
+///
+/// 11 dB since T70.6: at 12 dB weak callers of -14 to -10 dB had no track.
+pub const INSTANT_GATE_DB: f64 = 11.0;
 /// Half-width, in bins, of the neighbourhood of the instantaneous gate.
 pub const INSTANT_HALF_BINS: usize = 2;
+/// The present tone of a track is the median of its hits in this many seconds up to the last one (T70.6), and of at least its last
+/// [`TONE_HITS`].
+pub const TONE_S: f64 = 10.0;
+/// See [`TONE_S`]: a station that calls seldom does not move with the few hits of a caller beside it.
+pub const TONE_HITS: usize = 8;
+/// A station has moved when the present tone is farther than this from the tone it was followed at, Hz (T70.6). Less would not do: hits
+/// up to [`MATCH_HZ`] beside a track are taken for its own, so callers beside a station that stands still draw the median some 20 to
+/// 30 Hz away and back (simulated contest sessions; in 3 of 3865 tracks even farther, for which see [`WideTrack::moves`]). A decoder reads what is this far off all the same, and so does the second opinion.
+pub const TONE_MOVE_HZ: f64 = 32.0;
 /// At most this many confirmed tracks are alive; the strongest stay.
 pub const MAX_TRACKS: usize = 800;
 
@@ -84,6 +96,55 @@ pub struct WideTrack {
     pub snr_db_mean: f64,
     /// Number of hits.
     pub hits: u32,
+    /// The tone over time of a station that moved ([`TONE_MOVE_HZ`]): `[seconds, Hz]`, the first at `t_first`, each valid up to the next.
+    /// Empty for one that stood still, never farther than that from `bb_hz`: its tone is `bb_hz`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<[f64; 2]>,
+}
+
+/// Whether a station followed at `tone` that is heard at `present` (Hz) has moved.
+pub(crate) fn has_moved(tone: f64, present: f64) -> bool {
+    (tone - present).abs() > TONE_MOVE_HZ
+}
+
+/// The present tone of a track, and where it has been.
+#[derive(Default)]
+struct Tone {
+    /// The hits of the last [`TONE_S`], at least [`TONE_HITS`] when there are as many: time and frequency.
+    recent: VecDeque<(f64, f32)>,
+    /// Their upper median.
+    present: f64,
+    /// The tone the track is at in its file, known after the first [`TONE_S`].
+    at: Option<f64>,
+    /// [`WideTrack::moves`].
+    moves: Vec<[f64; 2]>,
+}
+
+impl Tone {
+    /// Takes a hit of a track that began at `t_first`; `keep`: the moves are remembered.
+    fn hit(&mut self, t_first: f64, now: f64, hz: f32, keep: bool, scratch: &mut Vec<f32>) {
+        self.recent.push_back((now, hz));
+        while self.recent.len() > TONE_HITS
+            && self.recent.front().is_some_and(|h| now - h.0 > TONE_S)
+        {
+            self.recent.pop_front();
+        }
+        scratch.clear();
+        scratch.extend(self.recent.iter().map(|h| h.1));
+        let half = scratch.len() / 2;
+        self.present = f64::from(*scratch.select_nth_unstable_by(half, f32::total_cmp).1);
+        if !keep || now - t_first < TONE_S || self.recent.len() < TONE_HITS {
+            return;
+        }
+        let at = *self.at.get_or_insert(self.present);
+        if has_moved(at, self.present) {
+            if self.moves.is_empty() {
+                self.moves.push([t_first, at]);
+            }
+            self.moves.push([now, self.present]);
+            self.at = Some(self.present);
+        }
+    }
 }
 
 struct Live {
@@ -106,6 +167,7 @@ struct Live {
     last: f32,
     snr_max: f64,
     snr_sum: f64,
+    tone: Tone,
 }
 
 impl Live {
@@ -182,6 +244,8 @@ pub struct WideDetector {
     next_id: u32,
     /// Most frequencies kept per track.
     hits_kept: usize,
+    /// The instantaneous gate, dB ([`INSTANT_GATE_DB`]).
+    gate_db: f64,
 }
 
 /// The smallest of `v`; what is not a number does not count, infinity when nothing does.
@@ -233,13 +297,20 @@ impl WideDetector {
             closed: Vec::new(),
             next_id: 1,
             hits_kept: usize::MAX,
+            gate_db: INSTANT_GATE_DB,
         }
     }
 
     /// Keeps at most `n` (at least 16) frequencies per track, for a receiver that works for weeks: the median of a track with
-    /// more hits than that comes from an evenly spaced part of them. Without this call all are kept and the median is exact.
+    /// more hits than that comes from an evenly spaced part of them, and [`WideTrack::moves`] stays empty. Without this call all are kept
+    /// and the median is exact.
     pub fn limit_hits_kept(&mut self, n: usize) {
         self.hits_kept = n.max(16);
+    }
+
+    /// Sets the instantaneous gate, dB ([`INSTANT_GATE_DB`] without a call), before the first row.
+    pub fn set_instant_gate_db(&mut self, db: f64) {
+        self.gate_db = db;
     }
 
     /// Tracks that were closed since the last call (in order of closing).
@@ -250,15 +321,16 @@ impl WideDetector {
     /// The confirmed tracks alive now, in order of appearance, appended to `out` (cleared first).
     pub fn live_tracks_into(&self, out: &mut Vec<LiveInfo>) {
         out.clear();
-        out.extend(self.live().map(|(info, _)| info));
+        out.extend(self.live().map(|(info, _, _)| info));
     }
 
-    /// The tracks of [`WideDetector::live_tracks_into`], each with its [`WideDetector::live_median_hz`].
-    pub(crate) fn live(&self) -> impl Iterator<Item = (LiveInfo, f64)> + '_ {
+    /// The tracks of [`WideDetector::live_tracks_into`], each with its [`WideDetector::live_median_hz`] and its present tone: the median
+    /// of the hits of the last [`TONE_S`].
+    pub(crate) fn live(&self) -> impl Iterator<Item = (LiveInfo, f64, f64)> + '_ {
         self.live
             .iter()
             .filter(|t| t.confirmed && t.hits > 0)
-            .map(|t| (t.info(), t.median()))
+            .map(|t| (t.info(), t.median(), t.tone.present))
     }
 
     /// For every track alive, confirmed or not: the time of its first hit and the number of the row still to come (the next one
@@ -397,7 +469,7 @@ impl WideDetector {
 
     fn candidates(&mut self) -> Vec<Cand> {
         let ratio = 10f64.powf(THRESHOLD_DB / 10.0);
-        let gate = 10f64.powf(INSTANT_GATE_DB / 10.0);
+        let gate = 10f64.powf(self.gate_db / 10.0);
         let mut cands = Vec::new();
         let mut peaks = Vec::new();
         self.peaks_over_floor(ratio, &mut peaks);
@@ -457,16 +529,24 @@ impl WideDetector {
             .fold((f32::INFINITY, f32::NEG_INFINITY), |a, &f| {
                 (a.0.min(f), a.1.max(f))
             });
+        let bb_hz = t.median();
+        // a caller beside a station that stands still may draw the first or the last tone to one side: the station moved only when it was
+        // away from the middle of the whole track
+        let mut moves = t.tone.moves;
+        if !moves.iter().any(|m| has_moved(bb_hz, m[1])) {
+            moves.clear();
+        }
         self.closed.push(WideTrack {
             id: t.id,
             t_first: t.t_first,
             t_last: t.t_last,
-            bb_hz: t.median(),
+            bb_hz,
             bb_min_hz: f64::from(mn),
             bb_max_hz: f64::from(mx),
             snr_db_max: t.snr_max,
             snr_db_mean: t.snr_sum / f64::from(t.hits),
             hits: t.hits,
+            moves,
         });
     }
 
@@ -478,6 +558,8 @@ impl WideDetector {
                 t.age += 1;
             }
         }
+        let keep = self.hits_kept == usize::MAX;
+        let mut scratch = Vec::new();
         let mut matched = vec![false; self.live.len()];
         let mut fresh = Vec::new();
         for c in &cands {
@@ -502,12 +584,16 @@ impl WideDetector {
                     t.hits += 1;
                     t.last = c.freq as f32;
                     t.take_freq(t.last, self.hits_kept);
+                    t.tone.hit(t.t_first, now, t.last, keep, &mut scratch);
                     t.snr_max = t.snr_max.max(c.snr_db);
                     t.snr_sum += c.snr_db;
                 }
                 None if self.next_id == u32::MAX => {}
                 None => {
+                    let mut tone = Tone::default();
+                    tone.hit(now, now, c.freq as f32, keep, &mut scratch);
                     fresh.push(Live {
+                        tone,
                         id: self.next_id,
                         freq: c.freq,
                         snr: c.snr_db,
@@ -598,6 +684,52 @@ impl WideDetector {
 mod tests {
     use super::*;
     use cw_core::rng::Rng;
+
+    /// T70.6: the tone of a track over time, from hits every 0.25 s that end at `end_s` and are at `hz(t)`.
+    fn tone_after(end_s: f64, hz: &dyn Fn(f64) -> f64) -> Tone {
+        let (mut tone, mut scratch) = (Tone::default(), Vec::new());
+        for k in 0..=(end_s * 4.0) as u32 {
+            let t = f64::from(k) / 4.0;
+            tone.hit(0.0, t, hz(t) as f32, true, &mut scratch);
+        }
+        tone
+    }
+
+    #[test]
+    fn the_tone_of_a_track_follows_a_station_that_moves_and_no_other() {
+        // it stands still, with a caller 40 Hz beside it in every third hit
+        let t = tone_after(300.0, &|t| {
+            if ((t * 4.0) as u32).is_multiple_of(3) {
+                1040.0
+            } else {
+                1000.0
+            }
+        });
+        assert!(t.moves.is_empty() && (t.present - 1000.0).abs() < 1e-9);
+        // 40 Hz a minute: a step each time it is more than TONE_MOVE_HZ from the last, and the present tone is half of TONE_S behind
+        let t = tone_after(300.0, &|t| 1000.0 + t * 40.0 / 60.0);
+        assert!((t.present - 1196.7).abs() < 0.5, "{}", t.present);
+        assert_eq!(t.moves.len(), 7, "{:?}", t.moves);
+        assert_eq!(t.moves[0][0], 0.0);
+        for m in t.moves.windows(2) {
+            assert!(m[1][0] > m[0][0] && (m[1][1] - m[0][1] - TONE_MOVE_HZ).abs() < 0.5);
+        }
+        // a jump
+        let t = tone_after(60.0, &|t| if t < 30.0 { 1000.0 } else { 1080.0 });
+        assert_eq!(t.moves, [[0.0, 1000.0], [35.0, 1080.0]]);
+        // a station that has been silent for a minute, and then a few hits of a caller beside it
+        let mut t = tone_after(30.0, &|_| 1000.0);
+        for k in 0..3 {
+            t.hit(
+                0.0,
+                90.0 + f64::from(k) / 4.0,
+                1040.0,
+                true,
+                &mut Vec::new(),
+            );
+        }
+        assert!(t.moves.is_empty() && (t.present - 1000.0).abs() < 1e-9);
+    }
 
     /// The bins [`WideDetector::peaks_over_floor`] has to find, from the definition: above zero, a local maximum, and the lower
     /// median of the window of its block times `ratio` below it.

@@ -132,6 +132,17 @@ impl TrackTable {
                     cut_front(&mut e.text, KEEP_TEXT);
                 }
             }
+            LiveEvent::Moved {
+                track,
+                bb_hz,
+                rf_hz,
+                ..
+            } => {
+                if let Some(e) = self.entries.get_mut(track) {
+                    e.bb_hz = *bb_hz;
+                    e.rf_hz = *rf_hz;
+                }
+            }
             LiveEvent::Engine(t) => {
                 match &t.event {
                     EngineEvent::Char { ch, .. } => {
@@ -471,7 +482,8 @@ impl BandRun {
         let _ = self.tx.send(Cmd::ListenBb(bb_hz));
     }
 
-    /// Listens to a track of the table (at the frequency it has now).
+    /// Listens to a track of the table, at the frequency the table has for it now ([`LiveEvent::Moved`] keeps it up to date). The listener
+    /// stays there, as a receiver does.
     pub fn listen_track(&self, id: u32) {
         let _ = self.tx.send(Cmd::ListenTrack(id));
     }
@@ -768,7 +780,10 @@ fn feed_readings(
             }
         }
         LiveEvent::Gap { .. } | LiveEvent::Retune { .. } => tap.discard_all(),
-        LiveEvent::Opened { .. } | LiveEvent::Skipped { .. } | LiveEvent::RttyInfo { .. } => {}
+        LiveEvent::Opened { .. }
+        | LiveEvent::Moved { .. }
+        | LiveEvent::Skipped { .. }
+        | LiveEvent::RttyInfo { .. } => {}
     }
 }
 
@@ -866,6 +881,22 @@ mod tests {
             }));
         }
         assert_eq!(t.failed(), Some("first"));
+    }
+
+    /// T70.6: a station that moved has its new frequency in the table, for a click and for the readings the spots are made of; an unknown track changes nothing.
+    #[test]
+    fn a_station_that_moved_has_its_new_frequency_in_the_table() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 100.0, 10.0));
+        for track in [1, 7] {
+            t.apply(&LiveEvent::Moved {
+                track,
+                at_s: 60.0,
+                bb_hz: 140.0,
+                rf_hz: Some(7_030_140.0),
+            });
+        }
+        assert_eq!((t.bb_of(1), t.bb_of(7)), (Some(140.0), None));
     }
 
     #[test]

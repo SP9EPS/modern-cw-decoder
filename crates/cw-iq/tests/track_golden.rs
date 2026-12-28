@@ -4,10 +4,11 @@
 //! T44.24 E1: the conversion of one signal of a 384 kS/s window to audio ([`Ddc`]) and its decoding ([`TrackDecoder`], the neural
 //! decoder) give exactly the same output as before they were made faster. Fingerprints (FNV-1a of the bits, or of the `Debug`
 //! text) taken from the code before the change (`docs/QUESTIONS.md`, T44.24).
+//! The decoder is the one without a limit of its AFC (`AfcRange(None)`), as it was then; the limit is of T70.6 (`tests/afc_range.rs`).
 //!   cargo test -p cw-iq --release --test track_golden
 
 use cw_iq::ddc::Ddc;
-use cw_iq::trackdec::{load_model, TrackDecoder, TRACK_PITCH_HZ, TRACK_WIDTH_HZ};
+use cw_iq::trackdec::{load_model, AfcRange, TrackDecoder, TRACK_PITCH_HZ, TRACK_WIDTH_HZ};
 use cw_sim::iq::{render_iq, IqScene, IqStation};
 use std::path::Path;
 
@@ -80,6 +81,7 @@ fn the_converter_and_the_track_decoder_give_the_same_bits() {
             fnv_bytes(&mut ha, &v.to_bits().to_le_bytes());
         }
         let mut dec = TrackDecoder::new(model.clone()).unwrap();
+        dec.set_afc_range(AfcRange(None));
         // pieces that are not multiples of the engine's blocks
         for c in a.chunks(3001) {
             dec.push(c);
@@ -100,6 +102,21 @@ fn the_converter_and_the_track_decoder_give_the_same_bits() {
     println!("audio fingerprint {ha:#018x}, track fingerprint {ht:#018x}, {chars} characters");
     assert!(chars >= 40, "only {chars} characters decoded");
     assert_eq!(ha, 0xdbd0_db18_0f81_263a);
+    // T70.6: the decoder as it is made, with the limit of the AFC, on a tone 20 Hz from the station: the text and where the AFC was
+    let mut hl = SEED;
+    let mut dec = TrackDecoder::new(model).unwrap();
+    for c in audio(&iq, -61_254.5, 30.0).chunks(3001) {
+        dec.push(c);
+    }
+    dec.finish();
+    fnv_bytes(&mut hl, dec.text().as_bytes());
+    for (t, f) in dec.freq_track() {
+        assert!((f - TRACK_PITCH_HZ).abs() < 8.0 + 1e-6, "{f}");
+        fnv_bytes(&mut hl, &t.to_bits().to_le_bytes());
+        fnv_bytes(&mut hl, &f.to_bits().to_le_bytes());
+    }
+    println!("with the limit {hl:#018x}: {:?}", dec.text());
+    assert_eq!(hl, WITH_THE_LIMIT);
     // The track fingerprint covers the neural readout (floating point inside tract), so its bits depend on the CPU
     // kernels: one fingerprint per recorded machine class (the first is the original recording, T44.25; the second is the
     // Ryzen 7 5800U of the development machine, recorded 2026-12-17). The audio fingerprint above is the same on both.
@@ -112,3 +129,6 @@ fn the_converter_and_the_track_decoder_give_the_same_bits() {
         "{ht:#x} is a fingerprint of no recorded machine: {KNOWN_HT:#x?}"
     );
 }
+
+/// The text and the frequencies of the AFC (T70.6); no confidences, so it does not depend on the kernels of the processor.
+const WITH_THE_LIMIT: u64 = 0x1aac_1c76_f708_b0b6;

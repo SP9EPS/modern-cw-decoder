@@ -25,8 +25,11 @@ const BAR_STAY_S: f64 = 4.0;
 /// How far from the frequency that is listened to a signal is heard, Hz: half of the filter of the listening.
 const HEARD_HZ: f64 = cw_iq::listen::DEFAULT_WIDTH_HZ / 2.0;
 
-/// The signal whose text the small window shows (T67.33b): the one listened to (the nearest that is heard: a click beside a silent station, or
-/// a station that comes back on a new track, is not on its frequency to the hertz), else the one picked while it is decoded, else the one that
+/// How far from the frequency that is listened to a decoded row is the same station on a new row, Hz: the frequency of a row is up to 32 Hz
+/// behind its station ([`cw_iq::detect::TONE_MOVE_HZ`]), and two tracks of the detector are at least 25 Hz apart.
+const SAME_HZ: f64 = 35.0;
+
+/// The signal whose text the small window shows (T67.33b): the decoded one that is listened to ([`heard_row`]), else the one picked while it is decoded, else the one that
 /// sent the newest character. `shown` is the one of the last frame: it stays until it has sent nothing for [`BAR_STAY_S`] while another one did,
 /// because on a band with several signals the newest character is at another one many times a second.
 fn bar_track(
@@ -40,15 +43,47 @@ fn bar_track(
     let newest = with_text().max_by(|a, b| a.t_text.total_cmp(&b.t_text));
     let stays = |t: &&TrackEntry| newest.is_some_and(|n| n.t_text - t.t_text < BAR_STAY_S);
     let by_id = |id: Option<u32>| move |t: &&TrackEntry| Some(t.id) == id;
-    let away = |t: &TrackEntry| listening.map_or(f64::INFINITY, |b| (b - t.bb_hz).abs());
-    tracks
-        .iter()
-        .filter(decoded)
-        .filter(|t| away(t) <= HEARD_HZ)
-        .min_by(|a, b| away(a).total_cmp(&away(b)))
+    heard_row(tracks, listening, selected)
+        .and_then(|id| tracks.iter().filter(decoded).find(by_id(Some(id))))
         .or_else(|| tracks.iter().filter(decoded).find(by_id(selected)))
         .or_else(|| with_text().find(by_id(shown)).filter(stays))
         .or(newest)
+}
+
+/// The one row of the table that is heard at `listening` (baseband, Hz): the ♪ mark, the selection, the small window and Ctrl+Shift+C all take
+/// it. The frequency of a row follows its station (T70.6), the listener stays where the click was, so it is seldom the same to the hertz.
+/// The first that fits:
+/// - the row that was clicked (`picked`) while it is decoded and within the filter: a neighbour that it passes does not take its place;
+/// - the nearest decoded row within [`SAME_HZ`]: the station came back on a new row;
+/// - the clicked row without a decoder (none was free, or it ended) at that very frequency: the operator listens by ear or waits there;
+/// - the nearest decoded row within the filter;
+/// - the row without a decoder at that very frequency that has the newest text.
+fn heard_row(tracks: &[TrackEntry], listening: Option<f64>, picked: Option<u32>) -> Option<u32> {
+    let at = listening?;
+    let away = |t: &TrackEntry| (at - t.bb_hz).abs();
+    let is_picked = |t: &&TrackEntry| Some(t.id) == picked;
+    let (decoded, rest): (Vec<_>, Vec<_>) =
+        tracks.iter().partition(|t| t.state == TrackState::Decoding);
+    let nearest = |hz: f64| {
+        let within = decoded.iter().copied().filter(|t| away(t) <= hz);
+        within.min_by(|a, b| away(a).total_cmp(&away(b)))
+    };
+    let there = || rest.iter().copied().filter(|t| away(t) < 1.0);
+    let clicked = decoded.iter().copied().find(is_picked);
+    clicked
+        .filter(|t| away(t) <= HEARD_HZ)
+        .or_else(|| nearest(SAME_HZ))
+        .or_else(|| there().find(is_picked))
+        .or_else(|| nearest(HEARD_HZ))
+        .or_else(|| there().max_by(|a, b| a.t_text.total_cmp(&b.t_text)))
+        .map(|t| t.id)
+}
+
+/// The row that looks selected in the table and in the picture: after a click on a signal the one that is heard now ([`heard_row`]), or the
+/// clicked one while nothing is; none after a click on an empty place.
+fn shown_pick(tracks: &[TrackEntry], listening: Option<f64>, picked: Option<u32>) -> Option<u32> {
+    picked?;
+    heard_row(tracks, listening, picked).or(picked)
 }
 
 /// The picture of the stream: the rows the thread made, newest last, on the axis of one centre frequency.
@@ -631,6 +666,7 @@ impl CwApp {
                 f += step;
             }
             // the signals: a line at the frequency and the number
+            let picked_row = shown_pick(&ui_state.tracks, ui_state.listening, ui_state.selected);
             for t in &ui_state.tracks {
                 if t.state != TrackState::Decoding {
                     continue;
@@ -639,7 +675,7 @@ impl CwApp {
                 if x < image_rect.left() || x > image_rect.right() {
                     continue;
                 }
-                let picked = ui_state.selected == Some(t.id);
+                let picked = picked_row == Some(t.id);
                 let colour = if picked {
                     self.theme.error
                 } else {
@@ -757,6 +793,9 @@ impl CwApp {
         }
         let center = self.band_ui.center_hz;
         let tracks = self.band_ui.tracks.clone();
+        let (listening, selected) = (self.band_ui.listening, self.band_ui.selected);
+        let heard = heard_row(&tracks, listening, selected);
+        let picked_row = shown_pick(&tracks, listening, selected);
         let mut pick: Option<u32> = None;
         let text_pt = crate::textpanel::table_text_size(self.extra.text_size_pt);
         // the height of a row is that of its text: with that of a button half as many signals fit
@@ -785,11 +824,8 @@ impl CwApp {
                         for (i, t) in tracks.iter().enumerate() {
                             let theme = crate::textpanel::stripe_theme(i, &self.theme, &on_stripe);
                             let rf = t.rf_hz.unwrap_or(center + t.bb_hz);
-                            let picked = self.band_ui.selected == Some(t.id);
-                            let listened = self
-                                .band_ui
-                                .listening
-                                .is_some_and(|b| (b - t.bb_hz).abs() < 1.0);
+                            let picked = picked_row == Some(t.id);
+                            let listened = heard == Some(t.id);
                             // the whole row is the place to click (B5 of the second UX review): what is empty in it lies under the cells, whose
                             // texts can still be marked with the mouse
                             let min = ui.cursor().left_top();
@@ -852,15 +888,12 @@ impl CwApp {
         }
     }
 
-    /// The callsign that Ctrl+Shift+C copies in the band mode: the newest one in the text of the signal listened to, else of the one picked; with
+    /// The callsign that Ctrl+Shift+C copies in the band mode: the newest one in the text of the signal listened to ([`heard_row`]), else of the one picked; with
     /// neither, of the signal that sent last. Never the operator's own.
     pub(crate) fn band_newest_call(&self) -> Option<String> {
         let ui = &self.band_ui;
-        let away = |t: &TrackEntry| ui.listening.map_or(f64::INFINITY, |b| (b - t.bb_hz).abs());
-        let heard = ui.tracks.iter().filter(|t| away(t) <= HEARD_HZ);
-        let chosen = heard
-            .min_by(|a, b| away(a).total_cmp(&away(b)))
-            .or_else(|| ui.tracks.iter().find(|t| Some(t.id) == ui.selected));
+        let row = heard_row(&ui.tracks, ui.listening, ui.selected).or(ui.selected);
+        let chosen = ui.tracks.iter().find(|t| Some(t.id) == row);
         let mut from: Vec<&TrackEntry> = match (chosen, ui.listening) {
             (Some(t), _) => vec![t],
             // a silent place is listened to: the callsign of another station is not what the operator hears
@@ -1254,6 +1287,130 @@ mod tests {
         // outside the filter nothing of it is heard
         assert_eq!(shown(5_400.0), Some(3));
         assert_eq!(bar_track(&tracks, None, None, None).map(|t| t.id), Some(3));
+    }
+
+    /// T70.6: the frequency of a station that is listened to follows the station, its row keeps the mark; a neighbour never gets it as well.
+    #[test]
+    fn the_row_of_the_station_that_is_heard_keeps_its_mark_when_the_station_moves() {
+        let mut app = band_app("mark");
+        app.band_ui.tracks = vec![
+            signal(1, 5_000.0, "CQ DE DL1ABC K ", 1.0),
+            signal(2, 5_150.0, "CQ DE G4ABC K ", 1.0),
+        ];
+        app.band_ui.center_hz = 7_000_000.0;
+        app.band_ui.listening = Some(5_000.0);
+        let marked = |app: &mut CwApp| -> Vec<String> {
+            let shapes = text_shapes_of(1000.0, |ui| app.band_table_ui(ui));
+            let texts = shapes.iter().map(|s| s.galley.text().to_string());
+            texts.filter(|t| t.starts_with('♪')).collect()
+        };
+        assert_eq!(marked(&mut app).len(), 1);
+        app.band_ui.tracks[0].bb_hz = 5_034.0;
+        let now = marked(&mut app);
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert!(now[0].contains("7005") && now[0].contains("03"), "{now:?}");
+        // out of the filter nothing of it is heard, and with nothing listened to there is no mark
+        app.band_ui.tracks.truncate(1);
+        app.band_ui.tracks[0].bb_hz = 5_400.0;
+        assert_eq!(heard_row(&app.band_ui.tracks, Some(5_000.0), None), None);
+        assert_eq!(heard_row(&app.band_ui.tracks, None, None), None);
+        app.stop();
+    }
+
+    fn ended(id: u32, bb_hz: f64, text: &str, t_text: f64) -> TrackEntry {
+        TrackEntry {
+            state: TrackState::Ended,
+            ..signal(id, bb_hz, text, t_text)
+        }
+    }
+
+    /// The rows that the four places take: the ♪ mark, the selection, Ctrl+Shift+C (its callsign) and the small window.
+    fn four(
+        app: &mut CwApp,
+        tracks: Vec<TrackEntry>,
+        listening: Option<f64>,
+        picked: Option<u32>,
+    ) -> (Option<u32>, Option<u32>, Option<String>, Option<u32>) {
+        app.band_ui.tracks = tracks;
+        (app.band_ui.listening, app.band_ui.selected) = (listening, picked);
+        app.band_ui.shown = None;
+        let row = heard_row(&app.band_ui.tracks, listening, picked);
+        // the table draws the mark at this row and at no other
+        let shapes = text_shapes_of(1000.0, |ui| app.band_table_ui(ui));
+        let marks = shapes.iter().filter(|s| s.galley.text().starts_with('♪'));
+        assert_eq!(marks.count(), usize::from(row.is_some()));
+        let look = shown_pick(&app.band_ui.tracks, listening, picked);
+        let call = app.band_newest_call();
+        app.band_bar_text();
+        (row, look, call, app.band_ui.shown)
+    }
+
+    /// The UX review of T70.6: one row is heard, and the ♪ mark, the selection, the shortcut and the small window agree on it.
+    #[test]
+    fn the_mark_the_selection_the_shortcut_and_the_small_window_take_the_same_row() {
+        let mut app = band_app("heard");
+        let (a, b, far) = ("CQ DE DL1ABC K ", "CQ DE G4ABC K ", "CQ DE EA3XYZ K ");
+        let call = |c: &str| Some(c.to_string());
+        let other = || signal(9, 9_000.0, far, 99.0);
+        let at = Some(5_000.0);
+        // the station was silent and comes back on a new row, 12 Hz higher or on the same frequency
+        for hz in [5_012.0, 5_000.0] {
+            let rows = vec![ended(1, 5_000.0, a, 1.0), signal(3, hz, a, 30.0), other()];
+            let want = (Some(3), Some(3), call("DL1ABC"), Some(3));
+            assert_eq!(four(&mut app, rows, at, Some(1)), want, "{hz}");
+        }
+        // the clicked station passes a neighbour that stands 90 Hz higher: it stays the one, also when the neighbour is nearer to the click
+        for hz in [5_000.0, 5_080.0, 5_100.0, 5_195.0] {
+            let rows = vec![signal(1, hz, a, 1.0), signal(2, 5_090.0, b, 2.0), other()];
+            let want = (Some(1), Some(1), call("DL1ABC"), Some(1));
+            assert_eq!(four(&mut app, rows, at, Some(1)), want, "{hz}");
+        }
+        // its row ends: all four go to the neighbour that is heard
+        let rows = vec![
+            ended(1, 5_060.0, a, 1.0),
+            signal(2, 5_090.0, b, 2.0),
+            other(),
+        ];
+        let want = (Some(2), Some(2), call("G4ABC"), Some(2));
+        assert_eq!(four(&mut app, rows, at, Some(1)), want);
+        // a clicked row without a decoder is listened to by ear, or its station is waited for: the neighbour does not take its place
+        for state in [TrackState::Skipped, TrackState::Shed] {
+            let mut clicked = signal(1, 5_000.0, "", 0.0);
+            clicked.state = state;
+            let rows = vec![clicked, signal(2, 5_090.0, b, 2.0), other()];
+            let want = (Some(1), Some(1), None, Some(9));
+            assert_eq!(four(&mut app, rows, at, Some(1)), want, "{state:?}");
+        }
+        let rows = vec![
+            ended(1, 5_000.0, a, 1.0),
+            signal(2, 5_090.0, b, 2.0),
+            other(),
+        ];
+        let want = (Some(1), Some(1), call("DL1ABC"), Some(9));
+        assert_eq!(four(&mut app, rows, at, Some(1)), want);
+        // nothing is decoded there: one of the two rows that ended, the clicked one or else that with the newest text; the small window goes on
+        let rows = || {
+            vec![
+                ended(1, 5_000.0, a, 1.0),
+                ended(2, 5_000.4, b, 2.0),
+                other(),
+            ]
+        };
+        let want = (Some(1), Some(1), call("DL1ABC"), Some(9));
+        assert_eq!(four(&mut app, rows(), at, Some(1)), want);
+        let want = (Some(2), Some(2), call("G4ABC"), Some(9));
+        assert_eq!(four(&mut app, rows(), at, Some(7)), want);
+        // nothing is heard: the selection stays at the clicked row
+        let rows = vec![ended(1, 5_060.0, a, 1.0), other()];
+        let want = (None, Some(1), call("DL1ABC"), Some(9));
+        assert_eq!(four(&mut app, rows, at, Some(1)), want);
+        // an empty place: no selection, and no callsign of another station; a station that comes up there is heard and has the mark
+        let want = (None, None, None, Some(9));
+        assert_eq!(four(&mut app, vec![other()], at, None), want);
+        let rows = vec![signal(4, 5_050.0, b, 3.0), other()];
+        let want = (Some(4), None, call("G4ABC"), Some(4));
+        assert_eq!(four(&mut app, rows, at, None), want);
+        app.stop();
     }
 
     fn signal(id: u32, bb_hz: f64, text: &str, t_text: f64) -> TrackEntry {

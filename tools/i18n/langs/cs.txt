@@ -961,6 +961,7 @@ sdr_source | Zdroj
 sdr_src_card | Zvuková karta nebo soubor
 sdr_src_sdr | Přijímač SDR
 sdr_receiver | Přijímač
+sdr_searching | hledám přijímače…
 sdr_demo | Ukázka (simulovaný přijímač)
 sdr_no_helper | Pomocný program SDR není vedle programu. SoapySDR a pomocník se instalují podle SDR.md.
 sdr_no_device | Pomocník nevidí žádný přijímač SDR. Připojte ho a stiskněte Obnovit.

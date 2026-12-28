@@ -10,7 +10,7 @@ use crate::iqfile::{IqMeta, IqReader};
 use crate::progress::{no_progress, Phase, Progress};
 use crate::scan::{track_line, ScanRun, TrackLine};
 use crate::stats::FileStats;
-use crate::trackdec::TrackContext;
+use crate::trackdec::{AfcRange, TrackContext};
 use cw_decode::Model;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -173,6 +173,7 @@ impl<R: Read + Seek + Send> IqJob<R> {
             context: self.opts.context.clone(),
             nbest: false,
             keep_events: self.opts.keep_events,
+            afc: AfcRange::default(),
         };
         let run = DecodeRun::new(&mut self.reader, &selected, &self.model, &dec)?;
         self.state = State::Decode(Box::new(run));

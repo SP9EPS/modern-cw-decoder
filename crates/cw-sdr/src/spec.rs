@@ -163,8 +163,26 @@ pub fn absolute_program(program: &Path) -> PathBuf {
 /// Starts a helper program and speaks CWIQ/1 to it. The helper ends when its stdin closes (the device is dropped); the child is
 /// not waited for. `stderr` is where the helper's own messages go.
 pub fn spawn_program(program: &Path, args: &[String], stderr: Stdio) -> Result<Remote, SpecError> {
-    let program = &absolute_program(program);
-    let mut command = Proc::new(program);
+    spawn(Proc::new(absolute_program(program)), args, stderr)
+}
+
+/// [`spawn_program`] for a program with a window and no console: the messages of the helper go nowhere, and on Windows it gets no console
+/// of its own, which would be a black window beside the program for as long as the helper runs.
+pub fn spawn_hidden(program: &Path, args: &[String]) -> Result<Remote, SpecError> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Proc::new(absolute_program(program));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW` of the Windows API.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    spawn(command, args, Stdio::null())
+}
+
+fn spawn(mut command: Proc, args: &[String], stderr: Stdio) -> Result<Remote, SpecError> {
+    let program = &PathBuf::from(command.get_program());
     // the helper loads SoapySDR and the drivers: from the folder it lives in, not from wherever the program was started
     if let Some(dir) = program.parent().filter(|d| !d.as_os_str().is_empty()) {
         command.current_dir(dir);
@@ -356,6 +374,7 @@ mod tests {
         let abs = cw_testkit::temp_dir().join("a").join("b");
         assert_eq!(absolute_program(&abs), abs);
         assert!(spawn_program(Path::new("/nonexistent/cw-sdr-none"), &[], Stdio::null()).is_err());
+        assert!(spawn_hidden(Path::new("/nonexistent/cw-sdr-none"), &[]).is_err());
     }
 
     #[test]

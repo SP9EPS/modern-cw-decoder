@@ -176,6 +176,15 @@ impl Collector {
                 } => {
                     b.tracks.insert(*track, (*rf, *snr_db));
                 }
+                LiveEvent::Moved {
+                    track,
+                    rf_hz: Some(rf),
+                    ..
+                } => {
+                    if let Some(t) = b.tracks.get_mut(track) {
+                        t.0 = *rf;
+                    }
+                }
                 LiveEvent::Engine(t) => {
                     if let EngineEvent::WordCut { .. } = &t.event {
                         b.live.cut_word(t.track);
@@ -345,6 +354,28 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// T70.6: what is said after a move is at the new frequency.
+    #[test]
+    fn a_station_that_moved_is_spotted_at_its_new_frequency() {
+        let mut c = collector(0.0);
+        let mut ev = vec![opened(1, 14_000_000.0)];
+        ev.push(SetEvent {
+            band: 0,
+            event: LiveEvent::Moved {
+                track: 1,
+                at_s: 0.5,
+                bb_hz: 40.0,
+                rf_hz: Some(14_000_040.0),
+            },
+        });
+        ev.extend(said(1, 1.0, "CQ CQ DE SP9ABC SP9ABC K"));
+        c.events(&ev, |_, _| None);
+        c.finish();
+        let spots = c.take_spots();
+        assert_eq!(spots.len(), 1);
+        assert!((spots[0].1.rf_hz - 14_000_040.0).abs() < 1e-6);
     }
 
     #[test]

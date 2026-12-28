@@ -68,6 +68,7 @@ fn opts(jobs: usize) -> DecodeOptions {
         context: None,
         nbest: false,
         keep_events: false,
+        afc: Default::default(),
     }
 }
 
@@ -97,6 +98,7 @@ fn scan_then_decode_gives_the_calls_and_does_not_depend_on_jobs() {
             snr_db_mean: t.snr_db_mean,
             hits: t.hits,
             gaps: vec![],
+            moves: Vec::new(),
         })
         .collect();
     let model = load_model(&root().join(DEFAULT_MODEL_DIR)).unwrap();
@@ -163,6 +165,7 @@ fn tracks_of(reader: &mut IqReader<impl std::io::Read + std::io::Seek>) -> Vec<T
             snr_db_mean: t.snr_db_mean,
             hits: t.hits,
             gaps: vec![],
+            moves: Vec::new(),
         })
         .collect()
 }

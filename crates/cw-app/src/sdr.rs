@@ -8,12 +8,12 @@
 use cw_engine::AudioSource;
 use cw_iq::info::{parse_center_input, CenterInput};
 use cw_sdr::rx::{SdrAudioSource, SdrHandle, SdrStatus};
-use cw_sdr::spec::{demo_receiver, open_source, spawn_program, SpecError, DEMO_BAND};
+use cw_sdr::spec::{demo_receiver, open_source, spawn_hidden, SpecError, DEMO_BAND};
 use cw_sdr::{Receiver, ReceiverConfig};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 // How many times the program has looked for the helper (the test of threshold U1c: with another source it stays 0);
@@ -222,18 +222,49 @@ pub struct DeviceLine {
     pub name: String,
 }
 
+/// Held while a helper starts and lists its devices, so that two never load the drivers at once: the search, a Start and the SDR in the
+/// background work on threads of their own. It is not held while a receiver is open.
+static HELPER_ASKS: Mutex<()> = Mutex::new(());
+
+fn helper_turn() -> MutexGuard<'static, ()> {
+    HELPER_ASKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Asks the helper which devices it sees (it starts for the question and ends with it). An error is the text for the person.
-pub fn list_devices(s: &SdrSettings, exe_dir: Option<&Path>) -> Result<Vec<DeviceLine>, String> {
-    let helper = find_helper(s, exe_dir).ok_or_else(|| "helper".to_string())?;
-    let mut remote = spawn_program(&helper, &[], Stdio::null()).map_err(|e| e.0)?;
-    let list = remote.list().map_err(|e| e.to_string())?;
-    Ok(list
+pub fn list_devices(s: &SdrSettings, exe_dir: Option<&Path>) -> DeviceList {
+    let helper = find_helper(s, exe_dir).ok_or_else(|| HELPER.to_string())?;
+    let _turn = helper_turn();
+    let mut remote = spawn_hidden(&helper, &[]).map_err(|e| e.0)?;
+    let list = remote.list().map_err(|e| e.to_string());
+    remote.close();
+    Ok(list?
         .into_iter()
         .map(|d| DeviceLine {
             label: d.label,
             name: d.name,
         })
         .collect())
+}
+
+/// What a search for receivers answers: [`list_devices`].
+pub type DeviceList = Result<Vec<DeviceLine>, String>;
+
+/// Runs [`list_devices`] on a thread of its own (the drivers can take seconds) and returns where its answer will come.
+pub fn start_search(s: &SdrSettings, exe_dir: Option<&Path>) -> mpsc::Receiver<DeviceList> {
+    // the thread counts its look for the helper for itself, so it is counted for the window here
+    HELPER_TOUCHES.with(|c| c.set(c.get() + 1));
+    let (tx, rx) = mpsc::channel();
+    let (s, exe_dir, answer) = (s.clone(), exe_dir.map(Path::to_path_buf), tx.clone());
+    let started = std::thread::Builder::new()
+        .name("sdr-search".to_string())
+        .spawn(move || {
+            // nobody listens when the program has ended meanwhile
+            let _ = answer.send(list_devices(&s, exe_dir.as_deref()));
+        });
+    if let Err(e) = started {
+        let _ = tx.send(Err(e.to_string()));
+    }
+    rx
 }
 
 /// The result of asking about a row of the engine's spectrum.
@@ -393,8 +424,10 @@ fn make_receiver(
     let (name, lossless, source) = match s.device.as_str() {
         HELPER => {
             let helper = find_helper(s, exe_dir).ok_or_else(|| HELPER.to_string())?;
-            let mut remote = spawn_program(&helper, &[], Stdio::null()).map_err(|e| e.0)?;
+            let turn = helper_turn();
+            let mut remote = spawn_hidden(&helper, &[]).map_err(|e| e.0)?;
             let list = remote.list().map_err(|e| e.to_string())?;
+            drop(turn);
             let dev = if s.label.is_empty() {
                 list.first()
             } else {
@@ -408,8 +441,9 @@ fn make_receiver(
             let factory: cw_sdr::DeviceFactory = Box::new(move || {
                 let remote = match first.take() {
                     Some(r) => r,
-                    None => spawn_program(&helper, &[], Stdio::null())
-                        .map_err(|e| cw_sdr::DeviceError::Other(e.0))?,
+                    None => {
+                        spawn_hidden(&helper, &[]).map_err(|e| cw_sdr::DeviceError::Other(e.0))?
+                    }
                 };
                 Ok(
                     Box::new(remote.into_device(&label, cw_sdr::proto::SampleFormat::Cs16))

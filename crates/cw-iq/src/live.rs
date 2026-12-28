@@ -3,7 +3,8 @@
 //! as it has [`MIN_HITS`] hits, from [`WINDOW_BEFORE_S`] before its first hit (the IQ history is kept for that), and it ends
 //! [`WINDOW_AFTER_S`] after its last hit, exactly the window the file path takes, with the same converter, decoder and
 //! transmission splitting ([`Work`]). So a transmission is the same text in both paths, up to the level (the gain is the
-//! running level of the first minute instead of the level of the file) and the median frequency (of the hits so far).
+//! running level of the first minute instead of the level of the file) and the tone: here the median of the hits so far, from which the
+//! decoder follows the station by the present tone (T70.6) in segments of [`LiveConfig::segment_s`]; there the median of all hits.
 //!
 //! Everything runs in the caller's thread, in `push`; the output depends only on the frames (not on how they are cut into
 //! calls) except the order in which events of different tracks are returned. At most `max_tracks` tracks are decoded at once;
@@ -16,14 +17,14 @@
 use crate::ddc::check_decoding_rate;
 use crate::ddc::Ddc;
 use crate::decode::{TrackEvent, TxLine, Work, MIN_HITS, WINDOW_AFTER_S, WINDOW_BEFORE_S};
-use crate::detect::WideDetector;
+use crate::detect::{has_moved, WideDetector, INSTANT_GATE_DB};
 use crate::error::IqError;
 use crate::history::{History, BLOCK};
 use crate::listen::{Agc, DEFAULT_PITCH_HZ, DEFAULT_WIDTH_HZ};
 use crate::rttyband::{Note, RttyBand};
 use crate::spectrum::{WideSpectrum, USABLE_FRACTION};
 use crate::stats::normalization_gain;
-use crate::trackdec::TrackContext;
+use crate::trackdec::{AfcRange, TrackContext};
 use crate::trackjob::{Active, Common, End, Plan, Tools, TrackJob};
 use cw_decode::Model;
 use cw_engine::EngineEvent;
@@ -100,6 +101,19 @@ pub enum LiveEvent {
         shift_hz: f64,
         /// Baud rate.
         baud: f64,
+    },
+    /// The station of a decoded CW track is at another tone now (T70.6): it drifts, or the radio was tuned a little. The track, its text and
+    /// its decoder go on. Reported when it is more than [`crate::detect::TONE_MOVE_HZ`] from the tone reported last, and
+    /// at the end of a segment ([`LiveConfig::segment_s`]) however near it is.
+    Moved {
+        /// Track number.
+        track: u32,
+        /// Time, seconds of the stream.
+        at_s: f64,
+        /// The new baseband frequency, Hz.
+        bb_hz: f64,
+        /// The new radio frequency, Hz, when the centre is known.
+        rf_hz: Option<f64>,
     },
     /// An engine event of a decoded track (characters, revisions, callsign candidates), in stream time.
     Engine(TrackEvent),
@@ -187,7 +201,7 @@ pub struct LiveConfig {
     pub min_snr_db: Option<f64>,
     /// Length of a decoder's segment of a track, seconds ([`MAX_SEGMENT_S`] by default).
     pub segment_s: f64,
-    /// Baseband interval `[lo, hi)` (Hz) this band owns: a track whose median frequency lies outside is neither decoded nor
+    /// Baseband interval `[lo, hi)` (Hz) this band owns: a track whose tone lies outside is neither decoded nor
     /// reported (a neighbouring, overlapping band owns it). `None` = the whole usable band (the default).
     pub own_bb_hz: Option<(f64, f64)>,
     /// Rows of the picture per second (0 = none): the strongest of the spectrum rows of each `1/row_hz` seconds, cut on the frame
@@ -201,6 +215,12 @@ pub struct LiveConfig {
     /// Most hits kept per track for its median frequency ([`WideDetector::limit_hits_kept`]); `None` = all (the default), which
     /// grows by about 110 KB an hour for a signal that never ends.
     pub hits_kept: Option<usize>,
+    /// How far the AFC of a track may go from the tone at which the detector hears its station now (T70.6). Without a limit
+    /// (`AfcRange(None)`) the band does what it did before: the AFC follows by itself, no [`LiveEvent::Moved`] is reported and a track
+    /// keeps the frequency it was opened at.
+    pub afc: AfcRange,
+    /// The instantaneous gate of the detector, dB ([`INSTANT_GATE_DB`]).
+    pub gate_db: f64,
 }
 
 impl LiveConfig {
@@ -219,6 +239,8 @@ impl LiveConfig {
             mean_s: 0.0,
             rtty: false,
             hits_kept: None,
+            afc: AfcRange::default(),
+            gate_db: INSTANT_GATE_DB,
         }
     }
 }
@@ -238,6 +260,11 @@ enum Decision {
         gain: f64,
         /// Reported before, as skipped or by the end of an earlier decoder.
         was_skipped: bool,
+    },
+    Move {
+        id: u32,
+        bb_hz: f64,
+        at: u64,
     },
     Close {
         id: u32,
@@ -269,6 +296,16 @@ fn rank(wanted: &[f64], bb_hz: f64, snr: f64) -> f64 {
         snr + WANTED_BONUS_DB
     } else {
         snr
+    }
+}
+
+/// The tone of a track without a decoder: the median of its hits (`median`), or where it is heard at `present` when it `waited` for a
+/// decoder or lost one, or has moved away from the median.
+fn tone_of(afc: AfcRange, waited: bool, median: f64, present: f64) -> f64 {
+    if afc.0.is_some() && (waited || has_moved(median, present)) {
+        present
+    } else {
+        median
     }
 }
 
@@ -317,6 +354,7 @@ struct Listen {
 fn new_detector(spec: &WideSpectrum, cfg: &LiveConfig) -> WideDetector {
     let fs = f64::from(cfg.sample_rate);
     let mut det = WideDetector::new(fs, spec.n, spec.hop, USABLE_FRACTION * fs);
+    det.set_instant_gate_db(cfg.gate_db);
     if let Some(n) = cfg.hits_kept {
         det.limit_hits_kept(n);
     }
@@ -352,6 +390,7 @@ fn common_of(cfg: &LiveConfig, model: Arc<Model>) -> Arc<Common> {
         center_hz: cfg.center_hz,
         context: cfg.context.as_ref().map(|c| Arc::new(c.side_by_side())),
         segment: segment.max(FEED_CHUNK),
+        afc: cfg.afc,
     })
 }
 
@@ -435,7 +474,8 @@ impl LiveBand {
     pub fn track_snrs(&mut self) -> Vec<(u32, f64, bool)> {
         let (min_snr, own, base) = (self.cfg.min_snr_db, self.cfg.own_bb_hz, self.id_base);
         let mut v = Vec::new();
-        for (info, bb) in self.det.live() {
+        for (info, median, present) in self.det.live() {
+            let bb = self.tone(self.id_base + info.id, median, present);
             if info.hits < MIN_HITS || min_snr.is_some_and(|m| info.snr_db_mean < m) {
                 continue;
             }
@@ -460,6 +500,14 @@ impl LiveBand {
         v
     }
 
+    /// The one tone of a track (`median` and `present` of the detector) by which it is judged and reported: that of its decoder, or
+    /// [`tone_of`] without one.
+    fn tone(&self, id: u32, median: f64, present: f64) -> f64 {
+        let decoded = self.active.get(&id).map(|a| a.work.last_tone());
+        let waited = matches!(self.seen.get(&id), Some(Seen::Skipped));
+        decoded.unwrap_or_else(|| tone_of(self.cfg.afc, waited, median, present))
+    }
+
     /// Sets the baseband frequencies whose CW tracks get a decoder before the others (the multipliers of the spots, FUNC2.6). With an
     /// empty list, the default, the decoders go by the level alone. The caller sets them again after a retune.
     pub fn set_wanted(&mut self, bb_hz: Vec<f64>) {
@@ -471,14 +519,15 @@ impl LiveBand {
         let mut v: Vec<Signal> = self
             .det
             .live()
-            .filter(|(_, bb)| !self.rtty.as_ref().is_some_and(|r| r.covers(*bb)))
-            .map(|(info, bb_hz)| {
+            .map(|(info, median, present)| {
                 let track = self.id_base + info.id;
-                Signal {
-                    track,
-                    bb_hz,
-                    decoded: self.active.contains_key(&track),
-                }
+                (track, self.tone(track, median, present))
+            })
+            .filter(|(_, bb)| !self.rtty.as_ref().is_some_and(|r| r.covers(*bb)))
+            .map(|(track, bb_hz)| Signal {
+                track,
+                bb_hz,
+                decoded: self.active.contains_key(&track),
             })
             .collect();
         if let Some(r) = &self.rtty {
@@ -766,9 +815,20 @@ impl LiveBand {
         let hist_start = self.hist.start();
         let (blocks, block_base) = (&self.blocks, self.block_base);
         let wanted = &self.wanted;
-        let mut slots: BTreeMap<u32, f64> = active
+        // the decoded tracks: the tone by which each is judged, its SNR when it got its decoder and the end of its segment, and their rank
+        let common = &self.common;
+        let mut tones: BTreeMap<u32, (f64, f64, u64)> = active
             .iter()
-            .map(|(&id, a)| (id, rank(wanted, a.work.bb_hz, a.snr)))
+            .map(|(&id, a)| {
+                (
+                    id,
+                    (a.work.last_tone(), a.snr, common.segment_end(a.work.f0)),
+                )
+            })
+            .collect();
+        let mut slots: BTreeMap<u32, f64> = tones
+            .iter()
+            .map(|(&id, &(hz, snr, _))| (id, rank(wanted, hz, snr)))
             .collect();
         let found = &mut self.found;
         let (rows, row_acc, pool, group, hop) = (
@@ -788,6 +848,7 @@ impl LiveBand {
         let center_hz = self.cfg.center_hz;
         let id_base = self.id_base;
         let max_id = &mut self.max_id;
+        let afc = self.cfg.afc;
         let mut rtty = self.rtty.take();
         let rtty_n = rtty.as_ref().map_or(0, |r| r.tracks.len());
         while let Some(start) = self.spec.next_row(&self.hist, &mut tools.row) {
@@ -797,8 +858,8 @@ impl LiveBand {
             if let Some(r) = rtty.as_mut() {
                 r.follow(&self.hist, row_end);
                 // a CW track under the tones of a pair is the RTTY signal's
-                for (&id, a) in active.iter() {
-                    if slots.contains_key(&id) && r.covers(a.work.bb_hz) {
+                for (&id, t) in tones.iter() {
+                    if slots.contains_key(&id) && r.covers(t.0) {
                         slots.remove(&id);
                         seen.remove(&id);
                         decisions.push(Decision::Close {
@@ -870,9 +931,31 @@ impl LiveBand {
                     });
                 }
             }
-            for (info, bb_hz) in det.live() {
+            for (info, median, present) in det.live() {
                 *max_id = (*max_id).max(info.id);
                 let id = id_base + info.id;
+                if matches!(seen.get(&id), Some(Seen::Active)) {
+                    let Some(t) = tones.get_mut(&id).filter(|_| afc.0.is_some()) else {
+                        continue;
+                    };
+                    while row_end > t.2 {
+                        t.2 = common.segment_end(t.2);
+                    }
+                    // the last row of a segment: the next one begins on the present tone, however near it is
+                    let cut = row_end + hop > t.2 && t.0 != present;
+                    if cut || has_moved(t.0, present) {
+                        t.0 = present;
+                        slots.insert(id, rank(wanted, present, t.1));
+                        decisions.push(Decision::Move {
+                            id,
+                            bb_hz: present,
+                            at: row_end,
+                        });
+                    }
+                    continue;
+                }
+                let waited = matches!(seen.get(&id), Some(Seen::Skipped));
+                let bb_hz = tone_of(afc, waited, median, present);
                 if info.hits < MIN_HITS
                     || seen.contains_key(&id) && !matches!(seen.get(&id), Some(Seen::Skipped))
                 {
@@ -901,6 +984,7 @@ impl LiveBand {
                     };
                     let f0 = lead_start(info.t_first, fs).max(hist_start).min(start);
                     slots.insert(id, level);
+                    tones.insert(id, (bb_hz, info.snr_db_mean, common.segment_end(f0)));
                     seen.insert(id, Seen::Active);
                     decisions.push(Decision::Open {
                         id,
@@ -932,6 +1016,7 @@ impl LiveBand {
                             });
                             let f0 = lead_start(info.t_first, fs).max(hist_start).min(start);
                             slots.insert(id, level);
+                            tones.insert(id, (bb_hz, info.snr_db_mean, common.segment_end(f0)));
                             seen.insert(id, Seen::Active);
                             decisions.push(Decision::Open {
                                 id,
@@ -982,7 +1067,7 @@ impl LiveBand {
     fn last_hits(&self) -> BTreeMap<u32, f64> {
         self.det
             .live()
-            .map(|(t, _)| (self.id_base + t.id, t.t_last))
+            .map(|(t, _, _)| (self.id_base + t.id, t.t_last))
             .collect()
     }
 
@@ -1021,6 +1106,7 @@ impl LiveBand {
                         fed: f0,
                         snr,
                         gain,
+                        events: Vec::new(),
                     }),
                 );
                 let opened = LiveEvent::Opened {
@@ -1032,6 +1118,11 @@ impl LiveBand {
                 };
                 let instead = (!was_skipped).then(|| skipped(id, bb_hz, snr));
                 plan.opened(id, opened, instead);
+            }
+            Decision::Move { id, bb_hz, at } => {
+                if let Some(a) = self.active.get_mut(&id) {
+                    a.work.moves.push_back((at, bb_hz));
+                }
             }
             Decision::Close { id, reason, f1, at } => self.plan_close(id, reason, f1, at, plan),
         }

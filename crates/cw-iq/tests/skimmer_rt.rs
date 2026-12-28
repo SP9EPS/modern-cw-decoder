@@ -4,7 +4,7 @@
 //! with noise in every window, and the decoders spread over the band or all in one window (a contest: the CW segment of one band
 //! is about 100 kHz wide). Measurements (ignored); protocol and thresholds in `docs/QUESTIONS.md` (T44.30).
 //!   cargo test -p cw-iq --release --features skimmer --test skimmer_rt -- --ignored --nocapture --test-threads=1
-//! `RT_SECS` (seconds of the band, default 10) and `RT_WORKERS` (default 3) change a run.
+//! `RT_SECS` (seconds of the band, default 10) and `RT_WORKERS` (default 3) change a run; `RT_BEFORE=1`: the gate and the AFC of before T70.6.
 
 use cw_core::rng::Rng;
 use cw_iq::live::{Frame, LiveEvent};
@@ -12,7 +12,7 @@ use cw_iq::skimmer::{
     channel_offset_hz, BlockTimes, SkimConfig, SkimEvent, SkimmerBand, ADC_DECIM, ADC_RATE,
     BAND_RATE, BLOCK, STEP, WINDOWS, WINDOW_RATE,
 };
-use cw_iq::trackdec::load_model;
+use cw_iq::trackdec::{load_model, AfcRange};
 use cw_sim::iq::{render_iq, IqScene, IqStation};
 use std::f64::consts::PI;
 use std::path::Path;
@@ -238,6 +238,9 @@ struct Took {
 fn run(scene: &AdcScene, secs: f64, workers: usize) -> (Took, Vec<SkimEvent>, usize) {
     let mut cfg = SkimConfig::new(CENTRE_HZ);
     cfg.workers = workers;
+    if env("RT_BEFORE", 0) == 1 {
+        (cfg.afc, cfg.gate_db) = (AfcRange(None), 12.0);
+    }
     let model = load_model(Path::new("../../models/cw-v1-s-v7")).unwrap();
     let before = rss_mb("VmRSS:");
     let mut sk = SkimmerBand::new(cfg, model, true).unwrap();

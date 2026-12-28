@@ -14,7 +14,8 @@ transmits.
 | the program with another receiver, for example a HackRF | `ModernCwDecoder-windows-x64.zip` | [SoapySDR and the driver](#installing-soapysdr-yourself-windows) |
 | the web version with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip` | as in the second line |
 
-The two SDR packages have not been tried with a real receiver yet.
+The program with the SDR libraries has been tried on Windows with an SDRplay RSP1A. The other receivers and the bridge package have not been
+tried with a real receiver yet.
 
 ## Three ways to use it
 

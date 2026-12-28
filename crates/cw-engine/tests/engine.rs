@@ -348,6 +348,62 @@ fn multi_afc_bounds_do_not_touch_fixed_and_single() {
 }
 
 #[test]
+fn the_afc_range_holds_a_fixed_channel_near_its_frequency_and_touches_nothing_else() {
+    // a station 20 Hz off: without the range the channel goes to it, with 8 Hz it stops there, also after a new opening
+    let sc = scenario(&long_text("CQ TEST SP9ABC K", 8), 22.0, 620.0, 20.0);
+    let (audio, _) = render(&sc);
+    let single = Mode::Single {
+        target_hz: 600.0,
+        capture_hz: 100.0,
+    };
+    let ran = |mode: &Mode, range: Option<Option<f64>>| {
+        let mut e = Engine::new(cfg(8000, mode.clone())).unwrap();
+        e.set_afc_capture(true);
+        if let Some(r) = range {
+            e.set_afc_range(r);
+        }
+        let mut ev = Vec::new();
+        e.push_audio(&audio, &mut ev);
+        let f = e.channels().first().map(|c| c.freq_hz).unwrap_or(0.0);
+        e.finish(&mut ev);
+        let chars: Vec<_> = chars_of(&ev, 0)
+            .iter()
+            .map(|c| (c.token, c.time_s))
+            .collect();
+        (f, chars)
+    };
+    let fixed = Mode::Fixed { freq_hz: 600.0 };
+    let free = ran(&fixed, None);
+    assert!((free.0 - 620.0).abs() < 5.0, "{}", free.0);
+    assert!(ran(&fixed, Some(None)) == free, "no range = no change");
+    let held = ran(&fixed, Some(Some(8.0))).0;
+    assert!((held - 608.0).abs() < 1e-6, "{held}");
+    assert!(
+        ran(&single, Some(Some(8.0))) == ran(&single, None),
+        "Single has no range"
+    );
+    let mut e = Engine::new(cfg(8000, fixed)).unwrap();
+    e.set_afc_range(Some(8.0));
+    let mut ev = Vec::new();
+    e.set_mode(Mode::Fixed { freq_hz: 605.0 }, &mut ev);
+    e.push_audio(&audio, &mut ev);
+    let f = e.channels().first().map(|c| c.freq_hz).unwrap_or(0.0);
+    assert!((f - 613.0).abs() < 1e-6, "{f}");
+    // the station went on: the channel comes to the edge of the moved range at once, and the AFC keeps within it
+    e.move_afc_range(630.0);
+    let f = e.channels().first().map(|c| c.freq_hz).unwrap_or(0.0);
+    assert!((f - 622.0).abs() < 1e-6, "{f}");
+    e.push_audio(&audio, &mut ev);
+    let f = e.channels().first().map(|c| c.freq_hz).unwrap_or(0.0);
+    assert!((f - 622.0).abs() < 1e-6, "{f}");
+    // without a range nothing moves
+    e.set_afc_range(None);
+    e.move_afc_range(700.0);
+    let g = e.channels().first().map(|c| c.freq_hz).unwrap_or(0.0);
+    assert!((g - f).abs() < 1e-9, "{g}");
+}
+
+#[test]
 fn afc_can_be_switched_while_running_and_unchanged_means_identical_decoding() {
     let sc = scenario(&long_text("CQ TEST SP9ABC K", 8), 22.0, 620.0, 20.0);
     let (audio, _) = render(&sc);

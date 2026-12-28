@@ -2006,6 +2006,8 @@ pub struct Strings {
     pub sdr_src_card: &'static str,
     pub sdr_src_sdr: &'static str,
     pub sdr_receiver: &'static str,
+    /// Beside the turning wheel while the receivers are looked for.
+    pub sdr_searching: &'static str,
     pub sdr_demo: &'static str,
     pub sdr_no_helper: &'static str,
     pub sdr_no_device: &'static str,
@@ -3295,6 +3297,7 @@ impl Strings {
             ("sdr_src_card".to_string(), self.sdr_src_card),
             ("sdr_src_sdr".to_string(), self.sdr_src_sdr),
             ("sdr_receiver".to_string(), self.sdr_receiver),
+            ("sdr_searching".to_string(), self.sdr_searching),
             ("sdr_demo".to_string(), self.sdr_demo),
             ("sdr_no_helper".to_string(), self.sdr_no_helper),
             ("sdr_no_device".to_string(), self.sdr_no_device),

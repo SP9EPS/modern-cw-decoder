@@ -22,6 +22,20 @@ use std::sync::Arc;
 pub const TRACK_PITCH_HZ: f64 = 600.0;
 /// Width (Hz) of the channel filter of the conversion.
 pub const TRACK_WIDTH_HZ: f64 = 700.0;
+/// The AFC of a track's decoder may leave the frequency of the track by at most this much, Hz (T70.6). The detector knows the tone
+/// to a few hertz; without a limit the capture mode went over to a stronger station up to 60 Hz away.
+pub const AFC_RANGE_HZ: f64 = 8.0;
+/// How far the AFC of a track's decoder may go from the frequency of the track, Hz; `None` = without a limit, as before T70.6.
+/// The default is [`AFC_RANGE_HZ`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AfcRange(pub Option<f64>);
+
+impl Default for AfcRange {
+    fn default() -> Self {
+        AfcRange(Some(AFC_RANGE_HZ))
+    }
+}
+
 /// Audio is fed to the engine in pieces of this many samples.
 pub const PUSH_CHUNK: usize = 4096;
 /// Default model directory (relative to the repository root).
@@ -287,6 +301,7 @@ impl TrackDecoder {
         if let Some(on) = afc_capture {
             engine.set_afc_capture(on);
         }
+        engine.set_afc_range(AfcRange::default().0);
         // a `Fixed` engine reads nothing from its own spectrum and detector, and this decoder never changes the mode or asks
         // for the tracks: without them the output is the same bits for about an eighth less work (T44.25). Refused, and
         // harmless, in `Single`, which needs the detector.
@@ -309,6 +324,18 @@ impl TrackDecoder {
             openings: 0,
             first_lock: None,
         })
+    }
+
+    /// Sets how far the AFC may go ([`AFC_RANGE_HZ`] without a call), before any audio is given. Only a `Mode::Fixed` engine has
+    /// this limit.
+    pub fn set_afc_range(&mut self, range: AfcRange) {
+        self.engine.set_afc_range(range.0);
+    }
+
+    /// The station has moved to `hz` (audio): the AFC keeps within its range of this tone from now on. Nothing happens without a range
+    /// ([`TrackDecoder::set_afc_range`]): the AFC follows the station by itself then.
+    pub fn follow(&mut self, hz: f64) {
+        self.engine.move_afc_range(hz);
     }
 
     /// How many times the engine opened a channel so far (one for a `Mode::Fixed` engine; more when a `Mode::Single` engine lost

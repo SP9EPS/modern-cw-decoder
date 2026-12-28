@@ -322,7 +322,7 @@ files. You can also [build it yourself](guide/building.md).
 | the program, with another receiver (a HackRF, for example) | `ModernCwDecoder-windows-x64.zip`; you install SoapySDR and the driver yourself |
 | the web version, with one of the receivers of the first line | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: only the bridge between the SDR and the page |
 
-The two SDR packages are new and have not been tried with a real receiver yet. The steps: [Receiving from an SDR](guide/sdr.md).
+The two SDR packages are new. The program has been tried on Windows with an SDRplay RSP1A; the other receivers and the bridge package have not been tried yet. The steps: [Receiving from an SDR](guide/sdr.md).
 
 To update, unzip the new archive and use the whole new folder, not only `cw-app.exe`: a new version may
 come with new model and data files. Your settings are kept separately, in `%APPDATA%\ModernCwDecoder`.

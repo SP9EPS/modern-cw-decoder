@@ -220,6 +220,7 @@ pub const EN: Strings = Strings {
     sdr_src_card: "Sound card or file",
     sdr_src_sdr: "SDR receiver",
     sdr_receiver: "Receiver",
+    sdr_searching: "looking for receivers…",
     sdr_demo: "Demo (simulated receiver)",
     sdr_no_helper: "The SDR helper is not next to the program. SoapySDR and the helper are installed as SDR.md describes.",
     sdr_no_device: "The helper sees no SDR receiver. Connect it and press Refresh.",

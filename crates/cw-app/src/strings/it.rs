@@ -220,6 +220,7 @@ pub const IT: Strings = Strings {
     sdr_src_card: "Scheda audio o file",
     sdr_src_sdr: "Ricevitore SDR",
     sdr_receiver: "Ricevitore",
+    sdr_searching: "cerco i ricevitori…",
     sdr_demo: "Demo (ricevitore simulato)",
     sdr_no_helper: "Il programma ausiliario SDR non è accanto al programma. SoapySDR e l’ausiliario si installano come descritto in SDR.md.",
     sdr_no_device: "L’ausiliario non vede alcun ricevitore SDR. Collegalo e premi Aggiorna.",

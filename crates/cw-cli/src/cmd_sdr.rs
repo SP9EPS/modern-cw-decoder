@@ -491,6 +491,11 @@ fn print_events(ev: &mut Vec<LiveEvent>) {
                     rf_hz.map_or(String::new(), |f| format!(" at {f:.0} Hz"))
                 );
             }
+            LiveEvent::Moved { track, rf_hz, .. } => {
+                if let Some(f) = rf_hz {
+                    println!("track {track} is at {f:.0} Hz now");
+                }
+            }
             LiveEvent::Closed { track, reason, tx } => {
                 for t in tx {
                     println!(
