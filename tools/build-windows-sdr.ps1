@@ -88,7 +88,8 @@ try {
   Get-VerifiedDownload 'https://github.com/dscharrer/innoextract/releases/download/1.9/innoextract-1.9-windows.zip' $extractorZip `
     '6989342c9b026a00a72a38f23b62a8e6a22cc5de69805cf47d68ac2fec993065'
   Expand-Archive -LiteralPath $extractorZip -DestinationPath "$work/innoextract"
-  Invoke-Checked "$work/innoextract/innoextract.exe" @('--include', 'app/API/inc', '--include', 'app/API/x64/sdrplay_api.lib',
+  # innoextract for Windows compares the paths with backslashes: with '/' it finds nothing, says "Done." and ends with 0.
+  Invoke-Checked "$work/innoextract/innoextract.exe" @('--include', 'app\API\inc', '--include', 'app\API\x64\sdrplay_api.lib',
     '--output-dir', "$work/sdrplay-sdk", $sdrplayInstaller)
   $sdrplaySdk = "$work/sdrplay-sdk/app/API"
   foreach ($sdkFile in 'inc/sdrplay_api.h', 'x64/sdrplay_api.lib') {
@@ -113,7 +114,10 @@ try {
   $code = Get-Content -LiteralPath $loader -Raw
   $oldLoad = 'HMODULE handle = LoadLibrary(path.c_str());'
   if (-not $code.Contains($oldLoad)) { throw 'SoapySDR module loader changed' }
-  $code.Replace($oldLoad, 'HMODULE handle = LoadLibraryExA(path.c_str(), NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);') |
+  # SoapySDR puts '/' into the path, and Windows documents only '\' for LoadLibraryEx.
+  $newLoad = "std::string file(path);`n    for (char &c : file) if (c == '/') c = '\\';`n" +
+    '    HMODULE handle = LoadLibraryExA(file.c_str(), NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);'
+  $code.Replace($oldLoad, $newLoad) |
     Set-Content -LiteralPath $loader -Encoding utf8NoBOM -NoNewline
   Build-CMake SoapySDR $soapy @('-DENABLE_APPS=ON', '-DENABLE_DOCS=OFF', '-DENABLE_PYTHON=OFF', '-DENABLE_PYTHON3=OFF')
 
