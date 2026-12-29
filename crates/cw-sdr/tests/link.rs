@@ -444,7 +444,7 @@ fn a_helper_process_streams_2_4_msps_without_loss() {
 #[test]
 fn a_hidden_helper_lists_its_devices_and_is_gone_after_close() {
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_cw-sdr-sim"));
-    let mut remote = cw_sdr::spec::spawn_hidden(exe, &[]).unwrap();
+    let mut remote = cw_sdr::spec::spawn_hidden(exe, &[], cw_sdr::REPLY_WAIT).unwrap();
     let list = remote.list().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].label, "sim:1");
@@ -453,4 +453,40 @@ fn a_hidden_helper_lists_its_devices_and_is_gone_after_close() {
     assert_eq!(process.exists(), cfg!(target_os = "linux"));
     remote.close();
     assert!(!process.exists());
+}
+
+/// A helper that starts and says nothing is not waited for longer than the limit, and it does not stay behind.
+#[test]
+fn a_helper_that_never_greets_is_given_up_after_the_limit() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let limit = Duration::from_millis(200);
+    let t0 = Instant::now();
+    let Err(e) = Remote::connect_within(ours.try_clone().unwrap(), ours, limit) else {
+        panic!("connected to nobody");
+    };
+    assert!(t0.elapsed() >= limit && t0.elapsed() < cw_sdr::REPLY_WAIT);
+    assert!(e.to_string().contains("no greeting in 0.2 s"), "{e}");
+    drop(theirs);
+    // a helper that ends at once is not waited for at all
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    drop(theirs);
+    assert!(Remote::connect(ours.try_clone().unwrap(), ours).is_err());
+
+    // a program that reads and never writes: `cat` with nothing to read
+    let Err(e) = cw_sdr::spec::spawn_hidden(std::path::Path::new("/bin/cat"), &[], limit) else {
+        panic!("connected to cat");
+    };
+    assert!(e.0.starts_with("helper: "), "{e}");
+}
+
+/// The helpers that were told to end can be waited for: after that they are gone.
+#[test]
+fn the_helpers_that_end_can_be_waited_for() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_cw-sdr-sim"));
+    let remote = cw_sdr::spec::spawn_hidden(exe, &[], cw_sdr::REPLY_WAIT).unwrap();
+    let t0 = Instant::now();
+    drop(remote);
+    assert!(cw_sdr::wait_for_ended_helpers(HANG));
+    assert!(t0.elapsed() < HANG);
+    assert!(cw_sdr::wait_for_ended_helpers(Duration::ZERO));
 }

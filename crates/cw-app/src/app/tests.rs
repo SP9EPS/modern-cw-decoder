@@ -448,6 +448,7 @@ fn tnc_port_is_open_only_while_decoding_in_single_mode() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     wait_tnc_open(&mut app);
     assert!(app.tnc.is_open(), "{:?}", app.ui_error);
@@ -484,6 +485,7 @@ fn disconnect_closes_the_port_at_once_and_connect_opens_it_again() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     wait_tnc_open(&mut app);
     assert_eq!(app.tnc_state(), TncState::Connected(port.name().into()));
     // Disconnect: closed now, and the following frames do not open it again
@@ -516,6 +518,7 @@ fn disconnect_closes_the_port_at_once_and_connect_opens_it_again() {
     );
     bad.wav_path = wav.to_str().unwrap().into();
     bad.start_file();
+    bad.wait_for_engine();
     let t0 = std::time::Instant::now();
     while !matches!(bad.tnc_state(), TncState::Error(_)) && t0.elapsed().as_secs() < 5 {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -558,6 +561,7 @@ fn the_banner_of_a_silent_tnc_port_goes_away_when_the_other_side_comes_back() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     // nobody reads the pipe: after the open limit the port is "not answering"
     let t0 = std::time::Instant::now();
     while app.tnc_error.is_none() && t0.elapsed() < std::time::Duration::from_secs(8) {
@@ -622,6 +626,7 @@ fn events_are_received_without_the_ui_running() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * 4], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     let ctx = egui::Context::default();
     let t0 = std::time::Instant::now();
@@ -828,6 +833,7 @@ fn a_local_rtty_wav_reaches_the_desktop_transcript() {
     );
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
@@ -1083,6 +1089,7 @@ fn the_tnc_is_not_opened_in_rtty() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert_eq!(app.tnc_wanted().as_deref(), Some("COM16"));
     app.set_rtty(true);
@@ -1331,23 +1338,27 @@ fn the_rtty_tones_are_never_hidden_by_a_narrow_span() {
             ..Settings::default()
         },
     );
-    assert_eq!(app.shown_span(), "cw", "CW draws the chosen span");
+    assert_eq!(
+        app.shown_view().name(),
+        Some("cw"),
+        "CW draws the chosen span"
+    );
     app.extra.rtty_enabled = true;
     assert_eq!(
-        app.shown_span(),
-        "full",
+        app.shown_view().name(),
+        Some("full"),
         "the tones are above the narrow span"
     );
     app.extra.wf_span = "wide".into();
-    assert_eq!(app.shown_span(), "full");
+    assert_eq!(app.shown_view().name(), Some("full"));
     app.extra.rtty_enabled = false;
-    assert_eq!(app.shown_span(), "wide");
+    assert_eq!(app.shown_view().name(), Some("wide"));
 }
 
 #[test]
 fn a_change_of_receiver_puts_a_line_into_the_text() {
     let mut app = app_in("rx-divider", Settings::default());
-    app.utc_anchor = Some(1_700_000_000.0);
+    app.utc_anchor = Some(1_700_000_000.0.into());
     app.state.stream_time_s = 12.0;
     app.note_receiver_change(true);
     app.state.stream_time_s = 40.0;
@@ -1617,6 +1628,7 @@ fn a_new_session_has_nothing_of_the_undo_and_of_the_picked_signal_before() {
     app.clear_text();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     channel_opens(&mut app, 0, 700.0);
     assert!(!app.picked_signal_is_there());
@@ -1648,6 +1660,7 @@ fn a_playback_that_begins_anew_ends_the_undo() {
 fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
     let mut app = app_in("wav-dialog", Settings::default());
     app.play_chosen_file(None);
+    app.wait_for_engine();
     assert!(
         app.ui_error.is_none() && app.wav_path.is_empty(),
         "nothing chosen, nothing played"
@@ -1663,6 +1676,7 @@ fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
         && t0.elapsed() < Duration::from_secs(5)
     {
         app.play_chosen_file(None);
+        app.wait_for_engine();
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(app.wav_path, missing.display().to_string());
@@ -1677,6 +1691,7 @@ fn a_file_chosen_in_the_dialog_or_dropped_plays_at_once() {
     // a dropped file takes the same road
     app.ui_error = None;
     app.play_chosen_file(Some(PathBuf::from("dropped-no-such.wav")));
+    app.wait_for_engine();
     assert_eq!(app.wav_path, "dropped-no-such.wav");
     assert!(app.ui_error.is_some());
 }
@@ -1688,6 +1703,7 @@ fn the_afc_checkbox_reaches_a_running_engine_without_a_restart() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.afc_sent && app.extra.afc);
     // nothing changed: nothing is sent
@@ -1705,6 +1721,7 @@ fn the_afc_checkbox_reaches_a_running_engine_without_a_restart() {
     app.stop();
     app.extra.afc = false;
     app.start_file();
+    app.wait_for_engine();
     assert!(!app.afc_sent);
     app.stop();
     std::fs::remove_file(wav).ok();
@@ -1718,6 +1735,7 @@ fn a_file_dialog_that_does_not_open_is_said_in_the_window() {
     let t0 = std::time::Instant::now();
     while app.wav_picker.is_open() && t0.elapsed() < std::time::Duration::from_secs(5) {
         app.play_chosen_file(None);
+        app.wait_for_engine();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!app.wav_picker.is_open());
@@ -1728,6 +1746,7 @@ fn a_file_dialog_that_does_not_open_is_said_in_the_window() {
     // a cancel after a real look says nothing
     let mut app = app_in("cancelled-dialog", Settings::default());
     app.play_chosen_file(None);
+    app.wait_for_engine();
     assert!(app.ui_error.is_none());
 }
 
@@ -1811,7 +1830,7 @@ fn a_second_file_over_the_text_of_a_capture_keeps_that_text_and_its_clock() {
     // a file was started over a capture (the state has its earlier session); a second file replaces the first, and the
     // text, the times of the capture and the place in the file stay (L5-3, L5-4)
     let mut app = app_in("second-file", Settings::default());
-    app.utc_anchor = Some(1_700_000_000.0);
+    app.utc_anchor = Some(1_700_000_000.0.into());
     app.apply_event(EngineEvent::ChannelOpened {
         channel: 0,
         freq_hz: 600.0,
@@ -1829,14 +1848,20 @@ fn a_second_file_over_the_text_of_a_capture_keeps_that_text_and_its_clock() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert_eq!(app.state.channels.len(), 1, "the capture text stays");
     assert_eq!(app.state.channels[0].chars.len(), 1);
-    assert_eq!(app.utc_anchor, Some(1_700_000_000.0), "its UTC times stay");
+    assert_eq!(
+        app.utc_anchor,
+        Some(1_700_000_000.0.into()),
+        "its UTC times stay"
+    );
     assert!(app.state.has_earlier_session());
     assert_eq!(app.state.dividers.len(), 1, "the line of the file");
     // the second file
     app.start_file();
+    app.wait_for_engine();
     assert_eq!(
         app.state.channels[0].chars.len(),
         1,
@@ -1892,7 +1917,7 @@ fn a_file_opened_long_after_the_earlier_one_has_the_wall_clock_of_its_start() {
     // moment it was opened (as on the page), not 1 s after the end of the first
     let mut app = app_in("later-file-clock", Settings::default());
     let anchor = 1_700_000_000.0;
-    app.utc_anchor = Some(anchor);
+    app.utc_anchor = Some(anchor.into());
     app.apply_event(EngineEvent::ChannelOpened {
         channel: 0,
         freq_hz: 600.0,
@@ -1912,6 +1937,7 @@ fn a_file_opened_long_after_the_earlier_one_has_the_wall_clock_of_its_start() {
     crate::app::TEST_NOW.with(|n| n.set(Some(anchor + 600.0)));
     app.state.begin_session();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     let at = app.state.dividers.last().expect("the line of the file").t_s;
     assert!(
@@ -1920,13 +1946,14 @@ fn a_file_opened_long_after_the_earlier_one_has_the_wall_clock_of_its_start() {
     );
     assert_eq!(
         app.clock_text(at),
-        crate::cards::clock_for(Some(anchor), 600.0)
+        crate::cards::clock_for(Some(&anchor.into()), 600.0)
     );
     // and when the next file comes at once, the 1 s after the end still holds
     app.stop();
     crate::app::TEST_NOW.with(|n| n.set(Some(anchor + 21.0)));
     app.state.stream_time_s = at + 5.0;
     app.start_file();
+    app.wait_for_engine();
     let again = app.state.dividers.last().expect("the second line").t_s;
     assert!(
         (again - (at + 6.0)).abs() < 1e-6 || again > at + 5.0,
@@ -2582,6 +2609,7 @@ fn a_tuning_takes_no_callsign_of_another_station_to_the_tone() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     let click = |app: &mut CwApp, hz: f64| {
         app.mode = ModeChoice::Single;
@@ -2707,6 +2735,7 @@ fn app_that_runs(name: &str) -> CwApp {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app
 }
@@ -2785,6 +2814,7 @@ fn a_step_of_the_keys_or_of_the_wheel_leaves_the_callsign_at_the_tone() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     let ctx = egui::Context::default();
     crate::glyphs::install(&ctx);
@@ -3351,6 +3381,7 @@ fn an_iq_file_opens_in_its_panel_and_a_wav_or_a_capture_takes_the_place_back() {
     );
     app.wav_path = iq.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_none(), "an IQ file is not played");
     assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
     let open = app.iq_file.as_ref().expect("the IQ file is open");
@@ -3369,11 +3400,13 @@ fn an_iq_file_opens_in_its_panel_and_a_wav_or_a_capture_takes_the_place_back() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.iq_file.is_none(), "the audio file closes the IQ panel");
     // and an IQ file opened over the playing file stops it
     app.wav_path = iq.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_none(), "the playing file stops");
     assert!(app.iq_file.is_some());
     // close
@@ -3406,15 +3439,18 @@ fn a_file_opened_while_the_band_is_received_ends_the_band() {
     write_iq_file(&iq, 96_000, SampleFormat::S24, 96_000 * 3, center);
     for (path, audio) in [(&wav, true), (&iq, false)] {
         app.start_band_with(false);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         app.wav_path = path.to_str().unwrap().into();
         app.start_file();
+        app.wait_for_engine();
         assert!(app.band.is_none(), "audio {audio}");
         assert_eq!(app.worker.is_some(), audio, "{:?}", app.ui_error);
         assert_eq!(app.iq_panel_shown(), !audio);
         app.stop();
     }
     app.start_band_with(false);
+    app.wait_for_start();
     assert!(app.band.is_some() && !app.iq_panel_shown());
     app.stop();
     assert!(app.band.is_none() && app.iq_panel_shown());
@@ -3422,6 +3458,7 @@ fn a_file_opened_while_the_band_is_received_ends_the_band() {
     app.band_ui.stopped = true;
     assert!(app.band_shown() && !app.iq_panel_shown());
     app.start_file();
+    app.wait_for_engine();
     assert!(!app.band_shown() && app.iq_panel_shown());
     std::fs::remove_dir_all(&d).ok();
 }
@@ -3450,6 +3487,7 @@ fn a_file_that_does_not_open_says_why_in_the_words_of_the_page() {
         std::fs::write(&path, content).unwrap();
         app.wav_path = path.to_str().unwrap().into();
         app.start_file();
+        app.wait_for_engine();
         assert!(app.worker.is_none() && app.iq_file.is_none());
         let e = app.ui_error.clone().expect(name);
         assert!(e.contains(name) && e.contains(reason), "{name}: {e}");
@@ -3459,6 +3497,7 @@ fn a_file_that_does_not_open_says_why_in_the_words_of_the_page() {
     // a file that is not there: the reader's text in brackets
     app.wav_path = d.join("absent.wav").to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     let e = app.ui_error.clone().expect("missing");
     assert!(e.contains("absent.wav") && e.contains('('), "{e}");
     std::fs::remove_dir_all(&d).ok();
@@ -3496,6 +3535,7 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     std::fs::write(&skimmer, plain_stereo_wav(1, 16, 48_000, 48_000 * 2)).unwrap();
     app.wav_path = skimmer.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.iq_file.is_none());
     assert_eq!(app.iq_offer.as_deref(), Some(skimmer.as_path()));
@@ -3504,6 +3544,7 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     waterfall_frame(&mut app, &ctx, vec![]);
     // "Open as IQ": the same file opens in the IQ panel, the centre frequency is typed by hand, the player stops, the offer goes
     app.open_offered_as_iq();
+    app.wait_for_engine();
     assert!(app.worker.is_none(), "the file stops playing");
     assert!(app.iq_offer.is_none());
     let open = app.iq_file.as_ref().expect("the IQ panel");
@@ -3513,6 +3554,7 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     waterfall_frame(&mut app, &ctx, vec![]);
     // "Open as audio" from the panel: plays as sound again, with the offer to open it as IQ
     app.open_iq_as_audio();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.iq_file.is_none());
     assert_eq!(app.iq_offer.as_deref(), Some(skimmer.as_path()));
@@ -3522,6 +3564,7 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     cw_sim::wav::write_wav_i16(&mono, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = mono.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some());
     assert!(app.iq_offer.is_none());
     app.stop();
@@ -3530,8 +3573,10 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     std::fs::write(&fast, plain_stereo_wav(3, 32, 96_000, 96_000 * 2)).unwrap();
     app.wav_path = fast.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_none() && app.iq_file.as_ref().is_some_and(|o| o.info.audio_offer));
     app.open_iq_as_audio();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.iq_offer.is_some());
     app.stop();
@@ -3540,18 +3585,22 @@ fn a_stereo_audio_file_can_be_opened_as_iq_and_an_iq_file_as_audio() {
     write_iq_file(&named, 96_000, SampleFormat::F32, 96_000, Some(7_048_000.0));
     app.wav_path = named.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.iq_file.as_ref().is_some_and(|o| !o.info.audio_offer));
     let s24 = d.join("s24.wav");
     write_iq_file(&s24, 96_000, SampleFormat::S24, 96_000, None);
     app.wav_path = s24.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     // T55.2: the audio readers take 24-bit, so "Open as audio" is offered (the file has no recorder's marks)
     assert!(app.iq_file.as_ref().is_some_and(|o| o.info.audio_offer));
     app.open_iq_as_audio();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app.stop();
     app.wav_path = s24.to_str().unwrap().into();
     app.start_file_as(crate::app::FileOpen::AsAudio);
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app.stop();
     std::fs::remove_dir_all(&d).ok();
@@ -3567,16 +3616,19 @@ fn the_offer_of_iq_follows_every_attempt_to_open_a_file() {
     std::fs::write(&good, plain_stereo_wav(1, 16, 48_000, 48_000 * 2)).unwrap();
     app.wav_path = good.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert_eq!(app.iq_offer.as_deref(), Some(good.as_path()));
     // a file that is not there: the offer of the file before is gone, not left standing for the wrong file
     app.wav_path = d.join("absent.wav").to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.ui_error.is_some() && app.iq_offer.is_none());
     // a stereo file whose audio does not play (a rate off the list: 32 kHz) says why and still offers IQ, without reading it
     let odd = d.join("odd.wav");
     std::fs::write(&odd, plain_stereo_wav(1, 16, 32_000, 32_000)).unwrap();
     app.wav_path = odd.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     let e = app.ui_error.clone().expect("a rate that does not play");
     assert!(e.contains("32000") && e.contains("odd.wav"), "{e}");
     assert_eq!(app.iq_offer.as_deref(), Some(odd.as_path()));
@@ -3590,11 +3642,13 @@ fn the_offer_of_iq_follows_every_attempt_to_open_a_file() {
     std::fs::write(&unclosed, &open).unwrap();
     app.wav_path = unclosed.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.ui_error.is_some());
     assert_eq!(app.iq_offer.as_deref(), Some(unclosed.as_path()));
     app.stop();
     // "Open as IQ" on it: the panel opens and the next frame puts the focus on the frequency
     app.open_offered_as_iq();
+    app.wait_for_engine();
     if let Some(open) = app.iq_file.as_ref() {
         assert_eq!(open.focus_center, open.info.center_hz.is_none());
     }
@@ -3611,11 +3665,14 @@ fn the_frequency_typed_survives_the_way_to_audio_and_back() {
     std::fs::write(&f, plain_stereo_wav(3, 32, 96_000, 96_000 * 2)).unwrap();
     app.wav_path = f.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     app.iq_file.as_mut().expect("IQ by its rate").center_text = "7048".into();
     app.open_iq_as_audio();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     assert!(app.focus_start, "the keyboard goes on to Start");
     app.open_offered_as_iq();
+    app.wait_for_engine();
     let open = app.iq_file.as_ref().expect("IQ again");
     assert_eq!(open.center_text, "7048");
     assert!(open.focus_center);
@@ -3623,9 +3680,11 @@ fn the_frequency_typed_survives_the_way_to_audio_and_back() {
     let g = d.join("other.wav");
     std::fs::write(&g, plain_stereo_wav(3, 32, 96_000, 96_000 * 2)).unwrap();
     app.open_iq_as_audio();
+    app.wait_for_engine();
     app.stop();
     app.wav_path = g.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert_eq!(app.iq_file.as_ref().unwrap().center_text, "");
     std::fs::remove_dir_all(&d).ok();
 }
@@ -3641,6 +3700,7 @@ fn the_compact_bar_names_an_open_iq_file_in_both_forms_and_the_lists_of_rates_ag
     write_iq_file(&named, 96_000, SampleFormat::F32, 9600, Some(7_028_000.0));
     app.wav_path = named.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.iq_file.is_some());
     assert_eq!(app.stopped_bar_text(true).0, "IQ 7028 kHz");
     assert_eq!(app.stopped_bar_text(false).0, "IQ 7028 kHz");
@@ -3665,6 +3725,7 @@ fn an_iq_file_without_a_centre_frequency_takes_one_typed() {
     write_iq_file(&iq, 192_000, SampleFormat::F32, 19_200, None);
     app.wav_path = iq.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     let open = app.iq_file.as_mut().expect("open");
     assert_eq!(open.info.center_text, None);
     assert_eq!(open.info.start_text, None);
@@ -3691,6 +3752,7 @@ fn an_iq_file_the_view_cannot_take_is_refused_with_its_reason_and_one_the_decode
     write_iq_file(&slow, 500, SampleFormat::S24, 1000, None);
     app.wav_path = slow.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.iq_file.is_none());
     let e = app.ui_error.clone().expect("refused");
     assert!(e.contains("slow.wav") && e.contains("500"), "{e}");
@@ -3699,6 +3761,7 @@ fn an_iq_file_the_view_cannot_take_is_refused_with_its_reason_and_one_the_decode
     write_iq_file(&odd, 44_100, SampleFormat::S24, 44_100, Some(14_025_000.0));
     app.wav_path = odd.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
     let open = app.iq_file.as_ref().expect("opens");
     assert!(!open.info.decodable);
@@ -3708,6 +3771,7 @@ fn an_iq_file_the_view_cannot_take_is_refused_with_its_reason_and_one_the_decode
     std::fs::write(&junk, vec![7u8; 5000]).unwrap();
     app.wav_path = junk.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.ui_error.is_some());
     std::fs::remove_dir_all(&d).ok();
 }
@@ -3756,6 +3820,7 @@ fn open_wide(app: &mut CwApp, path: &std::path::Path) -> egui::Context {
     app.wide_cache = path.parent().unwrap().join("wfcache");
     app.wav_path = path.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.iq_file.is_some(), "{:?}", app.ui_error);
     let ctx = egui::Context::default();
     crate::glyphs::install(&ctx);
@@ -3965,6 +4030,7 @@ fn the_cancel_button_of_the_build_takes_the_click_and_esc_stops_the_build() {
     app.wide_cache = d.join("wfcache");
     app.wav_path = iq.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.iq_file.is_some(), "{:?}", app.ui_error);
     let path = app.iq_file.as_ref().unwrap().path.clone().unwrap();
     app.wide = Some(crate::wide_wf_ui::WideUi::building_forever(path));
@@ -4435,6 +4501,7 @@ fn an_iq_file_greys_the_rolling_switch_out_with_its_own_reason() {
     write_tone_file(&iq, 96_000, 6, 3_000.0, Some(7_028_000.0));
     app.wav_path = iq.to_str().unwrap().into();
     app.start_file();
+    app.wait_for_engine();
     let path = app.iq_file.as_ref().unwrap().path.clone().unwrap();
     app.wide = Some(crate::wide_wf_ui::WideUi::building_forever(path));
     assert!(app.wide_view_shown());
@@ -4458,6 +4525,7 @@ fn the_reception_state_follows_what_the_window_has() {
     cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 16000], 8000).unwrap();
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app.state.stream_time_s = 1.0;
     app.state.overload_until_s = 5.0;
@@ -5283,6 +5351,7 @@ fn a_file_stopped_half_way_goes_on_from_there_at_start() {
     let wav = silent_file("file-resume-d", "half.wav", 60);
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(
         app.worker.is_some() && app.file_ctl.is_some(),
         "{:?}",
@@ -5296,6 +5365,7 @@ fn a_file_stopped_half_way_goes_on_from_there_at_start() {
         std::thread::sleep(Duration::from_millis(10));
     }
     app.toggle_run();
+    app.wait_for_engine();
     assert!(app.worker.is_none() && app.file_ctl.is_none());
     let waiting = app.file_resume.clone().expect("the file waits");
     assert!(
@@ -5306,6 +5376,7 @@ fn a_file_stopped_half_way_goes_on_from_there_at_start() {
     // Start goes on with the file from its place: no capture, the text and the bar stay
     let at = waiting.frame;
     app.toggle_run();
+    app.wait_for_engine();
     assert!(
         app.worker.is_some() && app.capture.is_none(),
         "{:?}",
@@ -5320,6 +5391,7 @@ fn a_file_stopped_half_way_goes_on_from_there_at_start() {
     );
     // the file that is put away (stopped, then closed) leaves Start for the capture
     app.toggle_run();
+    app.wait_for_engine();
     assert!(app.file_resume.is_some());
     app.file_resume = None;
     assert!(!app.file_bar_shown());
@@ -5332,6 +5404,7 @@ fn a_paused_file_keeps_its_place_and_an_ended_one_leaves_start_to_the_capture() 
     let wav = silent_file("file-pause-d", "pause.wav", 3);
     app.wav_path = wav.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     let ctl = app.file_ctl.clone().expect("a file plays");
     ctl.pause(true);
     std::thread::sleep(Duration::from_millis(100));
@@ -5389,6 +5462,7 @@ fn a_24_bit_file_plays_as_audio_and_the_channel_setting_applies_to_a_file() {
     std::fs::write(&f, &v).unwrap();
     app.wav_path = f.to_string_lossy().into_owned();
     app.start_file();
+    app.wait_for_engine();
     assert!(
         app.worker.is_some() && app.ui_error.is_none(),
         "{:?}",
@@ -5398,6 +5472,7 @@ fn a_24_bit_file_plays_as_audio_and_the_channel_setting_applies_to_a_file() {
     // the setting of the input channel applies to a file: "right" of a mono file is its only channel
     app.extra.input_channel = "right".into();
     app.start_file();
+    app.wait_for_engine();
     assert!(app.worker.is_some(), "{:?}", app.ui_error);
     app.stop();
     std::fs::remove_dir_all(d).ok();
@@ -6859,6 +6934,7 @@ fn an_unreadable_settings_file_that_cannot_be_set_aside_stays() {
     };
     assert!(told(&app));
     app.toggle_run();
+    app.wait_for_engine();
     app.stop();
     app.save_now();
     assert!(told(&app), "said, not kept in silence");
@@ -6902,6 +6978,7 @@ fn a_clear_signal_at_another_tone_is_named_in_the_empty_text_area_only() {
             app.state.apply(EngineEvent::Spectrum {
                 time_s: (row as f64 + 0.5) * 0.032,
                 power,
+                sound: Vec::new(),
             });
         }
         app.state.stream_time_s = to as f64 * 0.032;
@@ -7087,4 +7164,48 @@ fn an_rtty_station_is_named_by_its_mark_as_in_the_field() {
     }
     row.mode = cw_lang::radar::RadarMode::Cw;
     assert_eq!(app.station_place(&row), "2210 Hz");
+}
+
+#[test]
+fn the_cards_and_the_alarms_have_the_callsigns_of_ordinary_traffic_where_the_decoder_has_them() {
+    let mut app = app_in("active-calls", Settings::default());
+    let dir = cw_testkit::temp_dir().join(format!("cw-app-active-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/MASTER.SCP"), "SP9ABC\nW1AW\n").unwrap();
+    std::fs::write(dir.join("data/active-calls.txt"), "* 1\nK9XYZ 40\n").unwrap();
+    (app.exe_dir, app.cwd) = (None, dir.clone());
+    app.refresh_models();
+    app.decoder_by_mode = [DecoderChoice::NeuralSmall; 2];
+    app.model = Some(PathBuf::from("models/cw-v1-s-v7"));
+    app.mode = ModeChoice::Single;
+    app.extra.rtty_enabled = false;
+    app.extra.context = true;
+    let mut knows = |change: &dyn Fn(&mut CwApp)| {
+        change(&mut app);
+        app.sync_book();
+        let book = app.scp_book.as_ref().unwrap();
+        assert!(book.contains("SP9ABC"));
+        book.contains("K9XYZ")
+    };
+    assert!(knows(&|a| a.extra.profile = ProfileChoice::General));
+    assert!(!knows(&|a| a.extra.profile = ProfileChoice::Contest));
+    assert!(!knows(&|a| a.extra.profile = ProfileChoice::Dx));
+    assert!(knows(&|a| a.extra.profile = ProfileChoice::General));
+    assert!(!knows(&|a| a.extra.rtty_enabled = true), "RTTY");
+    assert!(knows(&|a| a.extra.rtty_enabled = false));
+    assert!(!knows(&|a| a.model = None), "the classic decoder");
+    assert!(knows(&|a| a.model = Some("models/cw-v1-s-v7".into())));
+    assert!(!knows(&|a| a.extra.context = false), "no context");
+    assert!(knows(&|a| a.extra.context = true));
+    let many = cw_engine::ACTIVE_CALLS_FOR_MANY;
+    assert_eq!(knows(&|a| a.mode = ModeChoice::Multi), many);
+    // a file that is no such list: the book alone
+    let list = dir.join("data/active-calls.txt");
+    std::fs::write(&list, "* 1\nK9XYZ\n").unwrap();
+    assert!(!knows(&|a| {
+        a.mode = ModeChoice::Single;
+        a.refresh_models();
+        a.model = Some("models/cw-v1-s-v7".into());
+    }));
+    std::fs::remove_dir_all(&dir).ok();
 }

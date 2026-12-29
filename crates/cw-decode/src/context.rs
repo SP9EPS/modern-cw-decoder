@@ -340,8 +340,8 @@ impl ContextBuf {
         }
     }
 
-    /// The channel listens to one station (T67.40; SPEC §35, "Obca stacja obok"): what is sent while another station sends close to it is not read a second
-    /// time. After [`ContextBuf::second`]; without a second reader it has no effect. Off by default.
+    /// The channel listens to one station (T67.40, T67.56; SPEC §35, "Obca stacja obok"): another one that sends close to it at the same time is taken out
+    /// of the sound before the second reading, and where that cannot be done the text of the network stays. After [`ContextBuf::second`]; without a second reader it has no effect. Off by default.
     pub fn one_station(mut self, on: bool) -> Self {
         if let Some(sound) = &mut self.sound {
             sound.one_station(on);

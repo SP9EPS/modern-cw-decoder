@@ -152,9 +152,20 @@ impl Bank {
     /// The powers in the window around sample `c`: `out(k, at the tone k, at its negative)` for every tone (and for zeros that
     /// fill up the last group).
     #[inline]
-    pub fn power(&self, b: &[Cx], c: usize, mut out: impl FnMut(usize, f32, f32)) {
+    pub fn power(&self, b: &[Cx], c: usize, out: impl FnMut(usize, f32, f32)) {
+        self.power_within::<128>(b, c, out);
+    }
+
+    /// [`Bank::power`] for windows of up to twice `HALF` samples: that many are set to zero every time, so no more than it takes.
+    #[inline]
+    pub fn power_within<const HALF: usize>(
+        &self,
+        b: &[Cx],
+        c: usize,
+        mut out: impl FnMut(usize, f32, f32),
+    ) {
         // samples at the same distance from the middle have the same cosine and opposite sines
-        let mut z = [[0f32; 4]; 128];
+        let mut z = [[0f32; 4]; HALF];
         let z = &mut z[..self.half];
         let both =
             |y: Cx, x: Cx| [y.re + x.re, y.im + x.im, y.re - x.re, y.im - x.im].map(|v| v as f32);

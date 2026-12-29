@@ -6,6 +6,7 @@
 //! spot. The server ([`SpotsLink`]) listens on `127.0.0.1` only and only while the setting is on.
 
 use cw_engine::engine::EngineEvent;
+use cw_engine::utc::StreamClock;
 use cw_spots::format_spot_unix;
 use cw_spots::server::{ServerConfig, ServerStats, SpotServer};
 
@@ -22,17 +23,23 @@ pub struct SpotsFeed {
 }
 
 impl SpotsFeed {
-    /// A feed for the node `node` (already cleaned, see `cw_spots::clean_node`); `start_unix` is the Unix time of stream time 0.
-    pub fn new(node: &str, start_unix: f64) -> Self {
+    /// A feed for the node `node` (already cleaned, see `cw_spots::clean_node`); `clock` is the clock of the stream,
+    /// or the Unix time of stream time 0.
+    pub fn new(node: &str, clock: impl Into<StreamClock>) -> Self {
         Self {
-            feed: cw_spots::feed::SpotsFeed::new(node, start_unix),
+            feed: cw_spots::feed::SpotsFeed::new(node, clock),
             node: node.to_string(),
         }
     }
 
     /// Starts over for a new stream (see `cw_spots::feed::SpotsFeed::reset`).
-    pub fn reset(&mut self, start_unix: f64) {
-        self.feed.reset(start_unix);
+    pub fn reset(&mut self, clock: impl Into<StreamClock>) {
+        self.feed.reset(clock);
+    }
+
+    /// The clock of the same stream knows more now (see `cw_spots::feed::SpotsFeed::set_clock`).
+    pub fn set_clock(&mut self, clock: StreamClock) {
+        self.feed.set_clock(clock);
     }
 
     /// Takes readings made elsewhere (the band mode of an SDR); returns the lines to publish.
@@ -76,7 +83,7 @@ pub struct SpotsLink {
 
 impl SpotsLink {
     /// Starts listening on `127.0.0.1:port`. The error text is for the operator (the port is in use, ...).
-    pub fn start(port: u16, node: &str, start_unix: f64) -> Result<Self, SpotsStartError> {
+    pub fn start(port: u16, node: &str, clock: StreamClock) -> Result<Self, SpotsStartError> {
         let server = SpotServer::start(ServerConfig {
             port,
             ..ServerConfig::default()
@@ -87,7 +94,7 @@ impl SpotsLink {
         })?;
         Ok(Self {
             server,
-            feed: SpotsFeed::new(node, start_unix),
+            feed: SpotsFeed::new(node, clock),
         })
     }
 
@@ -106,8 +113,13 @@ impl SpotsLink {
     }
 
     /// A new capture began: the feed starts over (see [`SpotsFeed::reset`]); the clients stay connected.
-    pub fn reset(&mut self, start_unix: f64) {
-        self.feed.reset(start_unix);
+    pub fn reset(&mut self, clock: impl Into<StreamClock>) {
+        self.feed.reset(clock);
+    }
+
+    /// The clock of the same stream knows more now (see `cw_spots::feed::SpotsFeed::set_clock`).
+    pub fn set_clock(&mut self, clock: StreamClock) {
+        self.feed.set_clock(clock);
     }
 
     /// The counters of the server (clients, lines sent, what was dropped).
@@ -179,17 +191,18 @@ impl crate::app::CwApp {
         match SpotsLink::start(port, &node, self.spots_clock_start()) {
             Ok(l) => {
                 self.spots = Some(l);
-                self.spots_anchor = self.utc_anchor;
+                self.spots_anchor = self.utc_anchor.clone();
             }
             Err(e) => self.spots_error = Some(e),
         }
         false
     }
 
-    /// The Unix time of stream time 0: the start of the capture when the window knows it, else "now" minus the time the stream has run.
-    fn spots_clock_start(&self) -> f64 {
-        self.utc_anchor.unwrap_or_else(|| {
-            crate::app::system_unix_s().unwrap_or(0.0) - self.state.stream_time_s
+    /// The clock of the stream when the window knows it, else one by which its time is now.
+    fn spots_clock_start(&self) -> StreamClock {
+        self.utc_anchor.clone().unwrap_or_else(|| {
+            let now = crate::app::system_unix_s().unwrap_or(0.0);
+            (now - self.state.stream_time_s).into()
         })
     }
 
@@ -197,11 +210,16 @@ impl crate::app::CwApp {
     /// stream (channel numbers, stream time) is mixed with the new one.
     fn spots_follow_clock(&mut self) {
         if self.spots.is_some() && self.utc_anchor != self.spots_anchor {
-            let start = self.spots_clock_start();
-            if let Some(l) = self.spots.as_mut() {
-                l.reset(start);
+            let clock = self.spots_clock_start();
+            let same = self.spots_anchor.as_ref();
+            let same = same.is_some_and(|before| clock.goes_on(before));
+            match self.spots.as_mut() {
+                // (the same stream: its receiver came back after an outage)
+                Some(l) if same => l.set_clock(clock),
+                Some(l) => l.reset(clock),
+                None => {}
             }
-            self.spots_anchor = self.utc_anchor;
+            self.spots_anchor = self.utc_anchor.clone();
         }
     }
 
@@ -241,8 +259,7 @@ impl crate::app::CwApp {
         let Some(run) = self.band.as_ref() else {
             return;
         };
-        let Some((rs, now)) =
-            run.with_view(|v| (std::mem::take(&mut v.readings), v.start_unix + v.time_s))
+        let Some((rs, now)) = run.with_view(|v| (std::mem::take(&mut v.readings), v.now_unix))
         else {
             return;
         };
@@ -291,6 +308,8 @@ impl crate::app::CwApp {
             SpotsState::Failed(e) if e.in_use => fill(txt().spots_busy, &[&port]),
             SpotsState::Failed(e) => fill(txt().spots_failed, &[&port, &e.text]),
             SpotsState::NoCall => fill(txt().spots_no_call, &[txt().tab_mycall]),
+            // (after the click on Start there is nothing to press)
+            SpotsState::NotLive if self.starting() => txt().spots_bar_wait.to_string(),
             SpotsState::NotLive => txt().spots_wait_live.to_string(),
             SpotsState::Demo => txt().spots_demo.to_string(),
             SpotsState::NoQrg => txt().spots_no_qrg.to_string(),
@@ -494,7 +513,7 @@ mod tests {
 
     #[test]
     fn a_logged_in_client_gets_the_spot_the_feed_made() {
-        let mut link = SpotsLink::start(0, "SP0XXX", 1_795_867_200.0).unwrap();
+        let mut link = SpotsLink::start(0, "SP0XXX", 1_795_867_200.0.into()).unwrap();
         let mut c = login(link.port());
         let st = state(7_010_000.0);
         let map = RfMap {
@@ -861,9 +880,11 @@ mod tests {
                         .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
                 );
                 app.start_band();
+                app.wait_for_start();
                 app.band.as_mut().expect("the band runs").name = device.into();
             } else {
                 app.start();
+                app.wait_for_start();
                 app.sdr.as_mut().expect("the receiver runs").name = device.into();
             }
             assert_eq!(app.demo_receives(), device.is_empty(), "{what}");
@@ -898,7 +919,7 @@ mod tests {
                         file_id: "x".into(),
                         track: 1,
                     };
-                    let now = v.start_unix + v.time_s;
+                    let now = v.now_unix;
                     v.readings = vec![reading(now - 40.0), reading(now - 20.0)];
                 });
                 app.feed_band_spots();

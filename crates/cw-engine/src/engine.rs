@@ -26,12 +26,13 @@ use cw_lang::exchtracker::is_numeric_format;
 use cw_lang::turns::{FastTurns, FAST_AFTER_S, FAST_BEFORE_S};
 use cw_lang::zonecheck::{ZoneChecker, ZoneWarning};
 use cw_lang::{
-    CallBook, CallCandidate, CallScorer, CallTracker, CharTable, CombinedScorer, ContextProfile,
-    LengthScorer, NgramModel, NgramScorer, Scorer, TrackerConfig, WordList, WordScorer,
+    ActiveCalls, CallBook, CallCandidate, CallScorer, CallTracker, CharTable, CombinedScorer,
+    ContextProfile, LengthScorer, NgramModel, NgramScorer, Scorer, TrackerConfig, WordList,
+    WordScorer,
 };
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -393,7 +394,8 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
     let lm = NgramModel::load(&lm_file).map_err(|e| ctx(&lm_what, &e))?;
     let book = match &c.scp_path {
         Some(p) => Some(Arc::new(
-            CallBook::load(p).map_err(|e| ctx(&p.display().to_string(), &e))?,
+            load_book(p, c.active_path.as_deref(), &c.profile)
+                .map_err(|e| ctx(&p.display().to_string(), &e))?,
         )),
         None => None,
     };
@@ -442,6 +444,37 @@ pub fn load_context_parts(c: &ContextConfig) -> Result<EngineParts, EngineError>
         memory: None,
         second,
         heard: None,
+    })
+}
+
+/// Whether the callsigns of ordinary traffic ([`ContextConfig::active_path`]) are used with `profile`: in ordinary traffic only. In a contest
+/// and with a DX station the book is `MASTER.SCP` alone.
+pub fn active_calls_apply(profile: &ContextProfile) -> bool {
+    matches!(profile, ContextProfile::General)
+}
+
+/// Whether the program and the page give that list to a decoder of many stations at the same time (the mode "All", the whole band, IQ
+/// files). The one place that decides it, the line in the settings included: `false` leaves the list to the decoder of one station, until the
+/// whole band is measured with it (T67.68, threshold S6).
+pub const ACTIVE_CALLS_FOR_MANY: bool = false;
+
+/// Whether the program and the page give the list of ordinary traffic to a decoder of one station or, with `many`, of many of them.
+pub fn active_calls_wanted(profile: &ContextProfile, many: bool) -> bool {
+    active_calls_apply(profile) && (!many || ACTIVE_CALLS_FOR_MANY)
+}
+
+/// The callsign book of a context at `scp`, joined with the list at `active` where `profile` uses it. A list that cannot be read is left
+/// out: the book works without it.
+pub fn load_book(
+    scp: &Path,
+    active: Option<&Path>,
+    profile: &ContextProfile,
+) -> Result<CallBook, cw_lang::LangError> {
+    let book = CallBook::load(scp)?;
+    let list = active.filter(|_| active_calls_apply(profile));
+    Ok(match list.map(ActiveCalls::load) {
+        Some(Ok(list)) => book.joined(&list),
+        _ => book,
     })
 }
 
@@ -552,7 +585,10 @@ pub fn second_reader(
     cfg.later_sound = cfg.by_hand && opinion.in_parts && opinion.later_sound;
     let power = cfg.word_power;
     let table = CharTable::witten_bell(lm, SECOND_MIX).map_err(wrong)?;
-    let calls = book.map_or_else(CallTree::default, |b| CallTree::new(b.iter()));
+    let calls = book.map_or_else(CallTree::default, |b| match b.weights() {
+        Some(w) => CallTree::with_weights(b.iter().zip(w.iter().copied())),
+        None => CallTree::new(b.iter()),
+    });
     let mut reader =
         SecondReader::new(cfg, Arc::new(table), Arc::new(calls)).map_err(EngineError::Model)?;
     if let Some((lm, words)) = talk {
@@ -717,6 +753,9 @@ pub struct ContextConfig {
     pub lm_path: PathBuf,
     /// Callsign book (`MASTER.SCP`), optional.
     pub scp_path: Option<PathBuf>,
+    /// The callsigns of ordinary traffic with their weights (`active-calls.txt`, T67.68; SPEC §35), optional. Used only with `scp_path`
+    /// and [`ContextProfile::General`] ([`active_calls_apply`]); a file that is no such list is left out. RTTY does not use it.
+    pub active_path: Option<PathBuf>,
     /// Weight of the n-gram score.
     pub lm_weight: f32,
     /// Bonus for a word that is a known callsign.
@@ -784,8 +823,8 @@ pub struct SecondOpinion {
     /// With [`SecondOpinion::talk`] and [`SecondOpinion::in_parts`]: a segment of a conversation is read together with two seconds of the sound after it
     /// (T74.1b; SPEC §35, "Dźwięk za granicą"). `false` reads it as soon as it is over.
     pub later_sound: bool,
-    /// Where another station sends at the same time within about 35 Hz, the text of the network stays (T67.40; SPEC §35, "Obca stacja obok"). For an engine
-    /// that listens to one station: with [`Mode::Multi`] it is ignored. `false` for the tracks of a band and of an IQ file.
+    /// Another station that sends at the same time close to ours is taken out of the sound before the second reading (T67.56), and where that cannot be
+    /// done the text of the network stays (T67.40; SPEC §35, "Obca stacja obok" and "Odjęcie obcej stacji"). For an engine that listens to one station: with [`Mode::Multi`] it is ignored. `false` for the tracks of a band and of an IQ file.
     pub one_station: bool,
     /// The language model of the conversations that are not in English ([`crate::FOREIGN_LM_FILE`]; SPEC §35, "Język rozmowy"): used with `talk` and
     /// `in_parts` once the words of a station have told that it speaks another language. `None` = every conversation is read as an English one.
@@ -1022,6 +1061,9 @@ pub enum EngineEvent {
         time_s: f64,
         /// Linear power per bin.
         power: Vec<f32>,
+        /// The sound (8 kHz) that came since the previous row: 1024 samples with the first row of an engine, 256 with every later one. The zoomed
+        /// waterfall makes its finer picture from it (FUNC8, SPEC §36).
+        sound: Vec<f32>,
     },
     /// A channel was opened.
     ChannelOpened {
@@ -1607,6 +1649,8 @@ pub struct Engine {
     resampler: Resampler,
     pending: Vec<f32>,
     spectrum: SpectrumAnalyzer,
+    /// The sound since the last row of the spectrum, for `Spectrum::sound`.
+    row_sound: Vec<f32>,
     detector: Detector,
     channels: Vec<Chan>,
     next_id: u32,
@@ -1801,6 +1845,7 @@ impl Engine {
             resampler,
             pending: Vec::new(),
             spectrum: SpectrumAnalyzer::new(),
+            row_sound: Vec::new(),
             detector: Detector::new(DetectorConfig {
                 max_tracks,
                 ..DetectorConfig::default()
@@ -3029,17 +3074,28 @@ impl Engine {
         if detect || emit {
             let detector = &mut self.detector;
             let blind_until = self.blind_until_row;
+            let before = self.spectrum.total_samples();
+            let row_sound = &mut self.row_sound;
+            let mut taken = 0;
             self.spectrum.process(chunk, &mut |idx, power| {
                 if detect && self.rtty.is_none() && idx >= blind_until {
                     updated |= detector.push_row(idx, power);
                 }
                 if emit {
+                    // the row is ready with its last sample
+                    let end = (256 * idx + 1024).saturating_sub(before) as usize;
+                    row_sound.extend_from_slice(&chunk[taken..end]);
+                    taken = end;
                     events.push(EngineEvent::Spectrum {
                         time_s: (256 * idx + 512) as f64 / 8000.0,
                         power: power.to_vec(),
+                        sound: std::mem::take(row_sound),
                     });
                 }
             });
+            if emit {
+                self.row_sound.extend_from_slice(&chunk[taken..]);
+            }
         }
         if let Some(r) = &mut self.rtty {
             r.decoder.process(chunk, &mut r.chars);
@@ -3946,6 +4002,7 @@ mod tests {
         let mut c = ContextConfig {
             lm_path: PathBuf::from("models/lm-v1.json"),
             scp_path: None,
+            active_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
             profile: contest,
@@ -3981,6 +4038,7 @@ mod tests {
         let base = ContextConfig {
             lm_path: PathBuf::from("models/lm-v1.json"),
             scp_path: Some(PathBuf::from("x.scp")),
+            active_path: None,
             lm_weight: 0.1,
             call_bonus: 7.0,
             profile: ContextProfile::General,

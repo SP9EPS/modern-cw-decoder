@@ -174,20 +174,20 @@ pub fn row_texts(r: &RadarRow) -> RowTexts {
     }
 }
 
-/// The line of an empty card: waiting for a signal while the receiver runs, "not listening" while it does not (T57.1, D7).
-pub fn none_text(listening: bool) -> &'static str {
-    if listening {
-        txt().stations_none
-    } else {
-        txt().radar_idle
+/// The line of an empty card: waiting for a signal while the receiver runs, that it is being opened, else "not listening" (T57.1, D7).
+/// `now`: whether something is received, and what is said of a start that is under way.
+pub fn none_text(now: (bool, Option<&'static str>)) -> &'static str {
+    match now {
+        (_, Some(starts)) => starts,
+        (true, None) => txt().stations_none,
+        (false, None) => txt().radar_idle,
     }
 }
 
-/// The summary of the card (what the folded card shows in place of the rows).
-/// `listening` is false while nothing is received: the card then says so, not "waiting for a signal" (T57.1, D7).
-pub fn summary_text(rows: usize, listening: bool) -> String {
+/// The summary of the card (what the folded card shows in place of the rows); `now` as in [`none_text`].
+pub fn summary_text(rows: usize, now: (bool, Option<&'static str>)) -> String {
     if rows == 0 {
-        none_text(listening).to_string()
+        none_text(now).to_string()
     } else {
         fill(txt().radar_summary, &[&rows.to_string()])
     }
@@ -318,7 +318,7 @@ pub fn show_radar(
     collapsed: bool,
     settings_open: bool,
     rtty_receiver: bool,
-    listening: bool,
+    now: (bool, Option<&'static str>),
     rows_max_h: Option<f32>,
     map: &crate::radar_map_ui::MapOpts,
     theme: &Theme,
@@ -365,7 +365,7 @@ pub fn show_radar(
         if settings.header_response.clicked() {
             settings_click = Some(!settings_open);
         }
-        ui.weak(none_text(listening));
+        ui.weak(none_text(now));
     };
     let fold_clicked = {
         // the heading of the page: the title in bold at the left, the number of
@@ -398,7 +398,7 @@ pub fn show_radar(
                     // line made the whole side panel wider than its setting
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(summary_text(rows.len(), listening))
+                            egui::RichText::new(summary_text(rows.len(), now))
                                 .size(f32::from(theme.caption_pt))
                                 .color(theme.text_dim),
                         )
@@ -848,11 +848,17 @@ mod tests {
         let x = row_texts(&r);
         assert!(x.phase.is_none() && x.doubt.is_none());
         assert_eq!(x.tail, "CQ TEST DL1ABC");
-        assert_eq!(summary_text(0, true), txt().stations_none);
+        let (runs, stopped, opens) = (
+            (true, None),
+            (false, None),
+            (false, Some(txt().file_loading)),
+        );
+        assert_eq!(summary_text(0, runs), txt().stations_none);
         // T57.1, D7: nothing is received: not "waiting for a signal"
-        assert_eq!(summary_text(0, false), txt().radar_idle);
+        assert_eq!(summary_text(0, stopped), txt().radar_idle);
+        assert_eq!(summary_text(0, opens), txt().file_loading);
         assert_ne!(txt().radar_idle, txt().stations_none);
-        assert!(summary_text(3, true).contains('3') && summary_text(3, false).contains('3'));
+        assert!(summary_text(3, runs).contains('3') && summary_text(3, stopped).contains('3'));
         assert_eq!(call_text(None), "—");
     }
 
@@ -909,7 +915,18 @@ mod tests {
                     cycles: 3,
                 }];
                 let o = show_radar(
-                    ui, &rows, &view, &fc, true, collapsed, false, false, true, None, &MAP, &theme,
+                    ui,
+                    &rows,
+                    &view,
+                    &fc,
+                    true,
+                    collapsed,
+                    false,
+                    false,
+                    (true, None),
+                    None,
+                    &MAP,
+                    &theme,
                 );
                 assert_eq!(o.collapsed, None, "no click, no change");
                 assert_eq!(o.profile, None, "no click, no change");
@@ -939,7 +956,7 @@ mod tests {
                     false,
                     open,
                     rtty,
-                    true,
+                    (true, None),
                     None,
                     &MAP,
                     &theme,
@@ -990,7 +1007,7 @@ mod tests {
                         false,
                         false,
                         false,
-                        true,
+                        (true, None),
                         limit,
                         &MAP,
                         &theme,

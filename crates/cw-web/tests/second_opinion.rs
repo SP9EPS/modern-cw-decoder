@@ -1262,19 +1262,23 @@ fn the_list_and_the_card_have_the_text_that_the_page_shows_in_the_end() {
     assert_eq!(listed, ["SP9ABC", "SP9ATBC"]);
 }
 
-/// T67.40: the page listens to one station, so the first reading stays where another one sends 20 Hz beside it.
+/// T67.40, T67.56: the page listens to one station, so another one that sends 20 Hz beside it is taken out of the sound before the second reading, and
+/// where it is not clear enough for that the first reading stays.
 #[test]
 fn the_first_reading_stays_where_another_station_sends_beside_ours() {
     use cw_sim::scenario::{QrmStation, Station};
     use cw_sim::{fading::Fading, keying::Fist, tx::TxParams};
     let text = "CQ TEST SP9ABC SP9ABC TEST";
-    let other = QrmStation {
+    let other = |drift_hz_per_s: f64| QrmStation {
         start_s: 0.0,
         rel_db: 0.0,
         station: Station {
             text: "UR RST 5NN QTH LONDON NAME JOHN JOHN".into(),
             fist: Fist::machine(25.0),
-            tx: TxParams::clean(620.0),
+            tx: TxParams {
+                drift_hz_per_s,
+                ..TxParams::clean(620.0)
+            },
             fading: Fading::None,
         },
     };
@@ -1283,10 +1287,16 @@ fn the_first_reading_stays_where_another_station_sends_beside_ours() {
         let mut s = Session::new(&parse_config(json).unwrap(), &real_assets()).unwrap();
         let mut out = s.push_audio(&sent(text, 2, 600.0, snr_db, qrm));
         out.push_str(&s.finish());
-        out.matches(r#""second":true"#).count()
+        let texts = out.split(r#""ctx":""#).skip(1);
+        let texts = texts.filter(|x| x.split('}').next().unwrap().contains(r#""second":true"#));
+        let texts: Vec<&str> = texts.map(|x| x.split('"').next().unwrap()).collect();
+        (texts.len(), texts.concat())
     };
-    assert!(read(-11.0, vec![]) > 0);
-    assert_eq!(read(6.0, vec![other]), 0);
+    assert!(read(-11.0, vec![]).0 > 0);
+    assert_eq!(read(6.0, vec![other(-4.0)]).0, 0);
+    let (twice, texts) = read(6.0, vec![other(0.0)]);
+    assert!(twice > 0);
+    assert_eq!(texts, text);
 }
 
 /// `text` at 20 WPM, 11 dB under the noise of 2500 Hz.

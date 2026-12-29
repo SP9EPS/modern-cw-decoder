@@ -5,7 +5,7 @@
 //! the anchors with [`stream_to_unix`], which also follows the sound card clock's drift.
 
 use crate::engine::EngineEvent;
-use crate::utc::utc_iso;
+use crate::utc::{utc_iso, StreamClock};
 use cw_core::token::{token_str, BLANK};
 use cw_lang::CallStatus;
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,9 @@ impl AnchorSchedule {
         }
     }
 }
+
+/// How far from the return of a receiver the hours of both sides are written, seconds ([`EventLog::back`]): all of it is silence.
+const BACK_EDGE_S: f64 = 0.5;
 
 /// A runner-up reading goes into the log only when its mean probability is at least this.
 pub const ALT_LOG_MIN_PROB: f32 = 0.05;
@@ -518,6 +521,23 @@ impl<W: Write> EventLog<W> {
             utc: utc_iso(unix_s.floor() as u64),
         })?;
         self.last_anchor_t = Some(t_stream);
+        Ok(())
+    }
+
+    /// Whether an anchor at stream time `t` would come after the last one.
+    pub fn may_follow(&self, t: f64) -> bool {
+        self.last_anchor_t.is_none_or(|last| t > last)
+    }
+
+    /// The receiver came back at the second `t` of the stream by `clock`: an anchor just before it, with the hour of the sound that ended there,
+    /// one at it and one just after it, so that [`stream_to_unix`] keeps the hours of both sides (the last two give the slope of what follows, also
+    /// when no other anchor comes). One that would not come after the last anchor is left out.
+    pub fn back(&mut self, clock: &StreamClock, t: f64) -> Result<(), EventLogError> {
+        for t in [t - BACK_EDGE_S, t, t + BACK_EDGE_S] {
+            if self.may_follow(t) {
+                self.anchor(t, clock.at(t))?;
+            }
+        }
         Ok(())
     }
 
@@ -1155,6 +1175,28 @@ mod tests {
         AnchorPoint {
             t_stream: t,
             unix_s: u,
+        }
+    }
+
+    #[test]
+    fn t4441_an_outage_in_the_log_keeps_the_hours_of_both_sides() {
+        let mut log = EventLog::new(Vec::new(), &header()).unwrap();
+        log.anchor(0.0, 1000.0).unwrap();
+        let mut clock = StreamClock::new(1000.0);
+        clock.set(30.0, 1070.0);
+        log.back(&clock, 30.0).unwrap();
+        log.back(&clock, 30.0).unwrap();
+        assert!(!log.may_follow(30.5) && log.may_follow(31.0));
+        log.anchor(60.0, 1100.0).unwrap();
+        let recs = read_log(std::io::Cursor::new(log.finish().unwrap())).unwrap();
+        let all = anchors(&recs);
+        assert_eq!(all.len(), 5, "{all:?}");
+        // also when the session ends soon after the outage, before the next anchor
+        for a in [&all[..], &all[..4]] {
+            for t in [0.0, 10.0, 29.0, 31.0, 45.0, 60.0, 80.0] {
+                let unix = stream_to_unix(a, t).unwrap();
+                assert!((unix - clock.at(t)).abs() < 1e-6, "{t}: {unix}");
+            }
         }
     }
 

@@ -4,12 +4,13 @@
 //! The read loop does not allocate, lock or log: buffers are made before the first read, the ring is lock-free, the
 //! counters are atomics. Locks and text are used only on the slow paths (start, reconnect, command).
 
+use crate::client::Ending;
 use crate::{Command, DeviceError, Frame, IqDevice, LateAnswer, SdrError, Settings};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Consecutive time-outs after which the link counts as "not responding" (2 s at a 100 ms time-out).
 pub const TIMEOUT_LIMIT: u32 = 20;
@@ -87,6 +88,12 @@ pub enum MarkKind {
     },
     /// The link changed state.
     State(LinkState),
+    /// The device delivers again after it had brought nothing: the next frame came at this hour (T44.41). It follows
+    /// `State(Running)`. The host measures it itself, so a helper does not send it.
+    Back {
+        /// Unix time of the next frame, seconds.
+        unix_s: f64,
+    },
 }
 
 /// A marker at a position of the delivered stream: it applies before the frame number `at_frame` (counted from 0 over
@@ -239,7 +246,12 @@ pub enum Piece<'a> {
     Mark(Mark),
 }
 
-/// The consumer side of a running receiver thread. Dropping it stops the thread.
+/// How long the drop of a [`Receiver`] waits for its thread. One that reads its device ends well within it.
+const CLOSE_WAIT: Duration = Duration::from_millis(250);
+
+/// The consumer side of a running receiver thread. Dropping it stops the thread. A thread that is held by a driver (it opens a lost
+/// device again, which can take ten seconds) is waited for on a thread of its own, so the drop takes a quarter of a second at most;
+/// [`crate::wait_for_ended_helpers`] waits for such a thread too.
 pub struct Receiver {
     frames: rtrb::Consumer<Frame>,
     marks: rtrb::Consumer<Mark>,
@@ -259,6 +271,8 @@ struct Out {
     shared: Arc<Shared>,
     lossless: bool,
     last_state: Option<LinkState>,
+    /// The device has delivered since the thread began.
+    ran: bool,
     /// Frames lost while the ring was full, not yet written as one `Gap` mark: (the frame number it applies before, the count).
     /// A full ring would otherwise write a mark per refused block and fill the marker queue in seconds.
     gap: Option<(u64, u64)>,
@@ -311,6 +325,20 @@ impl Out {
             self.last_state = Some(s);
             self.shared.state.store(s.code(), Ordering::Relaxed);
             self.mark(MarkKind::State(s));
+        }
+    }
+
+    /// The device delivers: the state, and after an outage the hour at which it came back.
+    fn delivers(&mut self) {
+        let back = self.ran && self.last_state != Some(LinkState::Running);
+        self.state(LinkState::Running);
+        self.ran = true;
+        if !back {
+            return;
+        }
+        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            let unix_s = d.as_secs_f64();
+            self.mark(MarkKind::Back { unix_s });
         }
     }
 
@@ -447,6 +475,8 @@ fn run(
         out.unanswered(&mut waiting);
         out.state(LinkState::Connecting);
         let mut dev = match factory() {
+            // nobody wants it any more: it is not started, only closed
+            Ok(_) if shared.stop.load(Ordering::Relaxed) => break,
             Ok(d) => d,
             Err(e) => {
                 note_error(&shared, e.to_string());
@@ -509,7 +539,7 @@ fn run(
                 Ok(n) => {
                     timeouts = 0;
                     backoff.reset();
-                    out.state(LinkState::Running);
+                    out.delivers();
                     let block = &buf[..n.min(buf.len())];
                     let peak = block
                         .iter()
@@ -585,6 +615,7 @@ impl Receiver {
             shared: shared.clone(),
             lossless: cfg.lossless,
             last_state: None,
+            ran: false,
             gap: None,
         };
         let join = std::thread::Builder::new()
@@ -759,8 +790,23 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        let Some(thread) = self.join.take() else {
+            return;
+        };
+        let since = Instant::now();
+        while !thread.is_finished() && since.elapsed() < CLOSE_WAIT {
+            std::thread::sleep(Duration::from_millis(1));
         }
+        if thread.is_finished() {
+            let _ = thread.join();
+            return;
+        }
+        let ending = Ending::new();
+        let _ = std::thread::Builder::new()
+            .name("sdr-receiver-closer".to_string())
+            .spawn(move || {
+                let _ = thread.join();
+                drop(ending);
+            });
     }
 }

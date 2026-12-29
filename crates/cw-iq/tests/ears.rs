@@ -91,6 +91,13 @@ fn the_rows_have_the_frequency_of_the_radio() {
         .unwrap_or_else(|| panic!("{rows:?}"));
     assert!((r.freq_khz - 14_070.0).abs() < 0.03, "{}", r.freq_khz);
     assert!(BandEars::new(None).rows(1.0).is_empty());
+    // the receiver was away for 60 s after the letters: they are so much older by the clock, and nothing else changed
+    let now = band.time_s();
+    let age = |rows: &[cw_lang::reception::HeardRow]| rows[0].row.age_s.unwrap();
+    let before = age(&rows);
+    ears.set_ages(cw_engine::utc::Ages::new(None, 60.0));
+    let after = age(&ears.rows(now));
+    assert!((after - before - 60.0).abs() < 1e-6, "{before} {after}");
 }
 
 #[test]

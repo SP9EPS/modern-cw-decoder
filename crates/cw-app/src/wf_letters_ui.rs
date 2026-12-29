@@ -5,9 +5,10 @@
 
 use crate::app::CwApp;
 use crate::theme::ThemeChoice;
-use crate::waterfall::{hover_freq, span_fracs, Style, ROWS};
+use crate::waterfall::{Style, ROWS};
 use crate::waterfall_look::Kind;
 use crate::workspace::Workspace;
+use cw_engine::zoom::View;
 use cw_lang::alert::Highlight;
 use cw_lang::wf_letters::{
     line_places, LetterKind, LetterView, LineView, PictureLine, PictureWord, LINE_H,
@@ -494,7 +495,7 @@ impl CwApp {
         &mut self,
         painter: &egui::Painter,
         pic: egui::Rect,
-        span: &str,
+        seen: View,
         frac: f32,
         style: &Style,
     ) -> Vec<WordPlace> {
@@ -502,11 +503,10 @@ impl CwApp {
         let scale = f64::from(painter.pixels_per_point());
         let font = egui::FontId::monospace(LETTER_PT);
         let char_w = f64::from(painter.fonts_mut(|f| f.glyph_width(&font, '0')));
-        let (top, bottom) = span_fracs(span);
         let view = letter_view(
             f64::from(pic.width()),
             f64::from(pic.height()),
-            (hover_freq(top), hover_freq(bottom)),
+            (seen.hz_at(0.0), seen.hz_at(1.0)),
             across,
             char_w,
             self.letter_choices(),
@@ -552,7 +552,7 @@ impl CwApp {
         painter: &egui::Painter,
         pic: egui::Rect,
         shown: egui::Rect,
-        span: &str,
+        seen: View,
         frac: f32,
         style: &Style,
         taken: &[egui::Rect],
@@ -560,11 +560,10 @@ impl CwApp {
         let scale = f64::from(painter.pixels_per_point());
         let font = egui::FontId::monospace(LETTER_PT);
         let char_w = f64::from(painter.fonts_mut(|f| f.glyph_width(&font, '0')));
-        let (left, right) = span_fracs(span);
         let view = line_view(
             f64::from(pic.width()),
             f64::from(pic.height()),
-            (hover_freq(left), hover_freq(right)),
+            (seen.hz_at(0.0), seen.hz_at(1.0)),
             char_w,
             self.letter_choices().filter(|_| style.kind != Kind::Ridge),
         );
@@ -955,6 +954,7 @@ mod tests {
             app.state.apply(EngineEvent::Spectrum {
                 time_s: (f64::from(k) + 0.5) * 0.032,
                 power: power.clone(),
+                sound: Vec::new(),
             });
         }
         app
@@ -1190,6 +1190,7 @@ mod tests {
             app.state.apply(EngineEvent::Spectrum {
                 time_s: (f64::from(k) + 0.5) * 0.032,
                 power: vec![1e-6; 513],
+                sound: Vec::new(),
             });
         }
         check(&mut app, 14.0);
@@ -1296,6 +1297,7 @@ mod tests {
             app.state.apply(EngineEvent::Spectrum {
                 time_s: (f64::from(k) + 0.5) * 0.032,
                 power: vec![1e-6; 513],
+                sound: Vec::new(),
             });
             for (i, level) in ["call", "off"].into_iter().enumerate() {
                 app.extra.wf_label_level = level.into();

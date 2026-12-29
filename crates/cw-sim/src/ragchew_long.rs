@@ -279,7 +279,7 @@ pub fn long_scenario(
         Fist::machine(wpm)
     };
     let (text, slots) = long_text(target_s, &mut fist, sc.seed, &mut rng)?;
-    let text = finish_text(text, slots, &rng, is_known)?;
+    let text = finish_text(text, slots, &[], &rng, is_known)?;
     // the replaced callsigns may have other lengths: keep the longest gap in bounds on the final text
     limit_gaps(&text.text, &mut fist, sc.seed);
     sc.primary.fist = fist;

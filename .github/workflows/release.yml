@@ -6,7 +6,10 @@ name: Release
 # the sources of the tagged commit and from crates.io, not from files left by an earlier run. `publish` runs no code of
 # the repository: it takes the package from `build`, records a build provenance attestation and creates the release.
 # A user checks a downloaded package with:
-#   gh attestation verify ModernCwDecoder-windows-x64.zip --repo <owner>/<repository>
+#   gh attestation verify modern-cw-decoder-<version>-windows-x64.zip --repo <owner>/<repository>
+#
+# The names of the three ZIPs come from the tag without its v (v0.0.7-rc1: modern-cw-decoder-0.0.7-rc1-windows-x64.zip, ...-x64-sdr.zip and
+# ...-x64-web-bridge.zip): tools/windows-layout.ps1 gives them in `build`, and `publish` makes the same names itself and takes no other file.
 
 on:
   push:
@@ -72,25 +75,26 @@ jobs:
 
       - name: Assemble and verify the Windows ZIPs
         shell: pwsh
-        run: ./tools/package-windows.ps1
+        run: ./tools/package-windows.ps1 -Version $env:GITHUB_REF_NAME.Substring(1)
 
       - name: Checksum the three ZIPs
+        id: zips
         shell: pwsh
         run: |
-          $zips = @('ModernCwDecoder-windows-x64.zip', 'ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip', 'ModernCwDecoder-With-SDR-Support-windows-x64.zip')
+          . ./tools/windows-layout.ps1
+          $zips = foreach ($kind in $WindowsPackages.Keys) { "$(Get-WindowsPackageName $kind $env:GITHUB_REF_NAME.Substring(1)).zip" }
           $sums = foreach ($zip in $zips) {
             $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
             "$hash  $zip"
           }
           $sums | Set-Content -Encoding ascii SHA256SUMS.txt
+          @('names<<END') + $zips + 'END' | Add-Content -Encoding utf8NoBOM $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: |
-            ModernCwDecoder-windows-x64.zip
-            ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip
-            ModernCwDecoder-With-SDR-Support-windows-x64.zip
+            ${{ steps.zips.outputs.names }}
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
@@ -108,28 +112,31 @@ jobs:
         with:
           name: package
 
-      - name: Verify the checksums of the three expected ZIPs
+      - name: Verify the names and the checksums of the three expected ZIPs
+        id: zips
         run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "unexpected tag $GITHUB_REF_NAME" >&2; exit 1; }
+          name="modern-cw-decoder-${GITHUB_REF_NAME#v}-windows-x64"
+          expected="$(printf '%s\n' "$name.zip" "$name-sdr.zip" "$name-web-bridge.zip" | sort)"
           sed -e 's/\r$//' SHA256SUMS.txt > checksums.txt
-          expected="$(printf '%s\n' ModernCwDecoder-windows-x64.zip ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip ModernCwDecoder-With-SDR-Support-windows-x64.zip | sort)"
           actual="$(cut -c67- checksums.txt | sort)"
           test "$actual" = "$expected"
+          test "$(ls -- *.zip | sort)" = "$expected"
           sha256sum --check --strict checksums.txt
+          { echo "names<<END"; echo "$expected"; echo "END"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            ModernCwDecoder-windows-x64.zip
-            ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip
-            ModernCwDecoder-With-SDR-Support-windows-x64.zip
+          subject-path: ${{ steps.zips.outputs.names }}
 
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIPS: ${{ steps.zips.outputs.names }}
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
-                ModernCwDecoder-windows-x64.zip ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip
-                ModernCwDecoder-With-SDR-Support-windows-x64.zip SHA256SUMS.txt)
+          mapfile -t zips <<< "$ZIPS"
+          test "${#zips[@]}" -eq 3
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" "${zips[@]}" SHA256SUMS.txt)
           # a tag with a dash (v1.2.0-rc1) is a pre-release
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "${args[@]}"

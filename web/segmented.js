@@ -34,7 +34,8 @@ export function segmentedFor(select) {
   };
 
   const choose = (option) => {
-    if (select.disabled || STATE_ONLY.has(option.value) || select.value === option.value) return;
+    // (a list that shows another state than its value takes its own value too: that is the way back to it)
+    if (select.disabled || STATE_ONLY.has(option.value) || (select.value === option.value && select.dataset.shown === undefined)) return;
     valueOfSelect.set.call(select, option.value);
     sync();
     select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -54,7 +55,8 @@ export function segmentedFor(select) {
         group.append(b);
       }
     }
-    const current = valueOfSelect.get.call(select);
+    // `data-shown` says which button is pressed while that is not the value: none of them for ''
+    const current = select.dataset.shown ?? valueOfSelect.get.call(select);
     for (const [option, b] of buttons) {
       if (b.textContent !== option.textContent) b.textContent = option.textContent;
       b.hidden = option.hidden;
@@ -77,7 +79,7 @@ export function segmentedFor(select) {
     },
   });
   // the language changes the texts, a list hides or shows an option, a lock disables the select
-  new MutationObserver(sync).observe(select, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'title'] });
+  new MutationObserver(sync).observe(select, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'title', 'data-shown'] });
   syncs.push(sync);
   sync();
   return group;

@@ -53,9 +53,62 @@ export function parseAudio(buffer) {
   return { start, dial: Number.isFinite(dial) ? dial : null, samples };
 }
 
+/** `{sample, unix}` of the header `X-CW-Clock` ("<sample> <Unix seconds>"): the hour of a sample since the receiver came back after an outage; else null. */
+export function parseClock(text) {
+  const m = /^(\d{1,15}) (\d{1,11}(?:\.\d{1,6})?)$/.exec(text ?? '');
+  return m ? { sample: Number(m[1]), unix: Number(m[2]) } : null;
+}
+
+/** The Unix time (s) of the second `t` of a stream that began at `startUnix`: after each point `{t, unix}` it counts from that point (T44.41). */
+export function unixAt(startUnix, points, t) {
+  const p = points.findLast((x) => x.t <= t);
+  return p ? p.unix + t - p.t : startUnix + t;
+}
+
+/** How long (s) the receiver was away between the seconds `from` and `to` of the stream: 0 without an outage between them (`StreamClock::away_s`). */
+export function awayBetween(startUnix, points, from, to) {
+  if (!points.some((p) => p.t > from && p.t <= to)) return 0;
+  const first = points.findLast((p) => p.t <= from);
+  const before = first ? first.unix - first.t : startUnix;
+  const last = points.findLast((p) => p.t <= to);
+  return Math.max(0, last.unix - last.t - before);
+}
+
+/** How long the receiver has been away, by the clock of the computer, until the clock of the stream knows it (the program's `Outage` in utc.rs). */
+export class Outage {
+  constructor() {
+    this.last = null; // {t, wall}: when the sound came last
+    this.since = null; // the same, of the outage that goes on
+  }
+
+  /** One look: the receiver brings nothing (`lost`), the sound is at `t`, a steady clock at `wall` (s). The seconds that neither the sound nor `points` has. */
+  look(lost, t, wall, points) {
+    if (this.last?.t !== t) this.last = { t, wall };
+    if (this.since === null) {
+      if (lost) this.since = this.last;
+      return this.since ? Math.max(0, wall - this.since.wall) : 0;
+    }
+    const s = this.since;
+    // (without a new hour a receiver that sounds again for 3 s was not away)
+    if (points.some((p) => p.t > s.t && p.t <= t) || t < s.t || (!lost && t - s.t > 3)) {
+      this.since = null;
+      return 0;
+    }
+    return Math.max(0, wall - s.wall - (t - s.t));
+  }
+}
+
+/** The sound dies away into that silence and comes back out of it over so many samples (10 ms), as the receiver's own (`SOFT_EDGE` of cw_sdr). */
+const SOFT_EDGE = 80;
+const edgeGain = (k) => 0.5 + 0.5 * Math.cos((Math.PI * (k + 0.5)) / SOFT_EDGE);
+
+/** The silence that stands for the time a bridge was away (its samples), as the receiver's own after an outage. */
+const AWAY = 3 * AUDIO_RATE;
+
 /**
  * The audio between the answers of the bridge and the blocks of the decoder: what waits (at most `limit` samples, the oldest goes first), where to go on
  * asking (`since`) and how many samples were lost (`lost`): dropped here, or gone from the ring of the bridge before the page asked for them.
+ * It keeps the hours of the samples too (`takePoints`): an outage of the receiver is not in the count of the samples.
  */
 export class SdrQueue {
   constructor(since, limit) {
@@ -64,20 +117,61 @@ export class SdrQueue {
     this.parts = [];
     this.waiting = 0;
     this.lost = 0;
+    this.gone = 0; // samples that have left it, to the decoder or lost here
+    this.last = new Float32Array(0); // the end of the sound that came last
+    this.rising = 0; // the samples of the edge after a silence that are still to come
+    this.points = []; // {at, unix}: the hour of the sample number `at`, counted as `gone`
+    this.told = since ?? 0; // the last sample of the bridge whose hour was taken; the hours before the start are in the session's own clock
   }
 
-  /** Takes an answer `{start, samples}`. A `start` before `since` is a bridge that was started again and counts from zero: the page follows it. */
-  take(got) {
+  /**
+   * Takes an answer `{start, samples, clock}`. A `start` before `since` is a bridge that was started again and counts from zero: the page follows it,
+   * with a silence and the hour `now` (Unix seconds) between the two.
+   */
+  take(got, now = Date.now() / 1000) {
     if (got.start > this.since) this.lost += got.start - this.since;
+    if (got.start < this.since) {
+      const silence = this.waiting + AWAY <= this.limit ? AWAY : 0; // no sound is given up for it
+      this.points.push({ at: this.gone + this.waiting + silence / 2, unix: now - (got.samples.length + silence / 2) / AUDIO_RATE });
+      const quiet = new Float32Array(silence);
+      if (silence > 0) {
+        for (let k = 0; k < this.last.length; k++) quiet[k] = this.last[this.last.length - 1 - k] * edgeGain(k);
+      }
+      this.put(quiet);
+      this.told = got.start;
+      this.rising = silence > 0 ? SOFT_EDGE : 0;
+    }
+    if (got.clock && got.clock.sample > this.told && got.clock.sample < got.start + got.samples.length) {
+      const late = Math.max(0, got.start - got.clock.sample); // the sample itself never came: the hour of the first one after it
+      this.points.push({ at: this.gone + this.waiting + got.clock.sample + late - got.start, unix: got.clock.unix + late / AUDIO_RATE });
+      this.told = got.clock.sample;
+    }
     this.since = got.start + got.samples.length;
-    if (got.samples.length === 0) return;
-    this.parts.push(got.samples);
-    this.waiting += got.samples.length;
+    for (let i = 0; i < got.samples.length && this.rising > 0; i++) got.samples[i] *= edgeGain(--this.rising);
+    if (got.samples.length > 0) this.last = got.samples.slice(-SOFT_EDGE);
+    this.put(got.samples);
+  }
+
+  put(samples) {
+    if (samples.length === 0) return;
+    this.parts.push(samples);
+    this.waiting += samples.length;
     while (this.waiting > this.limit) {
       const n = this.parts.shift().length;
       this.waiting -= n;
+      this.gone += n;
       this.lost += n;
     }
+  }
+
+  /** The hours of the next `n` samples, taken out: `{offset, unix}`, the offset in samples from the next one. One whose sample was lost is that of the next. */
+  takePoints(n) {
+    const due = this.points.filter((p) => p.at < this.gone + n);
+    this.points = this.points.slice(due.length);
+    return due.map((p) => {
+      const offset = Math.max(0, p.at - this.gone);
+      return { offset, unix: p.unix + (this.gone + offset - p.at) / AUDIO_RATE };
+    });
   }
 
   /** Fills `out` with the oldest samples; false (and nothing taken) when fewer wait. */
@@ -93,6 +187,7 @@ export class SdrQueue {
       else this.parts[0] = head.subarray(take);
     }
     this.waiting -= out.length;
+    this.gone += out.length;
     return true;
   }
 }
@@ -157,7 +252,7 @@ export class SdrLink {
     clearTimeout(this.timer);
   }
 
-  /** The audio from sample `since` on (`null`: the oldest kept): `{start, dial, samples}`. */
+  /** The audio from sample `since` on (`null`: the oldest kept): `{start, dial, samples, clock}`. */
   async audio(since) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), RETRY_MS);
@@ -167,6 +262,7 @@ export class SdrLink {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const body = parseAudio(await r.arrayBuffer());
       if (!body) throw new Error('bad answer');
+      body.clock = parseClock(r.headers?.get('X-CW-Clock'));
       return body;
     } finally {
       clearTimeout(timer);
@@ -184,17 +280,32 @@ export class SdrLink {
     return turn;
   }
 
-  /** One request of `set`; each step has its limit, so that a bridge that does not answer does not hold the settings that wait. */
-  async send(fields) {
+  /**
+   * Asks the bridge for one new try to open a receiver that did not open (T44.41); `readState` then says what comes of it. The bridge
+   * leaves one that works, or is being opened, alone. False when no try began: a bridge from before this request does not know it.
+   */
+  async open() {
+    const r = await this.post('/api/sdr/open', {}, RETRY_MS);
+    const j = await r.json().catch(() => ({}));
+    return r.ok && j.opening === true;
+  }
+
+  /** One request with a key of its own; each step has its limit, so that a bridge that does not answer does not hold the settings that wait. */
+  async post(path, body, limitMs) {
     const k = await this.fetchFn(`${this.base}/api/sdr/key`, { cache: 'no-store', signal: AbortSignal.timeout(RETRY_MS) });
     if (!k.ok) throw new Error(`key: HTTP ${k.status}`);
     const { key } = await k.json();
-    const r = await this.fetchFn(`${this.base}/api/sdr/set`, {
+    return this.fetchFn(`${this.base}${path}`, {
       method: 'POST',
       headers: { 'X-CW-Sdr': key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(fields),
-      signal: AbortSignal.timeout(SET_MS),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(limitMs),
     });
+  }
+
+  /** One request of `set`. */
+  async send(fields) {
+    const r = await this.post('/api/sdr/set', fields, SET_MS);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.error ?? `HTTP ${r.status}`), { refused: r.status === 409 });
     if (this.state) for (const k of ['gain_db', 'agc']) if (k in j) this.state[k] = j[k];

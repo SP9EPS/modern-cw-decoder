@@ -1,5 +1,5 @@
 //! Time stamps of the paragraphs of the transcript: the clock text of one (moved from `cw-app` in T18.2, so the web page uses
-//! the same code). Where a paragraph starts (the pause, the RTTY line break) is `cw_lang::over::OverTracker`. Nothing here reads a clock: the UTC of stream time 0 comes in as an argument.
+//! the same code). Where a paragraph starts (the pause, the RTTY line break) is `cw_lang::over::OverTracker`. Nothing here reads a clock: the clock of the stream comes in as an argument.
 
 /// `HH:MM:SS` of a Unix time in UTC.
 pub fn utc_hms(unix_s: f64) -> String {
@@ -13,11 +13,11 @@ pub fn mmss(seconds: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-/// Clock text of a stream time: UTC when the anchor (UTC of stream time 0) is known, else
+/// Clock text of a stream time: UTC when the clock of the stream is known, else
 /// minutes:seconds of the stream time.
-pub fn clock_for(anchor_unix_s: Option<f64>, t_s: f64) -> String {
-    match anchor_unix_s {
-        Some(a) => utc_hms(a + t_s),
+pub fn clock_for(clock: Option<&crate::utc::StreamClock>, t_s: f64) -> String {
+    match clock {
+        Some(c) => utc_hms(c.at(t_s)),
         None => mmss(t_s),
     }
 }
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(utc_hms(0.0), "00:00:00");
         assert_eq!(utc_hms(86_399.0), "23:59:59");
         assert_eq!(
-            clock_for(Some(1_700_000_000.0), 3725.0),
+            clock_for(Some(&1_700_000_000.0.into()), 3725.0),
             utc_hms(1_700_003_725.0)
         );
         assert_eq!(clock_for(None, 65.0), "01:05");

@@ -196,6 +196,53 @@ pub(crate) fn fill(template: &str, v: &SlotValues) -> String {
         .join(" ")
 }
 
+/// What the generator writes at a place ([`Place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// The callsign of either station.
+    Call,
+    /// A first name.
+    Name,
+    /// A town.
+    Town,
+}
+
+/// A callsign, a name or a town that the generator put into a text in place of a slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// What it is.
+    pub kind: PlaceKind,
+    /// Its first character in the text (counted from 0).
+    pub start: usize,
+    /// The word; its length is that of the place.
+    pub value: String,
+}
+
+/// What each word of a template is once its slots are filled; a filled slot is one word.
+fn kinds(template: &str) -> impl Iterator<Item = Option<PlaceKind>> + '_ {
+    template.split_whitespace().map(|w| match w {
+        "{call}" | "{mycall}" => Some(PlaceKind::Call),
+        "{name}" | "{myname}" => Some(PlaceKind::Name),
+        "{qth}" | "{myqth}" => Some(PlaceKind::Town),
+        _ => None,
+    })
+}
+
+/// The places in a text whose words, one space apart, are of these `kinds`.
+fn places(text: &str, kinds: &[Option<PlaceKind>]) -> Vec<Place> {
+    let mut start = 0;
+    let mut out = Vec::new();
+    for (word, kind) in text.split(' ').zip(kinds) {
+        out.extend(kind.map(|kind| Place {
+            kind,
+            start,
+            value: word.to_string(),
+        }));
+        start += word.chars().count() + 1;
+    }
+    out
+}
+
 /// The category after `cat` in the course of an over: an opening goes to the exchange or a topic,
 /// the exchange to a topic, a topic stays, changes or closes, a closing stays on closing words.
 pub(crate) fn next_category(c: &Corpus, cat: usize, rng: &mut Rng) -> usize {
@@ -315,16 +362,25 @@ pub fn gen_open_text(
         }
         cat = next_category(c, cat, rng);
     }
-    finish_text(text, slots, rng, is_known)
+    // `used` = the sentences of the text, with a `=` between two of them
+    let mut of_words = Vec::new();
+    for t in &used {
+        if !of_words.is_empty() {
+            of_words.push(None);
+        }
+        of_words.extend(kinds(t));
+    }
+    finish_text(text, slots, &of_words, rng, is_known)
 }
 
 /// The last step of an over's text: replaces the callsigns `is_known` knows, word for word, by
-/// fresh unknown ones, and lists the callsigns that are in the text. A fork depends only on the
+/// fresh unknown ones, and lists the callsigns that are in the text and the places of `kinds` (what each word is; empty = no places). A fork depends only on the
 /// seed of `rng`, not on its draws, so the replacements do not depend on the sentences. `None`
 /// only if no unknown callsign can be found.
 pub(crate) fn finish_text(
     mut text: String,
     mut slots: SlotValues,
+    kinds: &[Option<PlaceKind>],
     rng: &Rng,
     is_known: &dyn Fn(&str) -> bool,
 ) -> Option<TrafficText> {
@@ -362,6 +418,7 @@ pub(crate) fn finish_text(
         .cloned()
         .collect();
     Some(TrafficText {
+        places: places(&text, kinds),
         text,
         callsigns,
         fields: Vec::new(),
@@ -383,12 +440,16 @@ pub fn gen_own_text(
     }
     let at = rng.int_range(0, texts.len() as i64) as usize;
     let mut words: Vec<String> = Vec::new();
+    let mut of_words = Vec::new();
     let mut starts = Vec::new();
     for k in 0..OWN_LINES {
         if k > 0 {
             words.push("=".into());
+            of_words.push(None);
         }
-        let line = fill(&texts[(at + k) % texts.len()], &slots);
+        let template = &texts[(at + k) % texts.len()];
+        of_words.extend(kinds(template));
+        let line = fill(template, &slots);
         for w in line.split_whitespace() {
             if k == 0 && words.last().is_none_or(|w| w == "=") {
                 starts.push(words.len());
@@ -400,7 +461,8 @@ pub fn gen_own_text(
         return None;
     }
     let mut text = String::new();
-    for w in &words[*rng.pick(&starts)..] {
+    let first = *rng.pick(&starts);
+    for w in &words[first..] {
         if text.len() + 1 + w.len() > max_chars {
             break;
         }
@@ -412,6 +474,7 @@ pub fn gen_own_text(
     finish_text(
         text.trim_end_matches(" =").to_string(),
         slots,
+        &of_words[first..],
         rng,
         is_known,
     )
@@ -638,6 +701,63 @@ mod tests {
         let want = ["ALFA", "CHARLIE", "DELTA"].map(String::from);
         assert_eq!(firsts, BTreeSet::from(want));
         assert!(own_scenario(&[], true, 4, 1, 0, &none).is_none());
+    }
+
+    /// T74.6: the places hold what the slots became, also when a known callsign was replaced, and every such value has its place.
+    #[test]
+    fn the_places_hold_the_callsigns_names_and_towns_of_the_text() {
+        let own = [
+            "{call} DE {mycall} = OP {name} QTH {myqth}",
+            "ALFA  {qth} = {myname} {myname} = {mycall} <SK>",
+        ]
+        .map(String::from);
+        let known = |w: &str| w.starts_with(|c| c < 'M');
+        let mut found = 0;
+        for seed in 0..200 {
+            for is_known in [&none as &dyn Fn(&str) -> bool, &known] {
+                let rng = || Rng::from_seed(seed);
+                for t in [
+                    gen_open_text(OPEN_MIN_CHARS, OPEN_MAX_CHARS, &mut rng(), is_known).unwrap(),
+                    gen_own_text(&own, OPEN_MAX_CHARS, &mut rng(), is_known).unwrap(),
+                ] {
+                    for p in &t.places {
+                        assert_eq!(t.text[p.start..].split(' ').next(), Some(&*p.value));
+                        let is_in = match p.kind {
+                            PlaceKind::Call => t.callsigns.contains(&p.value),
+                            PlaceKind::Name => corpus().names.contains(&&*p.value),
+                            PlaceKind::Town => corpus().towns.contains(&&*p.value),
+                        };
+                        assert!(is_in, "{p:?} in {}", t.text);
+                    }
+                    let calls = |w: &&str| t.callsigns.iter().any(|c| c == w);
+                    let places = t.places.iter().filter(|p| p.kind == PlaceKind::Call);
+                    assert_eq!(places.count(), t.text.split(' ').filter(calls).count());
+                    found += t.places.len();
+                    assert!(!t.callsigns.iter().any(|c| is_known(c)));
+                }
+            }
+        }
+        assert!(found > 1000, "{found}");
+    }
+
+    /// T74.6: the texts are those from before the places were given out (the same seeds, read off the program of 629f3c91).
+    #[test]
+    fn the_places_changed_no_text() {
+        let own = ["ALFA BRAVO {name} = CHARLIE {rst}", "DELTA {mycall} {qth}"].map(String::from);
+        let texts: Vec<String> = (0..200)
+            .flat_map(|seed| {
+                let rng = || Rng::from_seed(seed);
+                [
+                    gen_open_text(OPEN_MIN_CHARS, OPEN_MAX_CHARS, &mut rng(), &none),
+                    gen_own_text(&own, OPEN_MAX_CHARS, &mut rng(), &none),
+                ]
+            })
+            .map(|t| t.unwrap().text)
+            .collect();
+        let sum = (texts.join("|").bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!(sum, 11_060_415_874_201_620_770);
     }
 
     #[test]

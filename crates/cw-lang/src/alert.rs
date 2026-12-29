@@ -563,6 +563,15 @@ impl AlertCenter {
         state
     }
 
+    /// Takes another callsign book (the work area has changed) for the own callsign and the watched ones; everything else stays.
+    pub fn set_book(&mut self, book: Option<&CallBook>) {
+        let watched = self.watched();
+        if let Some(call) = self.first.matcher.as_ref().map(|m| m.call().to_string()) {
+            self.configure(&call, self.near_on, self.partial_on, book);
+        }
+        self.configure_watch(&watched, book);
+    }
+
     /// Sets the list of watched callsigns (an alarm like the one for the own callsign, with the
     /// same kinds); replaces the earlier list and keeps the history. Entries that are empty, are
     /// the own callsign, repeat or are not callsigns are left out; the invalid ones are returned
@@ -1622,5 +1631,30 @@ mod tests {
             all
         };
         assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn another_book_takes_the_place_of_the_first_for_the_own_and_the_watched_callsigns() {
+        let near = |c: &mut AlertCenter| {
+            // one letter off both callsigns: another station when the book knows it
+            type_text(c, "SP9XYA ", 1.0);
+            type_text(c, "K1ABD ", 20.0);
+            c.take_pending().len()
+        };
+        let book = |calls: &[&str]| CallBook::from_calls(calls.iter().map(|c| c.to_string()));
+        let one = || {
+            let mut c = AlertCenter::default();
+            c.configure("SP9XYZ", true, true, Some(&book(&["W1AW"])));
+            c.configure_watch(&["K1ABC".into()], Some(&book(&["W1AW"])));
+            c
+        };
+        assert!(near(&mut one()) > 0);
+        let mut c = one();
+        c.set_book(Some(&book(&["W1AW", "SP9XYA", "K1ABD"])));
+        assert_eq!((c.watched(), near(&mut c)), (vec!["K1ABC".into()], 0));
+        // without an own callsign there is none afterwards either
+        let mut c = AlertCenter::default();
+        c.set_book(None);
+        assert_eq!(c.state(), AlertState::Off);
     }
 }

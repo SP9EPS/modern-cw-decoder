@@ -7,13 +7,17 @@ use crate::recorder::Recorder;
 use crate::segrec::SegmentedRecorder;
 use cw_lang::CallCandidate;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 const READ_BLOCK: usize = 4096;
 const STATUS_PERIOD_S: f64 = 0.5;
 const IDLE_SLEEP: Duration = Duration::from_millis(5);
+/// How often the wait for a new engine looks whether a stop came.
+const STOP_LOOK: Duration = Duration::from_millis(5);
 
 /// Commands accepted by the worker.
 #[derive(Clone, Debug)]
@@ -98,6 +102,7 @@ pub trait AudioSource: Send {
 pub struct Worker {
     handle: Option<JoinHandle<()>>,
     tx: Sender<Command>,
+    stopping: Arc<AtomicBool>,
 }
 
 /// The shift that keeps the times and ids of the events of an engine going after the engine was
@@ -246,6 +251,8 @@ struct State {
     /// Reads them, while they are wanted and the engine is one that has callers.
     pileup: Option<PileupReader>,
     pile_words: Vec<PileupWord>,
+    /// Set by [`Worker::stop`], after its command: an engine that is being made for a change is given up.
+    stopping: Arc<AtomicBool>,
 }
 
 /// A running segmented recording.
@@ -360,9 +367,13 @@ impl State {
 
     /// Replaces the engine by one built from `cfg`: open channels are closed first and the
     /// stream time and channel ids continue. A configuration that cannot be built (for instance
-    /// a missing model) leaves the running engine in place and reports an error.
-    fn rebuild(&mut self, cfg: EngineConfig, events: &mut Vec<EngineEvent>) {
-        match Engine::new(cfg.clone()) {
+    /// a missing model) leaves the running engine in place and reports an error. False when a stop came meanwhile: the engine stays, and the
+    /// command of the stop is the next to be read.
+    fn rebuild(&mut self, cfg: EngineConfig, events: &mut Vec<EngineEvent>) -> bool {
+        let Some(made) = self.make_engine(cfg.clone()) else {
+            return false;
+        };
+        match made {
             Ok(new) => {
                 let from = events.len();
                 self.engine.end_here();
@@ -381,6 +392,31 @@ impl State {
                 self.push(&[], events);
             }
             Err(e) => events.push(EngineEvent::Error(e.to_string())),
+        }
+        true
+    }
+
+    /// Makes an engine, which loads its models and lists, on a thread of its own, so that a stop has nothing to wait for (T44.42); `None` when one came.
+    fn make_engine(&self, cfg: EngineConfig) -> Option<Result<Engine, EngineError>> {
+        let (tx, rx) = channel();
+        let thread = std::thread::Builder::new()
+            .name("cw-engine-make".into())
+            .spawn(move || tx.send(Engine::new(cfg)).ok());
+        if let Err(e) = thread {
+            return Some(Err(EngineError::Thread(e.to_string())));
+        }
+        loop {
+            match rx.recv_timeout(STOP_LOOK) {
+                Ok(made) => return Some(made),
+                Err(RecvTimeoutError::Timeout) if self.stopping.load(Ordering::Acquire) => {
+                    return None
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let why = "the thread that makes the engine has ended";
+                    return Some(Err(EngineError::Thread(why.into())));
+                }
+            }
         }
     }
 
@@ -489,12 +525,12 @@ impl State {
             Command::SetDecoder(kind) => {
                 let mut cfg = self.cfg.clone();
                 cfg.decoder = kind;
-                self.rebuild(cfg, events);
+                let _ = self.rebuild(cfg, events);
             }
             Command::SetRtty(rtty) => {
                 let mut cfg = self.cfg.clone();
                 cfg.rtty = rtty;
-                self.rebuild(cfg, events);
+                let _ = self.rebuild(cfg, events);
             }
             // a step of the tuning of RTTY: nothing has to be read from the disk again (T69.2, the language model takes about 0.1 s)
             Command::SetReceiver(Some(rtty), context)
@@ -512,12 +548,12 @@ impl State {
                 let mut cfg = self.cfg.clone();
                 cfg.rtty = rtty;
                 cfg.context = context;
-                self.rebuild(cfg, events);
+                let _ = self.rebuild(cfg, events);
             }
             Command::SetContext(context) => {
                 let mut cfg = self.cfg.clone();
                 cfg.context = context;
-                self.rebuild(cfg, events);
+                let _ = self.rebuild(cfg, events);
             }
         }
         true
@@ -567,7 +603,9 @@ fn run(
         if source.take_discontinuity() {
             // the file was seeked: what was heard before is closed as it stands, the new decoder starts at the new place
             let cfg = state.cfg.clone();
-            state.rebuild(cfg, &mut events);
+            if !state.rebuild(cfg, &mut events) {
+                continue; // (the sound of the new place is not for the old engine)
+            }
             if state.pileup.is_some() {
                 events.push(EngineEvent::PileupReset);
             }
@@ -599,8 +637,19 @@ impl Worker {
         source: Box<dyn AudioSource>,
     ) -> Result<(Worker, Receiver<EngineEvent>), EngineError> {
         let engine = Engine::new(cfg.clone())?;
+        Worker::with_engine(engine, cfg, source)
+    }
+
+    /// [`Worker::spawn`] with an engine that was made before, from the same `cfg`: making one loads the models and the lists, which a window
+    /// does on a thread of its own (T44.42).
+    pub fn with_engine(
+        engine: Engine,
+        cfg: EngineConfig,
+        source: Box<dyn AudioSource>,
+    ) -> Result<(Worker, Receiver<EngineEvent>), EngineError> {
         let (ctx, crx) = channel();
         let (etx, erx) = channel();
+        let stopping = Arc::new(AtomicBool::new(false));
         let state = State {
             engine,
             cfg,
@@ -612,6 +661,7 @@ impl Worker {
             pileup_on: false,
             pileup: None,
             pile_words: Vec::new(),
+            stopping: stopping.clone(),
         };
         let handle = std::thread::Builder::new()
             .name("cw-engine".into())
@@ -621,6 +671,7 @@ impl Worker {
             Worker {
                 handle: Some(handle),
                 tx: ctx,
+                stopping,
             },
             erx,
         ))
@@ -636,9 +687,15 @@ impl Worker {
         let _ = self.tx.send(cmd);
     }
 
-    /// Stops the thread and waits for it.
-    pub fn stop(mut self) {
+    /// Asks the thread to end. The command goes first: who gives up an engine that is being made finds it as the reason.
+    fn ask_to_stop(&self) {
         let _ = self.tx.send(Command::Stop);
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    /// Stops the thread and waits for it, but not for an engine that it is making for a change of the settings.
+    pub fn stop(mut self) {
+        self.ask_to_stop();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -648,7 +705,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         // dropping the handle without `stop`: ask the thread to end, but do not wait
-        let _ = self.tx.send(Command::Stop);
+        self.ask_to_stop();
     }
 }
 
@@ -683,7 +740,27 @@ mod tests {
             pileup_on: false,
             pileup: None,
             pile_words: Vec::new(),
+            stopping: Arc::default(),
         }
+    }
+
+    /// A change of the settings whose engine is not ready is given up when a stop comes: the engine that runs stays, with its settings.
+    #[test]
+    fn a_stop_does_not_wait_for_an_engine_that_is_being_made() {
+        let mut st = state(0.0, 0);
+        let mut cfg = st.cfg.clone();
+        // (reading a model takes longer than the first look for a stop)
+        cfg.decoder = DecoderKind::Neural {
+            model_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/cw-v1-s-v7").into(),
+        };
+        let mut events = Vec::new();
+        st.stopping.store(true, Ordering::Release);
+        assert!(!st.rebuild(cfg.clone(), &mut events));
+        assert_eq!(st.cfg.decoder, DecoderKind::Classic);
+        assert!(events.is_empty(), "{events:?}");
+        st.stopping.store(false, Ordering::Release);
+        assert!(st.rebuild(cfg.clone(), &mut events));
+        assert_eq!(st.cfg.decoder, cfg.decoder);
     }
 
     fn cand(id: u32) -> EngineEvent {

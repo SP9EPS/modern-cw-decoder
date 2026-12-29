@@ -398,6 +398,58 @@ fn dropping_the_receiver_stops_the_thread_quickly() {
     assert!(matches!(bad, Err(cw_sdr::SdrError::Config(_))));
 }
 
+/// T44.38: a receiver that opens a lost device again is closed without waiting for the driver. Who opens the next one can wait for it, and the
+/// device that comes too late is not started.
+#[test]
+fn a_receiver_is_dropped_at_once_while_a_driver_holds_its_thread() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    struct Late(Arc<AtomicUsize>);
+    impl cw_sdr::IqDevice for Late {
+        fn describe(&self) -> cw_sdr::DeviceInfo {
+            cw_sdr::DeviceInfo {
+                name: "late".into(),
+                sample_rates: Vec::new(),
+                center_range_hz: (0.0, 1e9),
+            }
+        }
+        fn start(&mut self, s: &Settings) -> Result<Settings, DeviceError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(s.clone())
+        }
+        fn read(&mut self, _: &mut [Frame]) -> Result<usize, DeviceError> {
+            Err(DeviceError::Timeout)
+        }
+        fn apply(&mut self, _: &Command) -> Result<Settings, DeviceError> {
+            Err(DeviceError::Disconnected)
+        }
+        fn stop(&mut self) {}
+    }
+
+    let started = Arc::new(AtomicUsize::new(0));
+    let (asks, asked) = mpsc::channel();
+    let (let_go, held) = mpsc::channel::<()>();
+    let count = Arc::clone(&started);
+    let mut first = true;
+    let factory: DeviceFactory = Box::new(move || {
+        if std::mem::take(&mut first) {
+            return Err(DeviceError::Disconnected);
+        }
+        asks.send(()).unwrap();
+        held.recv().unwrap();
+        Ok(Box::new(Late(Arc::clone(&count))))
+    });
+    let rx = Receiver::spawn(factory, settings(), fast_cfg()).unwrap();
+    asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    // the driver is let go only after the drop: a drop that waited for it would never end
+    drop(rx);
+    assert!(!cw_sdr::wait_for_ended_helpers(Duration::from_millis(50)));
+    let_go.send(()).unwrap();
+    assert!(cw_sdr::wait_for_ended_helpers(Duration::from_secs(20)));
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn the_reconnect_delay_doubles_up_to_the_maximum_and_resets() {
     let mut b = Backoff::new(Duration::from_secs(2), Duration::from_secs(10));

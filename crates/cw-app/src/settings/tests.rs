@@ -1701,3 +1701,37 @@ fn the_profile_key_in_force_has_only_the_fields_of_its_area() {
     };
     assert!(!same(&dx("SP9ABC"), &dx("DL1ABC")));
 }
+
+#[test]
+fn the_callsigns_of_ordinary_traffic_go_to_the_decoder_in_ordinary_traffic_only() {
+    let d = tmp("active-calls");
+    let mut s = Settings::default();
+    for dir in ["models", "data", "databases"] {
+        std::fs::create_dir_all(d.join(dir)).unwrap();
+    }
+    std::fs::write(d.join("models/lm-v1.json"), "{}").unwrap();
+    let path = |s: &Settings| s.context_config(None, &d).unwrap().active_path;
+    s.profile = ProfileChoice::General;
+    assert_eq!(path(&s), None, "no file");
+    let [package, repository] = ["data", "databases"].map(|p| d.join(p).join("active-calls.txt"));
+    std::fs::write(&repository, "* 1\nK9XYZ 40\n").unwrap();
+    assert_eq!(path(&s), Some(repository));
+    std::fs::write(&package, "* 1\nK9XYZ 40\n").unwrap();
+    assert_eq!(path(&s), Some(package.clone()));
+    // many stations at a time: the mode "All", a file of IQ and the band; one constant of the engine decides
+    let many = cw_engine::ACTIVE_CALLS_FOR_MANY.then_some(package);
+    assert_eq!(s.context_config_plain(None, &d).unwrap().active_path, many);
+    s.mode = "multi".into();
+    assert_eq!(path(&s), many);
+    s.mode = "single".into();
+    assert!(s
+        .rtty_context_config(None, &d)
+        .is_none_or(|c| c.active_path.is_none()));
+    for profile in [ProfileChoice::Contest, ProfileChoice::Dx] {
+        s.profile = profile;
+        assert!(!s.wants_active_calls(false) && !s.wants_active_calls(true));
+        assert_eq!(path(&s), None);
+        assert_eq!(s.context_config_plain(None, &d).unwrap().active_path, None);
+    }
+    std::fs::remove_dir_all(&d).ok();
+}

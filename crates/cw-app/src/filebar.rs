@@ -133,7 +133,7 @@ impl CwApp {
                 set_place(r, to);
             }
             if acts.close {
-                self.file_resume = None;
+                self.close_waiting_file();
             }
         }
     }
@@ -160,6 +160,14 @@ fn trailing_width(ui: &egui::Ui, time_text: &str, waiting: bool) -> f32 {
     }
     // a little room so that the last item is never pushed past the edge by rounding
     w + gap
+}
+
+impl CwApp {
+    /// Puts the file that waits for Start away; when it is being read already, that is given up too (T44.42).
+    pub(crate) fn close_waiting_file(&mut self) {
+        self.file_resume = None;
+        self.reading = None;
+    }
 }
 
 /// Puts the waiting file at `seconds` (not before its start, not past its end).

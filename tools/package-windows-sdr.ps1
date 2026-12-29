@@ -1,17 +1,15 @@
+# Makes the two packages with the SDR libraries from the program package (package-windows.ps1 calls it): the program and the bridge for the
+# web page. Each ZIP is unpacked and started before both are put next to the first.
 param(
   [Parameter(Mandatory)][string]$RuntimeDirectory,
   [Parameter(Mandatory)][string]$StandardDirectory,
-  [Parameter(Mandatory)][string]$Helper
+  [Parameter(Mandatory)][string]$Helper,
+  [Parameter(Mandatory)][string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/windows-layout.ps1"
 $work = Join-Path (Resolve-Path target).Path ("verify-windows-sdr-" + [guid]::NewGuid())
-$full = 'ModernCwDecoder'
-$bridge = 'ModernCwDecoder-Bridge-SDR'
-$variants = [ordered]@{
-  'ModernCwDecoder-With-SDR-Support-windows-x64.zip' = $full
-  'ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip' = $bridge
-}
 
 function Test-WebBridge([string]$Directory) {
   $origin = 'https://sp9eps.github.io'
@@ -44,35 +42,28 @@ function Test-WebBridge([string]$Directory) {
 
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-  Copy-Item -LiteralPath $StandardDirectory -Destination "$work/$full" -Recurse
-  $bridgeDir = New-Item -ItemType Directory -Path "$work/$bridge"
-  foreach ($file in 'cw-cli.exe', 'LICENSE', 'SDR.md') {
-    Copy-Item -LiteralPath "$StandardDirectory/$file" -Destination $bridgeDir.FullName
+  $standard = Open-WindowsPackage program $StandardDirectory
+  $packages = foreach ($kind in 'sdr', 'bridge') {
+    New-SdrPackage $kind "$work/$kind" $standard "$RuntimeDirectory/runtime" $Helper
   }
-  foreach ($zip in $variants.Keys) {
-    $name = $variants[$zip]
-    $package = "$work/$name"
-    Copy-Item -Path "$RuntimeDirectory/runtime/*" -Destination $package -Recurse
-    Copy-Item -LiteralPath $Helper -Destination $package
-    Compress-Archive -LiteralPath $package -DestinationPath "$work/$zip"
-    $verified = "$work/verify-$name"
-    Expand-Archive -LiteralPath "$work/$zip" -DestinationPath $verified
-    $unpacked = "$verified/$name"
-    if (Get-ChildItem -LiteralPath $unpacked -Recurse -File | Where-Object { $_.Name -match '^sdrplay_api|^SDRplay_RSP_API-' }) {
-      throw "${zip}: the proprietary SDRplay API must stay out of the archive"
-    }
-    $util = "$unpacked/SoapySDRUtil.exe"
+  foreach ($package in $packages) {
+    $zip = "$(Get-WindowsPackageName $package.Kind $Version).zip"
+    Save-WindowsPackage $package "$work/$zip"
+    $unpacked = "$work/verify-$($package.Kind)"
+    Expand-WindowsPackage $package "$work/$zip" $unpacked
+    # it needs the libraries of the helper, so it lies beside them for the test; it is not in the ZIP
+    $util = "$unpacked/sdr/SoapySDRUtil.exe"
     Copy-Item -LiteralPath "$RuntimeDirectory/SoapySDRUtil.exe" -Destination $util
     $oldPath = $env:PATH
     $oldRoot = $env:SOAPY_SDR_ROOT
     $oldPlugins = $env:SOAPY_SDR_PLUGIN_PATH
     try {
       $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
-      $env:SOAPY_SDR_ROOT = "$unpacked/sdr-runtime"
+      $env:SOAPY_SDR_ROOT = "$unpacked/sdr/sdr-runtime"
       Remove-Item Env:SOAPY_SDR_PLUGIN_PATH -ErrorAction SilentlyContinue
-      $version = & "$unpacked/cw-sdr-soapy.exe" --version
-      if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch 'with SoapySDR') { throw "${zip}: the SDR helper could not start" }
-      $sdrReport = @($version)
+      $helperVersion = & "$unpacked/sdr/cw-sdr-soapy.exe" --version
+      if ($LASTEXITCODE -ne 0 -or ($helperVersion -join "`n") -notmatch 'with SoapySDR') { throw "${zip}: the SDR helper could not start" }
+      $sdrReport = @($helperVersion)
       foreach ($driver in 'rtlsdr', 'airspy', 'airspyhf', 'sdrplay', 'SDDC') {
         $sdrReport += & $util "--check=$driver"
         if ($LASTEXITCODE -ne 0) { throw "${zip}: SoapySDR could not register $driver" }
@@ -80,7 +71,7 @@ try {
       Remove-Item Env:SOAPY_SDR_ROOT -ErrorAction SilentlyContinue
       Push-Location $unpacked
       try {
-        $devices = & .\cw-cli.exe sdr list --device 'helper:./cw-sdr-soapy.exe'
+        $devices = & .\cw-cli.exe sdr list --device helper
         if ($LASTEXITCODE -ne 0 -or ($devices -join "`n") -notmatch 'helper: cw-sdr-soapy') {
           throw "${zip}: the CLI could not talk to the portable SDR helper"
         }
@@ -95,12 +86,13 @@ try {
       $env:SOAPY_SDR_PLUGIN_PATH = $oldPlugins
       Remove-Item -LiteralPath $util -Force
     }
-    $sdrReport | Set-Content "$package/SDR-SELFTEST.txt"
+    $sdrReport | Set-Content "$work/SDR-SELFTEST.txt"
+    Add-PackageFile $package "$work/SDR-SELFTEST.txt" sdr/SDR-SELFTEST.txt
   }
   # Publish only after both unpacked archives passed the runtime checks.
-  foreach ($zip in $variants.Keys) {
-    $name = $variants[$zip]
-    Compress-Archive -LiteralPath "$work/$name" -DestinationPath "$work/$zip" -Force
+  foreach ($package in $packages) {
+    $zip = "$(Get-WindowsPackageName $package.Kind $Version).zip"
+    Save-WindowsPackage $package "$work/$zip" -Tested
     Move-Item -LiteralPath "$work/$zip" -Destination $zip
     Write-Host "OK: $zip is ready"
   }

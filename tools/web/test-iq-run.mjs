@@ -230,7 +230,9 @@ try {
   await page.fill('#iq-center-input', '');
   const none = await page.waitForFunction(() => window.__cw.transcript.plainText().includes('-20000 Hz'), null, { timeout: 5000 }).then(() => true, () => false);
   check('a centre that is taken away gives the offset back', none, await shown());
-  // typed during the decoding, and while Stop ends the run
+  // typed during the decoding, and while Stop ends the run (without the text of the run before: its rows keep the frequencies they were given, unless the
+  // plan of the new run is there already when the centre is typed, for then the text begins anew; which of the two happens depends on the load)
+  await page.click('#clear-btn');
   await page.click('#iq-run-decode');
   await page.waitForFunction(() => window.__cw.iqRun && window.__cw.iqRun.state, null, { timeout: 30000 });
   await page.fill('#iq-center-input', '7030');

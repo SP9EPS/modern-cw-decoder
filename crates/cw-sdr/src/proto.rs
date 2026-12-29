@@ -224,7 +224,7 @@ pub fn decode_data(payload: &[u8], dst: &mut Vec<Frame>) -> Result<DataHeader, W
     })
 }
 
-/// Appends a marker message.
+/// Appends a marker message. [`MarkKind::Back`] is not sent: the host measures the hour itself.
 pub fn encode_mark(out: &mut Vec<u8>, mark: &Mark) {
     let mut p = Vec::with_capacity(18);
     p.extend_from_slice(&mark.at_frame.to_le_bytes());
@@ -252,6 +252,7 @@ pub fn encode_mark(out: &mut Vec<u8>, mark: &Mark) {
                 LinkState::Ended => 4,
             });
         }
+        MarkKind::Back { .. } => return,
     }
     put_header(out, FrameKind::Mark, p.len());
     out.extend_from_slice(&p);

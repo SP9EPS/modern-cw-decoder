@@ -5,6 +5,7 @@ use crate::chipslots::{remove_after_s, ChipSlots, FreezeHold, FREEZE_HOLD_S};
 use crate::state::MAX_CALLS;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
+use cw_engine::utc::StreamClock;
 use cw_engine::{CallCandidate, CallStatus};
 pub use cw_lang::calltracker::display_worthy;
 use cw_lang::cty::CtyTable;
@@ -269,10 +270,12 @@ pub struct PanelCtx<'a> {
     pub cty: Option<&'a CtyTable>,
     /// Stream time now (for the age of a chip).
     pub now_s: f64,
+    /// The ages by the clock.
+    pub ages: &'a cw_engine::utc::Ages,
     /// The operator's own callsign (empty: none).
     pub my_call: &'a str,
     /// Unix seconds at stream time 0 (UTC of the tooltip), if known.
-    pub anchor_unix_s: Option<f64>,
+    pub clock: Option<&'a StreamClock>,
     /// Why the marks `√` and `≈` cannot appear (T24.6), or `None` when they can.
     pub marks_note: Option<&'a str>,
     /// Age in seconds at which a chip has faded completely.
@@ -337,6 +340,7 @@ pub fn show_calls(
     } else {
         cx.chips_max
     };
+    panel.slots.ages = cx.ages.clone();
     let frozen = panel.sync(
         calls,
         cx.now_s,
@@ -394,7 +398,7 @@ pub fn show_calls(
                     label.push_str(" · ");
                     label.push_str(crate::n1mm::WORKED_MARK);
                 }
-                let alpha = chip_alpha(cx.now_s - c.t_last, cx.fade_end_s);
+                let alpha = chip_alpha(cx.ages.of(c.t_last, cx.now_s), cx.fade_end_s);
                 let own = !cx.my_call.is_empty() && c.text == cx.my_call;
                 (chip_job(c, &label, own, cx.theme, alpha), alpha, own)
             })
@@ -521,8 +525,8 @@ pub fn show_calls(
 
 /// The tooltip of a chip: Hz, confidence, the first and last time, the country and zones.
 pub fn chip_tooltip(c: &CallCandidate, cx: &PanelCtx) -> String {
-    let when = |t: f64| match cx.anchor_unix_s {
-        Some(a) => crate::transcript::utc_hms(a + t),
+    let when = |t: f64| match cx.clock {
+        Some(a) => crate::transcript::utc_hms(a.at(t)),
         None => crate::recording::mmss(t),
     };
     let mut tip = fill(
@@ -766,8 +770,9 @@ mod tests {
                     theme: &theme,
                     cty: None,
                     now_s: 20.0,
+                    ages: &Default::default(),
                     my_call: "",
-                    anchor_unix_s: None,
+                    clock: None,
                     marks_note: None,
                     fade_end_s: 300.0,
                     chips_max: 0,
@@ -819,8 +824,9 @@ mod tests {
                 theme: &theme,
                 cty: None,
                 now_s: 20.0,
+                ages: &Default::default(),
                 my_call: "",
-                anchor_unix_s: None,
+                clock: None,
                 marks_note: None,
                 fade_end_s: 300.0,
                 chips_max: 0,
@@ -858,8 +864,9 @@ mod tests {
                     theme: &theme,
                     cty: None,
                     now_s: 20.0,
+                    ages: &Default::default(),
                     my_call: "",
-                    anchor_unix_s: None,
+                    clock: None,
                     marks_note: None,
                     fade_end_s: 300.0,
                     chips_max: 0,
@@ -958,8 +965,9 @@ mod tests {
                 theme,
                 cty: None,
                 now_s,
+                ages: &Default::default(),
                 my_call: "",
-                anchor_unix_s: None,
+                clock: None,
                 marks_note: None,
                 fade_end_s: 300.0,
                 chips_max: 0,
@@ -1070,8 +1078,9 @@ mod tests {
             theme: &Theme::dark(),
             cty: None,
             now_s: 20.0,
+            ages: &Default::default(),
             my_call: "",
-            anchor_unix_s: None,
+            clock: None,
             marks_note: None,
             fade_end_s: 300.0,
             chips_max: 0,

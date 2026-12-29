@@ -32,6 +32,11 @@ const REPS: u32 = 2000;
 pub(crate) const COVERAGES: [f64; 3] = [0.5, 0.8, 1.0];
 
 impl BenchArgs {
+    /// The file of `--active-calls`, checked (see [`crate::engine_args::active_calls`]).
+    pub(crate) fn active_list(&self) -> Result<Option<PathBuf>> {
+        crate::engine_args::active_calls(self.active_calls.as_deref(), self.scp.is_some())
+    }
+
     /// The callsign tracker settings given on the command line.
     pub(crate) fn tracker_config(&self) -> cw_lang::calltracker::TrackerConfig {
         cw_lang::calltracker::TrackerConfig {
@@ -185,6 +190,10 @@ pub struct BenchArgs {
     /// Callsign book (`MASTER.SCP`); `oov-v1` callsigns are guaranteed not to be in it.
     #[arg(long)]
     pub scp: Option<PathBuf>,
+    /// Callsigns of ordinary traffic with their weights (`databases/active-calls.txt`, T67.68), with `--context` and `--scp`, for the
+    /// general profile. The clips are the same with and without it. Off by default.
+    #[arg(long, value_name = "FILE", requires = "context")]
+    pub active_calls: Option<PathBuf>,
     /// Context profile: general (default), contest or dx.
     #[arg(long, default_value = "general")]
     pub profile: String,

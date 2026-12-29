@@ -24,6 +24,8 @@ pub struct SpectrumRows {
     pending_db: Vec<u8>,
     /// The time of the middle of each row of `pending_db`, stream seconds.
     pending_times: Vec<f64>,
+    /// The sound that each of these rows brought (FUNC8).
+    pending_sound: Vec<Vec<f32>>,
 }
 
 impl SpectrumRows {
@@ -55,6 +57,19 @@ impl SpectrumRows {
             self.pending_times.remove(0);
         }
         self.pending_times.push(time_s);
+    }
+
+    /// Adds the sound that the row just pushed has brought (`EngineEvent::Spectrum`), for the zoomed picture (FUNC8).
+    pub fn push_sound(&mut self, sound: &[f32]) {
+        if self.pending_sound.len() >= MAX_PENDING_ROWS {
+            self.pending_sound.remove(0);
+        }
+        self.pending_sound.push(sound.to_vec());
+    }
+
+    /// The sound of the rows since the last call, oldest first.
+    pub fn take_sound(&mut self) -> Vec<Vec<f32>> {
+        std::mem::take(&mut self.pending_sound)
     }
 
     /// The times of the rows of [`SpectrumRows::take_db`] since the last call, stream seconds (FUNC6.2): the letters find their place on the

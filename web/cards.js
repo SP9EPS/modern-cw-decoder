@@ -190,7 +190,7 @@ function infoMark(tip) {
 export class SideCards {
   /**
    * @param root element with the children #calls-list, #calls-sort, #card-notes, #card-exchange, #card-dx
-   * @param hooks {t(key, ...args), copy(text), send(message), now() -> stream seconds, myCall() -> string, chipsMax() -> number, fadeEnd() -> seconds (both optional)}
+   * @param hooks {t(key, ...args), copy(text), send(message), now() -> stream seconds, age(t) -> seconds by the clock and away() -> whether the receiver is (both optional), myCall() -> string, chipsMax() -> number, fadeEnd() -> seconds (both optional)}
    */
   constructor(root, hooks) {
     this.root = root;
@@ -314,6 +314,11 @@ export class SideCards {
     // the age of the listening value counts on its own while the stream is quiet (T23.7: once a second, as the program)
     this.dxTick = setInterval(() => {
       if (this.ws === 'dx' && this.data && this.data.dx) this.renderDxListen(this.data.dx);
+      // while the receiver is away no list comes, and the ages go on
+      if (this.h.away?.()) {
+        this.renderCalls();
+        this.renderDxLine();
+      }
     }, 1000);
     q('#dx-suggest-btn').addEventListener('click', () => {
       const s = this.data && this.data.dx && this.data.dx.suggest;
@@ -474,13 +479,12 @@ export class SideCards {
     const x = this.data && this.data.dx;
     line.hidden = this.ws !== 'dx' || !x || this.data.workspace !== 'dx';
     if (line.hidden) return;
-    const now = this.h.now();
     const parts = [];
     if (x.dx_call) parts.push(x.dx_call);
-    if (x.listening) parts.push(`${x.listening.text} (${this.ago(now - x.listening.t)})`);
+    if (x.listening) parts.push(`${x.listening.text} (${this.ago(this.age(x.listening.t))})`);
     if (this.h.callersRead()) {
       const at = x.listens_at || NOTHING_MEASURED;
-      parts.push(`${this.t('card_dx_measured')}: ${at.offset_hz === null ? this.t('card_dx_unknown') : `${offsetText(at.offset_hz, this.h.decimal)} (${this.ago(now - at.t)})`}`);
+      parts.push(`${this.t('card_dx_measured')}: ${at.offset_hz === null ? this.t('card_dx_unknown') : `${offsetText(at.offset_hz, this.h.decimal)} (${this.ago(this.age(at.t))})`}`);
     }
     parts.push(`${x.rate_per_hour === null ? '—' : x.rate_per_hour}/h`);
     line.querySelector('#dx-line-text').textContent = parts.join(' · ');
@@ -577,7 +581,7 @@ export class SideCards {
     this.forceCalls = false;
     // the session keeps up to 40 (newest first); the setting says how many are shown
     const fadeEnd = this.h.fadeEnd ? this.h.fadeEnd() : FADE_END_S;
-    if (!frozen) this.chips.update(d ? d.calls : [], now, Math.max(fadeEnd, FADE_START_S), this.h.chipsMax ? this.h.chipsMax() : 12);
+    if (!frozen) this.chips.update(d ? d.calls : [], now, Math.max(fadeEnd, FADE_START_S), this.h.chipsMax ? this.h.chipsMax() : 12, (x) => this.age(x));
     this.sortBtn.textContent = this.t(this.sort === 'newest' ? 'sort_newest' : 'sort_surest');
     this.sortBtn.dataset.sort = this.sort;
     this.sortBtn.title = this.t('sort_tip');
@@ -598,7 +602,7 @@ export class SideCards {
       b.type = 'button';
       b.dataset.key = String(c.id ?? c.call);
       if (mine && c.call === mine) b.classList.add('own');
-      b.style.opacity = String(chipAlpha(now - c.t_last, fadeEnd));
+      b.style.opacity = String(chipAlpha(this.age(c.t_last), fadeEnd));
       const call = el('span', 'chip-call');
       call.textContent = c.call;
       const rest = el('span', 'chip-rest', chipLabel(c).slice(c.call.length));
@@ -1086,6 +1090,11 @@ export class SideCards {
     return box;
   }
 
+  /** How old the second `t` of the stream is by the clock (`h.age`: an outage of the receiver counts). */
+  age(t) {
+    return this.h.age ? this.h.age(t) : this.h.now() - t;
+  }
+
   ago(age) {
     const a = Math.max(0, age);
     if (a < 0.5) return this.t('radar_ongoing'); // "now", not "0 s ago" (review T66.12)
@@ -1099,7 +1108,6 @@ export class SideCards {
    */
   renderDxListen(x) {
     const root = this.dx.root;
-    const now = this.h.now();
     root.querySelector('#dx-first').hidden = !x.unjudged;
     const l = x.listening;
     const qrx = !!l && l.text.startsWith('QRX');
@@ -1107,7 +1115,7 @@ export class SideCards {
     cap.hidden = qrx;
     // the caption with ⓘ: what the card can and cannot know is in its tooltip
     cap.replaceChildren(this.t('card_dx_listen_caption'), ' ', infoMark(this.t('card_dx_tip')));
-    this.renderMeasured(qrx ? null : x.listens_at || NOTHING_MEASURED, now);
+    this.renderMeasured(qrx ? null : x.listens_at || NOTHING_MEASURED);
     const box = root.querySelector('#dx-listens');
     if (!l) {
       box.replaceChildren(Object.assign(document.createElement('span'), { className: 'dx-none', textContent: this.t('card_dx_listens_none') }));
@@ -1116,7 +1124,7 @@ export class SideCards {
       return;
     }
     box.style.visibility = '';
-    const age = now - l.t;
+    const age = this.age(l.t);
     const val = Object.assign(document.createElement('span'), { className: age >= 120 ? 'dx-val stale' : 'dx-val', textContent: l.text, title: this.t('card_dx_listens', l.text, this.ago(age)) });
     const ageEl = Object.assign(document.createElement('small'), { className: 'dx-age', textContent: this.ago(age) });
     box.replaceChildren(val, ' ', ageEl);
@@ -1131,7 +1139,7 @@ export class SideCards {
   }
 
   /** The measured listening place under the announced one (FUNC3.4, the program's `show_measured`); hidden while the callers are not read. */
-  renderMeasured(at, now) {
+  renderMeasured(at) {
     const root = this.dx.root;
     const shown = Boolean(at) && this.h.callersRead();
     root.querySelector('#dx-measured').hidden = !shown;
@@ -1144,7 +1152,7 @@ export class SideCards {
     if (at.offset_hz === null) {
       box.replaceChildren(Object.assign(document.createElement('span'), { className: 'dx-none', textContent: this.t('card_dx_unknown') }));
     } else {
-      const age = now - at.t;
+      const age = this.age(at.t);
       box.replaceChildren(
         Object.assign(document.createElement('span'), { className: age >= LISTEN_STALE_S || at.moved ? 'dx-val stale' : 'dx-val', textContent: offsetText(at.offset_hz, this.h.decimal) }),
         ' ',

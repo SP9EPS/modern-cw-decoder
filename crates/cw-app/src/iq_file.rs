@@ -337,6 +337,7 @@ pub fn compact_label(open: &IqOpen) -> String {
 impl CwApp {
     /// Opens a described IQ file: a running source stops (the file is not played; the audio waterfall gives way to the panel).
     pub(crate) fn open_iq_file(&mut self, info: IqFileInfo, path: std::path::PathBuf) {
+        self.give_up_starts();
         if self.receiving() {
             self.stop();
         }
@@ -361,6 +362,7 @@ impl CwApp {
     /// Closes the IQ file; the audio waterfall is back.
     pub(crate) fn close_iq_file(&mut self) {
         self.iq_file = None;
+        self.reading = None;
     }
 
     /// The panel of the IQ file is drawn in the place of the waterfall: a file is open and no source runs (a source that is
@@ -375,7 +377,7 @@ impl CwApp {
     pub(crate) fn iq_panel(&mut self, ui: &mut egui::Ui) {
         // the error banner is drawn over the top of this place and takes no room: the panel starts under it, so that its title
         // and the button that closes the file stay in sight (the page's banner pushes the panel down in the same way)
-        let banner = self.visible_errors().len() as f32 * crate::alert_ui::BANNER_HEIGHT;
+        let banner = self.error_banner_height();
         let Some(open) = self.iq_file.as_mut() else {
             return;
         };

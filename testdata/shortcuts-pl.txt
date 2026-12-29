@@ -30,6 +30,9 @@ K pomiń wybraną stację do jej następnego CQ w obszarze Contest
 H słuchaj wybranej stacji (ton programu, bez radia) w obszarze Contest
 B cofnij ostatni wybór na liście (Contest)
 + / − szybkość waterfalla
+Ctrl+↑/↓ przybliż / oddal waterfall
+Ctrl+←/→ przesuń przybliżony waterfall
+Ctrl+Home waterfall w wybranym zakresie
 Z magiczne zaznaczenie: zaznacz fragment waterfalla, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki rozmiar, Enter, Spacja, S, Esc)
 V Powtórka z DX-a: najnowszy film z łączności
 Q Miejsce na CQ: czy jest cicho tam, gdzie chcesz zawołać CQ

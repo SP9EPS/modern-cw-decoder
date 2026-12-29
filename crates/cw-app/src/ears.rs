@@ -1,6 +1,6 @@
 //! The SDR in the background (FUNC2.12): while the audio of the radio is decoded, a thread listens to the whole band with an SDR and its
-//! stations compete for the queue of the next stations with those the radio hears. The window polls it and does not wait for it (only for a moment
-//! when the SDR becomes the main source, [`Ears::stop_and_wait`]). The thread also opens
+//! stations compete for the queue of the next stations with those the radio hears. The window polls it and does not wait for it: when the
+//! SDR becomes the main source, the thread that opens it waits a moment ([`wait_until_free`]). The thread also opens
 //! the device and loads the model, so that a slow driver never stops the window.
 //!
 //! The stations of the SDR have the radio's own axis (the tone the radio would hear them at, which can be far outside its audio), so the
@@ -8,7 +8,7 @@
 
 use crate::app::CwApp;
 use crate::rig::radio_tone_of_rf;
-use crate::sdr::{self, SdrSettings};
+use crate::sdr::{self, Fault, SdrSettings};
 use crate::strings::{fill, s as txt};
 use cw_iq::ears::BandEars;
 use cw_iq::live::{LiveBand, LiveConfig, LiveEvent};
@@ -36,7 +36,7 @@ const PUMP_FRAMES: usize = 32_768;
 pub const EARS_STALE_S: f64 = 3.0;
 /// A receiver that did not open is tried again after this time.
 const RETRY: Duration = Duration::from_secs(15);
-/// The window waits so long for the device when another part of the program opens it; that part tries again by itself.
+/// The thread that opens the device for another part of the program waits so long for it; that part tries again by itself.
 const FREE_WAIT: Duration = Duration::from_secs(1);
 /// A receiver may take so long to start before that looks like a fault.
 const STARTING: Duration = Duration::from_secs(10);
@@ -89,8 +89,8 @@ pub struct Heard {
 pub struct EarsView {
     /// The state of the link, `None` while the device is being opened.
     pub link: Option<LinkState>,
-    /// Why it stopped (a key of `sdr_ui::failure_text` or the text of the system).
-    pub error: Option<String>,
+    /// Why it stopped.
+    pub error: Option<Fault>,
     /// The input is overdriven.
     pub overload: bool,
     /// Frames that were lost.
@@ -130,7 +130,7 @@ enum Cmd {
 }
 
 /// How the thread gets its receiver.
-pub type Opener = Box<dyn FnOnce() -> Result<Receiver, String> + Send>;
+pub type Opener = Box<dyn FnOnce() -> Result<Receiver, Fault> + Send>;
 
 /// The thread and what the window can ask of it.
 pub struct EarsRun {
@@ -153,7 +153,7 @@ impl EarsRun {
         max_tracks: usize,
         center_hz: f64,
         run_no: u32,
-        before: Option<JoinHandle<()>>,
+        before: Option<Arc<JoinHandle<()>>>,
     ) -> Result<EarsRun, String> {
         let shared = Arc::new(Mutex::new(EarsView::default()));
         let (tx, cmds) = channel();
@@ -171,7 +171,7 @@ impl EarsRun {
                     if since.elapsed() > BEFORE_WAIT {
                         // the driver hangs; the next try is later
                         if let Ok(mut v) = sh.lock() {
-                            v.error = Some(txt().sdr_link_stuck.to_string());
+                            v.error = Some(Fault::Said(txt().sdr_link_stuck.to_string()));
                         }
                         return;
                     }
@@ -266,8 +266,8 @@ fn run(
     shared: &Mutex<EarsView>,
     quit: &AtomicBool,
     sending: &AtomicBool,
-) -> Result<(), String> {
-    let model = cw_iq::trackdec::load_model(&model_dir).map_err(|e| e.to_string())?;
+) -> Result<(), Fault> {
+    let model = cw_iq::trackdec::load_model(&model_dir).map_err(|e| Fault::Other(e.to_string()))?;
     if quit.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -276,7 +276,10 @@ fn run(
     let mut cfg = LiveConfig::new(settings.sample_rate, Some(settings.center_hz));
     cfg.max_tracks = max_tracks.clamp(1, 32);
     cfg.mean_s = cw_lang::cqplace::ROW_S;
-    let mut runner = BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())?;
+    let mut runner = BandRunner::new(rx, cfg, model).map_err(|e| Fault::Other(e.to_string()))?;
+    if let Some(unix_s) = crate::app::system_unix_s() {
+        runner.set_start(unix_s);
+    }
     let mut ears = BandEars::new(Some(settings.center_hz));
     let mut events: Vec<LiveEvent> = Vec::new();
     let mut overload_until: Option<Instant> = None;
@@ -295,6 +298,7 @@ fn run(
             };
         }
         let n = runner.pump(PUMP_FRAMES, &mut events);
+        ears.set_ages(cw_engine::utc::Ages::new(runner.clock(), 0.0));
         for e in events.drain(..) {
             ears.apply(&e);
         }
@@ -350,16 +354,16 @@ fn run(
                 v.link = Some(link);
                 v.why = why;
                 v.lost = c.lost_frames + c.ring_drops;
-                v.overload = overload_until.is_some_and(|t| now < t);
+                v.overload = link == LinkState::Running && overload_until.is_some_and(|t| now < t);
                 if heard.is_some() {
                     v.heard = heard;
                 }
             }
             if let Some(e) = error {
-                return Err(e);
+                return Err(Fault::Other(e));
             }
             if link == LinkState::Ended && n == 0 {
-                return Err(txt().sdr_link_ended.to_string());
+                return Err(Fault::Said(txt().sdr_link_ended.to_string()));
             }
         }
         if n == 0 {
@@ -528,7 +532,7 @@ pub struct Ears {
     /// The thread, while it runs.
     pub run: Option<EarsRun>,
     /// The thread of the last run, until it let go of the device.
-    old: Option<JoinHandle<()>>,
+    old: Option<Arc<JoinHandle<()>>>,
     /// The settings of the device the run was started with.
     started: Option<SdrSettings>,
     runs: u32,
@@ -537,7 +541,7 @@ pub struct Ears {
     /// When the run was started.
     since: Option<Instant>,
     /// Why the last start failed, and when; it stands until the SDR is heard.
-    failed: Option<(String, Instant)>,
+    failed: Option<(Fault, Instant)>,
     told: Option<(ExchangeFormat, String)>,
     delta_s: Option<f64>,
     clock: Clock,
@@ -555,7 +559,7 @@ impl Ears {
     /// Ends the thread without waiting for it.
     pub fn stop(&mut self) {
         if let Some(h) = self.run.take().and_then(EarsRun::end) {
-            self.old = Some(h);
+            self.old = Some(Arc::new(h));
         }
         self.view = EarsView::default();
         self.started = None;
@@ -565,15 +569,21 @@ impl Ears {
         self.sent = None;
     }
 
-    /// Gives the device a moment to get free, for another part of the program that opens it. A driver that hangs does not hold the window:
-    /// that part tries again until it has the device.
-    pub fn stop_and_wait(&mut self) {
+    /// Ends the thread for another part of the program that opens the device, and gives the thread that may still have it, for
+    /// [`wait_until_free`].
+    pub fn stop_for_another(&mut self) -> Option<Arc<JoinHandle<()>>> {
         self.stop();
-        let since = Instant::now();
-        while self.old.as_ref().is_some_and(|h| !h.is_finished()) && since.elapsed() < FREE_WAIT {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         self.old = self.old.take().filter(|h| !h.is_finished());
+        self.old.clone()
+    }
+}
+
+/// Gives the device that `old` has a moment to get free. A driver that hangs does not hold the caller for long: it tries again until it has the
+/// device.
+pub fn wait_until_free(old: &JoinHandle<()>) {
+    let since = Instant::now();
+    while !old.is_finished() && since.elapsed() < FREE_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -725,7 +735,8 @@ impl CwApp {
 
     fn start_ears(&mut self, center_hz: f64) {
         let Some(model) = self.model_path(crate::settings::DecoderChoice::NeuralSmall) else {
-            self.ears.failed = Some((txt().iq_run_no_model.to_string(), Instant::now()));
+            let e = Fault::Other(txt().iq_run_no_model.to_string());
+            self.ears.failed = Some((e, Instant::now()));
             return;
         };
         let mut s = self.extra.sdr.clone();
@@ -733,7 +744,15 @@ impl CwApp {
         let exe_dir = self.exe_dir.clone();
         let open: Opener = match self.ears.file.clone() {
             Some(f) => Box::new(move || sdr::open_file(&f)),
-            None => Box::new(move || sdr::open_band(&s, exe_dir.as_deref(), true).map(|x| x.0)),
+            None => Box::new(move || {
+                let _turn = sdr::HelperTurn::of(&s);
+                let from = sdr::From {
+                    exe_dir: exe_dir.as_deref(),
+                    hello_wait: cw_sdr::REPLY_WAIT,
+                    over: &|| false,
+                };
+                sdr::open_band(&s, &from, true).map(|x| x.0)
+            }),
         };
         self.ears.runs += 1;
         let (tracks, n) = (self.extra.sdr.max_tracks, self.ears.runs);
@@ -743,7 +762,7 @@ impl CwApp {
                 self.ears.since = Some(Instant::now());
                 self.ears.started = Some(device_of(&self.extra.sdr));
             }
-            Err(e) => self.ears.failed = Some((e, Instant::now())),
+            Err(e) => self.ears.failed = Some((Fault::Said(e), Instant::now())),
         }
     }
 
@@ -913,7 +932,10 @@ impl CwApp {
             };
             let mut text = crate::sdr_ui::link_text(link).to_string();
             if !v.why.is_empty() {
-                text = format!("{text} ({})", crate::sdr_ui::failure_text(&v.why));
+                text = format!(
+                    "{text} ({})",
+                    crate::sdr_ui::failure_text(&v.why.clone().into())
+                );
             }
             let new = v.heard.is_none() && self.ears.since.is_some_and(|t| t.elapsed() < STARTING);
             if new {
@@ -1288,13 +1310,21 @@ mod tests {
                 lossless: true,
                 ..Default::default()
             };
-            Receiver::spawn(o.factory, o.settings, cfg).map_err(|e| e.to_string())
+            Receiver::spawn(o.factory, o.settings, cfg).map_err(|e| Fault::Said(e.to_string()))
         });
         let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(cw_iq::trackdec::DEFAULT_MODEL_DIR);
         let before = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(50)));
-        let run = EarsRun::start(open, model.clone(), 8, 7_045_580.0, 1, Some(before)).unwrap();
+        let run = EarsRun::start(
+            open,
+            model.clone(),
+            8,
+            7_045_580.0,
+            1,
+            Some(Arc::new(before)),
+        )
+        .unwrap();
         run.configure(ExchangeFormat::RstZone, "SP9TEST");
         let end = Instant::now() + Duration::from_secs(40);
         let mut last = EarsView::default();
@@ -1317,13 +1347,13 @@ mod tests {
         assert!(last.error.is_some());
         run.end().unwrap().join().unwrap();
         // a receiver that does not open
-        let shut: Opener = Box::new(|| Err("no-device".into()));
+        let shut: Opener = Box::new(|| Err(Fault::NoDevice));
         let run = EarsRun::start(shut, model, 8, 7.0e6, 2, None).unwrap();
         let end = Instant::now() + Duration::from_secs(20);
         while run.view().error.is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(run.view().error.as_deref(), Some("no-device"));
+        assert_eq!(run.view().error, Some(Fault::NoDevice));
     }
 
     #[test]
@@ -1496,7 +1526,7 @@ mod tests {
         assert!(sets.lock().unwrap().is_empty(), "the radio is not touched");
         // it fails: the reason is said, the reception goes on, and the next try is later
         let run = app.ears.run.as_ref().unwrap();
-        run.with_view(|v| v.error = Some("no-device".into()));
+        run.with_view(|v| v.error = Some(Fault::NoDevice));
         app.ears_step(&ctx);
         app.ears_step(&ctx);
         assert!(app.ears.run.is_none() && app.worker.is_some());
@@ -1506,13 +1536,13 @@ mod tests {
         app.state.radar_on = true;
         let lines = app.bar_next_line();
         assert!(lines[0].contains(txt().ears_card_off), "{lines:?}");
-        // a thread that hangs in its driver holds the window for a moment only
+        // a thread that hangs in its driver holds the one that opens the device next for a moment only
         let (go, held) = channel::<()>();
-        app.ears.old = Some(std::thread::spawn(move || {
+        app.ears.old = Some(Arc::new(std::thread::spawn(move || {
             let _ = held.recv();
-        }));
+        })));
         let t = Instant::now();
-        app.ears.stop_and_wait();
+        wait_until_free(&app.ears.stop_for_another().unwrap());
         assert!(t.elapsed() < Duration::from_secs(3) && app.ears.old.is_some());
         drop(go);
         // a typed frequency is no radio: nothing says when it transmits

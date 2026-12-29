@@ -6,6 +6,7 @@
 
 use crate::error::WebError;
 use cw_engine::engine::{ChannelInfo, EngineEvent};
+use cw_engine::utc::StreamClock;
 use cw_rig::{Convention, DisplayKind, RigMode, RigState};
 use cw_spots::feed::{Fed, RfMap, SpotsFeed};
 use serde::Deserialize;
@@ -99,6 +100,11 @@ impl WebSpots {
             radio: None,
             pending: Vec::new(),
         })
+    }
+
+    /// The clock of the stream knows more than its start: the receiver came back after an outage (T44.41).
+    pub fn set_clock(&mut self, clock: StreamClock) {
+        self.feed.set_clock(clock);
     }
 
     /// Sets the radio the characters are given frequencies from (`"null"` or an empty string: none, so characters give no spot).

@@ -32,7 +32,7 @@ try {
   const rbnLink = await page.$eval('#about-data a', (a) => [a.getAttribute('href'), a.textContent, a.target, a.rel].join('|'));
   check('acknowledgements: the link to reversebeacon.net, in a new tab', rbnLink === 'https://www.reversebeacon.net|reversebeacon.net|_blank|noopener', rbnLink);
   const rbnText = await page.textContent('#about-data');
-  check('acknowledgements: the Polish sentence with the link', rbnText === 'Przy tworzeniu dekodera użyto danych Reverse Beacon Network (reversebeacon.net).', rbnText);
+  check('acknowledgements: the Polish sentence with the link', rbnText === 'Przy tworzeniu dekodera użyto danych Reverse Beacon Network (reversebeacon.net). Z jej spotów z okresu 15 października – 25 listopada 2026 powstała lista znaków ze zwykłego ruchu.', rbnText);
   check('the labels of the two rows', (await page.textContent('#tab-about dt[data-i18n="about_scp_label"]')) === 'Baza znaków' && (await page.textContent('#tab-about dt[data-i18n="about_data_label"]')) === 'Podziękowania');
   // a book chosen by the user: its release is the one in its header; without the line the domain alone, and no note (the book is loaded)
   const dir = tempDir('cw-about-');

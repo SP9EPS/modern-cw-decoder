@@ -351,8 +351,8 @@ impl NeuralDecoder {
         self
     }
 
-    /// Leaves the text of the network where another station sends close to ours at the same time (T67.40; see [`ContextBuf::one_station`]). For a channel
-    /// that listens to one station; no effect without a second reader, so call it after [`NeuralDecoder::with_second`].
+    /// Takes another station that sends close to ours at the same time out of the sound of the second reading, or leaves the text of the network there
+    /// (T67.40, T67.56; see [`ContextBuf::one_station`]). For a channel that listens to one station; no effect without a second reader, so call it after [`NeuralDecoder::with_second`].
     pub fn with_one_station(mut self, on: bool) -> Self {
         self.context = self.context.map(|c| c.one_station(on));
         self

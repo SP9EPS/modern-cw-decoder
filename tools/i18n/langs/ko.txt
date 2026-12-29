@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | 클릭: 이 신호만 디코딩
 menu_listen | 여기서 디코딩
 menu_copy_freq | 주파수 복사
+menu_zoom_here | 여기 확대
 meter_tip | 피크가 −6 dBFS 아래에 머물도록 레벨을 맞추세요
 overload | 과입력
 wf_range_label | 워터폴 대비
@@ -392,6 +393,9 @@ models_dir | 모델 폴더
 context_files | 문맥 파일
 lm_path | 언어 모델
 scp_path | 호출부호 데이터베이스 (MASTER.SCP)
+active_calls | 일반 교신의 호출부호: {}개 ({}). Contest와 DX 이외 영역의 CW에서 도움이 됩니다.
+active_calls_one | 일반 교신의 호출부호: {}개 ({}). Contest와 DX 이외 영역에서 한 국을 수신하는 CW에 도움이 됩니다.
+active_calls_bad | {} 파일을 사용할 수 없습니다. 디코더는 일반 교신의 호출부호 없이 동작합니다.
 cty_path | 국가와 존 (cty.dat)
 lm_weight | 언어 모델 가중치
 call_bonus | 알려진 호출부호 가산점
@@ -467,12 +471,13 @@ about_contact | 연락처
 about_license | 라이선스
 about_license_link | Apache-2.0 (LICENSE 파일)
 about_repo | 저장소
+repo_link_tip | GitHub: 소스 코드, 설명서, 다운로드
 about_coffee | 커피 한 잔 사 주기
 about_scp_label | 호출부호 데이터베이스
 about_scp_release | , 릴리스 {}
 about_scp_missing | , 불러오지 않음
 about_data_label | 감사의 말
-about_rbn | 디코더 개발에 Reverse Beacon Network({}) 데이터를 사용했습니다.
+about_rbn | 디코더 개발에 Reverse Beacon Network({}) 데이터를 사용했습니다. 일반 교신의 호출부호 목록은 이 네트워크의 2026년 10월 15일부터 11월 25일까지의 스폿으로 만들었습니다.
 record_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때). 디스크의 자동 세션 보관은 설정의 “세션” 탭에서 켭니다.
 card_seen | {}회 수신
 record_page_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때).
@@ -615,6 +620,8 @@ iq_status | IQ 파일: {} ({})
 open_wav_tip | WAV 파일이나 IQ 녹음(24비트, 48 kHz 초과 샘플링 속도 또는 녹음기의 표시가 있는 것)을 엽니다. 48 kHz 이하의 일반 16비트 스테레오는 소리로 열리며 “IQ로 열기”를 안내합니다. 녹음은 .xattr 파일과 함께 선택할 수 있습니다.
 card_to | {} 앞
 file_divider | — 파일: {} —
+file_loading | 파일 불러오는 중…
+file_loading_text | 파일 {}을(를) 불러오는 중입니다. 정지를 누르면 중단됩니다.
 note_0 | 호출부호
 note_1 | 이름
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | 하나
 bar_many | 전체
 tab_rtty_none | 이 탭에는 RTTY 설정이 없습니다.
 session_web_help | 세션 저널은 직접 내려받습니다. 페이지가 스스로 디스크에 쓰는 일은 없습니다.
+usage_label | 익명 사용 통계 보내기
+usage_help | 페이지가 어떻게 사용되는지만 셉니다. 서버는 EU에 있습니다(PostHog). IP 주소, 오디오, 디코딩된 텍스트, 호출부호는 수집하지 않습니다.
 status_baud | =
 call_none | 내 호출부호
 journal_btn | 저널 다운로드
@@ -811,6 +820,7 @@ tut_learn_page_text | 학습 영역(Ctrl+4)은 실시간 신호로 CW 청취 판
 pick_input_btn | 입력 선택
 audio_settings_btn | 오디오 설정
 decoder_settings_btn | 디코더 설정
+sdr_settings_btn | SDR 설정
 close_error_btn | 닫기 (Esc)
 state_load_failed | 불러오기 실패
 no_input_hint | 오디오 입력을 찾을 수 없습니다. 사운드 카드나 무전기 인터페이스를 연결하고 “새로 고침”을 누르세요.
@@ -854,9 +864,15 @@ stream_busy | 사용 중입니다. 다른 프로그램이 사용하고 있을 �
 stream_permission | 권한이 없습니다. 시스템의 마이크 설정을 확인하세요
 retry_load | 다시 시도
 sc_wf_speed | + / − 워터폴 속도
+sc_wf_zoom | Ctrl+↑/↓ 워터폴 확대 / 축소
+sc_wf_move | Ctrl+←/→ 확대한 워터폴 이동
+sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로
 wf_speed_label | 속도
 wf_speed_unit | 행/초
 wf_speed_tip | 워터폴이 보이는 동안 + 와 − 로 속도를 바꿉니다
+wf_seen | 표시 톤 {}–{} Hz, 폭 {} Hz
+wf_view_tip | Ctrl+휠: 확대. 끌기: 이동.
+wf_back_to | {} Hz로 돌아가기
 card_swap | 교체
 card_swap_tip | 이 교환에서 CQ 국과 호출국을 맞바꿉니다 (X 키)
 card_swapped | 수동으로 교체됨 (X로 되돌림)
@@ -962,9 +978,15 @@ sdr_src_card | 사운드카드 또는 파일
 sdr_src_sdr | SDR 수신기
 sdr_receiver | 수신기
 sdr_searching | 수신기를 찾는 중…
+sdr_found | 찾음: {}
+sdr_found_pick | 목록에서 선택하세요
+sdr_found_source | {} 설정: {}
 sdr_demo | 데모(모의 수신기)
-sdr_no_helper | 프로그램 옆에 SDR 보조 프로그램이 없습니다. SoapySDR과 보조 프로그램은 SDR.md에 따라 설치합니다.
+sdr_no_helper | 프로그램 옆의 sdr 폴더에 SDR 보조 프로그램이 없습니다. SoapySDR과 보조 프로그램은 sdr\SDR.md에 따라 설치합니다.
 sdr_no_device | 보조 프로그램이 SDR 수신기를 찾지 못했습니다. 연결한 뒤 새로 고침을 누르세요.
+sdr_not_seen | 수신기 {}이(가) 보이지 않습니다. 연결되어 있습니까? 다른 프로그램이 쓰고 있습니까?
+sdr_not_opened | 수신기 {}을(를) 열 수 없습니다. 다른 프로그램이 쓰고 있습니까? ({})
+sdr_helper_failed | SDR 보조 프로그램이 작동하지 않습니다. cw-sdr-soapy가 이 패키지의 것입니까? 다른 프로그램이 수신기를 쓰고 있습니까? 도움말: sdr\SDR.md ({})
 sdr_dial | 주파수 (kHz)
 sdr_dial_tip | 무전기처럼 수신기의 주파수입니다. 주파수 + 700 Hz의 신호는 700 Hz 음으로 들립니다. kHz로 입력하거나 단위를 붙이세요(7.03 MHz).
 sdr_dial_bad | 주파수가 아닙니다. kHz로 입력하세요(예: 7030).
@@ -989,6 +1011,7 @@ sdr_link_running | 수신 중
 sdr_link_stuck | 응답 없음
 sdr_link_reconnecting | 장치를 잃음, 다시 여는 중
 sdr_link_ended | 종료됨
+sdr_opening | SDR 수신기를 여는 중입니다. 몇 초 걸릴 수 있습니다. 정지를 누르면 중단됩니다.
 sdr_lost | 손실된 프레임: {}
 sdr_rf | 톤 {} Hz = RF {} kHz
 sdr_rec | IQ 녹음
@@ -1013,6 +1036,7 @@ band_click_tip | 그림이나 표의 신호를 클릭하면 들을 수 있습니
 band_volume | 음량
 band_empty | 아직 신호가 없습니다. 신호가 몇 초 동안 키잉되면 목록에 나타납니다.
 band_stopped | 정지됨 {}: 마지막 텍스트는 다음 시작까지 남습니다.
+band_stopped_opening | 정지됨 {}: 마지막 텍스트는 수신기가 열릴 때까지 남습니다.
 band_col_freq | 주파수(kHz)
 band_col_snr | SNR
 band_col_state | 상태

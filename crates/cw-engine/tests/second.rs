@@ -89,6 +89,7 @@ fn config(model: &str, second: Option<SecondOpinion>) -> EngineConfig {
             cty_path: None,
             lm_path: root().join("models/lm-v1.json"),
             scp_path: Some(book()),
+            active_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
             profile: cw_engine::ContextProfile::General,
@@ -376,7 +377,68 @@ fn a_slow_station_sends_whole_words() {
     }
 }
 
-/// The second opinion of a live program.
+/// The configuration with a list of ordinary traffic that knows the station of `text`, which is not in [`book`].
+fn with_list(cfg: &EngineConfig, name: &str, content: &[u8]) -> EngineConfig {
+    let path = cw_testkit::temp_dir().join(format!("cw-second-active-{name}.txt"));
+    std::fs::write(&path, content).unwrap();
+    let mut cfg = cfg.clone();
+    cfg.context.as_mut().unwrap().active_path = Some(path);
+    cfg
+}
+
+const LIST: &[u8] = b"# Test, 1 May to 2 June 2026.\n* 1\nK9XYZ 40\nSP9ABC 5\n";
+
+#[test]
+fn the_list_of_ordinary_traffic_works_in_ordinary_traffic_only() {
+    let audio = sound("CQ CQ DE K9XYZ K9XYZ K", 24.0, -6.0, 5);
+    let mut cfg = config("testdata/model-tiny", opinion(0));
+    let known = |ev: &[EngineEvent]| {
+        let exact = |c: &cw_lang::CallCandidate| {
+            c.text == "K9XYZ" && c.status == cw_lang::calltracker::CallStatus::Exact
+        };
+        let of = |e: &EngineEvent| match e {
+            EngineEvent::CallCandidate(c) => exact(c),
+            EngineEvent::FinalText { calls, .. } => calls.iter().any(exact),
+            _ => false,
+        };
+        ev.iter().any(of)
+    };
+    let all = |cfg: &EngineConfig| run(cfg.clone(), &[&audio]);
+    // the shortest form of a number that reads back as the same one, so the same text is the same events to the bit
+    let bits = |cfg: &EngineConfig| format!("{:?}", all(cfg));
+    let without = all(&cfg);
+    let with = all(&with_list(&cfg, "good", LIST));
+    assert!(known(&with) && !known(&without), "{with:?}");
+    assert!(final_text(&with).1.iter().any(|c| c.0 == "K9XYZ"));
+    // in a contest and with a DX station nothing changes, and neither does it with a file that is no such list
+    let contest = cw_engine::ContextProfile::Contest {
+        exchange: cw_lang::ExchangeFormat::RstZone,
+    };
+    for profile in [contest, cw_engine::ContextProfile::Dx { dx_call: None }] {
+        cfg.context.as_mut().unwrap().profile = profile;
+        assert_eq!(bits(&cfg), bits(&with_list(&cfg, "other", LIST)));
+    }
+    cfg.context.as_mut().unwrap().profile = cw_engine::ContextProfile::General;
+    let without = bits(&cfg);
+    let bad: [&[u8]; 3] = [b"", b"* 1\nK9XYZ\n", b"K9XYZ\nSP9ABC\n"];
+    for (i, b) in bad.into_iter().enumerate() {
+        assert_eq!(without, bits(&with_list(&cfg, &format!("bad{i}"), b)));
+    }
+    let mut missing = with_list(&cfg, "gone", b"");
+    missing.context.as_mut().unwrap().active_path = Some("no/such/list.txt".into());
+    assert_eq!(without, bits(&missing));
+}
+
+#[test]
+fn the_list_is_for_many_stations_as_long_as_one_place_says_so() {
+    use cw_engine::{active_calls_wanted, ACTIVE_CALLS_FOR_MANY};
+    let general = cw_engine::ContextProfile::General;
+    assert!(active_calls_wanted(&general, false));
+    assert_eq!(active_calls_wanted(&general, true), ACTIVE_CALLS_FOR_MANY);
+    let dx = cw_engine::ContextProfile::Dx { dx_call: None };
+    assert!(!active_calls_wanted(&dx, false) && !active_calls_wanted(&dx, true));
+}
+
 fn in_parts() -> Option<SecondOpinion> {
     opinion(0).map(|s| SecondOpinion {
         in_parts: true,
@@ -525,25 +587,59 @@ fn several_channels_are_corrected_while_their_stations_send() {
     }
 }
 
-/// The sound of [`TEXT`] twice, and another station 25 Hz above it that sends all the time.
-fn sound_of_two() -> Vec<f32> {
+/// The sound of [`TEXT`] twice, and another station `hz` above it that sends all the time; its tone wavers by this much (Hz) every second.
+fn sound_of_two(hz: f64, wavers_hz: f64) -> Vec<f32> {
     let ours = sound(&[TEXT; 2].join(" = "), 22.0, 3.0, 7);
-    let mut theirs = sound(
-        &["UR RST 5NN QTH LONDON NAME JOHN"; 3].join(" "),
-        26.0,
-        60.0,
-        8,
-    );
-    // the second one is moved up by 25 Hz: 600 Hz sampled a little more slowly
+    let theirs = ["UR RST 5NN QTH LONDON NAME JOHN"; 3].join(" ");
+    let theirs = sound(&theirs, 26.0, 60.0, 8);
+    // the second one is moved: 600 Hz sampled a little more slowly, or faster
+    let turn = 2.0 * std::f64::consts::PI / 8000.0;
     let at = |n: usize| {
-        let x = n as f64 * 625.0 / 600.0;
+        let wavers = wavers_hz / turn * (turn * n as f64).sin();
+        let x = (n as f64 * (600.0 + hz) + wavers).max(0.0) / 600.0;
         let (i, part) = (x as usize, x.fract() as f32);
         let [a, b] = [i, i + 1].map(|i| theirs.get(i).copied().unwrap_or(0.0));
         a + part * (b - a)
     };
-    let moved: Vec<f32> = (0..ours.len()).map(at).collect();
-    theirs.clear();
+    let moved = (0..ours.len()).map(at);
     ours.iter().zip(moved).map(|(x, y)| x + 0.7 * y).collect()
+}
+
+/// The settings for one station, which may have another one close to it.
+fn one_station(on: bool) -> Option<SecondOpinion> {
+    in_parts().map(|s| SecondOpinion {
+        one_station: on,
+        ..s
+    })
+}
+
+/// T67.56: the other station is taken out, and the second opinion reads ours; the first reading is the same as without that.
+#[test]
+fn another_station_close_to_ours_is_taken_out_of_the_sound() {
+    let v7 = "models/cw-v1-s-v7";
+    for hz in [25.0, -14.0] {
+        let audio = sound_of_two(hz, 0.0);
+        let [on, off] = [true, false].map(|on| waits(config(v7, one_station(on)), &audio).1);
+        assert_eq!(chars(&on), chars(&off), "{hz} Hz");
+        let wrong = |ev: &[EngineEvent]| {
+            let mut wrong = cw_core::score::CerAccum::default();
+            wrong.add(&[TEXT; 2].join(" = "), &shown(ev));
+            wrong.errors
+        };
+        let first = chars(&on);
+        let mut raw = cw_core::score::CerAccum::default();
+        let sent = [TEXT; 2].join(" = ");
+        raw.add(&sent, &cw_core::decoder::chars_to_string(&first));
+        assert!(
+            raw.errors >= 10 && wrong(&off) >= 15,
+            "{hz} Hz: {} {}",
+            raw.errors,
+            wrong(&off)
+        );
+        // when ours is over, the other one goes on
+        assert!(shown(&on).starts_with(&sent), "{hz} Hz: {}", shown(&on));
+        assert!(revisions(&on).iter().any(|r| r.2));
+    }
 }
 
 /// Every event with all it says, kind by kind and in order within a kind: whether a callsign comes just before or just after a final text of the
@@ -557,13 +653,9 @@ fn by_kind(ev: &[EngineEvent]) -> Vec<String> {
 
 #[test]
 fn where_another_station_sends_close_to_ours_the_first_reading_stays() {
-    let audio = sound_of_two();
-    let one = |on| {
-        in_parts().map(|s| SecondOpinion {
-            one_station: on,
-            ..s
-        })
-    };
+    // its tone wavers, so it is not clear enough to be taken out
+    let audio = sound_of_two(25.0, 12.0);
+    let one = one_station;
     let v7 = "models/cw-v1-s-v7";
     let seconds = |cfg| {
         let ev = waits(cfg, &audio).1;

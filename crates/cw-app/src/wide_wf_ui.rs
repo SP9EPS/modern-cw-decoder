@@ -575,12 +575,12 @@ impl CwApp {
             // the lines of the text carry the UTC of the file when it says when it began (else the time from its start)
             if self.iq_anchor_set.is_none() {
                 let start = self.iq_file.as_ref().and_then(|o| o.info.start_unix);
-                self.utc_anchor = start;
+                self.utc_anchor = start.map(Into::into);
                 self.iq_anchor_set = Some(start);
             }
         } else {
             if let Some(set) = self.iq_anchor_set.take() {
-                if self.utc_anchor == set {
+                if self.utc_anchor == set.map(Into::into) {
                     self.utc_anchor = None;
                 }
             }
@@ -917,7 +917,13 @@ impl CwApp {
         let ctx = ui.ctx().clone();
         let busy = snap.phase == Phase::Building
             || self.wide.as_ref().is_some_and(|w| w.wf.detail_running());
-        if busy {
+        if self
+            .wide
+            .as_ref()
+            .is_some_and(|w| w.wf.waits_for_the_store())
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(15));
+        } else if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else if let Some(w) = self.wide.as_ref() {
             // the picture is not exact and its detail waits for the view to rest: a frame is wanted then even if the pointer did

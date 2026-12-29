@@ -7,14 +7,17 @@
 
 use cw_engine::AudioSource;
 use cw_iq::info::{parse_center_input, CenterInput};
-use cw_sdr::rx::{SdrAudioSource, SdrHandle, SdrStatus};
-use cw_sdr::spec::{demo_receiver, open_source, spawn_hidden, SpecError, DEMO_BAND};
-use cw_sdr::{Receiver, ReceiverConfig};
+use cw_sdr::proto::WireError;
+use cw_sdr::rx::{ClockPoint, SdrAudioSource, SdrHandle, SdrStatus};
+use cw_sdr::spec::{
+    demo_receiver, find_own_helper, open_source, spawn_hidden, SpecError, DEMO_BAND,
+};
+use cw_sdr::{wait_for_ended_helpers, Receiver, ReceiverConfig};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // How many times the program has looked for the helper (the test of threshold U1c: with another source it stays 0);
 // per thread, since the window works on one thread and the tests run on many
@@ -26,12 +29,6 @@ thread_local! {
 pub const DEMO: &str = "sim";
 /// The device spec of the SoapySDR helper.
 pub const HELPER: &str = "helper";
-/// The file name of the helper next to the program.
-pub const HELPER_FILE: &str = if cfg!(windows) {
-    "cw-sdr-soapy.exe"
-} else {
-    "cw-sdr-soapy"
-};
 /// The mode "Receiver": a slice of the band above the dial goes to the engine as audio (T44.10).
 pub const MODE_RECEIVER: &str = "receiver";
 /// The mode "Band": the whole stream is scanned for signals and each is decoded (T44.11).
@@ -66,10 +63,12 @@ pub struct SdrSettings {
     pub use_sdr: bool,
     /// `"sim"` (the Demo) or `"helper"` (the SoapySDR helper).
     pub device: String,
-    /// Path of the helper; empty = next to the program.
+    /// Path of the helper; empty = the one of the program (`sdr/`, else next to it).
     pub helper_path: String,
     /// The label of the helper's device (empty = the first it lists).
     pub label: String,
+    /// The name the helper gave that device, to name the receiver before the helper is asked again.
+    pub name: String,
     /// The dial frequency, Hz.
     pub dial_hz: f64,
     /// Frames per second of the stream; one of [`RATES`].
@@ -107,6 +106,7 @@ impl Default for SdrSettings {
             device: DEMO.into(),
             helper_path: String::new(),
             label: String::new(),
+            name: String::new(),
             dial_hz: DEFAULT_DIAL_HZ,
             rate: 96_000,
             gain_db: None,
@@ -124,6 +124,15 @@ impl Default for SdrSettings {
 }
 
 impl SdrSettings {
+    /// The chosen receiver as the person knows it: its name, else its label (empty when none was chosen).
+    pub fn receiver(&self) -> &str {
+        match (self.label.as_str(), self.name.as_str()) {
+            ("", _) => "",
+            (label, "") => label,
+            (_, name) => name,
+        }
+    }
+
     /// Limits values that would make no sense (a hand-edited file).
     pub fn sanitized(mut self) -> SdrSettings {
         if self.device != DEMO && self.device != HELPER {
@@ -149,9 +158,10 @@ impl SdrSettings {
         self.helper_path = if cfg!(debug_assertions) {
             self.helper_path.trim().to_string()
         } else {
-            String::new() // release builds run only the helper next to the program (docs/security.md)
+            String::new() // release builds run only the helper of the program (docs/security.md)
         };
         self.label = self.label.trim().to_string();
+        self.name = self.name.trim().to_string();
         self.antenna = self.antenna.trim().to_string();
         self
     }
@@ -202,15 +212,14 @@ pub fn rf_of_tone(dial_hz: f64, tone_hz: f64) -> f64 {
     dial_hz + tone_hz
 }
 
-/// The helper to start: the path of the settings, or the one next to the program; `None` when there is none.
+/// The helper to start: the path of the settings, or the one of the program (`sdr/`, else next to it); `None` when there is none.
 pub fn find_helper(s: &SdrSettings, exe_dir: Option<&Path>) -> Option<PathBuf> {
     HELPER_TOUCHES.with(|c| c.set(c.get() + 1));
     if cfg!(debug_assertions) && !s.helper_path.is_empty() {
         let p = PathBuf::from(&s.helper_path);
         return p.is_file().then_some(p);
     }
-    let p = exe_dir?.join(HELPER_FILE);
-    p.is_file().then_some(p)
+    find_own_helper(exe_dir?)
 }
 
 /// One device a helper offers.
@@ -226,16 +235,95 @@ pub struct DeviceLine {
 /// background work on threads of their own. It is not held while a receiver is open.
 static HELPER_ASKS: Mutex<()> = Mutex::new(());
 
-fn helper_turn() -> MutexGuard<'static, ()> {
-    HELPER_ASKS.lock().unwrap_or_else(PoisonError::into_inner)
+/// How long a helper that was told to end is waited for before the next one starts: one that opens a lost receiver again may answer that
+/// first, and it is killed `cw_sdr::CHILD_GRACE` after that.
+const ENDED_WAIT: Duration = cw_sdr::REPLY_WAIT
+    .saturating_add(cw_sdr::CHILD_GRACE)
+    .saturating_add(Duration::from_secs(1));
+
+/// The right to start a helper. A start keeps it until its receiver is taken or closed again.
+pub struct HelperTurn {
+    _turn: Option<MutexGuard<'static, ()>>,
 }
 
-/// Asks the helper which devices it sees (it starts for the question and ends with it). An error is the text for the person.
-pub fn list_devices(s: &SdrSettings, exe_dir: Option<&Path>) -> DeviceList {
-    let helper = find_helper(s, exe_dir).ok_or_else(|| HELPER.to_string())?;
-    let _turn = helper_turn();
-    let mut remote = spawn_hidden(&helper, &[]).map_err(|e| e.0)?;
-    let list = remote.list().map_err(|e| e.to_string());
+impl HelperTurn {
+    /// Waits for the turn and until the helpers before are gone. The Demo needs no helper, so it waits for nothing.
+    pub fn of(s: &SdrSettings) -> HelperTurn {
+        let _turn = (s.device == HELPER).then(|| {
+            let turn = HELPER_ASKS.lock().unwrap_or_else(PoisonError::into_inner);
+            wait_for_ended_helpers(ENDED_WAIT);
+            turn
+        });
+        HelperTurn { _turn }
+    }
+}
+
+/// What the opening of a receiver needs besides its settings. Whoever opens one holds a [`HelperTurn`] meanwhile.
+pub struct From<'a> {
+    /// Where the program is (the helper is beside it).
+    pub exe_dir: Option<&'a Path>,
+    /// How long the helper may take to greet.
+    pub hello_wait: Duration,
+    /// Whether nobody wants the receiver any more: it is not opened then ([`Fault::GivenUp`]).
+    pub over: &'a dyn Fn() -> bool,
+}
+
+/// Why there is no receiver, or no list of them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// There is no helper to start.
+    NoHelper,
+    /// The helper did not start, did not answer or has ended: the technical words.
+    Helper(String),
+    /// The helper sees no receiver and none was chosen.
+    NoDevice,
+    /// The helper does not see the chosen receiver: its name.
+    NotSeen(String),
+    /// The receiver is there and its first opening failed.
+    NotOpened {
+        /// Its name.
+        name: String,
+        /// The words of the driver.
+        why: String,
+    },
+    /// Nobody wanted the receiver any more; never shown.
+    GivenUp,
+    /// What the helper, the driver or the system said.
+    Said(String),
+    /// Something else that the start needs, such as the model: not a fault of the receiver.
+    Other(String),
+}
+
+/// What the error of a helper that does not start, does not answer or has ended begins with (`cw_sdr::spec` writes it).
+const HELPER_FAULT: &str = "helper: ";
+
+impl std::convert::From<String> for Fault {
+    fn from(said: String) -> Fault {
+        match said.strip_prefix(HELPER_FAULT) {
+            Some(why) => Fault::Helper(why.to_string()),
+            None => Fault::Said(said),
+        }
+    }
+}
+
+/// The fault of the list: the helper's own answer as it is, or what went wrong with the helper.
+fn list_error(e: WireError) -> Fault {
+    match e {
+        WireError::Invalid(said) => Fault::Said(said),
+        e => Fault::Helper(e.to_string()),
+    }
+}
+
+/// Asks the helper which devices it sees (it starts for the question and ends with it).
+fn list_devices(s: &SdrSettings, exe_dir: Option<&Path>, hello_wait: Duration) -> DeviceList {
+    let helper = find_helper(s, exe_dir).ok_or(Fault::NoHelper)?;
+    // the device of the settings can be the Demo: the question goes to the helper all the same
+    let _turn = HelperTurn::of(&SdrSettings {
+        device: HELPER.into(),
+        ..SdrSettings::default()
+    });
+    let mut remote = spawn_hidden(&helper, &[], hello_wait).map_err(|e| Fault::from(e.0))?;
+    let list = remote.list().map_err(list_error);
     remote.close();
     Ok(list?
         .into_iter()
@@ -247,10 +335,15 @@ pub fn list_devices(s: &SdrSettings, exe_dir: Option<&Path>) -> DeviceList {
 }
 
 /// What a search for receivers answers: [`list_devices`].
-pub type DeviceList = Result<Vec<DeviceLine>, String>;
+pub type DeviceList = Result<Vec<DeviceLine>, Fault>;
 
-/// Runs [`list_devices`] on a thread of its own (the drivers can take seconds) and returns where its answer will come.
-pub fn start_search(s: &SdrSettings, exe_dir: Option<&Path>) -> mpsc::Receiver<DeviceList> {
+/// Asks the helper which devices it sees, on a thread of its own (the drivers can take seconds), and returns where the answer will come.
+/// `hello_wait` is how long the helper may take to greet.
+pub fn start_search(
+    s: &SdrSettings,
+    exe_dir: Option<&Path>,
+    hello_wait: Duration,
+) -> mpsc::Receiver<DeviceList> {
     // the thread counts its look for the helper for itself, so it is counted for the window here
     HELPER_TOUCHES.with(|c| c.set(c.get() + 1));
     let (tx, rx) = mpsc::channel();
@@ -259,10 +352,10 @@ pub fn start_search(s: &SdrSettings, exe_dir: Option<&Path>) -> mpsc::Receiver<D
         .name("sdr-search".to_string())
         .spawn(move || {
             // nobody listens when the program has ended meanwhile
-            let _ = answer.send(list_devices(&s, exe_dir.as_deref()));
+            let _ = answer.send(list_devices(&s, exe_dir.as_deref(), hello_wait));
         });
     if let Err(e) = started {
-        let _ = tx.send(Err(e.to_string()));
+        let _ = tx.send(Err(Fault::Said(e.to_string())));
     }
     rx
 }
@@ -291,6 +384,8 @@ pub struct SdrRun {
     pub name: String,
     /// The working sample rate, frames per second.
     pub rate: u32,
+    /// The program holds the level of the sound itself ([`SdrSettings::audio_agc`] when the source was opened).
+    pub agc: bool,
     /// The dial frequency the picture is on.
     picture_dial: Option<f64>,
     /// When the state was read last.
@@ -301,6 +396,8 @@ pub struct SdrRun {
     pub rows_dropped: u64,
     /// The number of the last answer taken from the receiver.
     answered: u64,
+    /// The sample of the sound at which the receiver came back last, as far as the window took it.
+    back_seen: u64,
     /// The retune the receiver has not answered yet.
     retune: Option<u64>,
     /// The last moves of the dial: where to, and by how much the tones of the decoder were moved with it (0 for a typed dial).
@@ -311,19 +408,21 @@ pub struct SdrRun {
 pub const POLL_S: f64 = 0.25;
 
 impl SdrRun {
-    /// A run around the handle of an open source.
-    pub fn new(handle: SdrHandle, name: String, rate: u32, dial_hz: f64) -> SdrRun {
+    /// A run around the handle of an open source; `agc` = the program holds the level of its sound.
+    pub fn new(handle: SdrHandle, name: String, rate: u32, dial_hz: f64, agc: bool) -> SdrRun {
         let status = handle.status(Instant::now());
         SdrRun {
             handle,
             status,
             name,
             rate,
+            agc,
             picture_dial: Some(dial_hz),
             polled: None,
             rec: None,
             rows_dropped: 0,
             answered: 0,
+            back_seen: 0,
             retune: None,
             moves: Vec::new(),
         }
@@ -384,6 +483,15 @@ impl SdrRun {
         }
     }
 
+    /// The times the receiver came back after an outage since the last call (T44.41).
+    pub fn take_back(&mut self) -> Vec<ClockPoint> {
+        let new = self.handle.clock_after(self.back_seen);
+        if let Some(last) = new.last() {
+            self.back_seen = last.audio_index;
+        }
+        new
+    }
+
     /// The answers of the receiver that have come since the last call.
     pub fn take_answers(&mut self) -> Vec<cw_sdr::CommandAnswer> {
         let new = self.handle.answers_after(self.answered);
@@ -416,24 +524,30 @@ impl SdrRun {
 /// rate. In the band mode the Demo has stations all over the band (`band_demo`), in the receiver mode three above the dial.
 fn make_receiver(
     s: &SdrSettings,
-    exe_dir: Option<&Path>,
+    from: &From,
     realtime: bool,
     center: f64,
     band_demo: bool,
-) -> Result<(Receiver, String, u32), String> {
+) -> Result<(Receiver, String, u32), Fault> {
     let (name, lossless, source) = match s.device.as_str() {
         HELPER => {
-            let helper = find_helper(s, exe_dir).ok_or_else(|| HELPER.to_string())?;
-            let turn = helper_turn();
-            let mut remote = spawn_hidden(&helper, &[]).map_err(|e| e.0)?;
-            let list = remote.list().map_err(|e| e.to_string())?;
-            drop(turn);
+            let helper = find_helper(s, from.exe_dir).ok_or(Fault::NoHelper)?;
+            let hello_wait = from.hello_wait;
+            let mut remote =
+                spawn_hidden(&helper, &[], hello_wait).map_err(|e| Fault::from(e.0))?;
+            let list = remote.list().map_err(list_error)?;
+            if (from.over)() {
+                return Err(Fault::GivenUp);
+            }
             let dev = if s.label.is_empty() {
                 list.first()
             } else {
                 list.iter().find(|d| d.label == s.label)
             }
-            .ok_or_else(|| "no-device".to_string())?;
+            .ok_or_else(|| match s.receiver() {
+                "" => Fault::NoDevice,
+                name => Fault::NotSeen(name.to_string()),
+            })?;
             let name = dev.name.clone();
             let label = dev.label.clone();
             // the first opening uses the helper that has just answered; after a loss of the device the helper is started again
@@ -441,9 +555,8 @@ fn make_receiver(
             let factory: cw_sdr::DeviceFactory = Box::new(move || {
                 let remote = match first.take() {
                     Some(r) => r,
-                    None => {
-                        spawn_hidden(&helper, &[]).map_err(|e| cw_sdr::DeviceError::Other(e.0))?
-                    }
+                    None => spawn_hidden(&helper, &[], hello_wait)
+                        .map_err(|e| cw_sdr::DeviceError::Other(e.0))?,
                 };
                 Ok(
                     Box::new(remote.into_device(&label, cw_sdr::proto::SampleFormat::Cs16))
@@ -463,7 +576,7 @@ fn make_receiver(
             (String::new(), !realtime, src)
         }
     };
-    let (factory, rate, center_hz) = source.map_err(|e: SpecError| e.0)?;
+    let (factory, rate, center_hz) = source.map_err(|e: SpecError| Fault::from(e.0))?;
     let settings = cw_sdr::Settings {
         center_hz,
         sample_rate: rate,
@@ -476,21 +589,21 @@ fn make_receiver(
         lossless,
         ..ReceiverConfig::default()
     };
-    let rx = Receiver::spawn(factory, settings, cfg).map_err(|e| e.to_string())?;
+    let rx = Receiver::spawn(factory, settings, cfg).map_err(|e| Fault::Said(e.to_string()))?;
     Ok((rx, name, rate))
 }
 
-/// Opens the source of the settings: what the engine reads and the run the window keeps. An error is the text for the person
-/// (`"helper"` when there is no helper to start).
+/// Opens the source of the settings: what the engine reads and the run the window keeps. An error is why there is none.
 pub fn open(
     s: &SdrSettings,
-    exe_dir: Option<&Path>,
+    from: &From,
     realtime: bool,
-) -> Result<(Box<dyn AudioSource>, SdrRun), String> {
-    let (rx, name, rate) = make_receiver(s, exe_dir, realtime, center_for(s.dial_hz), false)?;
-    let src = SdrAudioSource::new(rx, s.dial_hz, s.audio_agc).map_err(|e| e.to_string())?;
+) -> Result<(Box<dyn AudioSource>, SdrRun), Fault> {
+    let (rx, name, rate) = make_receiver(s, from, realtime, center_for(s.dial_hz), false)?;
+    let src =
+        SdrAudioSource::new(rx, s.dial_hz, s.audio_agc).map_err(|e| Fault::Said(e.to_string()))?;
     let handle = src.handle();
-    let run = SdrRun::new(handle, name, rate, s.dial_hz);
+    let run = SdrRun::new(handle, name, rate, s.dial_hz, s.audio_agc);
     Ok((Box::new(src), run))
 }
 
@@ -498,21 +611,22 @@ pub fn open(
 /// Demo) and the rate.
 pub fn open_band(
     s: &SdrSettings,
-    exe_dir: Option<&Path>,
+    from: &From,
     realtime: bool,
-) -> Result<(Receiver, String, u32), String> {
-    make_receiver(s, exe_dir, realtime, s.dial_hz, true)
+) -> Result<(Receiver, String, u32), Fault> {
+    make_receiver(s, from, realtime, s.dial_hz, true)
 }
 
 /// Opens an IQ recording as the receiver of the band, in real time (`--ears`, for the screenshots, and the tests).
-pub fn open_file(path: &Path) -> Result<Receiver, String> {
+pub fn open_file(path: &Path) -> Result<Receiver, Fault> {
     let spec = format!("file:{}", path.display());
-    let o = open_source(&spec, DEFAULT_DIAL_HZ, RATES[0], None, true, None).map_err(|e| e.0)?;
+    let o = open_source(&spec, DEFAULT_DIAL_HZ, RATES[0], None, true, None)
+        .map_err(|e| Fault::from(e.0))?;
     let cfg = ReceiverConfig {
         ring_frames: 1 << 19,
         ..ReceiverConfig::default()
     };
-    Receiver::spawn(o.factory, o.settings, cfg).map_err(|e| e.to_string())
+    Receiver::spawn(o.factory, o.settings, cfg).map_err(|e| Fault::Said(e.to_string()))
 }
 
 #[cfg(test)]
@@ -520,6 +634,14 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use cw_sdr::rx::needs_retune;
+
+    fn from(exe_dir: Option<&Path>) -> From<'_> {
+        From {
+            exe_dir,
+            hello_wait: cw_sdr::REPLY_WAIT,
+            over: &|| false,
+        }
+    }
 
     #[test]
     fn a_typed_dial_is_khz_unless_it_says_otherwise() {
@@ -609,16 +731,41 @@ mod tests {
             ..SdrSettings::default()
         };
         assert!(find_helper(&s, Some(Path::new("/nonexistent-dir"))).is_none());
-        let e = open(&s, Some(Path::new("/nonexistent-dir")), false)
+        let e = open(&s, &from(Some(Path::new("/nonexistent-dir"))), false)
             .err()
             .unwrap();
-        assert_eq!(e, HELPER);
+        assert_eq!(e, Fault::NoHelper);
+    }
+
+    #[test]
+    fn the_helper_of_the_program_is_in_the_folder_sdr_and_a_path_of_the_settings_comes_first() {
+        use cw_sdr::spec::{HELPER_DIR, HELPER_FILE};
+        let dir = cw_testkit::temp_dir().join(format!("app-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (new, old) = (
+            dir.join(HELPER_DIR).join(HELPER_FILE),
+            dir.join(HELPER_FILE),
+        );
+        std::fs::create_dir_all(dir.join(HELPER_DIR)).unwrap();
+        std::fs::write(&old, "").unwrap();
+        let mut s = SdrSettings::default();
+        assert_eq!(find_helper(&s, Some(&dir)), Some(old));
+        std::fs::write(&new, "").unwrap();
+        assert_eq!(find_helper(&s, Some(&dir)), Some(new.clone()));
+        assert_eq!(find_helper(&s, None), None);
+        // the path of the settings is for debug builds only
+        let own = dir.join("own");
+        std::fs::write(&own, "").unwrap();
+        s.helper_path = own.to_string_lossy().into_owned();
+        let want = if cfg!(debug_assertions) { own } else { new };
+        assert_eq!(find_helper(&s, Some(&dir)), Some(want));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn the_demo_opens_and_its_rows_are_judged_by_the_axis() {
         let s = SdrSettings::default();
-        let (mut src, mut run) = open(&s, None, false).unwrap();
+        let (mut src, mut run) = open(&s, &from(None), false).unwrap();
         let mut buf = vec![0.0f32; 4096];
         let t0 = Instant::now();
         let mut got = 0;

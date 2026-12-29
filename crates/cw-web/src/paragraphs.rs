@@ -4,7 +4,9 @@
 //! session (this crate never reads a clock).
 
 use cw_core::decoder::DecodedChar;
+use cw_core::token::SPACE;
 use cw_engine::paragraph::clock_for;
+use cw_engine::utc::StreamClock;
 use cw_lang::lines::TurnTracker;
 use cw_lang::over::RowTracker;
 use cw_lang::wf_letters::Stamp;
@@ -24,7 +26,9 @@ pub struct ParagraphStart {
 /// Tells for every character whether a new paragraph starts there.
 #[derive(Clone, Debug, Default)]
 pub struct ParagraphTracker {
-    anchor_unix_s: Option<f64>,
+    clock: Option<StreamClock>,
+    /// The last letter of each channel, stream seconds.
+    last: BTreeMap<u32, f64>,
     /// How the decoder of the session stamps its letters; `None`: RTTY.
     stamp: Option<Stamp>,
     /// Per channel: where its paragraph begins (letters only; pauses and RTTY line breaks).
@@ -34,15 +38,21 @@ pub struct ParagraphTracker {
 }
 
 impl ParagraphTracker {
-    /// A tracker; `anchor_unix_s` is the UTC (Unix seconds) of stream time 0, if known, `stamp` how the decoder stamps its letters
+    /// A tracker; `clock` is the clock of the stream, if known, `stamp` how the decoder stamps its letters
     /// (`None`: RTTY).
-    pub fn new(anchor_unix_s: Option<f64>, stamp: Option<Stamp>) -> Self {
+    pub fn new(clock: Option<StreamClock>, stamp: Option<Stamp>) -> Self {
         ParagraphTracker {
-            anchor_unix_s,
+            clock,
+            last: BTreeMap::new(),
             stamp,
             channels: BTreeMap::new(),
             turns: BTreeMap::new(),
         }
+    }
+
+    /// The clock of the stream knows more now: the receiver came back after an outage. The text of before does not go on after it (T44.41).
+    pub fn set_clock(&mut self, clock: Option<StreamClock>) {
+        self.clock = clock;
     }
 
     /// A decoded character of `channel`. Returns the start of a paragraph when
@@ -53,10 +63,17 @@ impl ParagraphTracker {
         let stamp = self.stamp;
         let rows = (self.channels.entry(channel)).or_insert_with(|| RowTracker::new(stamp));
         let t = ch.time_s;
-        rows.on_char(ch).then(|| ParagraphStart {
+        let begins = rows.on_char(ch);
+        if ch.token == SPACE {
+            return None;
+        }
+        let clock = self.clock.as_ref();
+        let broke = (self.last.insert(channel, t))
+            .is_some_and(|last| clock.is_some_and(|c| c.breaks(last, t)));
+        (begins || broke).then(|| ParagraphStart {
             channel,
             t_start: t,
-            clock: clock_for(self.anchor_unix_s, t),
+            clock: clock_for(clock, t),
         })
     }
 
@@ -72,13 +89,14 @@ impl ParagraphTracker {
     pub fn on_closed(&mut self, channel: u32) {
         self.turns.remove(&channel);
         self.channels.remove(&channel);
+        self.last.remove(&channel);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_core::token::{encode, SPACE};
+    use cw_core::token::encode;
 
     fn letter(t: f64) -> DecodedChar {
         DecodedChar::new(encode("E").unwrap()[0], t, 1.0)
@@ -157,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_pause_over_the_gap_or_a_new_channel_starts_a_paragraph() {
-        let mut p = ParagraphTracker::new(Some(1_700_000_000.0), None);
+        let mut p = ParagraphTracker::new(Some(1_700_000_000.0.into()), None);
         let s = p.on_char(0, &letter(5.0)).unwrap();
         assert_eq!(s.clock, "22:13:25");
         assert_eq!(p.on_char(0, &letter(7.9)), None);
@@ -165,6 +183,20 @@ mod tests {
         assert!(p.on_char(0, &letter(13.9)).is_some(), "3.1 s divide");
         assert!(p.on_char(1, &letter(14.0)).is_some(), "another channel");
         assert_eq!(p.on_char(1, &letter(14.5)), None);
+    }
+
+    /// T44.41: the text after an outage of the receiver is a paragraph of its own with the hour of the receiver.
+    #[test]
+    fn an_outage_starts_a_paragraph_with_the_new_hour() {
+        let mut clock = StreamClock::from(1_700_000_000.0);
+        let mut p = ParagraphTracker::new(Some(clock.clone()), None);
+        assert!(p.on_char(0, &letter(5.0)).is_some());
+        clock.set(6.0, 1_700_000_046.0);
+        p.set_clock(Some(clock));
+        assert_eq!(p.on_char(0, &letter(5.8)), None);
+        let s = p.on_char(0, &letter(7.0)).unwrap();
+        assert_eq!(s.clock, "22:14:07");
+        assert_eq!(p.on_char(0, &letter(7.4)), None);
     }
 
     #[test]

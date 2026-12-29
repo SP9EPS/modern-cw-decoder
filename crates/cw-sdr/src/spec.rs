@@ -1,19 +1,21 @@
 //! Device specs: the text that names a source of IQ frames, shared by `cw-cli sdr` and the program (T44.7, T44.10).
 //! `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200,cw=700/0.3/20/CQ DE DL1ABC K]` (tones at `center + offset` Hz, amplitude,
 //! optionally on/off in ms; stations that send a text in Morse: offset, amplitude, WPM, text), `file:PATH` (a recording) and
-//! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, such as `cw-sdr-sim` or `cw-sdr-soapy`). A comma ends the text of a station and a
-//! plus begins the next station, so neither can be in a text (`<AR>` is the prosign of the plus).
+//! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, such as `cw-sdr-sim` or `cw-sdr-soapy`); `helper` alone is the `cw-sdr-soapy` that
+//! came with this program ([`find_own_helper`]). A comma ends the text of a station and a plus begins the next station, so neither can be in
+//! a text (`<AR>` is the prosign of the plus).
 
 use crate::proto::SampleFormat;
 use crate::rx::CENTER_BELOW_DIAL_HZ;
 use crate::{
     morse_runs, DeviceError, DeviceFactory, FileDevice, IqDevice, Remote, Settings, SimDevice,
-    SimFaults, SimScene, SimTone,
+    SimFaults, SimScene, SimTone, REPLY_WAIT,
 };
 use cw_iq::iqfile::IqReader;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Proc, Stdio};
+use std::time::Duration;
 
 /// Why a spec could not be opened.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -32,6 +34,8 @@ pub struct Source {
     pub settings: Settings,
     /// A source that has no real-time clock to lose frames from: the receiver may wait for room in its ring.
     pub lossless: bool,
+    /// The label of the device of a helper, to open the same one again after a loss.
+    pub label: Option<String>,
 }
 
 /// The silence of a simulated station between two sendings of its text, seconds.
@@ -163,12 +167,18 @@ pub fn absolute_program(program: &Path) -> PathBuf {
 /// Starts a helper program and speaks CWIQ/1 to it. The helper ends when its stdin closes (the device is dropped); the child is
 /// not waited for. `stderr` is where the helper's own messages go.
 pub fn spawn_program(program: &Path, args: &[String], stderr: Stdio) -> Result<Remote, SpecError> {
-    spawn(Proc::new(absolute_program(program)), args, stderr)
+    spawn(
+        Proc::new(absolute_program(program)),
+        args,
+        stderr,
+        REPLY_WAIT,
+    )
 }
 
 /// [`spawn_program`] for a program with a window and no console: the messages of the helper go nowhere, and on Windows it gets no console
-/// of its own, which would be a black window beside the program for as long as the helper runs.
-pub fn spawn_hidden(program: &Path, args: &[String]) -> Result<Remote, SpecError> {
+/// of its own, which would be a black window beside the program for as long as the helper runs. A helper that does not greet within `limit`
+/// is ended.
+pub fn spawn_hidden(program: &Path, args: &[String], limit: Duration) -> Result<Remote, SpecError> {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Proc::new(absolute_program(program));
     #[cfg(windows)]
@@ -178,10 +188,15 @@ pub fn spawn_hidden(program: &Path, args: &[String]) -> Result<Remote, SpecError
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    spawn(command, args, Stdio::null())
+    spawn(command, args, Stdio::null(), limit)
 }
 
-fn spawn(mut command: Proc, args: &[String], stderr: Stdio) -> Result<Remote, SpecError> {
+fn spawn(
+    mut command: Proc,
+    args: &[String],
+    stderr: Stdio,
+    limit: Duration,
+) -> Result<Remote, SpecError> {
     let program = &PathBuf::from(command.get_program());
     // the helper loads SoapySDR and the drivers: from the folder it lives in, not from wherever the program was started
     if let Some(dir) = program.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -202,7 +217,7 @@ fn spawn(mut command: Proc, args: &[String], stderr: Stdio) -> Result<Remote, Sp
         .stdout
         .take()
         .ok_or_else(|| SpecError("helper: no stdout".into()))?;
-    match Remote::connect(BufReader::new(stdout), stdin) {
+    match Remote::connect_within(BufReader::new(stdout), stdin, limit) {
         Ok(remote) => Ok(remote.with_child(child)),
         Err(e) => {
             let _ = child.kill();
@@ -210,6 +225,52 @@ fn spawn(mut command: Proc, args: &[String], stderr: Stdio) -> Result<Remote, Sp
             Err(SpecError(format!("helper: {e}")))
         }
     }
+}
+
+/// The words of [`open_source`] when the helper answers and sees no receiver: it is not plugged in.
+pub const NO_DEVICE: &str = "helper: no device";
+
+/// The file name of the SoapySDR helper.
+pub const HELPER_FILE: &str = if cfg!(windows) {
+    "cw-sdr-soapy.exe"
+} else {
+    "cw-sdr-soapy"
+};
+
+/// The folder of the helper, with its libraries, in the folder of the programs.
+pub const HELPER_DIR: &str = "sdr";
+
+/// The SoapySDR helper of the program that lives in `program_dir`: the one in its folder `sdr`, else the one next to the program, where the
+/// packages up to v0.0.6 had it. A new package unpacked over an old one leaves the old helper there, so the folder comes first.
+pub fn find_own_helper(program_dir: &Path) -> Option<PathBuf> {
+    [program_dir.join(HELPER_DIR), program_dir.to_path_buf()]
+        .into_iter()
+        .map(|dir| dir.join(HELPER_FILE))
+        .find(|p| p.is_file())
+}
+
+/// Starts the helper that a device spec names, with its messages on our stderr: `helper` is the one of the running program
+/// ([`find_own_helper`]), `helper:PROGRAM [ARGS]` any program.
+pub fn spawn_device_helper(device: &str) -> Result<Remote, SpecError> {
+    if let Some(cmdline) = device.strip_prefix("helper:") {
+        return spawn_helper(cmdline);
+    }
+    if device != "helper" {
+        return err(format!(
+            "`{device}` is not a helper: use helper or helper:PROGRAM [ARGS]"
+        ));
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| SpecError(format!("helper: the folder of this program: {e}")))?;
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    let Some(program) = find_own_helper(dir) else {
+        return err(format!(
+            "helper: {HELPER_FILE} is neither in `{}` nor in `{}`",
+            dir.join(HELPER_DIR).display(),
+            dir.display()
+        ));
+    };
+    spawn_program(&program, &[], Stdio::inherit())
 }
 
 /// Starts the helper named by a command line (split at white space) with its messages on our stderr.
@@ -248,6 +309,7 @@ pub fn open_source(
                 factory: take_once(Box::new(dev)),
                 settings,
                 lossless: !realtime,
+                label: None,
             })
         }
         "file" => {
@@ -263,10 +325,11 @@ pub fn open_source(
                 factory: take_once(Box::new(dev)),
                 settings,
                 lossless: true,
+                label: None,
             })
         }
         "helper" => {
-            let mut remote = spawn_helper(rest)?;
+            let mut remote = spawn_device_helper(device)?;
             let label = match label {
                 Some(l) => l.to_string(),
                 None => remote
@@ -274,17 +337,18 @@ pub fn open_source(
                     .map_err(|e| SpecError(format!("helper: {e}")))?
                     .first()
                     .map(|d| d.label.clone())
-                    .ok_or_else(|| SpecError("helper: no device".into()))?,
+                    .ok_or_else(|| SpecError(NO_DEVICE.into()))?,
             };
             let dev = remote.into_device(&label, SampleFormat::Cs16);
             Ok(Source {
                 factory: take_once(Box::new(dev)),
                 settings,
                 lossless: false,
+                label: Some(label),
             })
         }
         _ => err(format!(
-            "unknown device `{device}`: use sim[:...], file:PATH or helper:PROGRAM [ARGS]"
+            "unknown device `{device}`: use sim[:...], file:PATH, helper or helper:PROGRAM [ARGS]"
         )),
     }
 }
@@ -374,7 +438,40 @@ mod tests {
         let abs = cw_testkit::temp_dir().join("a").join("b");
         assert_eq!(absolute_program(&abs), abs);
         assert!(spawn_program(Path::new("/nonexistent/cw-sdr-none"), &[], Stdio::null()).is_err());
-        assert!(spawn_hidden(Path::new("/nonexistent/cw-sdr-none"), &[]).is_err());
+        assert!(spawn_hidden(Path::new("/nonexistent/cw-sdr-none"), &[], REPLY_WAIT).is_err());
+    }
+
+    #[test]
+    fn the_own_helper_is_the_one_in_the_folder_sdr_then_the_one_beside_the_program() {
+        let dir = cw_testkit::temp_dir().join(format!("own-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (new, old) = (dir.join("sdr").join(HELPER_FILE), dir.join(HELPER_FILE));
+        std::fs::create_dir_all(dir.join("sdr")).unwrap();
+        assert_eq!(find_own_helper(&dir), None);
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(find_own_helper(&dir), Some(old.clone()));
+        std::fs::write(&new, "").unwrap();
+        assert_eq!(find_own_helper(&dir), Some(new.clone()));
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(find_own_helper(&dir), Some(new.clone()));
+        // a folder of that name is not a program
+        std::fs::remove_file(&new).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        assert_eq!(find_own_helper(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_device_that_names_no_helper_is_an_error() {
+        // the test program has no helper: both places are named
+        let e = spawn_device_helper("helper").err().unwrap().0;
+        assert!(
+            e.contains(HELPER_FILE) && e.matches('`').count() == 4,
+            "{e}"
+        );
+        for bad in ["helper:", "sim", "helpers"] {
+            assert!(spawn_device_helper(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

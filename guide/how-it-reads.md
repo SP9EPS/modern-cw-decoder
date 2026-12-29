@@ -6,8 +6,8 @@ This page is for the operator who wants to know what happens between the sound i
 and the text on the screen: how the program reads, why a word may change a moment later, and how
 much each of the new ideas improved the reading.
 
-Every number here was measured, and each one says on what: on **real recordings** of a contest, or
-on **simulated signals** made by our own CW simulator. The two are never mixed.
+Every number here was measured, and each one says on what: on **real recordings** of a contest or of
+ordinary traffic, or on **simulated signals** made by our own CW simulator. The two are never mixed.
 
 ## Contents
 
@@ -16,6 +16,7 @@ on **simulated signals** made by our own CW simulator. The two are never mixed.
 - [Conversations: corrected as they go](#conversations-corrected-as-they-go), and
   [in seven more languages](#conversations-in-seven-more-languages)
 - [What each idea gave](#what-each-idea-gave): [on real recordings](#on-real-contest-recordings) ·
+  [on ordinary traffic](#on-ordinary-traffic) ·
   [on simulated signals](#on-simulated-signals) · [one hard test, step by step](#one-hard-test-step-by-step) ·
   [in the rest of the program](#in-the-rest-of-the-program)
 - [Where the second opinion helps most](#where-the-second-opinion-helps-most)
@@ -155,6 +156,24 @@ previous network).
 | | contacts with the right caller on the card, of 3779 | 2216 → **2245** |
 | **Newer neural network** (model v7 instead of v6) | callsigns read of stations that the Reverse Beacon Network spotted at the same time, 40,430 cases | **+0.18 points** |
 
+### On ordinary traffic
+
+Conversations and calls outside contests, from the same receiver. Nobody publishes a log of them, so the answers come
+from the Reverse Beacon Network, whose receivers all over Europe write down who calls CQ, and where.
+
+| Idea | What was measured | Before → after |
+|---|---|---|
+| **Second opinion** (version 0.0.6 against 0.0.4, which had none) | stations calling CQ, read at least once, of 2728 | **44.2% → 53.5%** |
+| | the same, counted by single transmissions, 7591 of them | 33.2% → **43.5%** |
+| | junk characters, per hour of one signal | 477 → **402** |
+| | callsigns that no list knows, per hour of one signal | 86.9 → 87.0 |
+| **Callsigns of ordinary traffic.** The list of callsigns that contest programs use has only about half of the stations that one hears on an ordinary day. The decoder now knows 11,230 callsigns more. It also knows how often each callsign is on the air: when two of them sound almost alike, the busier one is more likely. | places in the text with the callsign of the station, right ones (1954 and 1973 places) | **70.4% → 76.0%** |
+| | the same, only stations that the contest list does not have | 47.9% → **69.6%** |
+| | recordings with the callsign of the station in the text, of 581 | 346 → **368** |
+
+The longer list works in CW while you listen to one station, outside the areas Contest and DX. A list helps only the stations that are
+on it: the others are read as before.
+
 ### On simulated signals
 
 | Idea | What was measured | Before → after |
@@ -176,6 +195,8 @@ previous network).
 | **Faster second opinion** | one processor core for a transmission of 10 s | 1.81 s → **0.11 s** |
 | **Second opinion in pieces, in All** | time until a callsign is corrected (middle value) | 5.5 to 5.8 s → **about 3 s** |
 | **A second station within 50 Hz.** The second opinion takes less from the wrong station. | wrong characters where two stations send at once | 43.9% → **38.7%** |
+| **A station close beside yours, sending at the same time.** The second opinion takes it out of the sound before it reads. | wrong characters where both send, 8 to 35 Hz apart | 5921 → **1460** |
+| | the same, 35 to 150 Hz apart | 3476 → **1292** |
 | **QSO notes of one station** | values of the other station on the card | 1699 → **68** |
 | | right values on the card | 3549 → **5599** |
 | **Wait longer, correct better** (off by default) | wrong characters, conversations with one station | 1.61% → **1.53%** |
@@ -269,7 +290,7 @@ wrong. The second opinion moves it down by about 2 to 3 dB (signal to noise in 2
 
 ## Where it does not help
 
-- **Stations that are not in the callsign list gain nothing.** On the real recordings there were 1160
+- **Stations that are not in the callsign list gain nothing.** On the real recordings of the contest there were 1160
   contacts with such callers: the second opinion won 57 of them and lost 62. It prefers a similar callsign
   that it knows.
 - **A similar callsign may take the place of a rare one.** In a simulated test made of such traps, a
@@ -307,6 +328,13 @@ The lines about the first letter, the callsigns heard lately, the glued words, t
 come from a quarter of the signals of two other half-hours of the same Saturday. The line about the newer network
 comes from the Sunday, compared with spots of the Reverse Beacon Network.
 
+**Ordinary traffic.** Whole bands from 160 to 15 m, recorded by the same receiver on four ordinary days in December 2026. For the second
+opinion: 172 recordings of nine and a half minutes from two of the days, every signal in them read by both versions of the program;
+another 24 recordings, full of interference, are not counted yet. For the list of callsigns: 581 recordings of up to two minutes from
+the other two days, without contests, each with one station that at least three receivers of the Reverse Beacon Network had heard there. The list itself
+was made from other days (15 October to 25 November 2026). A place counts when the callsign of the station stands in the text, right
+or with a wrong letter or a wrong space.
+
 **Simulated signals.** Our simulator keys texts with a keyer, a paddle, a bug or a straight key at 8 to
 50 WPM and adds noise, fading, static crashes, neighbouring stations and the filter and AGC of a
 receiver. There we know every letter that was sent, so we can count every mistake. The callsigns and the
@@ -315,9 +343,8 @@ texts were heard on the band.
 
 **What has not been measured:**
 
-- ordinary traffic on the band outside contests. Everything about conversations on this page comes from the
-  simulator, the uneven hand that keys them, too: there are no recordings of real ones whose text is known for
-  certain;
+- real conversations, word by word. On ordinary traffic we can only count callsigns, because nobody knows the exact text that was
+  sent. The other numbers about conversations on this page come from the simulator, the uneven hand that keys them, too;
 - a whole contest live, with the logger and the radio connected;
 - signals at the edge of what can be read on the real band.
 

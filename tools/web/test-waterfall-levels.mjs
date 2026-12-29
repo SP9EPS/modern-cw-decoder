@@ -82,6 +82,13 @@ const pixel = (img, row, col) => {
   check('manual mode: the noise sits at 5 dB of 45 dB (the engine darkness)', JSON.stringify(pixel(img, 0, 3)) === JSON.stringify(want), `${pixel(img, 0, 3)} ${want}`);
   const auto = h.render(45, true);
   check('the same rows drawn in auto are another picture', auto.some((x, i) => x !== img[i]));
+  // T44.41: the silence of a receiver that was away; the noise after it is as dark as before
+  for (let k = 0; k < 40; k++) h.push(new Float32Array(COLS).fill(-120), 4);
+  h.push(new Float32Array(COLS).fill(-60), 4);
+  for (const mode of [false, true]) {
+    const after = pixel(h.render(45, mode), 0, 3);
+    check(`silence does not move the scale (${mode ? 'auto' : 'manual'})`, JSON.stringify(after) === JSON.stringify(pixel(mode ? auto : img, 0, 3)), `${after}`);
+  }
 }
 {
   const h = new LevelHistory(COLS);

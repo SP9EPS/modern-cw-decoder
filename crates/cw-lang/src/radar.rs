@@ -891,6 +891,11 @@ impl RadarBoard {
     /// The forecasts that stand at stream time `now_s` (empty when the setting is off, for RTTY, and for a forecast whose interval has
     /// passed), in the order of the channels.
     pub fn forecast_view(&self, now_s: f64) -> Vec<ForecastView> {
+        self.forecast_aged(now_s, &|_, _| 0.0)
+    }
+
+    /// [`RadarBoard::forecast_view`] of a receiver that was away (`more` as in [`RadarBoard::rows_aged`]).
+    pub fn forecast_aged(&self, now_s: f64, more: &dyn Fn(f64, f64) -> f64) -> Vec<ForecastView> {
         if !self.forecast_on || self.rtty.is_some() {
             return Vec::new();
         }
@@ -899,7 +904,7 @@ impl RadarBoard {
             .keys()
             .filter_map(|&channel| {
                 let f = self.forecast.forecast(channel)?;
-                let (lo, hi) = f.remaining(now);
+                let (lo, hi) = f.remaining(now + more(f.issued_s, now));
                 (hi > 0.0).then(|| ForecastView {
                     channel,
                     from_s: lo.floor() as u32,
@@ -1380,14 +1385,26 @@ impl RadarBoard {
     /// The rows of the list at stream time `now_s` (`running`: a session is receiving), ordered by pitch. A row older than [`OLD_S`] or
     /// of a channel closed longer than [`CLOSED_KEEP_S`] ago is not in it.
     pub fn rows(&self, now_s: f64, running: bool) -> Vec<RadarRow> {
+        self.rows_aged(now_s, running, &|_, _| 0.0)
+    }
+
+    /// [`RadarBoard::rows`] of a receiver that was away: `more(t, now)` is what a moment `t` of the stream is older at `now` than the sound between them is
+    /// long (`Ages::more` of `cw_engine::utc`). The ages, the freshness and what is left out follow it.
+    pub fn rows_aged(
+        &self,
+        now_s: f64,
+        running: bool,
+        more: &dyn Fn(f64, f64) -> f64,
+    ) -> Vec<RadarRow> {
         let now = now_s.max(self.now_s);
+        let age_of = |t: f64| (now - t).max(0.0) + more(t, now);
         let mut out: Vec<RadarRow> = self
             .stations
             .iter()
             .filter_map(|(channel, s)| {
-                let age = s.last_read_s.map(|t| (now - t).max(0.0));
-                let basis = age.unwrap_or_else(|| (now - s.opened_s).max(0.0));
-                let closed_for = s.closed_at_s.map(|t| (now - t).max(0.0));
+                let age = s.last_read_s.map(age_of);
+                let basis = age.unwrap_or_else(|| age_of(s.opened_s));
+                let closed_for = s.closed_at_s.map(age_of);
                 if basis > OLD_S || closed_for.is_some_and(|c| c > CLOSED_KEEP_S) {
                     return None;
                 }
@@ -1432,7 +1449,7 @@ impl RadarBoard {
                     }),
                     tail: tail_text(&s.tail),
                     phase: s.phase.clone().map(|mut p| {
-                        p.ongoing = Self::transmitting(s, now);
+                        p.ongoing = Self::transmitting(s, now + more(s.over.t_end, now));
                         p
                     }),
                     cq_count: match s.phase.as_ref().map(|p| p.kind) {
@@ -1442,7 +1459,7 @@ impl RadarBoard {
                     events: s
                         .events
                         .iter()
-                        .filter(|e| now - e.t <= EVENT_KEEP_S)
+                        .filter(|e| now - e.t + more(e.t, now) <= EVENT_KEEP_S)
                         .cloned()
                         .collect(),
                 })
@@ -1586,6 +1603,26 @@ mod tests {
         );
         // a stopped session: nothing is live, whatever the age
         assert_eq!(b.rows(last + 1.0, false)[0].freshness, Freshness::Stopped);
+    }
+
+    #[test]
+    fn t4441_the_rows_of_a_receiver_that_was_away_are_as_old_as_the_clock_says() {
+        let mut b = RadarBoard::new();
+        b.on_opened(1, 700.0, 0.0);
+        let end = say(&mut b, 1, "CQ TEST SP9XYZ", 1.0, 0.3);
+        let row = |away: f64| {
+            let more = |t: f64, _now: f64| if t <= end { away } else { 0.0 };
+            b.rows_aged(end + 2.0, true, &more).pop()
+        };
+        let as_ever = row(0.0).unwrap();
+        assert_eq!(as_ever, b.rows(end + 2.0, true)[0]);
+        assert_eq!(as_ever.freshness, Freshness::Live);
+        let after = row(40.0).unwrap();
+        let (was, is) = (as_ever.age_s.unwrap(), after.age_s.unwrap());
+        assert!((is - was - 40.0).abs() < 1e-9, "{was} {is}");
+        assert_ne!(after.freshness, Freshness::Live);
+        assert!(after.phase.is_none_or(|p| !p.ongoing));
+        assert!(row(OLD_S).is_none(), "the row leaves the list");
     }
 
     #[test]

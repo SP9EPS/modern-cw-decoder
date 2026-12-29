@@ -46,6 +46,9 @@ export const SHORTCUTS = [
   { id: 'sapListen', text: 'sc_sap_listen', keys: 'H', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'h' },
   { id: 'sapBack', text: 'sc_sap_back', keys: 'B', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b' },
   { id: 'wfSpeed', text: 'sc_wf_speed', keys: '+ / -', match: (e, ctrl) => !ctrl && !e.altKey && ['+', '=', '-'].includes(e.key) },
+  { id: 'wfZoom', text: 'sc_wf_zoom', keys: 'Ctrl+↑ / Ctrl+↓', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') },
+  { id: 'wfMove', text: 'sc_wf_move', keys: 'Ctrl+← / Ctrl+→', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') },
+  { id: 'wfBack', text: 'sc_wf_back', keys: 'Ctrl+Home', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && e.key === 'Home' },
   // "Magic selection" (M50, T50.7): Z opens it; while it is open the arrows, Enter, Space, S and Esc are its keys (`magnify-ui.js`, before this table)
   { id: 'magnify', text: 'sc_magnify', keys: 'Z', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' },
   { id: 'replay', text: 'sc_replay', keys: 'V', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v' },

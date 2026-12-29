@@ -17,10 +17,11 @@ import { KeyRuns, drawBar, WIDTH_S as KEYBAR_S } from './keybar.js';
 import { Transcript, diffText, dimMeanText, MARKING, markingName, UNREADABLE_BELOW } from './transcript.js';
 import { TncPort } from './tnc.js';
 import { Waterfall } from './waterfall.js';
+import { BAND_HZ, HERE_HZ, khzFixed, narrowestSpan, viewAround, viewName } from './zoom.js';
 import { LOOKS, PRESETS, styleOf } from './waterfall-looks.js';
 import { SPEED_MIN, SPEED_MAX, SPEED_DEFAULT, SPEED_DEFAULT_V, resolveClick } from './waterfall-levels.js';
 import { LISTEN_STALE_S, SideCards, updateSideVisibility, newestCallable } from './cards.js';
-import { LevelClock, levelWord, levelWordForFooter, tncMark, tncLabel } from './levelword.js';
+import { LevelClock, levelWord, levelWordForFooter, shownPeak, tncMark, tncLabel } from './levelword.js';
 import { rxState, RX_SYMBOL, recLabel, WAIT_S } from './rxstate.js';
 import { initSegmented, roving, syncSegmented } from './segmented.js';
 import { makeWav, openWav } from './wav.js';
@@ -32,7 +33,8 @@ import { ReplayUi } from './replay-ui.js';
 import { SpotsLink, spotsNode, spotsRadio } from './spots.js';
 import { RigLink, operatorTransmits, planTune, audioToRf, radioJson, radioToneOfRf, khzText as rigKhzText, STALE_AFTER_S, DEFAULT_PITCH_HZ, FREQ_MIN_HZ, FREQ_MAX_HZ } from './rig.js';
 import { parseThreshold, parseNumberText, settleNumber, normalizeBridgeBase, oneOf, storageWorks, validDxCall } from './settings.js';
-import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, AUDIO_RATE as SDR_RATE } from './sdr.js';
+import { Usage, usageWanted } from './usage.js';
+import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, unixAt, awayBetween, Outage, AUDIO_RATE as SDR_RATE } from './sdr.js';
 import { BAR, BAR_STEPS } from './bar-plan.js';
 import { WidePanel, FOLLOW_AVAILABLE } from './waterfall-wide.js';
 
@@ -73,6 +75,8 @@ const store = {
   },
 };
 let storageFailed = false;
+/** The anonymous counts of the published page (FUNC9); silent everywhere else. */
+const usage = new Usage({ wanted: () => $('usage-check').checked });
 
 /**
  * A numeric field after the typing: the text is clamped to the range of the field (`min`, `max`, whole numbers) and written back, so the field shows the
@@ -223,6 +227,7 @@ const app = {
   tutorial: null, // {step} while the first-run tutorial is open
   pendingBeep: null, // the alarm whose beep is played at the end of the batch of events
   stopRequested: false, // Stop was pressed during that
+  sdrOpens: null, // the bridge is opening its receiver and Start waits for it: { cancelled } (T44.38)
   transcriptChannels: new Map(),
   iqText: null, // {file, hz}: the open IQ file whose text is the newest one, and the centre frequency that its rows have (0: none)
   iqCenterTimer: 0,
@@ -232,6 +237,10 @@ const app = {
   tuneWaiters: new Map(),
   flash: null,
   anchorMs: 0,
+  outage: new Outage(), // whether the receiver of the bridge is away, and since when
+  away: 0, // the seconds without a receiver that the hours do not know, as of the last look
+  awayTold: 0, // the same, as the worker was told them last
+  clockPoints: [], // {t, unix}: where the receiver of the bridge came back after an outage (T44.41)
   sideCards: null,
   catalogue: [], // the contests: {id, name, exchange, rule, note, checked, ...}
   contest: '', // id of the chosen contest or '' for the manual exchange
@@ -365,10 +374,13 @@ function applyLanguage(lang) {
   showRttyBaud();
   $('lang-select').value = app.lang;
   fillAboutTab(); // the texts of the About tab follow the language
+  renderActiveCalls();
   markTitle(app.titleMarked);
   renderBar();
   renderShortcuts();
   renderRangeValues();
+  if (app.wf) app.wf.dirty = true; // (its tooltip)
+  syncWfQuick(); // the range that is seen, and what − and + do
   syncWfPanel(); // the copies in the waterfall panel, after what they copy: the labels of the button groups and the values of the sliders
   refreshThresholds();
   if (app.sideCards) {
@@ -488,6 +500,7 @@ function clearNote() {
 function stateText() {
   if (app.flash && Date.now() < app.flash.until) return app.flash.text;
   if (app.loadFailed) return t('state_load_failed');
+  if (app.sdrOpens) return t('sdr_link_connecting');
   if (app.state === 'starting') return t('state_starting');
   if (app.state === 'stopping') return t('state_stopping');
   // a file that plays is not the card that listens (L6-U6); after a file over a stopped capture the status says the capture is stopped
@@ -508,16 +521,17 @@ export function rttyStatusText() {
 
 /** What the reception-state indicator reads now (the same inputs as `rx_inputs` of the program, T51.2). */
 function rxInputs() {
-  const running = app.state === 'running';
+  const lost = sdrLinkLost() !== null; // it brings nothing: the last text and level are old
+  const running = app.state === 'running' || app.sdrOpens !== null;
   const t0 = app.stats.streamTime;
   const heard = app.lastCharT !== null && app.lastCharT <= t0 ? app.lastCharT : -Infinity;
   return {
     running,
     file: running && ((app.wavRun && !app.sdrRun) || Boolean(app.iqRun)),
-    overload: performance.now() < app.clipUntil || Boolean(app.sdrRun && sdrUi.link?.state?.overload),
+    overload: !lost && (performance.now() < app.clipUntil || Boolean(app.sdrRun && sdrUi.link?.state?.overload)),
     // the stream time stands while the browser gives no sound: its own seconds count then
     quietS: Math.max(0, t0 - Math.max(heard, 0)) + (app.soundStopped === null ? 0 : (performance.now() - app.soundStopped) / 1000),
-    started: t0 > 0,
+    started: !lost && t0 > 0,
   };
 }
 
@@ -525,16 +539,18 @@ function rxInputs() {
 function renderRxState() {
   const state = rxState(rxInputs());
   const chip = $('status-rx');
-  const text = `${RX_SYMBOL[state]} ${t(`rx_${state}`)}`;
+  const lost = sdrLinkLost(); // an SDR that brings nothing says its own state, as in the program
+  const word = t(lost ?? `rx_${state}`);
+  const text = `${RX_SYMBOL[state]} ${word}`;
   if (chip.textContent !== text) {
     // the symbol in a box of its own: the half circle is drawn by the style at the size of the others (T51.9)
     const symbol = document.createElement('span');
     symbol.className = 'rx-sym';
     symbol.textContent = RX_SYMBOL[state];
-    chip.replaceChildren(symbol, ` ${t(`rx_${state}`)}`);
+    chip.replaceChildren(symbol, ` ${word}`);
   }
   if (chip.dataset.state !== state) chip.dataset.state = state;
-  const tip = t(`rx_${state}_tip`);
+  const tip = lost ? sdrStatusText() : t(`rx_${state}_tip`);
   if (chip.title !== tip) chip.title = tip;
   const rec = $('status-rec');
   const recText = app.recording ? recLabel(app.recording.bytes / 2 / app.recording.rate, t) : '';
@@ -576,7 +592,7 @@ function renderEmptyText() {
   const sentence = (text) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
   const level = word === 'silent' ? sentence(t('level_silent')) : word === 'quiet' ? `${sentence(t('level_status', t('level_quiet')))}. ${t('level_quiet_tip')}` : null;
   const begin = !app.hasRun && !rtty && $('mode-select').value !== 'multi';
-  const text = level ?? t(begin ? 'tut_begin_text' : rtty ? 'rtty_empty' : 'text_empty');
+  const text = level ?? t(app.sdrOpens ? 'sdr_opening' : begin ? 'tut_begin_text' : rtty ? 'rtty_empty' : 'text_empty');
   const field = $('decoded-text');
   if (field.dataset.placeholder !== text) field.dataset.placeholder = text;
   field.toggleAttribute('data-warn', level !== null);
@@ -691,8 +707,9 @@ function renderButtons() {
   const idle = app.state === 'idle';
   const run = $('run-btn');
   const running = app.state === 'running';
-  run.disabled = (!idle && !running) || app.loadFailed;
-  run.dataset.running = String(running);
+  const stops = running || app.sdrOpens !== null; // Stop gives the opening of a receiver up too
+  run.disabled = (!idle && !stops) || app.loadFailed;
+  run.dataset.running = String(stops);
   // after Stop in the middle of a file, Start goes on from the place (T57.1 D4)
   const startTip = fileWaits() ? t('start_file_tip', playbackTime(app.wavResume.frame / app.wavResume.rate)) : '';
   if (run.title !== startTip) run.title = startTip;
@@ -700,7 +717,7 @@ function renderButtons() {
     app.focusRun = false;
     run.focus();
   }
-  const runLabel = t(running ? 'stop' : 'start');
+  const runLabel = t(stops ? 'stop' : 'start');
   if (run.textContent !== runLabel) run.textContent = runLabel;
   $('mark-btn').disabled = !running || !app.worker; // the mark needs a decoder that runs, as its keys do (T59.4)
   for (const id of ['device-select', 'refresh-btn', 'scp-file', 'input-channel', 'sdr-use', 'sdr-bridge']) {
@@ -792,7 +809,7 @@ function fitCalls() {
 /** The line of the empty Radar card: waiting for a signal while a receiver runs, "not listening" while none does (T57.1, D7). */
 function syncRadarNone() {
   const el = $('radar-none');
-  const key = app.state === 'idle' ? 'radar_idle' : 'stations_none';
+  const key = app.sdrOpens ? 'sdr_link_connecting' : app.state === 'idle' ? 'radar_idle' : 'stations_none';
   el.dataset.i18n = key;
   el.textContent = t(key);
   app.radarView?.render();
@@ -812,6 +829,7 @@ function setState(state) {
     if (settingsKey(currentConfig(app.rate)) !== app.startedWith) sendModeChange(); // chosen while the session was starting: it was told the choice before
   }
   renderRig(); // the decoder hears at once that a live capture runs, or has ended (the spots)
+  countRun(state);
   if (state === 'idle') {
     const waiting = app.idleWaiters;
     app.idleWaiters = [];
@@ -832,6 +850,35 @@ function setState(state) {
   renderStatus();
   renderIq(); // the panel of an open IQ file stands only while no source runs
   updateWfMarkers();
+}
+
+/** The usage counts follow the session (FUNC9): what kind of source and receiver, never which one. The level check of the tutorial is no use of the decoder. */
+function countRun(state) {
+  if (state === 'idle') usage.end();
+  if (state !== 'running' || app.levelCheckStarts) return;
+  const { decoder, mode } = currentConfig(app.rate);
+  usage.begin({
+    source: app.stream ? 'sound_card' : app.iqRun ? 'iq_file' : app.sdrRun ? 'sdr' : app.wavRun ? 'wav_file' : 'sound_card',
+    decoder: app.iqRun && !app.stream ? 'neural' : decoder,
+    mode: app.iqRun && !app.stream ? 'multi' : mode,
+    area: app.ws,
+    lang: app.lang,
+    version: app.loaded?.version,
+    model: app.loaded?.model,
+  });
+}
+
+/** The switch of the usage counts; only the copy of the page that sends them shows it. */
+function initUsage() {
+  $('usage-field').hidden = !usage.available;
+  $('usage-check').checked = usageWanted(store.get('usage', null));
+  $('usage-check').addEventListener('change', () => store.set('usage', $('usage-check').checked ? '1' : '0'));
+  // the choice made in another tab of the page counts here at once
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'cw.usage' || e.key === null) $('usage-check').checked = usageWanted(store.get('usage', null));
+  });
+  window.addEventListener('pagehide', () => usage.end());
+  usage.count('$pageview', { lang: app.lang });
 }
 
 // ---------- level meter (updated from requestAnimationFrame) ----------
@@ -875,13 +922,15 @@ function putHidden(el, hidden) {
 
 /** The level in words now; a file may be silent for as long as it likes: no input is to blame (as `level_word_now` of the program). */
 function levelWordNow() {
+  if (sdrLinkLost()) return null; // the last level is old
   const word = levelWord(app.state === 'running', app.level, performance.now() < app.clipUntil, app.levelClock, performance.now() / 1000);
   return word === 'silent' && rxInputs().file ? null : word;
 }
 
 function renderMeter() {
   requestAnimationFrame(renderMeter); // first: an error in one frame must not end the meter and the waterfall for good (T67.51)
-  if (app.soundStopped !== null) app.level = -120; // no block comes that would say so
+  const lost = sdrLinkLost() !== null; // (the last level of a receiver that brings nothing is old, as in `level_meter` of the program)
+  if (app.soundStopped !== null || lost) app.level = -120; // no block comes that would say so
   const db = app.level;
   const lit = litSegments(db);
   const meter = $('level-meter');
@@ -891,11 +940,11 @@ function renderMeter() {
   }
   const tutMeter = $('tut-meter');
   for (let i = 0; i < tutMeter.children.length; i++) tutMeter.children[i].className = i < lit ? (i === 3 ? 'hot' : 'on') : '';
-  const clipping = performance.now() < app.clipUntil;
+  const clipping = !lost && performance.now() < app.clipUntil;
   // the level in words beside the meter (T39.46): the status bar and the compact bar
   const running = app.state === 'running';
   const nowS = performance.now() / 1000;
-  app.levelClock.tick(nowS, running, db);
+  app.levelClock.tick(nowS, running && !lost, db);
   const word = levelWordNow();
   // without any sound the sentence stands alone (`level_place_text` of the program)
   const wordText = word === 'silent' ? t('level_silent') : word ? t('level_status', t(LEVEL_WORD_KEY[word])) : '';
@@ -1024,6 +1073,7 @@ function onWorkerMessage(m) {
       if (m.seq !== app.scpSeq) break; // the answer to an older question (the book changed meanwhile)
       app.scpInfo = m;
       fillAboutTab();
+      renderActiveCalls();
       break;
     case 'second':
       app.secondPlace = { on: m.on, why: m.why }; // whether a worker of its own makes the second opinion; read by the tests (T67.27)
@@ -1137,7 +1187,10 @@ function onWorkerMessage(m) {
       onCatalogue(JSON.parse(m.json));
       break;
     case 'spectrum':
-      if (app.wf) app.wf.addDb(m.db, m.times);
+      if (app.wf) app.wf.addDb(m.db, m.times, m.numbers, m.zoom);
+      break;
+    case 'zoomed':
+      if (app.wf) app.wf.fine.made(m);
       break;
     case 'tracks':
       app.tracks = m.hz; // the confirmed tracks seen in the spectrum (T39.67)
@@ -1155,6 +1208,9 @@ function onWorkerMessage(m) {
     case 'recordingEnded':
       if (app.recording) saveRecording(m.full);
       break;
+    case 'clock':
+      receiverIsBack(m.t, m.unix);
+      break;
     case 'journalfull':
       warnJournalFull(m.size);
       break;
@@ -1168,15 +1224,17 @@ function onWorkerMessage(m) {
       }
       break;
     }
-    case 'level':
-      app.level = Math.max(app.level - 3, m.db); // peaks rise at once and fall slowly
-      if (m.db > -1) app.clipUntil = performance.now() + 2000;
+    case 'level': {
+      const db = shownPeak(m.db, app.sdrRun); // the bridge holds the level of its receiver
+      app.level = Math.max(app.level - 3, db); // peaks rise at once and fall slowly
+      if (db > -1) app.clipUntil = performance.now() + 2000;
       app.stats = { dropped: m.dropped, streamTime: m.streamTime, busyMs: m.busyMs, audioS: m.audioS, calls: m.calls, maxCallMs: m.maxCallMs, elsewhere: m.elsewhere, leftOut: m.leftOut };
       tipSecond();
       app.transcript?.setNow(m.streamTime); // B2: a pause closes the newest transmission, which is then dimmed by its mean
       renderStatus();
       updateCompact();
       break;
+    }
     case 'channels': {
       const list = JSON.parse(m.json);
       app.chList = list;
@@ -1197,6 +1255,7 @@ function onWorkerMessage(m) {
       if (m.where === 'model') {
         // the model did not load when the page started (T39.44): the state says so and Start stays off
         app.loadFailed = true;
+        usage.count('load_failed', { lang: app.lang });
         renderButtons();
         renderStatus();
         showError(t('err_load', m.message), true);
@@ -1319,9 +1378,68 @@ function chooseWfSpan(value) {
   $('wf-span').dispatchEvent(new Event('change'));
 }
 
-/** Shows the chosen span on the quick choice of the picture (`aria-pressed`). */
+const PHONE = matchMedia('(max-width: 600px)');
+PHONE.addEventListener('change', () => syncWfQuick());
+window.addEventListener('resize', () => syncWfQuick());
+
+/** Shows the view of the picture under it: the span that is pressed, how far − and + go, and the range of a zoomed view. */
 function syncWfQuick() {
-  for (const b of document.querySelectorAll('#wf-quick button')) b.setAttribute('aria-pressed', String(b.dataset.span === $('wf-span').value));
+  // a zoomed view (FUNC8) is none of the three, under the picture and in the settings of the waterfall
+  const zoom = app.wf?.zoom ?? null;
+  const span = $('wf-span');
+  const shown = zoom ? viewName(zoom) ?? '' : span.value;
+  for (const b of document.querySelectorAll('#wf-quick button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.span === shown));
+    b.toggleAttribute('data-chosen', b.dataset.span === span.value);
+  }
+  if ((zoom ? shown : undefined) !== span.dataset.shown) {
+    if (zoom) span.dataset.shown = shown;
+    else delete span.dataset.shown;
+    syncSegmented();
+    syncWfPanel();
+  }
+  if (!app.wf) return;
+  const [lo, hi] = app.wf.shownView();
+  const ends = [hi - lo >= BAND_HZ[1] - BAND_HZ[0] - 1e-6, hi - lo <= narrowestSpan(app.wf.tones) + 1e-6];
+  const buttons = [$('wf-out'), $('wf-in')];
+  const keys = t('sc_wf_zoom').split(/[+\s]/)[0];
+  buttons.forEach((b, i) => (b.title = `${b.getAttribute('aria-label')} (${keys}+${i ? '↑' : '↓'})`));
+  // a button that goes out at the limit keeps the focus: one press more must not do the opposite
+  buttons.forEach((b, i) => b.setAttribute('aria-disabled', String(ends[i])));
+  const range = [lo, hi, hi - lo].map((v) => String(Math.round(v)));
+  const zoomed = viewName([lo, hi]) === null;
+  const [seen, said] = [$('wf-seen'), t('wf_seen', ...range)];
+  seen.parentElement.classList.toggle('zoomed', zoomed); // (a phone has room for − and + only while zoomed)
+  seen.title = zoomed ? said : '';
+  seen.textContent = zoomed && !PHONE.matches ? said : '';
+  if (zoomed && (PHONE.matches || seen.scrollWidth > seen.clientWidth)) seen.textContent = `${range[0]}–${range[1]} Hz`;
+  tellWfView([lo, hi], zoomed ? said : null);
+}
+
+/** How long the view has to rest before a screen reader hears it, ms: a gesture is many views. */
+const WF_REST_MS = 700;
+const wfTold = { view: '', timer: 0 };
+
+/** Tells a screen reader the range that is seen (`said`) when the view rests, and after the zoom the span that is back (`null`). */
+function tellWfView(view, said) {
+  const el = $('wf-seen-sr');
+  const tell = () => {
+    const text = said ?? (el.textContent === '' ? '' : document.querySelector(`#wf-quick [data-span="${viewName(view)}"]`)?.textContent ?? '');
+    if (el.textContent !== text) el.textContent = text;
+  };
+  if (wfTold.view === String(view)) {
+    // the same view in another language, or still on its way
+    if (!wfTold.timer) tell();
+    else wfTold.tell = tell;
+    return;
+  }
+  wfTold.view = String(view);
+  wfTold.tell = tell;
+  clearTimeout(wfTold.timer);
+  wfTold.timer = setTimeout(() => {
+    wfTold.timer = 0;
+    wfTold.tell();
+  }, WF_REST_MS);
 }
 
 /** The class `horizontal` marks the horizontal view on the panel (the styles and the tests read it). */
@@ -1336,7 +1454,14 @@ function setupWaterfall(geometry) {
   app.wf.rfLabel = rigAxisLabel; // the radio axis (M40): the label function decides on every draw, the key in renderRig marks it dirty
   initWide();
   renderBar();
+  app.wf.onView = syncWfQuick;
+  app.wf.onZoomAsk = (ask) => app.worker?.postMessage({ type: 'zoom', ...ask });
+  app.wf.zoomTone = () => {
+    if (rttySelected()) return boundedNumber('rtty-center', 2210);
+    return $('mode-select').value === 'multi' ? null : readNumber('freq-input', 600);
+  };
   app.wf.setSpan($('wf-span').value);
+  app.wf.tips = { view: () => t('wf_view_tip'), back: (hz) => t('wf_back_to', Math.round(hz)) };
   app.wf.outOfRange = () => t('wf_out_of_range');
   app.wf.lettersWanted = wfLettersWanted;
   app.wf.onLettersAsk = (ask, number) => app.worker?.postMessage({ type: 'letters', ask, number });
@@ -1468,13 +1593,13 @@ function rigNote(text) {
   setTimeout(renderRig, RIG_NOTE_MS + 50);
 }
 
-/** The label of an axis tick in radio kHz, or null (the audio label stays): while the QRG is old or a tuning waits, never an old RF axis. */
-function rigAxisLabel(hz) {
+/** The label of an axis tick in radio kHz (`decimals`: of a zoomed view), or null (the audio label stays): while the QRG is old or a tuning waits, never an old RF axis. */
+function rigAxisLabel(hz, decimals) {
   if ((!$('rig-axis').checked && !app.sdrRun) || rigState.pending) return null;
   const r = rigReading();
   if (!r || r.ageS > 2) return null;
   const f = audioToRf(r.state, hz, rigConvention());
-  return f === null ? null : rigKhzText(f);
+  return f === null ? null : decimals ? khzFixed(f, decimals) : rigKhzText(f);
 }
 
 /**
@@ -1671,7 +1796,7 @@ function spotsView() {
   if (!link || !link.state) return wait('nobridge', t(bridgeAddress('rig-bridge').bad ? 'bridge_bad_address' : 'spots_no_bridge'));
   if (!link.ready()) return wait('nospots', t('spots_bridge_no_spots'));
   if (demoReceives()) return wait('demo', t('spots_demo'), t('spots_bar_demo'));
-  if (!spotsLive()) return wait('notlive', t('spots_wait_live'));
+  if (!spotsLive()) return wait('notlive', t(app.sdrOpens ? 'spots_bar_wait' : 'spots_wait_live'));
   const r = rigReading();
   if (!r || r.ageS > STALE_AFTER_S) return wait('noqrg', t('spots_no_qrg'));
   return { kind: 'running', text: t('spots_bar', link.state.clients, link.state.sent), short: t('spots_bar_short', link.state.clients, link.state.sent) };
@@ -1866,6 +1991,10 @@ function initWfMenu() {
     listenHere(Number($('wf-menu').dataset.hz));
     closeWfMenu();
   });
+  $('wf-menu-zoom').addEventListener('click', () => {
+    app.wf?.setZoom(viewAround(Number($('wf-menu').dataset.hz), HERE_HZ));
+    closeWfMenu();
+  });
   $('wf-menu-tune').addEventListener('click', () => {
     const hz = Number($('wf-menu').dataset.hz);
     closeWfMenu();
@@ -1916,6 +2045,7 @@ function onWaterfallClick(hz) {
     updateModeFields();
     renderTnc();
   }
+  app.wf?.keepFor(clampTone(hz));
   setFreq(hz);
   if (many) sendView(); // the cards per channel go with the mode, as when it is changed in its list
 }
@@ -2315,12 +2445,16 @@ function updateWfMarkers() {
   // where the DX station found its last callers (FUNC3.4), counted from where it is heard now
   const at = app.ws === 'dx' && $('dx-listen-check').checked && callersCanBeRead() ? app.sideCards?.data?.dx?.listens_at : null;
   const dxHz = running ? app.chList[0].freq_hz : readNumber('freq-input', 600);
-  app.wf.setPlaces((at?.places || []).map((o) => dxHz + o), Boolean(at) && app.stats.streamTime - at.t < LISTEN_STALE_S);
+  app.wf.setPlaces((at?.places || []).map((o) => dxHz + o), Boolean(at) && ageOf(at.t) < LISTEN_STALE_S);
   wfLabelsText(markers);
   // the tuned station of the single mode flashes at its edge too, also before its channel opens (T38.18)
   app.wf.setFlashHz(mode === 'single' ? readNumber('freq-input', 600) : null);
   // the arrow of a tuning outside the picture stands in every mode with a tuning (single, fixed), as in the program
-  app.wf.setTuneHz(mode !== 'multi' ? readNumber('freq-input', 600) : null);
+  const tuned = readNumber('freq-input', 600);
+  // the station that is listened to: the open one nearest to the tuning, within the capture range (the program's `heard_channel`)
+  const off = (c) => Math.abs(c.freq_hz - tuned);
+  const near = running && mode !== 'multi' ? app.chList.filter((c) => off(c) <= readNumber('capture-input', 100)).sort((a, b) => off(a) - off(b))[0] : null;
+  app.wf.setTuneHz(mode !== 'multi' ? tuned : null, near ? { channel: near.channel, hz: near.freq_hz } : null);
 }
 
 /**
@@ -2823,6 +2957,8 @@ function setChannelMode(kind) {
 /** The configuration of a new session: its clock anchor is now. */
 function newSessionConfig(sampleRate) {
   app.anchorMs = Date.now();
+  app.clockPoints = [];
+  app.outageLine = null;
   app.fileSession = playsFile(); // the films of a played file have no date; the last one comes when the playback is over already
   app.sessionNo = (app.sessionNo ?? 0) + 1; // stream times and channel numbers start again: an alarm of an earlier session is another transmission
   app.transcript.beginSession();
@@ -3165,6 +3301,7 @@ function initRadar() {
   app.radarView = new RadarView($('radar-list'), t, () => DECIMAL_COMMA.has(app.lang), $('radar-summary'), () => app.state !== 'idle', {
     pills: () => wfLabelLevel() !== 'off',
     windowHz: () => { const g = app.wf?.g; return g && g.hz_span > 0 ? [g.hz_at_left, g.hz_at_left + g.hz_span] : null; },
+    opening: () => app.sdrOpens !== null,
     act: (kind, channel, epoch) => sapAct(kind, channel, epoch),
     onShown: () => updateWfMarkers(),
     mapLabel: () => t('radar_map_label'),
@@ -5251,6 +5388,7 @@ async function startIqRun() {
     const start = app.iq.info.start_unix;
     const hasStart = typeof start === 'number' && Number.isFinite(start);
     app.anchorMs = hasStart ? start * 1000 : Date.now();
+    app.clockPoints = [];
     const config = { ...base, decoder: 'neural', mode: 'multi', max_channels: maxChannelsSetting(), afc: false, tnc: false, per_channel: true, collect_channels: true, context: null, anchor_unix_s: hasStart ? start : null };
     app.wide.setSelection(app.wide.sel);
     app.iqText = { file: app.iq, hz: iqCenterHz() ?? 0 };
@@ -6063,17 +6201,68 @@ function sdrShownName() {
   return name === 'Demo' ? t('sdr_demo') : name;
 }
 
+/** The name with the word SDR before it, once: a bridge that does not know the name of its receiver calls it SDR. */
+function sdrTitle() {
+  return `SDR ${sdrShownName()}`.replace(/^SDR SDR$/, 'SDR');
+}
+
+/** What a bridge says whose helper sees no receiver (`NO_DEVICE` of cw-sdr): a Start tries again. */
+const SDR_NO_DEVICE = 'helper: no device';
+
+/** What ended the receiver: a helper that does not work or answer in the language of the page, with what helps (`failure_text` of the program). */
+function sdrFaultText(error) {
+  const fault = 'helper: ';
+  if (error === SDR_NO_DEVICE) return t('sdr_not_seen', 'SDR');
+  return error.startsWith(fault) ? t('sdr_helper_failed', error.slice(fault.length)) : error;
+}
+
+/** The words for the states of the link. */
+const SDR_LINK_KEY = { connecting: 'sdr_link_connecting', running: 'sdr_link_running', 'not-responding': 'sdr_link_stuck', reconnecting: 'sdr_link_reconnecting', ended: 'sdr_link_ended' };
+
+/**
+ * The words for a receiver that brings nothing: it is being opened, does not respond or is opened again after a loss; null while it runs and
+ * without one (`link_lost` of the program). The bars say it in place of the reception. The Demo is there at once.
+ */
+function sdrLinkLost() {
+  if (app.sdrOpens) return SDR_LINK_KEY.connecting;
+  const s = app.sdrRun ? sdrUi.link?.state : null;
+  const lost = s && (s.link === 'not-responding' || s.link === 'reconnecting' || (s.link === 'connecting' && s.name !== 'Demo'));
+  return lost ? SDR_LINK_KEY[s.link] : null;
+}
+
+/** Why the receiver of the bridge was never opened, in the words of the banner; null when it was or still may be. */
+function sdrNotOpened(s) {
+  if (!s || s.link === 'running' || s.audio_end > 0 || typeof s.error !== 'string' || !s.error) return null;
+  return s.error.startsWith('helper: ') ? sdrFaultText(s.error) : t('sdr_not_opened', sdrShownName(), s.error);
+}
+
+/** Whether the bridge has a receiver that did not open: nothing more comes of it without a new try. (One that was received and is lost comes back by itself.) */
+function sdrGone(s) {
+  return s.link !== 'running' && s.link !== 'not-responding' && (s.link === 'ended' || !(s.audio_end > 0)) && typeof s.error === 'string' && s.error !== '';
+}
+
+/** Shows or takes away that the receiver is being opened. */
+function setSdrOpens(opens) {
+  app.sdrOpens = opens;
+  syncRadarNone();
+  renderButtons();
+  renderStatus();
+  renderEmptyText();
+}
+
 /** The text of the SDR in the Audio tab: the receiver, the rate, the link, an overload and the frames lost, or why there is no SDR. */
 function sdrStatusText() {
   const link = sdrUi.link;
   if (bridgeAddress('sdr-bridge').bad) return t('bridge_bad_address');
   if (!link || !link.state) return link && link.error === 'HTTP 404' ? t('sdr_page_no_sdr') : t('sdr_page_no_bridge');
   const s = link.state;
-  const name = { connecting: 'sdr_link_connecting', running: 'sdr_link_running', 'not-responding': 'sdr_link_stuck', reconnecting: 'sdr_link_reconnecting', ended: 'sdr_link_ended' }[s.link] ?? 'sdr_link_connecting';
-  let text = t('sdr_status', sdrShownName(), decimalText(s.rate / 1000, 0), t(name));
+  const never = s.ended && s.error !== SDR_NO_DEVICE ? null : sdrNotOpened(s);
+  if (never) return never; // it was not lost: it has never been there
+  const name = SDR_LINK_KEY[s.link] ?? SDR_LINK_KEY.connecting;
+  let text = t('sdr_status', sdrShownName(), decimalText(s.rate / 1000, 0), t(name)).replace('SDR SDR', 'SDR');
   if (s.lost_frames > 0) text += ` · ${t('sdr_lost', s.lost_frames)}`;
   if (s.overload) text += ` · ${t('sdr_overload_tip')}`;
-  if (s.ended && typeof s.error === 'string' && s.error) text += ` · ${s.error}`;
+  if (s.ended && typeof s.error === 'string' && s.error) text += ` · ${sdrFaultText(s.error)}`;
   return text;
 }
 
@@ -6141,7 +6330,7 @@ function renderSdrStrip() {
   strip.hidden = !run;
   if (!run) return;
   const nameEl = $('sdr-strip-name');
-  nameEl.textContent = `SDR ${sdrShownName()}`;
+  nameEl.textContent = sdrTitle();
   nameEl.classList.toggle('warn-text', (sdrUi.link?.state?.link ?? 'connecting') !== 'running'); // a warning colour only while the link is not running (the program's `status_colour`); the name of the Demo says what it is
   if (document.activeElement !== $('sdr-strip-dial')) $('sdr-strip-dial').value = dialText(run.dial, commaLang());
   const tone = $('mode-select').value === 'multi' ? null : readNumber('freq-input', 600);
@@ -6185,7 +6374,7 @@ function sdrDialChanged() {
   const run = app.sdrRun;
   if (!run) return;
   // the short name of the Demo, without the words in brackets: the status bar cuts a long label, and the frequency stands at its end
-  app.inputLabel = `SDR ${sdrShownName().replace(/\s*[(（].*$/, '')} ${dialText(run.dial, false)} kHz`.replace(/\s+/g, ' ');
+  app.inputLabel = `${sdrTitle().replace(/\s*[(（].*$/, '')} ${dialText(run.dial, false)} kHz`.replace(/\s+/g, ' ');
   if (document.activeElement !== $('sdr-dial')) $('sdr-dial').value = dialText(run.dial, commaLang());
   if (app.wf) app.wf.dirty = true;
   renderSdrStrip();
@@ -6364,6 +6553,24 @@ async function startSdr() {
     const typed = $('sdr-dial').value.trim() === '' ? state.dial_hz : parseDial($('sdr-dial').value);
     if (typed === null) throw Object.assign(new Error(t('sdr_dial_bad')), { custom: true });
     sdrRefused(null);
+    // one that did not open gets one new try, because a person asks for it now (T44.41)
+    if (sdrGone(state) && await link.open()) state = await link.readState();
+    // the bridge is opening its receiver, which takes seconds: no session begins before it is there (the text of the last one stays)
+    while (state.link === 'connecting' && state.audio_end === 0 && !state.error && state.name !== 'Demo' && !app.sdrOpens?.cancelled) {
+      if (!app.sdrOpens) setSdrOpens({ cancelled: false });
+      await new Promise((r) => setTimeout(r, 250));
+      state = await link.readState();
+    }
+    const why = sdrNotOpened(state);
+    if (why && !app.sdrOpens?.cancelled) throw Object.assign(new Error(why), { custom: true });
+    if (app.sdrOpens?.cancelled) {
+      setSdrOpens(null);
+      app.fileDivider = null;
+      setState('idle');
+      return;
+    }
+    if (app.sdrOpens) setSdrOpens(null);
+    // (only now: a receiver that is being opened cannot be tuned)
     if (Math.abs(typed - state.dial_hz) >= 1) {
       await link.set({ dial_hz: typed }).catch((e) => {
         if (!e.refused) throw e;
@@ -6372,6 +6579,7 @@ async function startSdr() {
       state = await link.readState();
     }
   } catch (err) {
+    if (app.sdrOpens) setSdrOpens(null);
     showError(err.custom ? err.message : t(err.message === 'HTTP 404' ? 'sdr_page_no_sdr' : 'sdr_page_no_bridge'));
     app.fileDivider = null;
     setState('idle');
@@ -6412,8 +6620,8 @@ async function startSdr() {
       }
       const turn = await pump.next();
       if (run.cancelled) break;
-      if (turn.failures >= 10) throw new Error(t('sdr_page_no_bridge'));
-      if (link.state?.ended) throw new Error(link.state.error || t('sdr_page_no_bridge'));
+      if (turn.failures >= 10) throw Object.assign(new Error(t('sdr_page_no_bridge')), { custom: true }); // a fault of the SDR, not of the decoder
+      if (link.state?.ended) throw Object.assign(new Error(link.state.error ? sdrFaultText(link.state.error) : t('sdr_page_no_bridge')), { custom: true });
       // the bridge was started again: it is on its own frequency, so it is asked for the one that was listened to; when it refuses, the strip says
       // so and shows the one that is received
       if (turn.again) {
@@ -6431,7 +6639,7 @@ async function startSdr() {
       }
     }
   } catch (err) {
-    showError(t(active ? 'err_worker' : 'err_start', err.message));
+    showError(err.custom ? err.message : t(active ? 'err_worker' : 'err_start', err.message));
   } finally {
     run.pump?.terminate(); // its port goes with it
     link.stop();
@@ -6759,7 +6967,55 @@ function alertRank(alert) {
 const BEEP_TONES = { exact: [1318, 1760], near: [1318], partial: [1318] };
 
 function utcClock(streamT) {
-  return new Date(app.anchorMs + streamT * 1000).toISOString().slice(11, 19);
+  return utcAt(streamT).slice(11, 19);
+}
+
+/** The second `streamT` of the session as an ISO time in UTC; an outage of the receiver before it counts (T44.41). */
+function utcAt(streamT) {
+  return new Date(unixAt(app.anchorMs / 1000, app.clockPoints, streamT) * 1000).toISOString();
+}
+
+/**
+ * How long the receiver of the bridge has been away now, seconds, while the hours of the session do not know it yet. After Stop the ages stand as
+ * they were seen last, until the next source runs (as `CwApp::outage_step` of the program).
+ */
+function awayNow() {
+  if (app.sdrRun) {
+    const lost = sdrLinkLost() !== null || Boolean(sdrUi.link?.error);
+    app.away = app.outage.look(lost, app.stats.streamTime, performance.now() / 1000, app.clockPoints);
+  } else {
+    app.outage = new Outage();
+    if (app.state === 'running') app.away = 0;
+  }
+  return app.away;
+}
+
+/** How old the second `at` of the session is by the clock: every age of the page (`CwApp::ages` of the program). Without an outage `streamTime - at`. */
+function ageOf(at) {
+  const now = app.stats.streamTime;
+  return now - at + awayBetween(app.anchorMs / 1000, app.clockPoints, at, now) + awayNow();
+}
+
+/** While the receiver is away no sound comes, so nothing else asks for the ages again: the lists of the worker, the triangles, the alarm. */
+function outageStep() {
+  const away = awayNow();
+  if (away === app.awayTold) return;
+  app.awayTold = away;
+  if (app.state === 'running') app.worker?.postMessage({ type: 'away', s: away });
+  updateWfMarkers();
+}
+
+/**
+ * The receiver of the bridge came back after an outage: the hours follow it from the second `at` on, and a line tells where the text of before ends.
+ * No text before it, no line; when nothing was read since the outage before, its line gives way to this one (as the program).
+ */
+function receiverIsBack(at, unix) {
+  app.clockPoints.push({ t: at, unix });
+  if (app.transcript.isEmpty()) return;
+  const clock = utcClock(at + 1.5); // the point is the middle of the silence, the receiver was back at its end
+  if (app.outageLine) app.transcript.dropIdleDivider(app.outageLine);
+  app.outageLine = { t: at, clock, text: t('rx_divider', sdrShownName(), clock), divider: true };
+  app.transcript.addMark(app.outageLine);
 }
 
 function kindLabel(kind, watched) {
@@ -6774,7 +7030,7 @@ function alarmTitle(a) {
 
 /** When the alarm on the screen was sent: the clock, or how long ago for one of the second opinion, which comes seconds later (T67.16; the program's `alert_when`). */
 function alarmWhen(a) {
-  return a.second ? ageText(Math.max(0, app.stats.streamTime - a.t_end), t) : a.clock;
+  return a.second ? ageText(Math.max(0, ageOf(a.t_end)), t) : a.clock;
 }
 
 /** The line of the banner: what was heard, when and where. */
@@ -6891,7 +7147,7 @@ function filmOf(m) {
   const { script, cuts, me } = JSON.parse(m.json);
   const clock = utcClock(script.answer_s);
   // the clock of a played file is that of the playback: when the sound was made is not known
-  const day = app.fileSession ? '' : new Date(app.anchorMs + script.answer_s * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const day = app.fileSession ? '' : utcAt(script.answer_s).slice(0, 16).replace('T', ' ');
   const field = app.ws === 'dx' ? dxCallInForce() : '';
   const r = app.fileSession ? null : rigReading();
   return { session: app.sessionNo ?? 0, script, cuts, sound: m.sound, me: me || app.myCall, dx: script.dx ?? field, band: r ? bandName(r.state.freq_hz) : '', when: day && `${day} UTC`, clock };
@@ -7105,7 +7361,8 @@ function updateCompact() {
   // the state place (T39.43): the tempo while the decoder runs; else stopped, or no input when the level has been silent for five seconds
   const running = app.state === 'running';
   const noInput = running && app.level <= -100 && performance.now() / 1000 - app.levelClock.aboveSilentS > 5;
-  let stateText = !running ? t('bar_stopped') : app.decoderFailed ? t('state_decoder_failed') : noInput ? t('bar_no_input') : '';
+  const lost = sdrLinkLost();
+  let stateText = lost ? t(lost) : !running ? t('bar_stopped') : app.decoderFailed ? t('state_decoder_failed') : noInput ? t('bar_no_input') : '';
   // an IQ recording that is open: the bar says so with the start of its name (the panel has no room in this window)
   if (!running && app.iq && app.state === 'idle') stateText = iqCompactLabel();
   // one row (below 96 px): the state without the shortcut after the dot, as the program's bar says it
@@ -7496,8 +7753,19 @@ const SHORTCUT_HANDLERS = {
     stepWfSpeed(e.key === '-' ? -1 : 1);
     return true;
   },
+  // the zoomed view (FUNC8), while the waterfall is on the screen; in a text field Ctrl with the arrows goes by words
+  wfZoom: (e, typing) => wfViewKey(typing, () => app.wf.zoomStep(e.key === 'ArrowUp' ? 1 : -1)),
+  wfMove: (e, typing) => wfViewKey(typing, () => app.wf.moveStep(e.key === 'ArrowRight' ? 1 : -1)),
+  wfBack: (e, typing) => wfViewKey(typing, () => app.wf.setZoom(null)),
   textSize: (e) => setTextSize(e.key === '0' ? (TEXT_SIZE_DEFAULT[app.ws] ?? TEXT_SIZE_DEFAULT.ragchew) : app.textSize + (e.key === '-' || e.key === '_' ? -2 : 2)),
 };
+
+/** A key of the zoomed view of the waterfall: passes while a field is edited or the picture is not on the screen. */
+function wfViewKey(typing, act) {
+  if (typing || !app.wf || $('waterfall').offsetParent === null) return false;
+  act();
+  return true;
+}
 
 /** The arrows tune the frequency (the centre of the tone pair in RTTY), by the step of the settings; not while a field is edited or in the many-signals mode. */
 function tuneByKey(e, typing, steps) {
@@ -7622,7 +7890,7 @@ function onKeydown(e) {
   if (!shortcut) return;
   // nothing fires while a text field has the focus (as in the program): Ctrl+Backspace deletes a word there
   if (isTextField(target)) return;
-  if (SHORTCUT_HANDLERS[shortcut.id](e, ownsArrows(target)) !== false) {
+  if (SHORTCUT_HANDLERS[shortcut.id](e, ownsArrows(target, e.ctrlKey || e.metaKey)) !== false) {
     e.preventDefault();
     app.shortcutLog.push(shortcut.id); // read by the tests: which shortcuts did something
   }
@@ -7650,9 +7918,9 @@ function isTextField(el) {
   return el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(el.type);
 }
 
-/** The focused control uses the arrow keys itself (a list, a slider, a text field): they do not tune then. */
-function ownsArrows(el) {
-  return isTextField(el) || (el instanceof HTMLElement && ['side-split', 'wf-split'].includes(el.id)) || (el instanceof HTMLElement && (el.tagName === 'SELECT' || (el.tagName === 'BUTTON' && el.closest('.segmented') !== null) || (el.tagName === 'INPUT' && ['range', 'radio'].includes(el.type))));
+/** The focused control uses the arrow keys itself (a list, a slider, a text field): they do not tune then. A group of buttons takes them only without Ctrl (`ctrl`). */
+function ownsArrows(el, ctrl = false) {
+  return isTextField(el) || (el instanceof HTMLElement && ['side-split', 'wf-split'].includes(el.id)) || (el instanceof HTMLElement && (el.tagName === 'SELECT' || (el.tagName === 'BUTTON' && !ctrl && el.closest('.segmented') !== null) || (el.tagName === 'INPUT' && ['range', 'radio'].includes(el.type))));
 }
 
 // ---------- text actions ----------
@@ -7783,6 +8051,7 @@ let dialogReturnFocus = null;
 function toggleRun() {
   if (app.state === 'idle') start();
   else if (app.state === 'running') stop();
+  else if (app.sdrOpens) app.sdrOpens.cancelled = true;
 }
 
 // T51.6: the scroll position of each tab of the settings (one scrolling body serves all tabs): a tab left and entered again is where it was left
@@ -7798,6 +8067,7 @@ function showTab(name) {
     fillAboutTab();
     requestScpRelease();
   }
+  if (app.tab === 'context' && app.loaded) requestScpRelease(); // the line about the callsigns of ordinary traffic
   $('tab-rtty-note').hidden = !(rttySelected() && app.tab === 'n1mm');
   if (body) body.scrollTop = tabScroll.get(app.tab) || 0;
   store.set('tab', app.tab);
@@ -7830,6 +8100,9 @@ function closeSettings() {
 /** Constant of the page: the Buy Me a Coffee address; empty for now, and the button stays hidden while it is empty. */
 export const BUY_ME_A_COFFEE_URL = '';
 
+/** The file of the callsigns of ordinary traffic (`dist/data/`). */
+const ACTIVE_CALLS_FILE = 'active-calls.txt';
+
 /** True when the Buy Me a Coffee button is shown: only for a non-empty address. */
 export function coffeeVisible(url) {
   return String(url).trim() !== '';
@@ -7853,6 +8126,17 @@ function fillAboutLine(line, before, label, href, after) {
   link.nextSibling.data = after;
 }
 
+/** The line under the callsign file in the settings (T67.68): the callsigns of ordinary traffic beside the book, or that their file cannot be used. */
+function renderActiveCalls() {
+  const note = $('active-calls-note');
+  const list = app.scpInfo?.active;
+  note.hidden = !list;
+  note.classList.toggle('warn-line', Boolean(list?.bad));
+  if (!list) note.textContent = '';
+  else if (list.bad) note.textContent = t('active_calls_bad', ACTIVE_CALLS_FILE);
+  else note.textContent = t(list.many ? 'active_calls' : 'active_calls_one', list.calls, list.days ? list.days.join(' – ') : ACTIVE_CALLS_FILE);
+}
+
 /** Asks the worker which callsign book the decoding would use and its release (answered by `scprelease`). */
 function requestScpRelease() {
   app.scpSeq += 1;
@@ -7867,6 +8151,7 @@ function fillAboutTab() {
   const version = app.loaded?.version;
   $('about-name').textContent = version ? t('about_line', version) : 'Modern CW Decoder';
   const coffee = $('about-coffee');
+  $('repo-link').href = $('about-repo-link').href; // the link of the status bar (T39.68): the address stands once in the page, and the export makes it the public one
   coffee.hidden = !coffeeVisible(BUY_ME_A_COFFEE_URL);
   if (!coffee.hidden) coffee.href = BUY_ME_A_COFFEE_URL;
   const info = app.scpInfo || { loaded: false, release: null };
@@ -8148,7 +8433,12 @@ function initTutorial() {
       app.wavFile = null; // the level check listens to the sound card
       app.wavResume = null;
       const wasEmpty = app.transcript.isEmpty();
-      await start();
+      app.levelCheckStarts = true; // not a use of the decoder: the usage counts leave it out
+      try {
+        await start();
+      } finally {
+        app.levelCheckStarts = false;
+      }
       if (app.tutorial && app.state === 'running' && app.stream) Object.assign(app.tutorial, { ownCapture: true, wasEmpty });
       const error = $('error-banner');
       if (!error.hidden) {
@@ -8858,6 +9148,8 @@ function init() {
     t: (...a) => t(...a),
     lang: () => app.lang,
     now: () => app.stats.streamTime,
+    age: ageOf,
+    away: () => Boolean(app.sdrRun) && app.awayTold > 0,
     clock: () => new Date().toISOString().slice(11, 19),
     myCall: () => app.myCall,
     decimal: (n) => decimalText(n, 1),
@@ -8955,6 +9247,7 @@ function init() {
   });
   // the quick choice on the picture (T39.12) is the same setting; a change of the span there goes through the select
   for (const b of document.querySelectorAll('#wf-quick button')) b.addEventListener('click', () => chooseWfSpan(b.dataset.span));
+  for (const [id, closer] of [['wf-out', -1], ['wf-in', 1]]) $(id).addEventListener('click', (e) => e.currentTarget.getAttribute('aria-disabled') !== 'true' && app.wf?.zoomStep(closer));
   syncWfQuick();
   // the direction of the picture: vertical (time down, the default) or horizontal (time to the right; T39.2); display only
   $('wf-orient').value = store.get('wforient', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical';
@@ -9149,6 +9442,7 @@ function init() {
     rtty: () => rttySelected(),
   });
   setInterval(() => app.cq.step(), 500);
+  setInterval(outageStep, 500);
   app.magnify = new MagnifyUi({
     $,
     t,
@@ -9265,6 +9559,7 @@ window.addEventListener('appinstalled', () => {
 
 await prepareLanguage();
 init();
+initUsage();
 $('install-btn').addEventListener('click', async () => {
   if (!installEvent) return;
   installEvent.prompt();

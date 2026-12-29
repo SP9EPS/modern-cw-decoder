@@ -3,20 +3,36 @@
 //! logic that does not need a window is in `sdr.rs`.
 
 use crate::app::CwApp;
-use crate::sdr::{self, DeviceLine, DialError, Row, SdrSettings};
+use crate::making::Made;
+use crate::opening::{Answer, Ask, Opened, Opening, What};
+use crate::sdr::{self, DeviceLine, DialError, Fault, Row, SdrSettings};
 use crate::settings_ui::field_label;
 use crate::strings::{fill, s as txt};
 use crate::topbar::{body_width, strip_line};
-use cw_engine::{EngineEvent, Worker};
+use cw_engine::EngineEvent;
 use cw_sdr::LinkState;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How often the window looks for the answer of the search for receivers.
 const SEARCH_POLL: Duration = Duration::from_millis(100);
+/// How often it looks for the receiver that is being opened: the start of the Demo looks instantaneous.
+pub(crate) const OPEN_POLL: Duration = Duration::from_millis(20);
 
 /// The tone the signal under a click lands on after "Tune radio here" (the page's number too).
 pub const SDR_LISTEN_TONE_HZ: f64 = 600.0;
+
+/// Whether the tab says which receivers the search found (T44.38).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Found {
+    /// Nothing to say.
+    #[default]
+    No,
+    /// The answer came and has not been drawn yet.
+    New,
+    /// It was drawn in the frame with this number: a later frame without it means that the tab was closed.
+    Drawn(u64),
+}
 
 /// What the window keeps for the SDR besides the settings and the run.
 #[derive(Default)]
@@ -31,8 +47,15 @@ pub struct SdrUi {
     pub devices: Vec<DeviceLine>,
     /// Where the answer of the search for receivers comes; `None` = none runs.
     pub search: Option<mpsc::Receiver<sdr::DeviceList>>,
+    /// The line with what the last search found.
+    pub found: Found,
+    /// How long the helper may take to greet (the tests; else [`cw_sdr::REPLY_WAIT`]).
+    #[cfg(test)]
+    pub hello_wait: Option<Duration>,
     /// Why the helper could not list them (the text for the person), or why the last start failed.
     pub note: Option<String>,
+    /// The error of the window that is a fault of the SDR: its banner leads to the tab "SDR".
+    pub fault: Option<String>,
     /// The driver setting typed (bias tee and the like); never stored, never applied at a start.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub driver_text: String,
@@ -41,12 +64,17 @@ pub struct SdrUi {
     pub driver_ok: bool,
 }
 
-/// The text of a failure of the SDR for the person: the keys of `sdr.rs` become the words of the language.
-pub fn failure_text(key: &str) -> String {
-    match key {
-        sdr::HELPER => txt().sdr_no_helper.to_string(),
-        "no-device" => txt().sdr_no_device.to_string(),
-        other => other.to_string(),
+/// The words for a fault of the SDR in the language of the window.
+pub fn failure_text(fault: &Fault) -> String {
+    match fault {
+        Fault::NoHelper => txt().sdr_no_helper.to_string(),
+        // what helps, and the technical words behind it
+        Fault::Helper(why) => fill(txt().sdr_helper_failed, &[why]),
+        Fault::NoDevice => txt().sdr_no_device.to_string(),
+        Fault::NotSeen(name) => fill(txt().sdr_not_seen, &[name]),
+        Fault::NotOpened { name, why } => fill(txt().sdr_not_opened, &[name, why]),
+        Fault::GivenUp => String::new(),
+        Fault::Said(text) | Fault::Other(text) => text.clone(),
     }
 }
 
@@ -121,35 +149,155 @@ impl CwApp {
             || self.band.as_ref().is_some_and(|r| r.name.is_empty())
     }
 
-    /// Opens the SDR source of the settings and starts the engine on it. A failure is the banner; nothing is left running.
+    /// Opens the SDR source of the settings and starts the engine on it. A failure is the banner; nothing is left running. The receiver is opened
+    /// on a thread of its own; [`CwApp::start_sdr_opened`] goes on with it.
     pub(crate) fn start_sdr(&mut self) {
+        self.open_receiver(None, true);
+    }
+
+    /// Asks for the receiver of the settings: `model` for the band mode, `None` for the receiver mode. [`CwApp::sdr_tick`] takes the answer.
+    pub(crate) fn open_receiver(&mut self, model: Option<std::path::PathBuf>, realtime: bool) {
         self.error_closed = None;
         self.iq_offer = None;
-        let (source, run) = match sdr::open(&self.extra.sdr, self.exe_dir.as_deref(), true) {
-            Ok(x) => x,
-            Err(e) => {
-                self.ui_error = Some(failure_text(&e));
-                return;
-            }
+        self.sdr_ui.dial_edit = None;
+        self.sdr_ui.found = Found::No;
+        // a start before this one is given up first
+        self.opening = None;
+        self.opening = Some(Opening::start(Ask {
+            settings: self.extra.sdr.clone(),
+            exe_dir: self.exe_dir.clone(),
+            realtime,
+            what: match model {
+                Some(dir) => What::Band(dir, self.band_context().map(Box::new)),
+                None => What::Receiver(Box::new(self.engine_config(cw_sdr::rx::AUDIO_RATE))),
+            },
+            before: self.ears.stop_for_another(),
+            hello_wait: self.hello_wait(),
+        }));
+    }
+
+    /// How long the helper may take to greet.
+    fn hello_wait(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(wait) = self.sdr_ui.hello_wait {
+            return wait;
+        }
+        cw_sdr::REPLY_WAIT
+    }
+
+    /// Whether a receiver is being opened for the receiver mode.
+    pub(crate) fn receiver_opens(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| !o.band)
+    }
+
+    /// Whether a receiver is being opened for the band mode.
+    pub(crate) fn band_opens(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.band)
+    }
+
+    /// Whether the window says that a receiver is being opened. The Demo is there at once, so the state would only flicker.
+    pub(crate) fn connecting(&self) -> bool {
+        let real = |o: &Opening| o.asked.device != sdr::DEMO;
+        self.opening.as_ref().is_some_and(real)
+    }
+
+    /// The state of the receiver while it brings nothing: it is being opened, does not respond or is opened again after a loss. The bars say it in
+    /// place of the reception, whose last text and level are old. The Demo is there at once.
+    pub(crate) fn link_lost(&self) -> Option<LinkState> {
+        use LinkState::{Connecting, NotResponding, Reconnecting};
+        if self.connecting() {
+            return Some(Connecting);
+        }
+        let (link, name) = match (&self.sdr, &self.band) {
+            (Some(run), _) => (run.status.link, &run.name),
+            (None, Some(run)) => (self.band_ui.link?, &run.name),
+            (None, None) => return None,
         };
+        let lost = match link {
+            Connecting => !name.is_empty(),
+            state => matches!(state, NotResponding | Reconnecting),
+        };
+        lost.then_some(link)
+    }
+
+    /// Takes the receiver that was being opened and goes on with it. A start that the settings do not ask for any more is given up.
+    fn opening_tick(&mut self, ctx: &egui::Context) {
+        let Some(o) = &self.opening else { return };
+        if !o.fits(&self.extra.sdr) {
+            self.opening = None;
+            return;
+        }
+        match o.take() {
+            Some(answer) => self.start_opened(answer),
+            None => ctx.request_repaint_after(OPEN_POLL),
+        }
+    }
+
+    /// Waits for every start that is under way: before the window is there (`--sdr`, `--band`), and the tests.
+    pub(crate) fn wait_for_start(&mut self) {
+        if let Some(answer) = self.opening.as_ref().map(Opening::wait) {
+            self.start_opened(answer);
+        }
+        self.wait_for_engine();
+    }
+
+    /// Goes on with the answer of the start that was under way.
+    fn start_opened(&mut self, answer: Answer) {
+        let Some(asked) = self.opening.take().map(|o| o.asked.clone()) else {
+            return;
+        };
+        match answer {
+            Ok(Opened::Receiver(source, run, made)) => self.start_sdr_opened(source, run, *made),
+            Ok(Opened::Band(rx, name, model, context)) => {
+                self.start_band_opened(rx, name, model, context);
+            }
+            Err(e) => self.sdr_fault(&e),
+        }
+        if self.sdr.is_none() && self.band.is_none() {
+            return;
+        }
+        if asked.device == sdr::HELPER && !asked.label.is_empty() {
+            self.extra.sdr.name.clone_from(&self.input_name);
+        }
+        // what is not locked can have been changed since the click
+        let dial_hz = self.extra.sdr.dial_hz;
+        if dial_hz != asked.dial_hz {
+            match &mut self.sdr {
+                Some(run) => run.set_dial(dial_hz, 0.0),
+                None => self.band_set_centre(dial_hz),
+            }
+        }
+        self.sdr_send_gain(&asked);
+    }
+
+    /// Says a fault of the start in the banner.
+    fn sdr_fault(&mut self, fault: &Fault) {
+        let text = failure_text(fault);
+        // a missing model is no fault of the receiver
+        self.sdr_ui.fault = (!matches!(fault, Fault::Other(_))).then(|| text.clone());
+        self.ui_error = Some(text);
+    }
+
+    /// Starts the engine on the opened receiver.
+    fn start_sdr_opened(
+        &mut self,
+        source: Box<dyn cw_engine::AudioSource>,
+        run: sdr::SdrRun,
+        made: Made,
+    ) {
         let rate = cw_sdr::rx::AUDIO_RATE;
         self.input_name = run.name.clone();
-        let mut cfg = self.current_settings().to_engine_config(rate);
-        cfg.decoder = self.effective_decoder();
-        cfg.rtty = self.effective_rtty();
-        self.rtty_sent = cfg.rtty.clone();
-        self.afc_sent = cfg.afc;
-        self.keyruns_sent = false;
-        self.pileup_sent = false;
+        self.note_sent_config(&made.cfg);
         let source = self.tap_source(source, rate);
-        match Worker::spawn(cfg, source) {
+        let cfg = made.cfg.clone();
+        match made.run(source) {
             Ok((worker, events)) => {
                 self.wide_detach();
                 self.state = self.fresh_state();
                 self.forget_session_before();
                 self.replay.new_times();
                 self.configure_alerts();
-                self.utc_anchor = crate::app::system_unix_s();
+                self.utc_anchor = crate::app::system_unix_s().map(Into::into);
                 self.note_sent_mode();
                 self.worker = Some(worker);
                 self.events = Some(events);
@@ -157,11 +305,11 @@ impl CwApp {
                 self.start_session(rate);
                 self.capture = None;
                 self.sdr = Some(run);
-                self.sdr_ui.dial_edit = None;
                 self.sdr_ui.note = None;
                 self.sdr_ui.refused = None;
                 self.iq_offer = None;
                 self.ui_error = None;
+                self.catch_up(&cfg);
             }
             Err(e) => {
                 // no engine reads the tap: the monitor of the Learn area has nothing to play (as in the sound-card start)
@@ -184,7 +332,7 @@ impl CwApp {
         if let Some(run) = &self.sdr {
             let e = run.handle.status(Instant::now()).error;
             if !e.is_empty() {
-                self.ui_error = Some(e);
+                self.sdr_fault(&e.into());
             }
         }
     }
@@ -192,6 +340,8 @@ impl CwApp {
     /// Once per frame: reads the state of the receiver four times a second and asks for the next frame in time.
     pub(crate) fn sdr_tick(&mut self, ctx: &egui::Context) {
         self.sdr_search_tick(ctx);
+        self.opening_tick(ctx);
+        self.making_tick(ctx);
         self.sdr_answers();
         let Some(run) = self.sdr.as_mut() else { return };
         run.poll(Instant::now(), false);
@@ -207,6 +357,44 @@ impl CwApp {
         }
     }
 
+    /// The receiver came back after an outage (T44.41): the clock of the text goes on from that hour, what was read before keeps its hours,
+    /// and a line parts the two texts. Asked before every event of the engine, so no text of after the outage is seen before its hour.
+    pub(crate) fn follow_outages(&mut self) {
+        let Some(run) = self.sdr.as_mut() else { return };
+        let points = run.take_back();
+        let name = shown_name(&run.name).to_string();
+        for p in points {
+            let rate = f64::from(cw_sdr::rx::AUDIO_RATE);
+            let t = self.state.session_start_s() + p.audio_index as f64 / rate;
+            if let Some(clock) = &mut self.utc_anchor {
+                clock.set(t, p.unix_s);
+            }
+            // (the point lies in the middle of the silence, the receiver was back at its end)
+            let clock = self.clock_text(t + cw_sdr::rx::BACK_SILENCE_S / 2.0);
+            self.state
+                .note_outage(t, fill(txt().rx_divider, &[&name, &clock]));
+        }
+    }
+
+    /// How long the receiver has been away now, for [`CwApp::ages`]; `wall_s` is any steady clock. After Stop the ages stand as they were seen last,
+    /// until the next source runs.
+    pub(crate) fn outage_step(&mut self, wall_s: f64) {
+        if self.sdr.is_none() {
+            self.outage = cw_engine::utc::Outage::default();
+            if self.worker.is_some() {
+                self.away_s = 0.0;
+            }
+            return;
+        }
+        let (lost, clock) = (self.link_lost().is_some(), self.utc_anchor.as_ref());
+        self.away_s = (self.outage).look(lost, self.state.stream_time_s, wall_s, clock);
+    }
+
+    /// How old things of the sound are: by the clock, also across an outage of the receiver. Every age of the window comes from here.
+    pub(crate) fn ages(&self) -> cw_engine::utc::Ages {
+        cw_engine::utc::Ages::new(self.utc_anchor.as_ref(), self.away_s)
+    }
+
     /// Takes the answer of the search for receivers, also with the settings closed. It never changes the chosen receiver.
     fn sdr_search_tick(&mut self, ctx: &egui::Context) {
         let Some(search) = &self.sdr_ui.search else {
@@ -218,12 +406,30 @@ impl CwApp {
                 ctx.request_repaint_after(SEARCH_POLL);
                 return;
             }
-            Err(e @ mpsc::TryRecvError::Disconnected) => Err(e.to_string()),
+            Err(e @ mpsc::TryRecvError::Disconnected) => Err(Fault::Said(e.to_string())),
         };
         self.sdr_ui.search = None;
+        if answer.as_ref().is_ok_and(|list| !list.is_empty()) {
+            self.sdr_ui.found = Found::New;
+        }
         (self.sdr_ui.devices, self.sdr_ui.note) = match answer {
-            Ok(list) if list.is_empty() => (list, Some(txt().sdr_no_device.to_string())),
-            Ok(list) => (list, None),
+            Ok(list) if list.is_empty() => {
+                let s = &self.extra.sdr;
+                let fault = match s.receiver() {
+                    name if s.device == sdr::HELPER && !name.is_empty() => {
+                        Fault::NotSeen(name.to_string())
+                    }
+                    _ => Fault::NoDevice,
+                };
+                (list, Some(failure_text(&fault)))
+            }
+            Ok(list) => {
+                let s = &mut self.extra.sdr;
+                if let Some(d) = list.iter().find(|d| d.label == s.label) {
+                    s.name.clone_from(&d.name);
+                }
+                (list, None)
+            }
             Err(e) => (Vec::new(), Some(failure_text(&e))),
         };
     }
@@ -277,19 +483,23 @@ impl CwApp {
     /// Whether a row of the engine's spectrum goes to the picture. With an SDR a row whose audio is not entirely on one axis is left
     /// out, and the first row of a new axis clears the picture, so that no row of the waterfall is on an axis that is not its own.
     pub(crate) fn sdr_row_gate(&mut self, ev: &EngineEvent) -> bool {
-        let EngineEvent::Spectrum { time_s, .. } = ev else {
+        let EngineEvent::Spectrum { time_s, sound, .. } = ev else {
             return true;
         };
         let Some(run) = self.sdr.as_mut() else {
             return true;
         };
         match run.row(*time_s) {
-            Row::Drop => false,
+            Row::Drop => {
+                self.state.zoomed.hear(sound);
+                false
+            }
             Row::Accept { fresh, .. } => {
                 if fresh {
                     let speed = self.extra.wf_speed_now();
                     self.state.waterfall = crate::waterfall::WfHistory::with_speed(speed);
                     self.state.tracks = cw_engine::waterfall::TrackFinder::default();
+                    self.state.zoomed.moved = true;
                 }
                 true
             }
@@ -485,26 +695,82 @@ impl CwApp {
         }
     }
 
-    /// The choice of the receiver with the button that looks for them again, and why that failed. `locked`: why it cannot be changed now.
-    fn sdr_device_row(&mut self, ui: &mut egui::Ui, locked: Option<&str>) {
+    /// The name of the chosen receiver.
+    pub(crate) fn sdr_device_name(&self) -> String {
+        let (s, devices) = (&self.extra.sdr, &self.sdr_ui.devices);
+        if s.device == sdr::DEMO {
+            return txt().sdr_demo.to_string();
+        }
+        if s.label.is_empty() {
+            let first = devices.first();
+            return first.map_or_else(|| txt().sdr_src_sdr.to_string(), |d| d.name.clone());
+        }
+        let chosen = devices.iter().find(|d| d.label == s.label);
+        chosen.map_or_else(|| s.receiver().to_string(), |d| d.name.clone())
+    }
+
+    /// Whether the chosen receiver is among those of the last search (with no choice the first of them is opened).
+    fn sdr_chosen_is_listed(&self) -> bool {
+        let s = &self.extra.sdr;
+        let listed = |d: &DeviceLine| d.label == s.label;
+        s.device == sdr::HELPER && (s.label.is_empty() || self.sdr_ui.devices.iter().any(listed))
+    }
+
+    /// What the last search found and what is still to do, in one line of the width there is; `None` when there is nothing to say (any more).
+    /// `source`: the tab has the choice of the source, which picking a receiver does not change.
+    fn found_line(&mut self, ui: &egui::Ui, source: bool) -> Option<String> {
+        let frame = ui.ctx().cumulative_frame_nr();
+        match self.sdr_ui.found {
+            Found::No => return None,
+            Found::Drawn(at) if frame > at + 1 => {
+                self.sdr_ui.found = Found::No;
+                return None;
+            }
+            _ => self.sdr_ui.found = Found::Drawn(frame),
+        }
+        let s = &self.extra.sdr;
+        let names: Vec<&str> = (self.sdr_ui.devices.iter())
+            .map(|d| d.name.as_str())
+            .collect();
+        let chosen = self.sdr_chosen_is_listed();
+        let mut to_do = String::new();
+        if !chosen {
+            to_do = format!(" \u{b7} {}", txt().sdr_found_pick);
+        }
+        if source && !s.use_sdr {
+            let set = fill(
+                txt().sdr_found_source,
+                &[txt().sdr_source, txt().sdr_src_sdr],
+            );
+            to_do = format!("{to_do} \u{b7} {set}");
+        }
+        let room = ui.available_width();
+        let line = |what: &str| format!("{}{to_do}", fill(txt().sdr_found, &[what]));
+        let fits = |t: &String| body_width(ui, t) <= room;
+        let all = names.join(", ");
+        // the names, else their number, or the one name without its end: a receiver is known by the maker and the model
+        let shorter = (8..all.chars().count())
+            .rev()
+            .map(|n| {
+                let start: String = all.chars().take(n).collect();
+                format!("{}\u{2026}", start.trim_end())
+            })
+            .filter(|_| names.len() == 1);
+        let mut tries = std::iter::once(all.clone())
+            .chain((names.len() > 1).then(|| names.len().to_string()))
+            .chain(shorter)
+            .map(|what| line(&what));
+        tries.find(fits).or_else(|| Some(line(&all)))
+    }
+
+    /// The choice of the receiver with the button that looks for them again, and what came of that. `locked`: why it cannot be changed now;
+    /// `source` as in [`CwApp::found_line`].
+    fn sdr_device_row(&mut self, ui: &mut egui::Ui, locked: Option<&str>, source: bool) {
         let before = (self.extra.sdr.device.clone(), self.extra.sdr.label.clone());
         ui.add_enabled_ui(locked.is_none(), |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, txt().sdr_receiver);
-                let shown = if self.extra.sdr.device == sdr::DEMO {
-                    txt().sdr_demo.to_string()
-                } else if self.extra.sdr.label.is_empty() {
-                    self.sdr_ui
-                        .devices
-                        .first()
-                        .map_or_else(|| txt().sdr_src_sdr.to_string(), |d| d.name.clone())
-                } else {
-                    self.sdr_ui
-                        .devices
-                        .iter()
-                        .find(|d| d.label == self.extra.sdr.label)
-                        .map_or_else(|| self.extra.sdr.label.clone(), |d| d.name.clone())
-                };
+                let shown = self.sdr_device_name();
                 egui::ComboBox::from_id_salt("sdr-device")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
@@ -520,6 +786,7 @@ impl CwApp {
                             if ui.selectable_label(on, &d.name).clicked() {
                                 self.extra.sdr.device = sdr::HELPER.into();
                                 self.extra.sdr.label = d.label.clone();
+                                self.extra.sdr.name = d.name.clone();
                             }
                         }
                     });
@@ -538,8 +805,12 @@ impl CwApp {
                 }
                 if refresh.clicked() && !searching {
                     self.sdr_ui.note = None;
-                    self.sdr_ui.search =
-                        Some(sdr::start_search(&self.extra.sdr, self.exe_dir.as_deref()));
+                    self.sdr_ui.found = Found::No;
+                    self.sdr_ui.search = Some(sdr::start_search(
+                        &self.extra.sdr,
+                        self.exe_dir.as_deref(),
+                        self.hello_wait(),
+                    ));
                     ui.ctx().request_repaint_after(SEARCH_POLL);
                 }
                 // its place is there always: neither the row nor the window gets wider when it turns
@@ -555,12 +826,19 @@ impl CwApp {
             ui.label(txt().sdr_searching);
         } else if let Some(n) = &self.sdr_ui.note {
             ui.colored_label(self.theme.warn, n);
+        } else if let Some(found) = self.found_line(ui, source) {
+            ui.add(egui::Label::new(found).truncate());
         } else {
             let line = ui.text_style_height(&egui::TextStyle::Body);
             ui.allocate_space(egui::vec2(0.0, line));
         }
         if before != (self.extra.sdr.device.clone(), self.extra.sdr.label.clone()) {
             self.ears_forget_clock();
+            // the line goes when nothing is left to do: with the Demo, or when the source does not have to be set
+            let s = &self.extra.sdr;
+            if s.device == sdr::DEMO || !source || s.use_sdr {
+                self.sdr_ui.found = Found::No;
+            }
         }
     }
 
@@ -621,7 +899,7 @@ impl CwApp {
         if locked {
             ui.weak(txt().ears_locked);
         }
-        self.sdr_device_row(ui, locked.then_some(txt().ears_locked));
+        self.sdr_device_row(ui, locked.then_some(txt().ears_locked), false);
         self.sdr_rate_gain_rows(ui, locked);
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
@@ -652,7 +930,7 @@ impl CwApp {
         }
     }
 
-    /// A change of the gain or the AGC reaches the receiver that runs in the band mode or in the background.
+    /// A change of the gain or the AGC reaches the receiver that runs, in either mode or in the background.
     fn sdr_send_gain(&mut self, before: &SdrSettings) {
         let now = &self.extra.sdr;
         let gain = now
@@ -662,6 +940,9 @@ impl CwApp {
         let agc =
             (now.device_agc != before.device_agc).then_some(cw_sdr::Command::Agc(now.device_agc));
         for c in gain.into_iter().chain(agc) {
+            if let Some(run) = &self.sdr {
+                run.handle.command(c.clone());
+            }
             if let Some(run) = &self.band {
                 run.command(c.clone());
             }
@@ -673,7 +954,7 @@ impl CwApp {
 
     /// The tab "SDR" of the settings.
     pub(crate) fn tab_sdr(&mut self, ui: &mut egui::Ui) {
-        let locked = self.worker.is_some() || self.band.is_some();
+        let locked = self.receiving() || self.starting();
         let before = self.extra.sdr.clone();
         ui.horizontal(|ui| {
             field_label(ui, txt().sdr_source);
@@ -682,6 +963,9 @@ impl CwApp {
                 ui.selectable_value(&mut on, false, txt().sdr_src_card);
                 ui.selectable_value(&mut on, true, txt().sdr_src_sdr);
             });
+            if on && !self.extra.sdr.use_sdr && self.sdr_chosen_is_listed() {
+                self.sdr_ui.found = Found::No;
+            }
             self.extra.sdr.use_sdr = on;
         });
         if locked {
@@ -707,7 +991,7 @@ impl CwApp {
                     .on_hover_text(txt().sdr_rtty_tip);
             }
         });
-        self.sdr_device_row(ui, locked.then_some(txt().device_locked_tip));
+        self.sdr_device_row(ui, locked.then_some(txt().device_locked_tip), true);
         // the dial
         ui.horizontal(|ui| {
             let band = self.extra.sdr.mode == sdr::MODE_BAND;
@@ -800,17 +1084,6 @@ impl CwApp {
         }
         // a change of the gain or the AGC reaches a running receiver
         self.sdr_send_gain(&before);
-        if let Some(run) = &self.sdr {
-            if self.extra.sdr.gain_db != before.gain_db {
-                if let Some(g) = self.extra.sdr.gain_db {
-                    run.handle.command(cw_sdr::Command::Gain(g));
-                }
-            }
-            if self.extra.sdr.device_agc != before.device_agc {
-                run.handle
-                    .command(cw_sdr::Command::Agc(self.extra.sdr.device_agc));
-            }
-        }
     }
 }
 
@@ -829,6 +1102,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use crate::settings::Settings;
+    use crate::statusbar::LevelWord;
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -884,6 +1158,7 @@ mod tests {
     fn the_sdr_starts_feeds_the_picture_follows_the_dial_and_stops_clean() {
         let mut app = app_in("life", sdr_settings());
         app.start();
+        app.wait_for_start();
         assert!(app.worker.is_some(), "{:?}", app.ui_error);
         assert!(app.sdr.is_some() && app.capture.is_none());
         assert!(app.live_source());
@@ -916,6 +1191,165 @@ mod tests {
         assert!(app.ui_error.is_none(), "{:?}", app.ui_error);
     }
 
+    /// T44.41: the cable of the receiver falls out for 5 s in the middle of what a station sends. What was read before keeps its hour, the text after it
+    /// begins a paragraph with the hour of the clock, a line parts the two, and the journal and the spots have the same hours.
+    #[test]
+    fn the_hours_after_an_outage_of_the_receiver_are_those_of_the_clock() {
+        const AWAY: Duration = Duration::from_secs(5);
+        let rate = 96_000;
+        let mut settings = sdr_settings();
+        settings.decoder_single = "classic".into();
+        settings.decoder_multi = "classic".into();
+        let mut app = app_in("outage", settings);
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-outage-log-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        app.extra.session_log = true;
+        app.extra.session_dir = dir.to_str().unwrap().into();
+        let dial = app.extra.sdr.dial_hz;
+        let center = cw_sdr::rx::center_for(dial);
+        let runs = cw_sdr::morse_runs("CQ DE DL1ABC DL1ABC K", 30.0, 1.0, rate).unwrap();
+        let (mut opened, mut free) = (0, None);
+        let factory: cw_sdr::DeviceFactory = Box::new(move || {
+            opened += 1;
+            let at = *free.get_or_insert_with(|| Instant::now() + Duration::from_secs(9) + AWAY);
+            if opened > 1 && Instant::now() < at {
+                return Err(cw_sdr::DeviceError::Disconnected);
+            }
+            let faults = cw_sdr::SimFaults {
+                disconnect_at: (opened == 1).then_some(9 * u64::from(rate)),
+                ..cw_sdr::SimFaults::default()
+            };
+            let scene = cw_sdr::SimScene {
+                seed: 5,
+                noise: 0.01,
+                tones: vec![cw_sdr::SimTone {
+                    rf_hz: dial + 600.0,
+                    amp: 0.3,
+                    on_frames: 0,
+                    off_frames: 0,
+                    runs: runs.clone(),
+                }],
+                rates: vec![rate],
+            };
+            Ok(Box::new(
+                cw_sdr::SimDevice::new(scene, faults).realtime(true),
+            ))
+        });
+        let of = cw_sdr::Settings {
+            center_hz: center,
+            sample_rate: rate,
+            gain_db: None,
+            agc: false,
+            antenna: None,
+        };
+        let cfg = cw_sdr::ReceiverConfig {
+            reconnect_min: Duration::from_millis(100),
+            reconnect_max: Duration::from_millis(100),
+            ..cw_sdr::ReceiverConfig::default()
+        };
+        let rx = cw_sdr::Receiver::spawn(factory, of, cfg).unwrap();
+        let source = cw_sdr::rx::SdrAudioSource::new(rx, dial, true).unwrap();
+        let run = sdr::SdrRun::new(source.handle(), "Test".into(), rate, dial, true);
+        let made = Made::new(app.engine_config(cw_sdr::rx::AUDIO_RATE)).unwrap();
+        app.start_sdr_opened(Box::new(source), run, made);
+        assert!(app.worker.is_some(), "{:?}", app.ui_error);
+        let start = app.utc_anchor.clone().unwrap().at(0.0);
+        // (hour by the clock of the window, wall clock) when each new letter is seen
+        let (mut seen, mut lag) = (0, Vec::new());
+        // how much an age of the window is off the clock of the computer, for a moment at 2 s of the sound
+        let mut off: Vec<(f64, f64)> = Vec::new();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(24) {
+            pump(&mut app, 50);
+            app.drain_events();
+            let now = app.state.stream_time_s;
+            if now > 3.0 {
+                let clock = app.utc_anchor.as_ref().unwrap();
+                let age = crate::app::system_unix_s().unwrap() - clock.at(2.0);
+                off.push((t0.elapsed().as_secs_f64(), app.ages().of(2.0, now) - age));
+            }
+            let letters: Vec<f64> = (app.state.channels.iter())
+                .flat_map(|c| c.chars.iter().map(|x| x.time_s))
+                .collect();
+            if letters.len() > seen {
+                seen = letters.len();
+                let t = letters.into_iter().fold(0.0, f64::max);
+                let hour = app.utc_anchor.as_ref().unwrap().at(t);
+                lag.push((t, crate::app::system_unix_s().unwrap() - hour));
+            }
+        }
+        let clock = app.utc_anchor.clone().unwrap();
+        let back = clock.next_break(0.0).expect("the receiver came back");
+        assert!(off.len() > 100, "{}", off.len());
+        assert!(off.iter().all(|(_, d)| d.abs() < 1.8), "{off:?}");
+        assert_eq!(clock.at(3.0), start + 3.0, "an old hour stays");
+        assert!(
+            clock.at(back + 1.0) - (start + back + 1.0) > 0.5,
+            "{clock:?}"
+        );
+        let old = lag.iter().filter(|(t, _)| *t < back).count();
+        assert!(old > 3 && lag.len() - old > 3, "{lag:?}");
+        // the letters come after they were sent: what is late is the decoder, the same before and after; the letter that the outage cut
+        // comes when there is sound again and keeps the hour at which it was sent
+        let late = |t: f64| {
+            if t > back - 2.5 && t < back {
+                AWAY.as_secs_f64()
+            } else {
+                0.0
+            }
+        };
+        assert!(
+            lag.iter().all(|(t, l)| (-0.5..2.0 + late(*t)).contains(l)),
+            "{lag:?}"
+        );
+        assert_eq!(app.state.dividers.len(), 1);
+        assert!(app.state.dividers[0].text.contains("Test"));
+        app.stop();
+        let log = std::fs::read_dir(&dir)
+            .unwrap()
+            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+            .map(|f| f.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .unwrap();
+        let log = std::io::BufReader::new(std::fs::File::open(log).unwrap());
+        let records = cw_engine::eventlog::read_log(log).unwrap();
+        let anchors = cw_engine::eventlog::anchors(&records);
+        for t in [3.0, back + 3.0] {
+            let unix = cw_engine::eventlog::stream_to_unix(&anchors, t).unwrap();
+            assert!((unix - clock.at(t)).abs() < 0.6, "{t} {unix} {clock:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// T44.41: Stop while the receiver is away does not make anything on the screen younger; the next source counts from its own start.
+    #[test]
+    fn stop_while_the_receiver_is_away_keeps_the_ages() {
+        let mut app = app_in("stop-away", sdr_settings());
+        app.start();
+        app.wait_for_start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        pump(&mut app, 300);
+        assert_eq!(app.away_s, 0.0);
+        app.away_s = 36.0;
+        let seen = app.ages().of(0.0, app.state.stream_time_s);
+        app.stop();
+        pump(&mut app, 100);
+        let after = app.ages().of(0.0, app.state.stream_time_s);
+        // (the sound that was on its way still came in)
+        assert!((0.0..2.0).contains(&(after - seen)), "{seen} {after}");
+        assert_eq!(app.away_s, 36.0);
+        app.start();
+        app.wait_for_start();
+        assert!(app.sdr.is_some(), "{:?}", app.ui_error);
+        pump(&mut app, 100);
+        assert_eq!(app.away_s, 0.0, "the same receiver is here again");
+        app.away_s = 36.0;
+        app.sdr = None; // what runs now is no receiver
+        app.outage_step(1.0);
+        assert_eq!(app.away_s, 0.0);
+        app.stop();
+    }
+
     /// Runs frames of the window until the receiver has answered `n` changes (the answers are taken in `sdr_tick`).
     fn answered(app: &mut CwApp, n: usize) {
         let ctx = egui::Context::default();
@@ -931,6 +1365,7 @@ mod tests {
     fn a_refused_dial_is_said_and_the_window_goes_back_to_the_one_received() {
         let mut app = app_in("refused", sdr_settings());
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         let dial = app.extra.sdr.dial_hz;
         let tone = app.freq_hz;
@@ -1050,6 +1485,7 @@ mod tests {
         let mut app = app_in("qrg", sdr_settings());
         // no radio at all: the reading is the SDR's, a tone's radio frequency is the dial plus the tone
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         let dial = app.sdr.as_ref().unwrap().handle.dial_hz();
         let r = app.rig_reading().expect("a reading from the SDR");
@@ -1076,6 +1512,7 @@ mod tests {
         let mut app = app_in("follow", s);
         let ctx = egui::Context::default();
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         // the signal of the radio (CW display, pitch 600 as the default) lands at the listening tone: dial = displayed - 600
         let t0 = Instant::now();
@@ -1136,6 +1573,7 @@ mod tests {
         let mut app = app_in("tune-next-sdr", s);
         let ctx = egui::Context::default();
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         app.sdr_set_dial(7_029_400.0);
         let t0 = Instant::now();
@@ -1187,6 +1625,7 @@ mod tests {
         s.sdr.helper_path = "/nonexistent/cw-sdr-soapy".into();
         let mut app = app_in("nohelper", s);
         app.start();
+        app.wait_for_start();
         assert!(app.worker.is_none() && app.sdr.is_none());
         assert_eq!(app.ui_error.as_deref(), Some(txt().sdr_no_helper));
     }
@@ -1216,6 +1655,7 @@ mod tests {
         cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000], 8000).unwrap();
         app.wav_path = wav.to_str().unwrap().into();
         app.start_file();
+        app.wait_for_engine();
         pump(&mut app, 200);
         app.stop();
         std::fs::remove_file(&wav).ok();
@@ -1228,11 +1668,26 @@ mod tests {
     fn the_overload_light_of_the_sdr_is_the_overload_of_the_window() {
         let mut app = app_in("overload", sdr_settings());
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         // a full-scale tone is not what the demo makes (its tones are weak), so the light is lit by the state
         assert!(!app.overload_now());
+        // the level control is wide open until it has heard something: its first peak at full scale is no overload and not too loud
+        let word = |app: &CwApp| app.level_word_now();
+        (app.state.stream_time_s, app.state.overload_until_s) = (1.0, 3.0);
+        app.state.input_peak_dbfs = 0.0;
+        assert!(app.level_held() && !app.overload_now());
+        assert_eq!(word(&app), Some(LevelWord::Good));
+        // without the level control the sound is as loud as the input
+        app.sdr.as_mut().unwrap().agc = false;
+        assert!(app.overload_now());
+        assert_eq!(word(&app), Some(LevelWord::Loud));
+        app.sdr.as_mut().unwrap().agc = true;
         app.sdr.as_mut().unwrap().status.overload = true;
         assert!(app.overload_now());
+        // a receiver that is gone is not overdriven: its link says what is the matter
+        app.sdr.as_mut().unwrap().status.link = LinkState::Reconnecting;
+        assert!(!app.overload_now());
         app.stop();
     }
 
@@ -1240,6 +1695,7 @@ mod tests {
     fn the_strip_and_the_tab_draw_for_a_running_sdr() {
         let mut app = app_in("draw", sdr_settings());
         app.start();
+        app.wait_for_start();
         pump(&mut app, 300);
         app.settings_open = true;
         app.settings_tab = crate::settings_ui::SettingsTab::Sdr;
@@ -1264,7 +1720,10 @@ mod tests {
     fn the_strip_names_the_demo_in_the_language_of_the_window() {
         use crate::strings::{with_lang, Lang};
         let mut app = app_in("demo-name", sdr_settings());
-        with_lang(Lang::Pl, || app.start());
+        with_lang(Lang::Pl, || {
+            app.start();
+            app.wait_for_start();
+        });
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         for l in [Lang::Pl, Lang::En, Lang::De] {
             let texts = with_lang(l, || {
@@ -1282,6 +1741,7 @@ mod tests {
     fn the_status_bar_says_the_frequency_of_the_decoded_tone() {
         let mut app = app_in("qrg-tone", sdr_settings());
         app.start();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         let dial = app.sdr.as_ref().unwrap().handle.dial_hz();
         for tone in [600.0, 700.0, 850.0] {
@@ -1313,6 +1773,9 @@ mod tests {
     /// T44.37: the search for receivers, with a stand-in helper that answers only when the test lets it.
     #[cfg(unix)]
     mod search {
+        /// T44.38: the start of a receiver, with the same stand-in.
+        mod start;
+
         use super::*;
         use crate::strings::{with_lang, Lang};
         use cw_sdr::proto::{encode_text, DeviceEntry, FrameKind, Hello, Reply, PROTO};
@@ -1321,12 +1784,15 @@ mod tests {
         /// How long a test waits for what must come (the lock of the helpers is one for all the tests that run at once).
         const LONG: Duration = Duration::from_secs(60);
 
-        /// The stand-in: notes its start in `started` and a second one beside it in `overlap`; lists its devices once `gate` exists.
+        /// The stand-in: notes its start in `started` and a second one beside it in `overlap`; lists its devices once `gate`
+        /// exists. While `hold-hello` or `hold-open` exists it does not greet or does not open.
         const SCRIPT: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo x >> started
-[ -e running ] && echo x >> overlap
-touch running
+[ -e running ] && kill -0 "$(cat running)" 2>/dev/null && echo x >> overlap
+echo $$ > running
+i=0
+while [ -e hold-hello ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
 cat hello.bin
 while read -r line; do
   case "$line" in
@@ -1334,7 +1800,11 @@ while read -r line; do
       i=0
       while [ ! -e gate ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
       cat list.bin ;;
-    *'"open"'*) cat opened.bin ;;
+    *'"open"'*)
+      i=0
+      while [ -e hold-open ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
+      cat opened.bin
+      [ -e frames.bin ] && cat frames.bin ;;
     *) cat ok.bin ;;
   esac
 done
@@ -1399,6 +1869,54 @@ rm running
 
             fn helper(&self) -> String {
                 self.0.join("helper").to_str().unwrap().into()
+            }
+
+            fn hold(&self, what: &str) {
+                std::fs::write(self.0.join(format!("hold-{what}")), "").unwrap();
+            }
+
+            fn let_go(&self, what: &str) {
+                std::fs::remove_file(self.0.join(format!("hold-{what}"))).unwrap();
+            }
+
+            /// The stand-in answers with a fault: `what` = `list` or `opened`. The answer it had is in `good.bin`.
+            fn fault(&self, what: &str, message: &str) {
+                let message = message.into();
+                let text = serde_json::to_string(&Reply::Error { message }).unwrap();
+                let mut b = Vec::new();
+                encode_text(&mut b, FrameKind::Reply, &text);
+                let file = self.0.join(format!("{what}.bin"));
+                std::fs::rename(&file, self.0.join("good.bin")).unwrap();
+                std::fs::write(file, b).unwrap();
+            }
+
+            /// The stand-in gives a second of samples after it has opened, and then nothing.
+            fn gives_samples(&self) {
+                let block = [(0.1, 0.0); 4096];
+                let mut b = Vec::new();
+                for n in 0..24 {
+                    let format = cw_sdr::proto::SampleFormat::Cs16;
+                    cw_sdr::proto::encode_data(&mut b, n * 4096, format, &block);
+                }
+                std::fs::write(self.0.join("frames.bin"), b).unwrap();
+            }
+
+            /// The receiver is pulled out: the helper that runs ends without a word.
+            fn unplug(&self) {
+                let pid = std::fs::read_to_string(self.0.join("running")).unwrap();
+                let done = std::process::Command::new("sh")
+                    .args(["-c", r#"kill -9 "$1""#, "sh", pid.trim()])
+                    .status()
+                    .unwrap();
+                assert!(done.success());
+            }
+
+            /// Whether the helper that was started last is gone.
+            fn gone(&self) -> bool {
+                let Ok(pid) = std::fs::read_to_string(self.0.join("running")) else {
+                    return true;
+                };
+                !Path::new("/proc").join(pid.trim()).exists()
             }
 
             fn let_answer(&self) {
@@ -1688,6 +2206,7 @@ rm running
                 std::fs::write(gate, "").unwrap();
             });
             w.app.start();
+            w.app.wait_for_start();
             later.join().unwrap();
             assert!(w.app.sdr.is_some(), "{:?}", w.app.ui_error);
             assert_eq!(w.app.input_name, "Stand-in A");
@@ -1757,8 +2276,8 @@ rm running
         fn a_search_is_counted_as_a_look_for_the_helper() {
             sdr::HELPER_TOUCHES.with(|c| c.set(0));
             let gone = Path::new("/nonexistent-dir");
-            let answer = sdr::start_search(&SdrSettings::default(), Some(gone));
-            assert_eq!(answer.recv().unwrap(), Err(sdr::HELPER.to_string()));
+            let answer = sdr::start_search(&SdrSettings::default(), Some(gone), cw_sdr::REPLY_WAIT);
+            assert_eq!(answer.recv().unwrap(), Err(Fault::NoHelper));
             assert_eq!(sdr::HELPER_TOUCHES.with(Cell::get), 1);
         }
     }

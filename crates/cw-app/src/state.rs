@@ -39,6 +39,8 @@ pub struct ChannelView {
     pub revisions: Vec<AppliedRevision>,
     /// Zone warnings (T10.4): (end of the transmission, message), drawn as a marker.
     pub zone_marks: Vec<(f64, String)>,
+    /// Where the receiver was away, stream time: the row of the table has a `…` there (T44.41).
+    pub gaps: Vec<f64>,
     /// The newest "settled up to" time of the channel (T48.5): its text up to this stream time will not change any more.
     /// `None` while "revise as it goes" is not in force (the text has its ordinary look); with it in force, `NEG_INFINITY` until the first
     /// `Settled` event of the channel (all its text may still change), then the time of the event.
@@ -135,12 +137,14 @@ pub const LAST_WPM_KEEP_S: f64 = 20.0;
 pub const LAST_WPM_MAX: usize = 32;
 
 /// Everything the panels draw.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct AppState {
     /// Channels in order of opening.
     pub channels: Vec<ChannelView>,
     /// Spectrum history.
     pub waterfall: WfHistory,
+    /// The sound of the waterfall and the finer picture of a zoomed view (FUNC8).
+    pub zoomed: crate::wf_zoom::ZoomPicture,
     /// How long nothing is heard on the frequency of the radio (FUNC4.3), from the same rows.
     pub cq_here: cw_lang::cqplace::QuietHere,
     /// Where the confirmed tracks are, from the same spectrum rows: a click in the waterfall snaps to one (T39.67).
@@ -207,6 +211,8 @@ pub struct AppState {
     pub recording_s: Option<f64>,
     /// Stream time of the last decoded character that is not a space (the indicator of the reception state, T51.2).
     last_char_s: Option<f64>,
+    /// Where the line of the last outage of the receiver stands ([`AppState::note_outage`]).
+    outage_line_s: Option<f64>,
     /// Stream time of the start of the running recording.
     rec_start_s: Option<f64>,
     /// Characters decoded during the running recording.
@@ -344,6 +350,25 @@ impl AppState {
         self.stream_time_s = self.time_base_s;
         self.sound_s = self.time_base_s;
         self.time_base_s
+    }
+
+    /// The receiver came back at `t_s` after an outage: `line` parts the text of before from what comes. No text before it, no line; when nothing was
+    /// read since the outage before, its line gives way to this one.
+    pub(crate) fn note_outage(&mut self, t_s: f64, line: String) {
+        let Some(last) = self.last_char_s else {
+            return;
+        };
+        if let Some(before) = self.outage_line_s.replace(t_s) {
+            if last < before {
+                self.dividers
+                    .retain(|d| d.t_s.to_bits() != before.to_bits());
+            }
+        }
+        let at = self.dividers.partition_point(|d| d.t_s <= t_s);
+        self.dividers.insert(at, Divider { t_s, text: line });
+        for c in self.channels.iter_mut().filter(|c| !c.chars.is_empty()) {
+            c.gaps.push(t_s);
+        }
     }
 
     /// The stream time at which the running engine session began (0, or later for a file played over a capture).
@@ -564,6 +589,7 @@ impl AppState {
                 }
                 self.channels.push(ChannelView {
                     zone_marks: Vec::new(),
+                    gaps: Vec::new(),
                     id: channel,
                     freq_hz,
                     wpm: None,
@@ -909,8 +935,13 @@ impl AppState {
             }
             EngineEvent::Error(msg) => self.last_error = Some(msg),
             EngineEvent::DecoderStopped(msg) => self.decoder_failed = Some(msg),
-            EngineEvent::Spectrum { time_s, power } => {
+            EngineEvent::Spectrum {
+                time_s,
+                power,
+                sound,
+            } => {
                 self.sound_s = self.sound_s.max(time_s);
+                self.waterfall.row_no = self.zoomed.hear(&sound);
                 self.waterfall.push_row(&power, time_s);
                 // the letters stand on the columns of the picture, so they take its speed (from this row on when it changed)
                 self.letters.set_picture_speed(
@@ -1102,6 +1133,7 @@ impl AppState {
         self.sound_s = 0.0;
         self.overload_until_s = 0.0;
         self.last_char_s = None;
+        self.outage_line_s = None;
         self.time_base_s = 0.0;
         self.channel_base = 0;
         self.call_base = 0;
@@ -1188,6 +1220,7 @@ impl AppState {
             c.chars.clear();
             c.revisions.clear();
             c.zone_marks.clear();
+            c.gaps.clear();
         }
         self.unplaced.clear();
     }
@@ -1299,6 +1332,7 @@ impl AppState {
                 old.chars.append(&mut cur.chars);
                 old.revisions.append(&mut cur.revisions);
                 old.zone_marks.append(&mut cur.zone_marks);
+                old.gaps.append(&mut cur.gaps);
                 old.freq_hz = cur.freq_hz;
                 old.wpm = cur.wpm;
                 old.measured |= cur.measured;
@@ -1431,6 +1465,7 @@ pub(crate) mod tests {
                 s.apply(EngineEvent::Spectrum {
                     time_s: from + (f64::from(k) + 0.5) * 0.032,
                     power: vec![1e-6; 513],
+                    sound: Vec::new(),
                 });
             }
             for (k, &token) in cw_core::token::encode(text).unwrap().iter().enumerate() {
@@ -1548,6 +1583,7 @@ pub(crate) mod tests {
                 s.apply(EngineEvent::Spectrum {
                     time_s: (f64::from(k) + 0.5) * 0.032,
                     power: power.clone(),
+                    sound: Vec::new(),
                 });
             };
             for k in 0..200 {
@@ -1864,6 +1900,7 @@ pub(crate) mod tests {
         s.apply(EngineEvent::Spectrum {
             time_s: 0.1,
             power: vec![1e-6; 513],
+            sound: Vec::new(),
         });
         assert_eq!(s.waterfall.version(), 1);
     }
@@ -2073,7 +2110,7 @@ pub(crate) mod tests {
             let policy = crate::textpanel::Policy::default();
             crate::textpanel::table_rows(
                 &s.channels,
-                1.5,
+                &|t| 1.5 - t,
                 &policy,
                 false,
                 false,

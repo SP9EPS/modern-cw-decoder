@@ -189,6 +189,38 @@ fn worker_text_equals_direct_engine() {
         .any(|e| matches!(e, EngineEvent::ChannelClosed { .. })));
 }
 
+/// T44.42: an engine that was made on another thread gives the same events as one that `spawn` makes.
+#[test]
+fn an_engine_made_before_gives_the_same_events() {
+    let (data, _) = render(&scenario());
+    let source = || {
+        Box::new(VecSource {
+            data: data.clone(),
+            pos: 0,
+            block: 1000,
+            delay: Duration::ZERO,
+        })
+    };
+    // (the status tells how busy the thread is)
+    let tape = |rx: &Receiver<EngineEvent>| -> Vec<String> {
+        collect_until_closed(rx)
+            .iter()
+            .filter(|e| !matches!(e, EngineEvent::Status { .. }))
+            .map(|e| format!("{e:?}"))
+            .collect()
+    };
+    let made = std::thread::spawn(|| Engine::new(cfg()).unwrap());
+    let (_a, a) = Worker::with_engine(made.join().unwrap(), cfg(), source()).unwrap();
+    let (_b, b) = Worker::spawn(cfg(), source()).unwrap();
+    let a = tape(&a);
+    assert!(
+        a.iter().any(|e| e.starts_with("Char")),
+        "{} events",
+        a.len()
+    );
+    assert_eq!(a, tape(&b));
+}
+
 #[test]
 fn finished_source_ends_thread_and_stop_returns_at_once() {
     let src = VecSource {

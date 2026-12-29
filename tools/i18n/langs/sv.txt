@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | klicka: avkoda bara den här signalen
 menu_listen | Avkoda här
 menu_copy_freq | Kopiera frekvensen
+menu_zoom_here | Zooma in här
 meter_tip | Ställ in nivån så att topparna stannar under −6 dBFS
 overload | överstyrning
 wf_range_label | Vattenfallets kontrast
@@ -392,6 +393,9 @@ models_dir | Modellmapp
 context_files | Kontextfiler
 lm_path | Språkmodell
 scp_path | Anropssignaldatabas (MASTER.SCP)
+active_calls | Anropssignaler från vanlig trafik: {} ({}). De hjälper i CW utanför områdena Contest och DX.
+active_calls_one | Anropssignaler från vanlig trafik: {} ({}). De hjälper i CW vid mottagning av en station, utanför områdena Contest och DX.
+active_calls_bad | {} går inte att använda: avkodaren arbetar utan anropssignalerna från vanlig trafik.
 cty_path | Länder och zoner (cty.dat)
 lm_weight | Språkmodellens vikt
 call_bonus | Bonus för en känd anropssignal
@@ -467,12 +471,13 @@ about_contact | Kontakt
 about_license | Licens
 about_license_link | Apache-2.0 (filen LICENSE)
 about_repo | Kodarkiv
+repo_link_tip | GitHub: källkod, handbok och nedladdningar
 about_coffee | Bjud mig på en kaffe
 about_scp_label | Anropssignaldatabas
 about_scp_release | , version {}
 about_scp_missing | , inte inläst
 about_data_label | Tack
-about_rbn | Vid utvecklingen av avkodaren har data från Reverse Beacon Network ({}) använts.
+about_rbn | Vid utvecklingen av avkodaren har data från Reverse Beacon Network ({}) använts. Listan över anropssignaler från vanlig trafik gjordes av nätverkets spottar från 15 oktober till 25 november 2026.
 record_tip | Spela in ingångsljudet till en WAV-fil nu (vid behov). Det automatiska sessionsarkivet på disk slås på i inställningarna, på fliken Session.
 card_seen | hörd {}×
 record_page_tip | Spela in ingångsljudet till en WAV-fil nu (vid behov).
@@ -615,6 +620,8 @@ iq_status | IQ-fil: {} ({})
 open_wav_tip | Öppna en WAV-fil eller IQ-inspelning (24 bitar, samplingsfrekvens över 48 kHz eller spår från en inspelare). Vanlig 16-bitars stereo upp till 48 kHz öppnas som ljud, med erbjudandet ”Öppna som IQ”; inspelningen kan väljas tillsammans med sin .xattr-fil.
 card_to | till {}
 file_divider | — fil: {} —
+file_loading | laddar filen…
+file_loading_text | Laddar filen {}. Stopp avbryter.
 note_0 | Signal
 note_1 | Namn
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | En
 bar_many | Alla
 tab_rtty_none | Den här fliken har inga inställningar för RTTY.
 session_web_help | Sessionsjournalen laddar du ned själv; sidan skriver aldrig till disk på egen hand.
+usage_label | Skicka anonym användningsstatistik
+usage_help | Vi räknar bara hur sidan används. Servrarna finns i EU (PostHog). Vi samlar inte in IP-adresser, ljud, avkodad text eller anropssignaler.
 status_baud | =
 call_none | Min signal
 journal_btn | Ladda ned journal
@@ -811,6 +820,7 @@ tut_learn_page_text | Området Lära (Ctrl+4) tränar dig att läsa CW på gehö
 pick_input_btn | Välj ingång
 audio_settings_btn | Ljudinställningar
 decoder_settings_btn | Avkodarinställningar
+sdr_settings_btn | SDR-inställningar
 close_error_btn | Stäng (Esc)
 state_load_failed | Inläsningen misslyckades
 no_input_hint | Ingen ljudingång hittades. Anslut ett ljudkort eller radiogränssnittet och tryck på ”Uppdatera”.
@@ -854,9 +864,15 @@ stream_busy | upptagen, kanske används den av ett annat program
 stream_permission | ingen behörighet; kontrollera systemets mikrofoninställningar
 retry_load | Försök igen
 sc_wf_speed | + / − vattenfallets hastighet
+sc_wf_zoom | Ctrl+↑/↓ zooma vattenfallet in / ut
+sc_wf_move | Ctrl+←/→ flytta det inzoomade vattenfallet
+sc_wf_back | Ctrl+Home vattenfallet i valt område
 wf_speed_label | Hastighet
 wf_speed_unit | rader/s
 wf_speed_tip | + och − ändrar hastigheten medan vattenfallet syns
+wf_seen | visar ton {}–{} Hz, bredd {} Hz
+wf_view_tip | Ctrl+hjul: zooma. Dra: flytta.
+wf_back_to | Tillbaka till {} Hz
 card_swap | Byt
 card_swap_tip | Byter plats på CQ-stationen (run) och den som ropar i detta utbyte (tangent X)
 card_swapped | bytt för hand (X ångrar)
@@ -962,9 +978,15 @@ sdr_src_card | Ljudkort eller fil
 sdr_src_sdr | SDR-mottagare
 sdr_receiver | Mottagare
 sdr_searching | söker efter mottagare…
+sdr_found | hittade: {}
+sdr_found_pick | välj i listan
+sdr_found_source | ställ in {}: {}
 sdr_demo | Demo (simulerad mottagare)
-sdr_no_helper | SDR-hjälpprogrammet ligger inte bredvid programmet. SoapySDR och hjälpprogrammet installeras som SDR.md beskriver.
+sdr_no_helper | SDR-hjälpprogrammet ligger inte i mappen sdr bredvid programmet. SoapySDR och hjälpprogrammet installeras som sdr\SDR.md beskriver.
 sdr_no_device | Hjälpprogrammet ser ingen SDR-mottagare. Anslut en och tryck på Uppdatera.
+sdr_not_seen | Mottagaren {} syns inte. Är den ansluten? Använder ett annat program den?
+sdr_not_opened | Mottagaren {} gick inte att öppna. Använder ett annat program den? ({})
+sdr_helper_failed | SDR-hjälpprogrammet fungerar inte. Är cw-sdr-soapy från detta paket? Använder ett annat program mottagaren? Hjälp: sdr\SDR.md ({})
 sdr_dial | Frekvens (kHz)
 sdr_dial_tip | Mottagarens frekvens, som på en radio: en signal 700 Hz över den hörs som en ton på 700 Hz. Skriv kHz eller lägg till en enhet (7,03 MHz).
 sdr_dial_bad | Ingen frekvens: skriv kHz, till exempel 7030.
@@ -989,6 +1011,7 @@ sdr_link_running | tar emot
 sdr_link_stuck | svarar inte
 sdr_link_reconnecting | enheten förlorad, öppnar igen
 sdr_link_ended | avslutad
+sdr_opening | Öppnar SDR-mottagaren. Det kan ta några sekunder; Stopp avbryter.
 sdr_lost | förlorade ramar: {}
 sdr_rf | Ton {} Hz = RF {} kHz
 sdr_rec | Spela in IQ
@@ -1013,6 +1036,7 @@ band_click_tip | Klicka på bilden eller på en signal i tabellen för att lyssn
 band_volume | Volym
 band_empty | Inga signaler än. En signal visas när den har nycklats några sekunder.
 band_stopped | Stoppad {}: de sista texterna står kvar till nästa start.
+band_stopped_opening | Stoppad {}: de sista texterna står kvar tills mottagaren har öppnats.
 band_col_freq | Frekvens (kHz)
 band_col_snr | SNR
 band_col_state | Status

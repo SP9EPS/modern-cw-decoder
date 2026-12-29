@@ -72,6 +72,12 @@ pub enum Action {
     LearnSpeed,
     /// `+` and `-`: the speed of the horizontal waterfall, one column a second more or less (T38.16); the number of steps.
     WfSpeed(i32),
+    /// `Ctrl` with `Up`/`Down`: the waterfall is zoomed in (1) or out (-1) about the station that is heard (FUNC8).
+    WfZoom(i32),
+    /// `Ctrl` with `Left`/`Right`: the view of the waterfall moves down (-1) or up (1) the band.
+    WfMove(i32),
+    /// `Ctrl+Home`: the waterfall is back at the span of the setting.
+    WfBack,
     /// `Z`: "Magic selection" (M50, T50.7) opens with the last 6 s round the tuning, or closes. While it is open the arrows move the
     /// rectangle (`Shift` resizes it), `Enter` confirms, `Space` plays, `S` is the speed and `Esc` closes.
     Magnify,
@@ -102,7 +108,7 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const NONE: Modifiers = Modifiers::NONE;
 
 /// The shortcuts, in the order of the list. The page has the same table in `web/app.js`.
-pub const ENTRIES: [Entry; 40] = [
+pub const ENTRIES: [Entry; 43] = [
     Entry {
         press: (Key::Enter, Modifiers { shift: true, ..CMD }),
         action: Some(Action::StartStop),
@@ -314,6 +320,24 @@ pub const ENTRIES: [Entry; 40] = [
         keys: "+ / −",
     },
     Entry {
+        press: (Key::ArrowUp, CMD),
+        action: Some(Action::WfZoom(1)),
+        text: |s| s.sc_wf_zoom,
+        keys: "Ctrl+↑/↓",
+    },
+    Entry {
+        press: (Key::ArrowRight, CMD),
+        action: Some(Action::WfMove(1)),
+        text: |s| s.sc_wf_move,
+        keys: "Ctrl+←/→",
+    },
+    Entry {
+        press: (Key::Home, CMD),
+        action: Some(Action::WfBack),
+        text: |s| s.sc_wf_back,
+        keys: "Ctrl+Home",
+    },
+    Entry {
         press: (Key::Z, NONE),
         action: Some(Action::Magnify),
         text: |s| s.sc_magnify,
@@ -375,6 +399,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
     }
     let step = if modifiers.shift { 5.0 } else { 1.0 };
     let area = modifiers.command || modifiers.alt;
+    let view = modifiers.command && !modifiers.alt && !modifiers.shift;
     match key {
         Key::Enter if modifiers.command && modifiers.shift => Some(Action::StartStop),
         Key::Enter if modifiers.command && !modifiers.alt => Some(Action::TuneNext),
@@ -418,6 +443,11 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
         }
         Key::Plus | Key::Equals if !modifiers.command && !modifiers.alt => Some(Action::WfSpeed(1)),
         Key::Minus if !modifiers.command && !modifiers.alt => Some(Action::WfSpeed(-1)),
+        Key::ArrowUp if view => Some(Action::WfZoom(1)),
+        Key::ArrowDown if view => Some(Action::WfZoom(-1)),
+        Key::ArrowLeft if view => Some(Action::WfMove(-1)),
+        Key::ArrowRight if view => Some(Action::WfMove(1)),
+        Key::Home if view => Some(Action::WfBack),
         Key::OpenBracket if !modifiers.command && !modifiers.alt => Some(Action::LearnLag(-1)),
         Key::CloseBracket if !modifiers.command && !modifiers.alt => Some(Action::LearnLag(1)),
         Key::R if !modifiers.command && !modifiers.alt && !modifiers.shift => {
@@ -467,7 +497,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
 }
 
 /// The keys `action_for` knows about, in the order they are polled.
-pub const KEYS: [Key; 38] = [
+pub const KEYS: [Key; 42] = [
     Key::Enter,
     Key::F1,
     Key::Backspace,
@@ -485,6 +515,9 @@ pub const KEYS: [Key; 38] = [
     Key::X,
     Key::ArrowLeft,
     Key::ArrowRight,
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::Home,
     Key::End,
     Key::PageUp,
     Key::PageDown,
@@ -504,6 +537,7 @@ pub const KEYS: [Key; 38] = [
     Key::K,
     Key::H,
     Key::Z,
+    Key::V,
     Key::Q,
     Key::Space,
 ];
@@ -547,6 +581,40 @@ mod tests {
         assert!(ENTRIES
             .iter()
             .any(|e| e.press == (Key::Plus, none) && e.action == Some(Action::WfSpeed(1))));
+    }
+
+    /// The key of every line of the list arrives the way a pressed key does: a key that is not in [`KEYS`] is dropped before `action_for` is asked
+    /// (Ctrl with Up, Down and Home, and V did nothing).
+    #[test]
+    fn the_key_of_every_line_of_the_list_arrives() {
+        for e in ENTRIES.iter().filter(|e| e.action.is_some()) {
+            let (key, modifiers) = e.press;
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut got = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                got = crate::app::pressed_keys(ui.ctx())
+                    .into_iter()
+                    .filter_map(|(k, m)| action_for(k, m, false))
+                    .collect();
+            });
+            out.textures_delta.clear();
+            assert_eq!(
+                got,
+                e.action.iter().cloned().collect::<Vec<_>>(),
+                "{}",
+                e.keys
+            );
+        }
     }
 
     #[test]

@@ -195,6 +195,7 @@ fn context(rolling: bool) -> ContextConfig {
     let base = ContextConfig {
         lm_path: root().join("models/lm-v1.json"),
         scp_path: Some(root().join("databases/MASTER.SCP")),
+        active_path: None,
         lm_weight: 0.1,
         call_bonus: 4.0,
         profile: ContextProfile::General,
@@ -303,7 +304,7 @@ fn listen(scene: &Scene, audio: &[f32]) -> Run {
                     chars: 0,
                     lists: (run.lists.len() - 1, 0),
                 }),
-                EngineEvent::Spectrum { time_s, power } => {
+                EngineEvent::Spectrum { time_s, power, .. } => {
                     let group = rows * u64::from(speed) * 256 / 8000;
                     rows += 1;
                     if pending.is_none_or(|(g, _)| g != group) {

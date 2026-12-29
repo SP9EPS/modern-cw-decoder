@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | 点击：只解码这个信号
 menu_listen | 在此解码
 menu_copy_freq | 复制频率
+menu_zoom_here | 在此放大
 meter_tip | 调整电平，使峰值保持在 −6 dBFS 以下
 overload | 过载
 wf_range_label | 瀑布图对比度
@@ -392,6 +393,9 @@ models_dir | 模型文件夹
 context_files | 上下文文件
 lm_path | 语言模型
 scp_path | 呼号库（MASTER.SCP）
+active_calls | 日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区帮助CW解码。
+active_calls_one | 日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区，接收单个电台时帮助CW解码。
+active_calls_bad | 无法使用 {}：解码器在没有日常通联呼号的情况下工作。
 cty_path | 国家与分区（cty.dat）
 lm_weight | 语言模型权重
 call_bonus | 已知呼号加分
@@ -467,12 +471,13 @@ about_contact | 联系方式
 about_license | 许可证
 about_license_link | Apache-2.0（LICENSE 文件）
 about_repo | 代码库
+repo_link_tip | GitHub：源代码、使用说明和下载
 about_coffee | 请我喝杯咖啡
 about_scp_label | 呼号数据库
 about_scp_release | ，版本 {}
 about_scp_missing | ，未加载
 about_data_label | 致谢
-about_rbn | 开发解码器时使用了 Reverse Beacon Network（{}）的数据。
+about_rbn | 开发解码器时使用了 Reverse Beacon Network（{}）的数据。日常通联的呼号列表由该网络2026年10月15日至11月25日的报点制成。
 record_tip | 立即把输入音频录成 WAV 文件（按需）。磁盘上的自动会话存档在设置的“会话”选项卡中开启。
 card_seen | 听到 {} 次
 record_page_tip | 立即把输入音频录成 WAV 文件（按需）。
@@ -615,6 +620,8 @@ iq_status | IQ 文件：{}（{}）
 open_wav_tip | 打开 WAV 文件或 IQ 录音（24 位、采样率高于 48 kHz，或带有录音程序的标记）。48 kHz 以内的普通 16 位立体声作为声音打开，并提供“作为 IQ 打开”；录音可以连同它的 .xattr 文件一起选择。
 card_to | 发给 {}
 file_divider | — 文件：{} —
+file_loading | 正在加载文件…
+file_loading_text | 正在加载文件 {}。按“停止”可中断。
 note_0 | 呼号
 note_1 | 姓名
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | 单个
 bar_many | 全部
 tab_rtty_none | 此选项卡没有 RTTY 的设置。
 session_web_help | 会话日志由你自己下载；页面从不自行写入磁盘。
+usage_label | 发送匿名使用统计
+usage_help | 我们只统计页面的使用情况。服务器位于欧盟（PostHog）。我们不收集 IP 地址、音频、解码文本或呼号。
 status_baud | =
 call_none | 我的呼号
 journal_btn | 下载日志
@@ -811,6 +820,7 @@ tut_learn_page_text | 学习区（Ctrl+4）在实时信号上听抄 CW：解码�
 pick_input_btn | 选择输入
 audio_settings_btn | 音频设置
 decoder_settings_btn | 解码器设置
+sdr_settings_btn | SDR 设置
 close_error_btn | 关闭（Esc）
 state_load_failed | 加载失败
 no_input_hint | 未找到音频输入。请连接声卡或电台接口，然后按“刷新”。
@@ -854,9 +864,15 @@ stream_busy | 正忙，可能被其他程序占用
 stream_permission | 没有权限；请检查系统的麦克风设置
 retry_load | 重试
 sc_wf_speed | + / − 瀑布图速度
+sc_wf_zoom | Ctrl+↑/↓ 放大 / 缩小瀑布图
+sc_wf_move | Ctrl+←/→ 移动放大的瀑布图
+sc_wf_back | Ctrl+Home 瀑布图恢复所选范围
 wf_speed_label | 速度
 wf_speed_unit | 行/秒
 wf_speed_tip | 瀑布图显示时，+ 和 − 更改速度
+wf_seen | 显示音调 {}–{} Hz，宽 {} Hz
+wf_view_tip | Ctrl+滚轮：缩放。拖动：移动。
+wf_back_to | 返回 {} Hz
 card_swap | 对调
 card_swap_tip | 对调本次通联中的 CQ 电台与呼叫电台（按键 X）
 card_swapped | 已手动对调（X 撤销）
@@ -962,9 +978,15 @@ sdr_src_card | 声卡或文件
 sdr_src_sdr | SDR 接收机
 sdr_receiver | 接收机
 sdr_searching | 正在查找接收机…
+sdr_found | 已找到：{}
+sdr_found_pick | 请从列表中选择
+sdr_found_source | 设置{}：{}
 sdr_demo | 演示（模拟接收机）
-sdr_no_helper | 程序旁边没有 SDR 辅助程序。请按 SDR.md 安装 SoapySDR 和辅助程序。
+sdr_no_helper | 程序旁边的 sdr 文件夹中没有 SDR 辅助程序。请按 sdr\SDR.md 安装 SoapySDR 和辅助程序。
 sdr_no_device | 辅助程序没有发现 SDR 接收机。请连接后点击“刷新”。
+sdr_not_seen | 找不到接收机 {}。是否已连接？是否被其他程序占用？
+sdr_not_opened | 无法打开接收机 {}。是否被其他程序占用？({})
+sdr_helper_failed | SDR 辅助程序无法工作。cw-sdr-soapy 是否来自本软件包？接收机是否被其他程序占用？说明：sdr\SDR.md ({})
 sdr_dial | 频率（kHz）
 sdr_dial_tip | 接收机的频率，与电台相同：位于频率 + 700 Hz 的信号听起来是 700 Hz 的音调。输入 kHz，或加上单位（7.03 MHz）。
 sdr_dial_bad | 不是频率：请输入 kHz，例如 7030。
@@ -989,6 +1011,7 @@ sdr_link_running | 正在接收
 sdr_link_stuck | 无响应
 sdr_link_reconnecting | 设备丢失，正在重新打开
 sdr_link_ended | 已结束
+sdr_opening | 正在打开 SDR 接收机。可能需要几秒钟；按“停止”可中断。
 sdr_lost | 丢失帧数：{}
 sdr_rf | 音调 {} Hz = 射频 {} kHz
 sdr_rec | 录制 IQ
@@ -1013,6 +1036,7 @@ band_click_tip | 点击图像或表中的信号即可收听。
 band_volume | 音量
 band_empty | 还没有信号。信号被键控几秒后会列入表中。
 band_stopped | 已停止 {}：最后的文字保留到下次开始。
+band_stopped_opening | 已停止 {}：最后的文字保留到接收机打开。
 band_col_freq | 频率（kHz）
 band_col_snr | SNR
 band_col_state | 状态

@@ -482,6 +482,9 @@ pub struct Strings {
     /// Line of the shortcut list (keys and what they do).
     pub sc_text_size: &'static str,
     pub sc_wf_speed: &'static str,
+    pub sc_wf_zoom: &'static str,
+    pub sc_wf_move: &'static str,
+    pub sc_wf_back: &'static str,
     /// Settings tab.
     pub tab_audio: &'static str,
     /// Settings tab.
@@ -695,6 +698,12 @@ pub struct Strings {
     pub lm_path: &'static str,
     /// Label.
     pub scp_path: &'static str,
+    /// Line under the callsign database (T67.68): the callsigns of ordinary traffic, how many and from which days.
+    pub active_calls: &'static str,
+    /// The same while the list is only for the decoder of one station (`cw_engine::ACTIVE_CALLS_FOR_MANY`).
+    pub active_calls_one: &'static str,
+    /// The same when their file cannot be used.
+    pub active_calls_bad: &'static str,
     /// Label.
     pub cty_path: &'static str,
     /// Label.
@@ -887,6 +896,7 @@ pub struct Strings {
     pub menu_listen: &'static str,
     /// Context menu entry.
     pub menu_copy_freq: &'static str,
+    pub menu_zoom_here: &'static str,
     /// Tooltip of the level meter.
     pub meter_tip: &'static str,
     /// Warning of the level meter.
@@ -1377,6 +1387,8 @@ pub struct Strings {
     pub about_license_link: &'static str,
     /// Label of the repository line.
     pub about_repo: &'static str,
+    /// Hover text and screen reader name of the link to the repository in the status bar (T39.68).
+    pub repo_link_tip: &'static str,
     /// Button that opens the Buy Me a Coffee page (hidden while the address is empty).
     pub about_coffee: &'static str,
     /// Label of the callsign database row of the About tab (Super Check Partial).
@@ -1561,6 +1573,11 @@ pub struct Strings {
     pub wf_speed_label: &'static str,
     pub wf_speed_unit: &'static str,
     pub wf_speed_tip: &'static str,
+    pub wf_seen: &'static str,
+    /// The tooltip of the picture (FUNC8): how it is zoomed and moved.
+    pub wf_view_tip: &'static str,
+    /// Over the sign of a station at the edge of the picture: what a click does (its tone, Hz).
+    pub wf_back_to: &'static str,
     /// Waterfall look and animation text (T39.22).
     pub wf_bloom_label: &'static str,
     /// Waterfall look and animation text (T39.22).
@@ -1874,6 +1891,8 @@ pub struct Strings {
     pub card_to: &'static str,
     /// Line in the transcript where a file starts to play over the text of a sound-card capture (`{}` = the file name).
     pub file_divider: &'static str,
+    pub file_loading: &'static str,
+    pub file_loading_text: &'static str,
     /// The rules of a contest: a CW decoder is assistance (Assisted category); the name of the contest is the argument.
     pub rule_assisted: &'static str,
     /// The rules of a contest: multi-channel decoders are forbidden outside Unlimited.
@@ -1969,6 +1988,8 @@ pub struct Strings {
     pub audio_settings_btn: &'static str,
     /// Error banner button: opens the Decoder tab of the settings (T39.44).
     pub decoder_settings_btn: &'static str,
+    /// The button of the error banner for a fault of the SDR.
+    pub sdr_settings_btn: &'static str,
     /// Error banner button: closes the banner (Esc too) (T39.44).
     pub close_error_btn: &'static str,
     /// The short text of a missing audio input in the error banner (S-10).
@@ -2008,9 +2029,19 @@ pub struct Strings {
     pub sdr_receiver: &'static str,
     /// Beside the turning wheel while the receivers are looked for.
     pub sdr_searching: &'static str,
+    /// In its place after the search: `{}` = the receivers it found; then what is still to do (`{}` = `sdr_source`, `sdr_src_sdr`).
+    pub sdr_found: &'static str,
+    pub sdr_found_pick: &'static str,
+    pub sdr_found_source: &'static str,
     pub sdr_demo: &'static str,
     pub sdr_no_helper: &'static str,
     pub sdr_no_device: &'static str,
+    /// The chosen receiver is not among those the helper sees: its name.
+    pub sdr_not_seen: &'static str,
+    /// The first opening of a receiver failed: its name and the words of the driver.
+    pub sdr_not_opened: &'static str,
+    /// The helper did not start, did not answer or has ended; `{}`: the technical words.
+    pub sdr_helper_failed: &'static str,
     pub sdr_dial: &'static str,
     pub sdr_dial_tip: &'static str,
     pub sdr_dial_bad: &'static str,
@@ -2041,6 +2072,8 @@ pub struct Strings {
     pub sdr_link_stuck: &'static str,
     pub sdr_link_reconnecting: &'static str,
     pub sdr_link_ended: &'static str,
+    /// The empty text area while a receiver is being opened.
+    pub sdr_opening: &'static str,
     pub sdr_lost: &'static str,
     pub sdr_rf: &'static str,
     pub sdr_rec: &'static str,
@@ -2067,6 +2100,8 @@ pub struct Strings {
     pub band_volume: &'static str,
     pub band_empty: &'static str,
     pub band_stopped: &'static str,
+    /// [`Strings::band_stopped`] while the next receiver is being opened.
+    pub band_stopped_opening: &'static str,
     pub band_col_freq: &'static str,
     pub band_col_snr: &'static str,
     pub band_col_state: &'static str,
@@ -2642,6 +2677,9 @@ impl Strings {
             ("sc_sdr_dial".to_string(), self.sc_sdr_dial),
             ("sc_text_size".to_string(), self.sc_text_size),
             ("sc_wf_speed".to_string(), self.sc_wf_speed),
+            ("sc_wf_zoom".to_string(), self.sc_wf_zoom),
+            ("sc_wf_move".to_string(), self.sc_wf_move),
+            ("sc_wf_back".to_string(), self.sc_wf_back),
             ("tab_audio".to_string(), self.tab_audio),
             ("tab_decoder".to_string(), self.tab_decoder),
             ("tab_context".to_string(), self.tab_context),
@@ -2779,6 +2817,9 @@ impl Strings {
             ("context_files".to_string(), self.context_files),
             ("lm_path".to_string(), self.lm_path),
             ("scp_path".to_string(), self.scp_path),
+            ("active_calls".to_string(), self.active_calls),
+            ("active_calls_one".to_string(), self.active_calls_one),
+            ("active_calls_bad".to_string(), self.active_calls_bad),
             ("cty_path".to_string(), self.cty_path),
             ("lm_weight".to_string(), self.lm_weight),
             ("call_bonus".to_string(), self.call_bonus),
@@ -2947,6 +2988,7 @@ impl Strings {
             ("click_listen_tip".to_string(), self.click_listen_tip),
             ("menu_listen".to_string(), self.menu_listen),
             ("menu_copy_freq".to_string(), self.menu_copy_freq),
+            ("menu_zoom_here".to_string(), self.menu_zoom_here),
             ("meter_tip".to_string(), self.meter_tip),
             ("overload".to_string(), self.overload),
             ("wf_range_label".to_string(), self.wf_range_label),
@@ -3298,9 +3340,15 @@ impl Strings {
             ("sdr_src_sdr".to_string(), self.sdr_src_sdr),
             ("sdr_receiver".to_string(), self.sdr_receiver),
             ("sdr_searching".to_string(), self.sdr_searching),
+            ("sdr_found".to_string(), self.sdr_found),
+            ("sdr_found_pick".to_string(), self.sdr_found_pick),
+            ("sdr_found_source".to_string(), self.sdr_found_source),
             ("sdr_demo".to_string(), self.sdr_demo),
             ("sdr_no_helper".to_string(), self.sdr_no_helper),
             ("sdr_no_device".to_string(), self.sdr_no_device),
+            ("sdr_not_seen".to_string(), self.sdr_not_seen),
+            ("sdr_not_opened".to_string(), self.sdr_not_opened),
+            ("sdr_helper_failed".to_string(), self.sdr_helper_failed),
             ("sdr_dial".to_string(), self.sdr_dial),
             ("sdr_dial_tip".to_string(), self.sdr_dial_tip),
             ("sdr_dial_bad".to_string(), self.sdr_dial_bad),
@@ -3328,6 +3376,7 @@ impl Strings {
                 self.sdr_link_reconnecting,
             ),
             ("sdr_link_ended".to_string(), self.sdr_link_ended),
+            ("sdr_opening".to_string(), self.sdr_opening),
             ("sdr_lost".to_string(), self.sdr_lost),
             ("sdr_rf".to_string(), self.sdr_rf),
             ("sdr_rec".to_string(), self.sdr_rec),
@@ -3353,6 +3402,10 @@ impl Strings {
             ("band_volume".to_string(), self.band_volume),
             ("band_empty".to_string(), self.band_empty),
             ("band_stopped".to_string(), self.band_stopped),
+            (
+                "band_stopped_opening".to_string(),
+                self.band_stopped_opening,
+            ),
             ("band_col_freq".to_string(), self.band_col_freq),
             ("band_col_snr".to_string(), self.band_col_snr),
             ("band_col_state".to_string(), self.band_col_state),
@@ -3392,6 +3445,7 @@ impl Strings {
                 "decoder_settings_btn".to_string(),
                 self.decoder_settings_btn,
             ),
+            ("sdr_settings_btn".to_string(), self.sdr_settings_btn),
             ("close_error_btn".to_string(), self.close_error_btn),
             ("input_short".to_string(), self.input_short),
             ("input_stream_error".to_string(), self.input_stream_error),
@@ -3437,6 +3491,8 @@ impl Strings {
             ),
             ("rule_assisted".to_string(), self.rule_assisted),
             ("file_divider".to_string(), self.file_divider),
+            ("file_loading".to_string(), self.file_loading),
+            ("file_loading_text".to_string(), self.file_loading_text),
             ("card_to".to_string(), self.card_to),
             ("no_file_dialog".to_string(), self.no_file_dialog),
             ("iq_title".to_string(), self.iq_title),
@@ -3661,6 +3717,9 @@ impl Strings {
             ("wf_speed_label".to_string(), self.wf_speed_label),
             ("wf_speed_unit".to_string(), self.wf_speed_unit),
             ("wf_speed_tip".to_string(), self.wf_speed_tip),
+            ("wf_seen".to_string(), self.wf_seen),
+            ("wf_view_tip".to_string(), self.wf_view_tip),
+            ("wf_back_to".to_string(), self.wf_back_to),
             ("wf_bloom_label".to_string(), self.wf_bloom_label),
             ("wf_edge_label".to_string(), self.wf_edge_label),
             ("wf_labels_label".to_string(), self.wf_labels_label),
@@ -3741,6 +3800,7 @@ impl Strings {
             ("about_data_label".to_string(), self.about_data_label),
             ("about_rbn".to_string(), self.about_rbn),
             ("about_repo".to_string(), self.about_repo),
+            ("repo_link_tip".to_string(), self.repo_link_tip),
             ("about_license_link".to_string(), self.about_license_link),
             ("about_license".to_string(), self.about_license),
             ("about_contact".to_string(), self.about_contact),

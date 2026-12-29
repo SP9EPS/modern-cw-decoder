@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | klik: dekódovat jen tento signál
 menu_listen | Dekódovat tady
 menu_copy_freq | Kopírovat kmitočet
+menu_zoom_here | Přiblížit zde
 meter_tip | Nastavte úroveň tak, aby špičky zůstaly pod −6 dBFS
 overload | přebuzení
 wf_range_label | Kontrast vodopádu
@@ -392,6 +393,9 @@ models_dir | Složka s modely
 context_files | Soubory kontextu
 lm_path | Jazykový model
 scp_path | Databáze značek (MASTER.SCP)
+active_calls | Značky z běžného provozu: {} ({}). Pomáhají v CW mimo oblasti Contest a DX.
+active_calls_one | Značky z běžného provozu: {} ({}). Pomáhají v CW při příjmu jedné stanice, mimo oblasti Contest a DX.
+active_calls_bad | Soubor {} nelze použít: dekodér pracuje bez značek z běžného provozu.
 cty_path | Země a zóny (cty.dat)
 lm_weight | Váha jazykového modelu
 call_bonus | Bonus za známou značku
@@ -467,12 +471,13 @@ about_contact | Kontakt
 about_license | Licence
 about_license_link | Apache-2.0 (soubor LICENSE)
 about_repo | Repozitář
+repo_link_tip | GitHub: zdrojový kód, příručka a soubory ke stažení
 about_coffee | Kupte mi kávu
 about_scp_label | Databáze volacích značek
 about_scp_release | , vydání {}
 about_scp_missing | , nenačtena
 about_data_label | Poděkování
-about_rbn | Při vývoji dekodéru byla použita data sítě Reverse Beacon Network ({}).
+about_rbn | Při vývoji dekodéru byla použita data sítě Reverse Beacon Network ({}). Seznam značek z běžného provozu vznikl z jejích spotů od 15. října do 25. listopadu 2026.
 record_tip | Nahraje vstupní zvuk nyní do souboru WAV (na požádání). Automatický archiv relací na disku se zapíná v nastavení na kartě Relace.
 card_seen | slyšeno {}×
 record_page_tip | Nahraje vstupní zvuk nyní do souboru WAV (na požádání).
@@ -615,6 +620,8 @@ iq_status | Soubor IQ: {} ({})
 open_wav_tip | Otevřít soubor WAV nebo záznam IQ (24 bitů, vzorkovací kmitočet nad 48 kHz nebo stopy rekordéru). Obyčejné 16bitové stereo do 48 kHz se otevře jako zvuk s nabídkou „Otevřít jako IQ“; záznam lze vybrat spolu s jeho souborem .xattr.
 card_to | pro {}
 file_divider | — soubor: {} —
+file_loading | načítám soubor…
+file_loading_text | Načítám soubor {}. Stop to přeruší.
 note_0 | Značka
 note_1 | Jméno
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | Jeden
 bar_many | Všechny
 tab_rtty_none | Tato karta nemá nastavení pro RTTY.
 session_web_help | Deník relace si stahujete sami; stránka sama nikdy nezapisuje na disk.
+usage_label | Odesílat anonymní statistiky používání
+usage_help | Počítáme jen to, jak se stránka používá. Servery jsou v EU (PostHog). Neshromažďujeme IP adresy, zvuk, dekódovaný text ani volací značky.
 status_baud | =
 call_none | Moje značka
 journal_btn | Stáhnout deník
@@ -811,6 +820,7 @@ pick_input_btn | Vybrat vstup
 tut_learn_page_text | Oblast Výuka (Ctrl+4) učí číst CW poslechem na živých signálech: dekodér je klíč k odpovědím. Zapněte Poslech, nasaďte si sluchátka, poslouchejte a čtěte sami. Text se odkryje se zpožděním (do té doby jsou to tečky •), R ukáže vše, « 5 s zopakuje posledních pár sekund. Potřebujete zvukovou kartu; soubory a SDR tu poslech nemají.
 audio_settings_btn | Nastavení zvuku
 decoder_settings_btn | Nastavení dekodéru
+sdr_settings_btn | Nastavení SDR
 close_error_btn | Zavřít (Esc)
 state_load_failed | Chyba načítání
 no_input_hint | Nebyl nalezen žádný zvukový vstup. Připojte zvukovou kartu nebo rozhraní rádia a stiskněte „Obnovit“.
@@ -854,9 +864,15 @@ stream_busy | obsazený, možná ho používá jiný program
 stream_permission | chybí oprávnění; zkontrolujte nastavení mikrofonu v systému
 retry_load | Zkusit znovu
 sc_wf_speed | + / − rychlost vodopádu
+sc_wf_zoom | Ctrl+↑/↓ přiblížit / oddálit vodopád
+sc_wf_move | Ctrl+←/→ posunout přiblížený vodopád
+sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu
 wf_speed_label | Rychlost
 wf_speed_unit | řádk./s
 wf_speed_tip | + a − mění rychlost, dokud je vidět vodopád
+wf_seen | vidět tón {}–{} Hz, šířka {} Hz
+wf_view_tip | Ctrl+kolečko: zoom. Tažení: posun.
+wf_back_to | Zpět na {} Hz
 card_swap | Prohodit
 card_swap_tip | Prohodí stanici CQ (run) a volajícího v této výměně (klávesa X)
 card_swapped | prohozeno ručně (X vrátí)
@@ -962,9 +978,15 @@ sdr_src_card | Zvuková karta nebo soubor
 sdr_src_sdr | Přijímač SDR
 sdr_receiver | Přijímač
 sdr_searching | hledám přijímače…
+sdr_found | nalezeno: {}
+sdr_found_pick | vyberte ze seznamu
+sdr_found_source | nastavte {}: {}
 sdr_demo | Ukázka (simulovaný přijímač)
-sdr_no_helper | Pomocný program SDR není vedle programu. SoapySDR a pomocník se instalují podle SDR.md.
+sdr_no_helper | Pomocný program SDR není ve složce sdr vedle programu. SoapySDR a pomocník se instalují podle sdr\SDR.md.
 sdr_no_device | Pomocník nevidí žádný přijímač SDR. Připojte ho a stiskněte Obnovit.
+sdr_not_seen | Přijímač {} není vidět. Je připojený? Používá ho jiný program?
+sdr_not_opened | Přijímač {} se nepodařilo otevřít. Používá ho jiný program? ({})
+sdr_helper_failed | Pomocný program SDR nefunguje. Je cw-sdr-soapy z tohoto balíku? Používá přijímač jiný program? Nápověda: sdr\SDR.md ({})
 sdr_dial | Kmitočet (kHz)
 sdr_dial_tip | Kmitočet přijímače jako na rádiu: signál o 700 Hz nad tímto kmitočtem je slyšet jako tón 700 Hz. Zadejte kHz nebo připište jednotku (7,03 MHz).
 sdr_dial_bad | To není kmitočet: zadejte kHz, například 7030.
@@ -989,6 +1011,7 @@ sdr_link_running | příjem
 sdr_link_stuck | neodpovídá
 sdr_link_reconnecting | zařízení ztraceno, otevírám znovu
 sdr_link_ended | ukončeno
+sdr_opening | Otevírám přijímač SDR. Může to trvat několik sekund; Stop to přeruší.
 sdr_lost | ztracené rámce: {}
 sdr_rf | Tón {} Hz = VF {} kHz
 sdr_rec | Nahrát IQ
@@ -1013,6 +1036,7 @@ band_click_tip | Kliknutím na obrázek nebo na signál v tabulce ho uslyšíte.
 band_volume | Hlasitost
 band_empty | Zatím žádné signály. Signál se objeví v seznamu, až je několik sekund klíčován.
 band_stopped | Zastaveno {}: poslední texty zůstanou do dalšího Startu.
+band_stopped_opening | Zastaveno {}: poslední texty zůstanou do otevření přijímače.
 band_col_freq | Kmitočet (kHz)
 band_col_snr | SNR
 band_col_state | Stav

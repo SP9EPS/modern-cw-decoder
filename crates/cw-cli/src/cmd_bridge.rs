@@ -11,7 +11,7 @@
 //! Only the operator's tune request sets the frequency: never while the radio transmits or does not say, within 0.1-60 MHz, read back after.
 //! No page is served and nothing is listened on but `127.0.0.1`; a page from another origin is served only when it is on `--allow-origin`.
 
-use crate::cmd_bridge_sdr::{parse_set, SdrBridge, SetFailure};
+use crate::cmd_bridge_sdr::{parse_set, SdrPlace, SetFailure};
 use crate::cmd_rig::{may_set, Where};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -68,7 +68,7 @@ pub struct BridgeArgs {
     /// Serve a receiver to the page (M44): the page polls its audio and state and sets the dial. Off by default.
     #[arg(long)]
     pub sdr: bool,
-    /// The receiver: `sim`, `file:PATH` or `helper:PROGRAM [ARGS]` (see `cw-cli sdr list`).
+    /// The receiver: `sim`, `file:PATH`, `helper` (the SDR helper that came with this program) or `helper:PROGRAM [ARGS]` (see `cw-cli sdr list`).
     #[arg(long, default_value = "sim", requires = "sdr")]
     pub sdr_device: String,
     /// The dial frequency the receiver starts on, Hz.
@@ -131,6 +131,22 @@ fn reply(status: u16, body: Value) -> Response {
     }
 }
 
+/// The number of the sample after the last one of a body of `/api/sdr/audio` (0 for a body that is not one).
+fn chunk_end(raw: &[u8]) -> u64 {
+    let start = raw.first_chunk::<8>().map_or(0, |b| u64::from_le_bytes(*b));
+    start + (raw.len().saturating_sub(16) / 2) as u64
+}
+
+/// The headers that tell the page the hour of a sample; a page of another origin may read it only when it is named.
+fn clock_headers(clock: Option<String>) -> Vec<(String, String)> {
+    clock.map_or_else(Vec::new, |c| {
+        vec![
+            ("X-CW-Clock".into(), c),
+            ("Access-Control-Expose-Headers".into(), "X-CW-Clock".into()),
+        ]
+    })
+}
+
 fn error(status: u16, why: &str) -> Response {
     reply(status, json!({ "error": why }))
 }
@@ -151,7 +167,7 @@ pub struct Bridge {
     rate_per_s: u32,
     inner: Mutex<Inner>,
     spots: Option<Spots>,
-    sdr: Option<SdrBridge>,
+    sdr: Option<SdrPlace>,
 }
 
 /// The spot server of the bridge and the node it answers as.
@@ -223,9 +239,18 @@ impl Bridge {
     }
 
     /// Adds the receiver the page polls (`/api/sdr/*`).
-    pub fn with_sdr(mut self, sdr: SdrBridge) -> Self {
+    pub fn with_sdr(mut self, sdr: SdrPlace) -> Self {
         self.sdr = Some(sdr);
         self
+    }
+
+    /// Whether the request has a key of `GET /api/sdr/key`. The key is kept (it serves every post until it runs out).
+    fn sdr_key_ok(&self, req: &Request) -> bool {
+        req.header("x-cw-sdr").is_some_and(|k| {
+            self.inner
+                .lock()
+                .is_ok_and(|inner| inner.sdr_keys.iter().any(|(x, _)| x == k))
+        })
     }
 
     /// `GET /api/spots/state`.
@@ -523,11 +548,12 @@ impl Bridge {
                         .split('&')
                         .find_map(|kv| kv.strip_prefix("since="))
                         .and_then(|v| v.parse::<u64>().ok());
+                    let raw = s.audio(since);
                     Response {
                         status: 200,
-                        headers: Vec::new(),
+                        headers: clock_headers(s.clock_before(chunk_end(&raw))),
                         body: String::new(),
-                        raw: Some(s.audio(since)),
+                        raw: Some(raw),
                     }
                 }
                 None => error(404, "sdr off"),
@@ -546,28 +572,27 @@ impl Bridge {
                     reply(200, json!({ "key": key }))
                 }
             }
-            ("POST", "/api/sdr/set") => {
-                let ok = req.header("x-cw-sdr").is_some_and(|k| {
-                    self.inner
-                        .lock()
-                        .is_ok_and(|inner| inner.sdr_keys.iter().any(|(x, _)| x == k))
-                });
-                match (&self.sdr, ok) {
-                    (None, _) => error(404, "sdr off"),
-                    (_, false) => error(403, "key"),
-                    (Some(s), true) => match parse_set(&req.body) {
-                        Ok(r) => match s.apply(&r) {
-                            Ok(now) => reply(
-                                200,
-                                json!({ "ok": true, "gain_db": now.gain_db, "agc": now.agc }),
-                            ),
-                            Err(SetFailure::Refused(why)) => error(409, &why),
-                            Err(SetFailure::NoAnswer) => error(504, "no answer"),
-                        },
-                        Err(why) => error(400, why),
+            ("POST", "/api/sdr/open") => match (&self.sdr, self.sdr_key_ok(req)) {
+                (None, _) => error(404, "sdr off"),
+                (_, false) => error(403, "key"),
+                // nothing can be chosen: the receiver is the one of the command line
+                (Some(s), true) => reply(200, json!({ "opening": s.open_again() })),
+            },
+            ("POST", "/api/sdr/set") => match (&self.sdr, self.sdr_key_ok(req)) {
+                (None, _) => error(404, "sdr off"),
+                (_, false) => error(403, "key"),
+                (Some(s), true) => match parse_set(&req.body) {
+                    Ok(r) => match s.apply(&r) {
+                        Ok(now) => reply(
+                            200,
+                            json!({ "ok": true, "gain_db": now.gain_db, "agc": now.agc }),
+                        ),
+                        Err(SetFailure::Refused(why)) => error(409, &why),
+                        Err(SetFailure::NoAnswer) => error(504, "no answer"),
                     },
-                }
-            }
+                    Err(why) => error(400, why),
+                },
+            },
             _ => error(405, "method"),
         };
         finish(r)
@@ -754,18 +779,22 @@ pub fn run(args: &BridgeArgs) -> Result<()> {
     }
     let mut sdr_line = None;
     if args.sdr {
-        let sdr = SdrBridge::start(
+        let sdr = SdrPlace::start(
             &args.sdr_device,
             args.sdr_dial,
             args.sdr_rate,
             args.sdr_gain,
             true,
         )
-        .map_err(|e| anyhow::anyhow!("receiver: {e}"))?;
-        sdr_line = Some(format!(
-            "sdr: {} on /api/sdr/ (audio of the dial frequency, state, settings)",
-            args.sdr_device
-        ));
+        .map_err(|e| anyhow::anyhow!(crate::cmd_bridge_sdr::start_fault(&e)))?;
+        sdr_line = Some(if sdr.no_device() {
+            "sdr: no receiver is seen. Is it plugged in? Start on the page tries again.".to_string()
+        } else {
+            format!(
+                "sdr: {} on /api/sdr/ (audio of the dial frequency, state, settings)",
+                args.sdr_device
+            )
+        });
         bridge = bridge.with_sdr(sdr);
     }
     let bridge = Arc::new(bridge);
@@ -1233,7 +1262,7 @@ mod tests {
 
     fn with_sdr() -> Bridge {
         let (b, _) = bridge(Some(false), true);
-        b.with_sdr(SdrBridge::start("sim", 7_030_000.0, 96_000, None, true).unwrap())
+        b.with_sdr(SdrPlace::start("sim", 7_030_000.0, 96_000, None, true).unwrap())
     }
 
     fn sdr_set(b: &Bridge, key: Option<&str>, body: &str) -> Response {
@@ -1282,6 +1311,20 @@ mod tests {
     }
 
     #[test]
+    fn the_hour_of_a_sample_is_a_header_a_page_of_another_origin_may_read() {
+        assert_eq!(clock_headers(None), []);
+        let h = clock_headers(Some("24000 1795867240.500".into()));
+        assert!(h.contains(&("X-CW-Clock".into(), "24000 1795867240.500".into())));
+        assert!(h.contains(&("Access-Control-Expose-Headers".into(), "X-CW-Clock".into())));
+        let mut raw = 512u64.to_le_bytes().to_vec();
+        raw.extend_from_slice(&[0; 8]);
+        assert_eq!(chunk_end(&raw), 512);
+        raw.extend_from_slice(&[0; 200]);
+        assert_eq!(chunk_end(&raw), 612);
+        assert_eq!(chunk_end(&[]), 0);
+    }
+
+    #[test]
     fn the_settings_need_a_session_key_and_a_checked_body() {
         let b = with_sdr();
         assert_eq!(sdr_set(&b, None, r#"{"dial_hz":7031000}"#).status, 403);
@@ -1315,6 +1358,29 @@ mod tests {
             dial = v["dial_hz"].as_f64().unwrap();
         }
         assert!((dial - 7_031_000.0).abs() < 0.5, "{dial}");
+    }
+
+    /// T44.41: the request to open the receiver again has the checks of the settings, and one that works is left alone.
+    #[test]
+    fn to_open_the_receiver_again_needs_a_session_key_and_leaves_one_that_works_alone() {
+        let post = |b: &Bridge, headers: &[(&str, &str)]| {
+            let mut r = get("/api/sdr/open", headers);
+            r.method = "POST".into();
+            b.handle(&r).unwrap()
+        };
+        let (without, _) = bridge(Some(false), true);
+        assert_eq!(post(&without, &[("x-cw-sdr", "x")]).status, 404);
+        let b = with_sdr();
+        assert_eq!(post(&b, &[]).status, 403);
+        assert_eq!(post(&b, &[("x-cw-sdr", "nope")]).status, 403);
+        assert_eq!(b.handle(&get("/api/sdr/open", &[])).unwrap().status, 405);
+        let k: Value =
+            serde_json::from_str(&b.handle(&get("/api/sdr/key", &[])).unwrap().body).unwrap();
+        let key = k["key"].as_str().unwrap();
+        let evil = [("x-cw-sdr", key), ("origin", "https://evil.example")];
+        assert_eq!(post(&b, &evil).status, 403);
+        let r = post(&b, &[("x-cw-sdr", key)]);
+        assert_eq!((r.status, r.body.as_str()), (200, r#"{"opening":false}"#));
     }
 
     #[test]

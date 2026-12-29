@@ -42,7 +42,7 @@ try {
   const box = await page.locator('#waterfall').boundingBox();
   await page.mouse.click(box.x + box.width * 0.2, box.y + 20, { button: 'right' });
   check('W7: the right button opens the menu', await page.isVisible('#wf-menu'));
-  check('W7: Decode here, Copy frequency, A place for CQ and Magic selection are in it', (await page.locator('#wf-menu button:visible').allTextContents()).join('|') === 'Dekoduj tutaj|Kopiuj częstotliwość|Miejsce na CQ|Magiczne zaznaczenie');
+  check('W7: Decode here, Copy frequency, Zoom in here, A place for CQ and Magic selection are in it', (await page.locator('#wf-menu button:visible').allTextContents()).join('|') === 'Dekoduj tutaj|Kopiuj częstotliwość|Przybliż tutaj|Miejsce na CQ|Magiczne zaznaczenie');
   await page.click('#wf-menu-listen');
   const heard = await freq();
   check('W7: Decode here tunes to a multiple of 5 Hz inside 200-3500 Hz', heard % 5 === 0 && heard >= 200 && heard <= 3500, `${heard}`);

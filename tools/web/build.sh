@@ -106,7 +106,7 @@ copy_models() {
   rm -rf web/dist/data
   mkdir -p web/dist/data
   # scowl-60.txt, its licence and cw-abbrev.txt: the word lists of the "revise as it goes" configuration (T48.10)
-  for f in MASTER.SCP cty.dat cty-LICENSE.txt scowl-60.txt scowl-LICENSE.txt cw-abbrev.txt; do
+  for f in MASTER.SCP active-calls.txt cty.dat cty-LICENSE.txt scowl-60.txt scowl-LICENSE.txt cw-abbrev.txt; do
     [ -f "databases/$f" ] && cp "databases/$f" web/dist/data/ || true
   done
   if [ "$scp_source" = site ]; then
@@ -134,7 +134,7 @@ if [ "$scp_source" = site ]; then
 fi
 printf "self.CW_BUILD = '%s';\nself.CW_MODEL = '%s';\n" "$commit" "$MODEL" > web/dist/build-id.js
 # the hashes of the files of the context: the service worker of the next build copies those that did not change from the cache of this one (T67.39)
-(cd web && for f in dist/models/lm-v1.json "dist/models/$ROLLING_LM" dist/data/scowl-60.txt dist/data/cw-abbrev.txt dist/data/MASTER.SCP; do
+(cd web && for f in dist/models/lm-v1.json "dist/models/$ROLLING_LM" dist/data/scowl-60.txt dist/data/cw-abbrev.txt dist/data/MASTER.SCP dist/data/active-calls.txt; do
   if [ -f "$f" ]; then sha256sum "$f"; fi
 done) | awk 'BEGIN { printf "self.CW_FILES = {" } { printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : " "), $2, $1 } END { print " };" }' >> web/dist/build-id.js
 echo "build id: $commit, model: $MODEL, callsign book: $scp_source"

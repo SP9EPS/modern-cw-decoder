@@ -23,7 +23,7 @@ mod server;
 mod sim;
 pub mod spec;
 
-pub use client::{Remote, RemoteDevice};
+pub use client::{wait_for_ended_helpers, Remote, RemoteDevice, CHILD_GRACE, REPLY_WAIT};
 pub use device::{Command, DeviceInfo, Frame, IqDevice, LateAnswer, Settings};
 pub use error::{DeviceError, SdrError};
 pub use file::FileDevice;

@@ -217,6 +217,11 @@ pub fn run(o: &Options) -> Report {
     let cwd0 = std::env::current_dir().unwrap_or_default();
     let (book, _) = crate::bookinfo::probe(&settings.scp_path, exe_dir().as_deref(), &cwd0);
     r.info("callsign book", &crate::bookinfo::selfcheck_line(&book));
+    let (list, _) = crate::bookinfo::probe_active(None, exe_dir().as_deref(), &cwd0);
+    r.info(
+        "callsigns of ordinary traffic",
+        &crate::bookinfo::selfcheck_active(&list),
+    );
     // models
     let models_dir = o.models_dir.clone().unwrap_or(settings.models_dir);
     let cwd = std::env::current_dir().unwrap_or_default();

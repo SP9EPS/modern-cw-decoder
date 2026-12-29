@@ -923,6 +923,7 @@ fn context_cfg(scp: Option<std::path::PathBuf>) -> cw_engine::ContextConfig {
         cty_path: None,
         lm_path: lm_path(),
         scp_path: scp,
+        active_path: None,
         lm_weight: 0.3,
         call_bonus: 2.0,
         profile: cw_engine::ContextProfile::General,
@@ -1640,6 +1641,7 @@ fn with_parts_equals_new() {
     let context = ContextConfig {
         lm_path: lm_path.clone(),
         scp_path: Some(scp_path.clone()),
+        active_path: None,
         lm_weight: 0.1,
         call_bonus: 4.0,
         profile: ContextProfile::General,

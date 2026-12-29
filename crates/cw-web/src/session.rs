@@ -18,6 +18,7 @@ use cw_core::token::token_str;
 use cw_decode::second::SecondReader;
 use cw_engine::engine::peak_dbfs as engine_peak_dbfs;
 use cw_engine::text_sink::{finish_line, write_event, write_tick};
+use cw_engine::utc::StreamClock;
 use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_engine::{
     scorer_from_parts_with_words, second_reader, AsciiLineSink, ChannelInfo, ContextConfig,
@@ -86,7 +87,9 @@ pub struct Session {
     /// The feed of spots for the logger (M41, T41.7c); `None` while the page has not asked for it.
     spots: Option<crate::spots::WebSpots>,
     book: Option<Arc<CallBook>>,
-    anchor_unix_s: Option<f64>,
+    /// The callsigns of ordinary traffic are in it (T67.68).
+    book_active: bool,
+    clock: Option<StreamClock>,
     freqs: BTreeMap<u32, f64>,
     /// The receive frequency the session was started or last configured with (a change retunes the cards, CRB2-1).
     rx_hz: f64,
@@ -235,6 +238,24 @@ struct LearnState {
     gap_version: u32,
 }
 
+/// Whether the book of a decoder with this configuration has the callsigns of ordinary traffic in it (T67.68): with the context of CW only.
+fn uses_active(config: &WebConfig, assets: &Assets) -> bool {
+    let many = config.mode == WebMode::Multi;
+    let context = config.context.as_ref();
+    config.decoder == WebDecoder::Neural
+        && context.is_some_and(|c| assets.uses_active(&c.profile, many))
+}
+
+/// The book of the cards and the alarms: that of the decoder.
+fn session_book(config: &WebConfig, assets: &Assets) -> Option<Arc<CallBook>> {
+    let context = config.context.as_ref();
+    let book = match context.filter(|_| uses_active(config, assets)) {
+        Some(c) => assets.book_for(&c.profile, config.mode == WebMode::Multi),
+        None => assets.book(),
+    };
+    book.map(Arc::new)
+}
+
 /// The context of the CW decoder and the data it is made of.
 struct CwContext {
     config: ContextConfig,
@@ -244,10 +265,11 @@ struct CwContext {
 }
 
 impl CwContext {
-    fn new(c: &WebContext, assets: &Assets) -> Result<CwContext, WebError> {
+    fn new(c: &WebContext, many: bool, assets: &Assets) -> Result<CwContext, WebError> {
         let mut cc = ContextConfig {
             lm_path: "<memory>".into(),
             scp_path: None,
+            active_path: None,
             lm_weight: c.lm_weight,
             call_bonus: c.call_bonus,
             profile: c.profile.clone(),
@@ -289,7 +311,7 @@ impl CwContext {
         Ok(CwContext {
             config: cc,
             lm: assets.lm()?,
-            book: assets.book(),
+            book: assets.book_for(&c.profile, many),
             words,
         })
     }
@@ -321,7 +343,9 @@ impl Second {
     pub fn new(config: &WebConfig, assets: &Assets) -> Result<Second, WebError> {
         config.validate()?;
         let reader = match (&config.context, config.decoder) {
-            (Some(c), WebDecoder::Neural) => CwContext::new(c, assets)?.reader(assets)?,
+            (Some(c), WebDecoder::Neural) => {
+                CwContext::new(c, config.mode == WebMode::Multi, assets)?.reader(assets)?
+            }
             _ => None,
         };
         let none = || WebError::Config("the configuration has no second opinion".into());
@@ -379,7 +403,7 @@ fn engine_setup(
             Some(cc)
         }
         (Some(c), None) => {
-            let cw = CwContext::new(c, assets)?;
+            let cw = CwContext::new(c, config.mode == WebMode::Multi, assets)?;
             if let Some(reader) = cw.reader(assets)? {
                 parts.second = Some(Arc::new(reader.with_desk(Arc::clone(&assets.desk))));
             }
@@ -450,7 +474,7 @@ impl Session {
         let (engine_config, parts) = engine_setup(config, assets)?;
         let cty = assets.cty_table()?.map(Arc::new);
         let cty_for_learn = cty.clone();
-        let book = assets.book().map(Arc::new);
+        let book = session_book(config, assets);
         let mut alert = AlertCenter::default();
         alert.configure(
             config.my_call.as_deref().unwrap_or(""),
@@ -464,6 +488,7 @@ impl Session {
         let engine = Engine::with_parts(engine_config, parts)?;
         // the card checks the zone as the field is read where the engine's zone check runs too (L7-U4)
         let zone_list = zone_list_for(config, &cty);
+        let clock = config.anchor_unix_s.map(StreamClock::from);
         let mut session = Session {
             engine,
             second,
@@ -475,7 +500,7 @@ impl Session {
             events: Vec::new(),
             spectrum: SpectrumRows::default(),
             quiet: cw_lang::cqplace::QuietHere::default(),
-            paragraphs: ParagraphTracker::new(config.anchor_unix_s, letter_stamp(config.decoder)),
+            paragraphs: ParagraphTracker::new(clock.clone(), letter_stamp(config.decoder)),
             words: WordTracker::default(),
             alert,
             cards: Cards::new(
@@ -487,7 +512,7 @@ impl Session {
                     .filter(|c| !c.trim().is_empty())
                     .map(|c| c.trim().to_uppercase()),
                 config.my_call.as_deref().unwrap_or(""),
-                config.anchor_unix_s,
+                clock.clone(),
                 cty,
             ),
             judged: Judged::default(),
@@ -503,7 +528,7 @@ impl Session {
                     WebDecoder::Rtty => "rtty",
                     WebDecoder::Classic => "classic",
                 },
-                config.anchor_unix_s,
+                clock.clone(),
                 LIMIT_BYTES,
             ),
             watch_calls: config.watch_calls.clone(),
@@ -518,7 +543,8 @@ impl Session {
             dial: cw_rig::DialWatch::default(),
             spots: None,
             book,
-            anchor_unix_s: config.anchor_unix_s,
+            book_active: uses_active(config, assets),
+            clock,
             freqs: BTreeMap::new(),
             rx_hz: config.freq_hz,
             closed: VecDeque::new(),
@@ -778,6 +804,13 @@ impl Session {
         // the context changed: the card's early zone check follows the engine's (L8-a5)
         let cty = assets.cty_table()?.map(Arc::new);
         self.cards.set_zone_list(zone_list_for(&config, &cty));
+        // another area: the cards and the alarms get the book that the decoder has now
+        if self.book_active != uses_active(&config, assets) {
+            self.book_active = !self.book_active;
+            self.book = session_book(&config, assets);
+            self.cards.set_book(self.book.clone());
+            self.alert.set_book(self.book.as_deref());
+        }
         self.feed_sink(false);
         Ok(self.events_json())
     }
@@ -1567,7 +1600,8 @@ impl Session {
     /// Registers the hits the matcher found and adds an alarm event for each one that is enabled.
     fn drain_alerts(&mut self, out: &mut Vec<String>, now_s: f64) {
         for p in self.alert.take_pending() {
-            if self.alert.register(p, self.anchor_unix_s, now_s) {
+            let start = self.clock.as_ref().map(|c| c.start_at(p.hit.t_end));
+            if self.alert.register(p, start, now_s) {
                 if let Some(a) = self.alert.latest() {
                     out.push(mycall_json(a));
                     self.journal
@@ -1748,6 +1782,39 @@ impl Session {
         Ok(())
     }
 
+    /// The receiver of the bridge came back after an outage (T44.41): the second `t_s` of the stream was the Unix time `unix_s`. Every hour from
+    /// there on follows it, what was read before keeps its hours, and no paragraph goes on across it. Without a clock of the session nothing happens.
+    pub fn set_clock_point(&mut self, t_s: f64, unix_s: f64) {
+        let Some(clock) = self.clock.as_mut() else {
+            return;
+        };
+        clock.set(t_s, unix_s);
+        let clock = Some(clock.clone());
+        self.paragraphs.set_clock(clock.clone());
+        self.cards.set_clock(clock.clone());
+        self.journal.set_clock(clock);
+        self.clock_to_spots();
+    }
+
+    /// The receiver of the bridge has been away for `away_s` seconds, by the clock of the page (0: it is there, or the clock of the session knows the
+    /// outage). The cards and the Radar count it in their ages; ask for them again after it ([`Session::take_cards`], [`Session::take_radar`]).
+    pub fn set_away(&mut self, away_s: f64) {
+        let away_s = if away_s.is_finite() {
+            away_s.max(0.0)
+        } else {
+            0.0
+        };
+        self.cards.set_away(away_s, self.stream_time_s());
+    }
+
+    /// The spots take the clock of the session once it has points: the page tells their feed the start alone.
+    fn clock_to_spots(&mut self) {
+        let known = self.clock.as_ref().filter(|c| c.next_break(0.0).is_some());
+        if let (Some(sp), Some(c)) = (self.spots.as_mut(), known) {
+            sp.set_clock(c.clone());
+        }
+    }
+
     /// Starts (or, with an empty string or `null`, stops) the feed of spots for the logger: `{"node":"SP0XXX","start_unix":1795867200}`, the
     /// operator's callsign and the Unix time of stream time 0. Starting again begins a new feed (nothing of the old one is kept).
     pub fn set_spots(&mut self, json: &str) -> Result<(), WebError> {
@@ -1757,6 +1824,7 @@ impl Session {
         } else {
             Some(crate::spots::WebSpots::from_json(j)?)
         };
+        self.clock_to_spots();
         Ok(())
     }
 
@@ -1910,7 +1978,9 @@ impl Session {
             return None;
         }
         let now = self.stream_time_s();
-        let mut rows = self.radar.rows(now, !self.finished);
+        let ages = self.cards.ages(now);
+        let more = |t: f64, now: f64| ages.more(t, now);
+        let mut rows = self.radar.rows_aged(now, !self.finished, &more);
         if !rows.is_empty() {
             self.cards.card_certainty(&mut rows);
         }
@@ -1922,7 +1992,7 @@ impl Session {
             r.closed_for_s = r.closed_for_s.map(f64::floor);
         }
         // the forecasts of the end of a QSO (T50.5; empty while the setting is off): a supposition, drawn beside the rows
-        let forecasts = self.radar.forecast_view(now);
+        let forecasts = self.radar.forecast_aged(now, &more);
         let json = serde_json::json!({
             "epoch": self.radar.epoch(),
             "running": !self.finished,
@@ -2017,8 +2087,14 @@ impl Session {
 
     fn feed_sink(&mut self, finish: bool) {
         for e in &self.events {
-            if let EngineEvent::Spectrum { power, time_s } = e {
+            if let EngineEvent::Spectrum {
+                power,
+                time_s,
+                sound,
+            } = e
+            {
                 self.spectrum.push(power, *time_s);
+                self.spectrum.push_sound(sound);
                 self.quiet.push_audio(power, self.tx.transmitting());
             }
         }
@@ -2036,6 +2112,11 @@ impl Session {
             let now = self.stream_time_s();
             let _ = write_tick(&mut self.sink, now, &mut self.tnc);
         }
+    }
+
+    /// Gives the sound of the spectrum rows since the last call to the zoomed picture (FUNC8): call it each time the rows are taken, before or after them.
+    pub fn feed_zoom(&mut self, zoom: &mut crate::zoom::PageZoom) {
+        zoom.feed(&mut self.spectrum);
     }
 
     /// The waterfall rows made since the last call as RGBA bytes (`486 * 4` per row, oldest

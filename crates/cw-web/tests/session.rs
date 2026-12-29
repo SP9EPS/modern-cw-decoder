@@ -735,7 +735,7 @@ fn a_pause_over_three_seconds_gives_a_new_paragraph_with_its_clock() {
         assert_ne!(next["text"], " ");
     }
     let t0 = starts[0]["t_start"].as_f64().unwrap();
-    let want = cw_engine::paragraph::clock_for(Some(1_700_000_000.0), t0);
+    let want = cw_engine::paragraph::clock_for(Some(&1_700_000_000.0.into()), t0);
     assert_eq!(starts[0]["clock"].as_str().unwrap(), want);
     assert!(starts[1]["t_start"].as_f64().unwrap() - t0 > 3.0);
     // without a pause the same clips are one paragraph
@@ -751,6 +751,72 @@ fn a_pause_over_three_seconds_gives_a_new_paragraph_with_its_clock() {
         first["clock"].as_str().unwrap(),
         cw_engine::paragraph::mmss(t)
     );
+}
+
+/// T44.41: the receiver of the bridge was away for 40 s: what was read before keeps its hour, the paragraph and the journal after it have the hour of
+/// the receiver.
+#[test]
+fn the_hours_after_an_outage_of_the_receiver_are_those_of_the_receiver() {
+    let clip = clip48k();
+    let assets = model_assets("models/cw-v1-s-v7");
+    let config = r#"{"mode":"fixed","freq_hz":600,"anchor_unix_s":1700000000}"#;
+    let mut s = Session::new(&parse_config(config).unwrap(), &assets).unwrap();
+    let mut json = vec![s.push_audio(&clip), s.push_audio(&vec![0.0f32; 48_000 * 3])];
+    let at = clip.len() as f64 / 48_000.0 + 1.5;
+    s.set_clock_point(at, 1_700_000_000.0 + at + 40.0);
+    json.push(s.push_audio(&clip));
+    json.push(s.finish());
+    let objs = objects(&json);
+    let starts: Vec<(f64, &str)> = objs
+        .iter()
+        .filter(|o| o["type"] == "paragraph")
+        .map(|o| (o["t_start"].as_f64().unwrap(), o["clock"].as_str().unwrap()))
+        .collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    let hour = |t: f64| cw_engine::paragraph::clock_for(Some(&1_700_000_000.0.into()), t);
+    assert_eq!(starts[0].1, hour(starts[0].0));
+    assert_eq!(starts[1].1, hour(starts[1].0 + 40.0));
+    let records = cw_engine::eventlog::read_log(&s.journal_bytes()[..]).unwrap();
+    let anchors = cw_engine::eventlog::anchors(&records);
+    for ((t, _), later) in starts.iter().zip([0.0, 40.0]) {
+        let unix = cw_engine::eventlog::stream_to_unix(&anchors, *t).unwrap();
+        assert!(
+            (unix - (1_700_000_000.0 + t + later)).abs() < 0.01,
+            "{t} {unix}"
+        );
+    }
+}
+
+/// T44.41: the ages of the cards and of the Radar count the time without a receiver, while it lasts and after it.
+#[test]
+fn t4441_the_ages_count_the_time_without_a_receiver() {
+    let clip = clip48k();
+    let assets = model_assets("models/cw-v1-s-v7");
+    let config =
+        r#"{"mode":"fixed","freq_hz":600,"anchor_unix_s":1700000000,"workspace":"contest"}"#;
+    let mut s = Session::new(&parse_config(config).unwrap(), &assets).unwrap();
+    s.push_audio(&clip);
+    s.push_audio(&vec![0.0f32; 48_000 * 2]);
+    let row = |s: &mut Session| -> serde_json::Value {
+        let radar = s.take_radar().expect("a new list");
+        let v: serde_json::Value = serde_json::from_str(&radar).unwrap();
+        v["rows"][0].clone()
+    };
+    let age = |r: &serde_json::Value| r["age_s"].as_f64().unwrap();
+    let was = row(&mut s);
+    s.set_away(0.0);
+    assert!(s.take_radar().is_none(), "no outage changes nothing");
+    s.set_away(36.0);
+    let away = row(&mut s);
+    assert_eq!(age(&away), age(&was) + 36.0);
+    assert_ne!(away["freshness"], "live");
+    // it is back after 40 s: the hour takes over, and what the page said last does not count twice
+    let at = s.stream_time_s() + 1.5;
+    s.set_clock_point(at, 1_700_000_000.0 + at + 38.5);
+    s.push_audio(&vec![0.0f32; 48_000 * 3]);
+    let back = row(&mut s);
+    let more = age(&back) - age(&was);
+    assert!((40.0..43.0).contains(&more), "{was} {back}");
 }
 
 #[test]
@@ -1421,4 +1487,54 @@ fn a_callsign_that_the_page_cuts_is_no_station_on_the_cards() {
     assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
     let want = [("file", 3), ("stop", 0), ("mode", 0), ("context", 0)];
     assert_eq!(seen, want);
+}
+
+/// The events, the changes of the area in the middle and the cards of a session with a list of ordinary traffic (or none).
+fn with_active(list: Option<&[u8]>, areas: [&str; 2]) -> String {
+    let mut assets = model_assets("models/cw-v1-s-v7");
+    assets.lm_json = Some(std::fs::read_to_string(root().join("models/lm-v1.json")).unwrap());
+    assets.scp = Some(b"SP9ABC\nDL1XYZ\n".to_vec());
+    if let Some(l) = list {
+        assets.set_active(l);
+    }
+    let config =
+        |p: &str| format!(r#"{{"context":{{"lm_weight":0.1,"call_bonus":4,"profile":{p}}}}}"#);
+    let mut s = Session::new(&parse_config(&config(areas[0])).unwrap(), &assets).unwrap();
+    let audio = clip48k_text("CQ CQ DE K9XYZ K9XYZ K", 25.0);
+    let mut out = String::new();
+    for (i, part) in [&audio[..48_000], &audio[48_000..]].into_iter().enumerate() {
+        if i == 1 && areas[1] != areas[0] {
+            out += &s.set_context(&config(areas[1]), &assets).unwrap();
+        }
+        for b in part.chunks(4800) {
+            out += &s.push_audio(b);
+        }
+    }
+    out += &s.finish();
+    out + &s.take_cards().unwrap_or_default()
+}
+
+#[test]
+fn the_callsigns_of_ordinary_traffic_change_nothing_in_a_contest_and_with_a_dx_station() {
+    const LIST: &[u8] = b"* 1\nK9XYZ 40\n";
+    let general = "\"General\"";
+    let contest = r#"{"Contest":{"exchange":"RstZone"}}"#;
+    let dx = r#"{"Dx":{"dx_call":null}}"#;
+    let without = with_active(None, [general; 2]);
+    assert!(without.contains("K9XYZ"), "{without}");
+    assert_ne!(with_active(Some(LIST), [general; 2]), without);
+    for area in [contest, dx] {
+        assert_eq!(
+            with_active(Some(LIST), [area; 2]),
+            with_active(None, [area; 2])
+        );
+        // from there to ordinary traffic the list comes into use
+        assert_ne!(
+            with_active(Some(LIST), [area, general]),
+            with_active(None, [area, general])
+        );
+    }
+    for bad in [&b""[..], b"* 1\nK9XYZ\n", b"K9XYZ\nSP9ABC\n", &[0xff; 40]] {
+        assert_eq!(with_active(Some(bad), [general; 2]), without);
+    }
 }

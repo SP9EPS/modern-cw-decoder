@@ -16,11 +16,11 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How long `start` waits for the answer of the helper.
-const REPLY_WAIT: Duration = Duration::from_secs(10);
+/// How long the hello of the helper and each of its answers are waited for.
+pub const REPLY_WAIT: Duration = Duration::from_secs(10);
 /// How long one `read` waits for data before it reports a time-out.
 const READ_WAIT: Duration = Duration::from_millis(100);
 /// Frames the client keeps between the reading thread and the device thread (about 0.4 s at 2.4 MS/s).
@@ -35,6 +35,37 @@ enum Event {
 
 /// How long a helper gets to end by itself after its stdin closes before it is killed.
 pub const CHILD_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The helpers of this process that were told to end and are not gone yet, and the receivers whose device still holds their thread.
+static ENDING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Counts a helper or a receiver in [`ENDING`] until it is dropped.
+pub(crate) struct Ending;
+
+impl Ending {
+    pub(crate) fn new() -> Ending {
+        *ENDING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Ending
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        *ENDING.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        ENDING.1.notify_all();
+    }
+}
+
+/// Waits until the helpers whose clients were dropped are gone, at most `limit`; returns whether they are. Dropping a [`Remote`] does not wait for
+/// its helper, and a new helper that meets the old one may find the device taken.
+pub fn wait_for_ended_helpers(limit: Duration) -> bool {
+    let count = ENDING.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let (count, _) = ENDING
+        .1
+        .wait_timeout_while(count, limit, |n| *n > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    *count == 0
+}
 
 /// A connection to a helper.
 pub struct Remote {
@@ -70,28 +101,47 @@ impl Remote {
         }
     }
 
-    /// Waits for the hello of the helper and starts the thread that reads its messages.
-    pub fn connect<R, W>(mut reader: R, writer: W) -> Result<Remote, WireError>
+    /// Waits for the hello of the helper, at most [`REPLY_WAIT`], and starts the thread that reads its messages.
+    pub fn connect<R, W>(reader: R, writer: W) -> Result<Remote, WireError>
     where
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        let mut buf = Vec::new();
-        let kind = read_frame(&mut reader, &mut buf)?;
-        if kind != FrameKind::Hello {
-            return Err(WireError::Malformed("the first frame is not a hello"));
-        }
-        let text =
-            std::str::from_utf8(&buf).map_err(|_| WireError::Malformed("hello is not UTF-8"))?;
-        let hello = Hello::parse(text)?;
+        Remote::connect_within(reader, writer, REPLY_WAIT)
+    }
+
+    /// [`Remote::connect`] with another limit. After an error the reading thread ends with the stream: the caller ends the helper.
+    pub fn connect_within<R, W>(
+        mut reader: R,
+        writer: W,
+        limit: Duration,
+    ) -> Result<Remote, WireError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
         let (fp, fc) = rtrb::RingBuffer::new(RING_FRAMES);
         let (tx, rx) = mpsc::sync_channel::<Event>(1024);
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let (greet, greeted) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("sdr-client-rx".to_string())
-            .spawn(move || read_loop(reader, fp, tx, stop2))
+            .spawn(move || {
+                let hello = read_hello(&mut reader);
+                let good = hello.is_ok();
+                // nobody listens after the limit
+                if greet.send(hello).is_ok() && good {
+                    read_loop(reader, fp, tx, stop2);
+                }
+            })
             .map_err(|e| WireError::Io(e.to_string()))?;
+        let hello = greeted.recv_timeout(limit).map_err(|e| match e {
+            RecvTimeoutError::Timeout => {
+                WireError::Io(format!("no greeting in {} s", limit.as_secs_f32()))
+            }
+            RecvTimeoutError::Disconnected => WireError::Eof,
+        })??;
         Ok(Remote {
             writer: Box::new(writer),
             events: rx,
@@ -184,11 +234,24 @@ impl Drop for Remote {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(child) = self.child.take() {
             // off this thread: the helper ends when its stdin closes (the writer drops right after this); a wedged one is killed
+            let ending = Ending::new();
             let _ = std::thread::Builder::new()
                 .name("sdr-helper-reaper".to_string())
-                .spawn(move || reap(child));
+                .spawn(move || {
+                    reap(child);
+                    drop(ending);
+                });
         }
     }
+}
+
+fn read_hello<R: Read>(reader: &mut R) -> Result<Hello, WireError> {
+    let mut buf = Vec::new();
+    if read_frame(reader, &mut buf)? != FrameKind::Hello {
+        return Err(WireError::Malformed("the first frame is not a hello"));
+    }
+    let text = std::str::from_utf8(&buf).map_err(|_| WireError::Malformed("hello is not UTF-8"))?;
+    Hello::parse(text)
 }
 
 fn read_loop<R: Read>(
@@ -405,7 +468,7 @@ impl IqDevice for RemoteDevice {
                             }
                             continue;
                         }
-                        MarkKind::State(_) => continue,
+                        MarkKind::State(_) | MarkKind::Back { .. } => continue,
                     }
                 }
             }

@@ -135,6 +135,12 @@
         <button type="button" data-span="wide" aria-pressed="false" data-i18n="wf_span_wide">CW szeroki</button>
         <button type="button" data-span="cw" aria-pressed="false" data-i18n="wf_span_cw">CW wąski</button>
       </div>
+      <div class="wf-zoom" role="group" aria-label="Zakres waterfalla" data-i18n-aria="wf_span_label">
+        <button type="button" id="wf-out" class="wf-panel-btn" data-i18n-aria="wide_zf_out" title="" aria-label="">−</button>
+        <button type="button" id="wf-in" class="wf-panel-btn" data-i18n-aria="wide_zf_in" title="" aria-label="">+</button>
+      </div>
+      <span id="wf-seen" class="wf-seen" aria-hidden="true"></span>
+      <span id="wf-seen-sr" class="visually-hidden" aria-live="polite"></span>
       <button type="button" id="wf-panel-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="wf-settings" data-i18n="wf_panel_button" data-i18n-title="wf_panel_tip" title="">Wygląd</button>
     </div>
     <div id="wf-split" class="wf-split" role="separator" aria-orientation="horizontal" aria-valuemin="60" aria-valuemax="400" tabindex="0" data-i18n-aria="wf_split_aria"></div>
@@ -236,6 +242,7 @@
   <div id="wf-menu" class="wf-menu" role="menu" hidden>
     <button type="button" role="menuitem" id="wf-menu-listen" data-i18n="menu_listen">Słuchaj tutaj</button>
     <button type="button" role="menuitem" id="wf-menu-copy" data-i18n="menu_copy_freq">Kopiuj częstotliwość</button>
+    <button type="button" role="menuitem" id="wf-menu-zoom" data-i18n="menu_zoom_here">Przybliż tutaj</button>
     <button type="button" role="menuitem" id="wf-menu-tune" data-i18n="menu_tune_radio" hidden>Dostrój radio tutaj</button>
     <button type="button" role="menuitem" id="wf-menu-cq" data-i18n="cq_title" data-i18n-title="cq_tip" title="">Miejsce na CQ</button>
     <button type="button" role="menuitem" id="wf-menu-magnify" data-i18n="mg_title">Magiczne zaznaczenie</button>
@@ -509,6 +516,8 @@
     <span id="status-offline"></span>
     <span class="spacer"></span>
     <span id="status-privacy" data-i18n="privacy_short" data-i18n-title="privacy"></span>
+    <!-- T39.68: its address is that of the About tab (#about-repo-link), set by app.js: it stands once in the page -->
+    <span id="status-repo"><a id="repo-link" target="_blank" rel="noopener" data-i18n-title="repo_link_tip" data-i18n-aria="repo_link_tip">GitHub</a></span>
   </footer>
 
   <div id="settings-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
@@ -729,6 +738,7 @@
               <label for="scp-file" data-i18n="scp_label">Własny plik MASTER.SCP (opcjonalnie)</label>
               <input id="scp-file" type="file" accept=".scp,.txt,text/plain">
             </div>
+            <p id="active-calls-note" class="hint" hidden></p>
           </details>
         </div>
       </section>
@@ -905,6 +915,8 @@
           <span class="row-inline"><button id="install-btn" type="button" hidden data-i18n="install">Zainstaluj aplikację</button></span>
         </div>
         <p class="hint" data-i18n="privacy"></p>
+        <div class="field check" id="usage-field" hidden><label><input id="usage-check" type="checkbox" aria-describedby="usage-help"> <span data-i18n="usage_label">Wysyłaj anonimowe statystyki użycia</span></label>
+          <small id="usage-help" data-i18n="usage_help"></small></div>
       </section>
 
       <section class="tab-panel tnc" id="tab-n1mm" role="tabpanel" aria-labelledby="tab-btn-n1mm" hidden>
@@ -987,7 +999,7 @@
           <dt data-i18n="about_license">Licencja</dt>
           <dd><a href="https://github.com/SP9EPS/modern-cw-decoder/blob/main/LICENSE" target="_blank" rel="noopener" data-i18n="about_license_link">Apache-2.0 (plik LICENSE)</a></dd>
           <dt data-i18n="about_repo">Repozytorium</dt>
-          <dd><a href="https://github.com/SP9EPS/modern-cw-decoder" target="_blank" rel="noopener">github.com/SP9EPS/modern-cw-decoder</a></dd>
+          <dd><a id="about-repo-link" href="https://github.com/SP9EPS/modern-cw-decoder" target="_blank" rel="noopener">github.com/SP9EPS/modern-cw-decoder</a></dd>
           <dt data-i18n="about_scp_label">Baza znaków</dt>
           <dd id="about-scp"></dd>
           <dt data-i18n="about_data_label">Podziękowania</dt>

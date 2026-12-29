@@ -456,8 +456,11 @@ impl CwApp {
         }
         self.state.last_error = None;
         self.state.decoder_failed = None;
-        if self.worker.is_some() || self.band.is_some() {
+        let given_up = self.give_up_starts();
+        if self.receiving() {
             self.stop();
+        } else if given_up {
+            // nothing of that start has come to the window: all stays as it was before it
         } else if self.file_resume.as_ref().is_some_and(|r| !r.ended()) {
             // a file that was stopped half way goes on from there; Start is not the sound card then (T62.2)
             self.start_file_as(crate::app::FileOpen::Resume);
@@ -507,7 +510,7 @@ impl CwApp {
     /// The left group of the bar: Start/Stop, recording, areas, mode, frequency, and (when the
     /// window is wide enough) the speed, the level and the reminder of the profile.
     fn bar_main(&mut self, ui: &mut egui::Ui, plan: &BarPlan) {
-        let running = self.worker.is_some() || self.band.is_some();
+        let running = self.receiving() || self.starting();
         // optional parts are left out in the order of the decision (L7-8, L8): the reminder of the profile first,
         // then the file button (whole, `WAV…`, icon), the level meter, the word of the recording button and last the speed;
         // `plan` has decided it from the widths of the last frame, the same at every width
@@ -647,7 +650,7 @@ impl CwApp {
             // the three buttons One, All and RTTY are one group (the Assisted tag stands between them)
             // an IQ file works in the "All" mode only (T43.3c), and so does the band mode of the SDR (T67.19): the other two buttons are there,
             // inactive, with the reason
-            let band = self.band.is_some();
+            let band = self.band.is_some() || self.band_opens();
             let fixed = self.mode_is_fixed();
             // (the last table of the stopped band mode is one of every signal; a choice here takes it away)
             let table = self.band_shown();
@@ -1905,6 +1908,7 @@ mod tests {
             let before = lay_out(&mut a, &ctx, 1400.0);
             assert!(named(&before, "level") && named(&before, "wpm") != rtty);
             a.start_band_with(true);
+            a.wait_for_start();
             assert!(a.band.is_some(), "{:?}", a.ui_error);
             for w in WIDTHS {
                 let laid = lay_out(&mut a, &ctx, w);

@@ -395,6 +395,10 @@ pub struct ContextArgs {
     /// Callsign book (`MASTER.SCP`), for `--context`.
     #[arg(long)]
     pub scp: Option<PathBuf>,
+    /// Callsigns of ordinary traffic with their weights (`databases/active-calls.txt`, T67.68), for `--context` with `--scp`. Used with
+    /// the general profile only. Off by default; the programs have it on.
+    #[arg(long, value_name = "FILE")]
+    pub active_calls: Option<PathBuf>,
     /// Country file (`cty.dat`, e.g. `databases/cty.dat`) for the zone check of the contest
     /// profile with a CQ zone (T10.4): zones that do not fit the sender's country are reported.
     #[arg(long)]
@@ -465,6 +469,18 @@ pub struct ContextArgs {
     /// Word list and rewards of the word scorer (T48.7).
     #[command(flatten)]
     pub words: WordsArgs,
+}
+
+/// The file of `--active-calls`, checked: the engine leaves out a list that it cannot read, a measurement has to stop.
+pub(crate) fn active_calls(file: Option<&Path>, has_book: bool) -> Result<Option<PathBuf>> {
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    if !has_book {
+        bail!("--active-calls needs --scp");
+    }
+    cw_lang::ActiveCalls::load(file).with_context(|| format!("reading {}", file.display()))?;
+    Ok(Some(file.to_path_buf()))
 }
 
 /// The options of the word scorer (T48.7, M48): a list of words and the reward for a finished
@@ -548,6 +564,10 @@ impl WordsArgs {
 /// Adds the word scorer to the JSON of a run, only when the context has one (so the output of a
 /// run without the flags is the output of before).
 pub fn words_json(cfg: Option<&ContextConfig>, o: &mut serde_json::Map<String, serde_json::Value>) {
+    let list = cfg.filter(|c| cw_engine::active_calls_apply(&c.profile));
+    if let Some(p) = list.and_then(|c| c.active_path.as_ref()) {
+        o.insert("active_calls".to_string(), p.display().to_string().into());
+    }
     if let Some(c) = cfg.filter(|c| c.words_wanted()) {
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         o.insert(
@@ -651,6 +671,9 @@ impl ContextArgs {
             if self.second_lm.is_some() {
                 bail!("--second-lm needs --context");
             }
+            if self.active_calls.is_some() {
+                bail!("--active-calls needs --context");
+            }
             if self.second_foreign.is_some() {
                 bail!("--second-foreign needs --second-lm");
             }
@@ -691,6 +714,7 @@ impl ContextArgs {
             cty_path: self.cty.clone(),
             lm_path,
             scp_path: self.scp.clone(),
+            active_path: active_calls(self.active_calls.as_deref(), self.scp.is_some())?,
             lm_weight: self.lm_weight,
             call_bonus: self.call_bonus,
             profile,
@@ -832,6 +856,7 @@ mod tests {
             context: false,
             lm: None,
             scp: None,
+            active_calls: None,
             cty: None,
             profile: "general".into(),
             exchange: None,
@@ -1059,6 +1084,35 @@ mod tests {
         assert_eq!(w["words"], "databases/scowl-60.txt");
         assert!(w["abbrev"].is_null());
         assert_eq!(w["word_bonus"], 1.0);
+    }
+
+    #[test]
+    fn a_list_of_callsigns_needs_a_book_and_has_to_be_one() {
+        let dir = cw_testkit::temp_dir().join(format!("cw-active-arg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, bad) = (dir.join("good.txt"), dir.join("bad.txt"));
+        std::fs::write(&good, "* 2\nK1ABC 3\n").unwrap();
+        std::fs::write(&bad, "K1ABC\n").unwrap();
+        let mut a = ctx_args();
+        a.active_calls = Some(good.clone());
+        assert!(a.config().is_err());
+        (a.context, a.lm) = (true, Some(PathBuf::from("lm.json")));
+        assert!(a.config().is_err());
+        a.scp = Some(PathBuf::from("MASTER.SCP"));
+        let cfg = a.config().unwrap().unwrap();
+        assert_eq!(cfg.active_path, Some(good.clone()));
+        let mut o = serde_json::Map::new();
+        words_json(Some(&cfg), &mut o);
+        assert_eq!(o["active_calls"], good.display().to_string());
+        // in a contest the list is not used, and the report does not name it
+        a.profile = "contest".into();
+        o.clear();
+        words_json(a.config().unwrap().as_ref(), &mut o);
+        assert!(o.is_empty());
+        a.active_calls = Some(bad);
+        let e = a.config().unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(e.contains("bad.txt"), "{e}");
     }
 
     #[test]

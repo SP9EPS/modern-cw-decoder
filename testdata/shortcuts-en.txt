@@ -30,6 +30,9 @@ K skip the chosen station until its next CQ (Contest)
 H listen to the chosen station (tone of the program, no radio) (Contest)
 B undo the last choice in the list (Contest)
 + / − waterfall speed
+Ctrl+↑/↓ zoom the waterfall in / out
+Ctrl+←/→ move the zoomed waterfall
+Ctrl+Home waterfall back to the chosen span
 Z magic selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc)
 V Replay of the DX: the newest film of a contact
 Q A place for CQ: is it quiet where you want to call CQ

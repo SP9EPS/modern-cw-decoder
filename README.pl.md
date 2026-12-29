@@ -45,6 +45,21 @@ Zobacz [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
 Większość tytułów prowadzi do opisu w podręczniku.
 
+**Nowe w wersji 0.0.7**
+
+- **[Przybliżanie waterfalla](guide/features.pl.md#przybliżanie-waterfalla).** Przytrzymaj Ctrl i pokręć kółkiem nad dwiema stacjami
+  blisko siebie, a na telefonie rozsuń dwa palce: każda dostanie własny ślad, aż do widoku szerokiego na 100 Hz. Przeciągnij
+  obraz, żeby przesunąć się po paśmie.
+- **[Znaki ze zwykłego ruchu](guide/how-it-reads.md#on-ordinary-traffic).** Poza zawodami ok. połowy stacji nie ma na liście znaków,
+  której używają programy zawodnicze. Dekoder zna teraz o 11 230 znaków więcej i wie, jak często każdy z nich nadaje. Na
+  prawdziwych nagraniach, których nigdy nie widział, znak stacji był dobry w **76,0%** miejsc zamiast 70,4%.
+- **[Dwie stacje tuż obok siebie](guide/how-it-reads.md#on-simulated-signals).** Druga opinia usuwa obcą stację z dźwięku, zanim zacznie
+  czytać. Przy odstępie 8–35 Hz zostaje jedna czwarta złych znaków, a przy 35–150 Hz trochę więcej niż jedna trzecia (symulacja).
+- **Start, Stop i pliki nie zatrzymują już okna** (Windows). Dekoder powstaje w tle, a odbiornik też otwiera się w tle.
+- **Odbiornik, który znika i wraca.** Po przerwie w kablu odbiór rusza dalej sam, teraz także na stronie, a godziny obok
+  tekstu zostają prawdziwe.
+- **[Nowe nazwy i nowy porządek w paczkach dla Windows](#program-na-windows).** Każdą wersję rozpakuj do osobnego folderu.
+
 **Nowe w wersji 0.0.6**
 
 - **[Czystsze karty i notatki](guide/features.pl.md#obszary-pracy-ragchew-contest-i-dx).** Karta wymiany o połowę rzadziej pokazuje
@@ -178,6 +193,22 @@ Najwięcej zyskują najsłabsze sygnały: 8,3 punktu wobec 2,8 punktu dla średn
 na CQ). Ostatni wiersz tabeli przypomina o jednym: na zatłoczonym paśmie program pokazuje wszystko, co
 jego zdaniem usłyszał, i część z tego jest błędna.
 
+### Na zwykłym ruchu CW
+
+Dwa dni robocze grudnia 2026, całe pasma z tego samego odbiornika: 172 nagrania po dziewięć i pół minuty, od 160 do 15 m.
+Prawidłowe odpowiedzi pochodzą z [Reverse Beacon Network](https://www.reversebeacon.net): to stacje, których CQ usłyszały jego
+odbiorniki w Europie, gdy sygnał był także u nas. Dalsze 24 nagrania, pełne zakłóceń, nie są jeszcze policzone.
+
+| Prawdziwe nagrania, zwykły ruch | Wersja 0.0.4, bez drugiej opinii | Wersja 0.0.6, z drugą opinią |
+|---|---:|---:|
+| Stacje wołające CQ, odczytane choć raz (2728) | 44,2% | **53,5%** |
+| To samo, liczone na pojedyncze nadania (7591) | 33,2% | **43,5%** |
+| Śmieci w tekście, znaków na godzinę jednego sygnału | 477 | **402** |
+| Znaki stacji, których nie zna żadna lista, na godzinę jednego sygnału | 86,9 | 87,0 |
+
+Wersja 0.0.7 zna też znaki ze zwykłego ruchu. Na 581 nagraniach, każde z jedną stacją, razem 17 godzin z dwóch innych dni, znak
+tej stacji był dobry w **76,0%** miejsc, w których stoi w tekście cały albo uszkodzony. Z krótszą listą wersji 0.0.6 było to 70,4%.
+
 ### Na sygnałach symulowanych
 
 Jeden trudny test, taki sam dla wszystkich trzech: losowe teksty z zawodów z szumem, zanikami, trzaskami,
@@ -216,6 +247,8 @@ minus oznacza poprawę.
 | **Znaki słyszane niedawno.** Stacja, która była tu przed minutą, jest bardziej prawdopodobna niż podobna, której nie było. | odczytane stacje wołające, z&nbsp;2902: 2070&nbsp;→&nbsp;**2091** | +1,0% | prawdziwe nagrania |
 | | znaki z listy, których nie potwierdzają ani logi, ani Reverse Beacon Network: 330&nbsp;→&nbsp;**196** | −41% | prawdziwe nagrania |
 | **Sklejone słowa.** `OK1XYZ5NN14` rozdziela się na `OK1XYZ 5NN14`. | odczytane stacje wołające, z&nbsp;2890: 2094&nbsp;→&nbsp;**2100** | +0,3% | prawdziwe nagrania |
+| **Znaki ze zwykłego ruchu.** 11 230 znaków, których nie znają programy zawodnicze, i to, jak często każdy nadaje. | miejsca, w których znak stacji jest dobry: 70,4%&nbsp;→&nbsp;**76,0%** | +5,6&nbsp;punktu | prawdziwe nagrania |
+| **Stacja tuż obok Twojej** znika z dźwięku, zanim druga opinia zacznie czytać. | złe znaki, gdy nadają obie naraz, 8–35 Hz od siebie: 5921&nbsp;→&nbsp;**1460** | −75% | symulacja |
 | **Druga opinia w rozmowach.** Wie, jak rozmawiają krótkofalowcy, i czyta też to, co nadano kluczem sztorcowym albo bugiem, gdzie odstępy są często błędne. | błędne litery przy nadawaniu ręcznym: 8,44%&nbsp;→&nbsp;**2,43%** | −71% | symulacja |
 | | błędne litery przy kluczu elektronicznym: 2,24%&nbsp;→&nbsp;**0,29%** | −87% | symulacja |
 | **Poprawiaj na bieżąco.** Rozmowa poprawia się już w trakcie nadawania. | słowa odczytane bezbłędnie, nadawanie ręczne: 53,60%&nbsp;→&nbsp;**62,76%** | +9,2&nbsp;punktu | symulacja, sieć v6 |
@@ -282,8 +315,9 @@ Więcej o trybach i o tym, do czego służy każda opcja (po angielsku): [Modes 
 ## Wypróbuj w przeglądarce
 
 Wersja w przeglądarce to ten sam dekoder (Rust skompilowany do WebAssembly) z takim
-samym interfejsem jak program na Windows. Nic się nie instaluje i nic nie jest wysyłane:
-dźwięk zostaje w Twojej przeglądarce. Po pierwszej wizycie działa też bez internetu, z kontekstem i drugą opinią.
+samym interfejsem jak program na Windows. Nic się nie instaluje, a dźwięk i odczytany tekst
+zostają w Twojej przeglądarce. Strona anonimowo liczy wejścia i uruchomienia dekodera (PostHog, serwery w UE, bez ciasteczek); wyłączysz to w Ustawieniach, na karcie Sesja.
+Program dla Windows nie wysyła statystyk. Po pierwszej wizycie działa też bez internetu, z kontekstem i drugą opinią.
 
 <p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="Wersja w przeglądarce w obszarze Ragchew, jasny motyw" width="760"></p>
 
@@ -311,22 +345,24 @@ też dekodować pliki WAV: przeciągnij plik na okno.
 archiwum jest program, narzędzie wiersza poleceń `cw-cli.exe`, model i pliki z danymi.
 Możesz też [zbudować go samodzielnie](guide/building.md).
 
-**Nie masz SDR? Weź `ModernCwDecoder-windows-x64.zip`** i pomiń tabelę.
+**Nie masz SDR? Weź `modern-cw-decoder-<wersja>-windows-x64.zip`** i pomiń tabelę (`<wersja>` to numer wydania, na przykład 0.0.7).
 
 | Masz SDR i chcesz | Plik |
 |---|---|
-| program, a odbiornik to RTL-SDR, Airspy, Airspy HF+, SDRplay albo RX888 | `ModernCwDecoder-With-SDR-Support-windows-x64.zip`: ten sam program z bibliotekami SDR w środku (do SDRplay instalujesz jeszcze API producenta) |
-| program, a odbiornik jest inny (na przykład HackRF) | `ModernCwDecoder-windows-x64.zip`; SoapySDR i sterownik instalujesz osobno |
-| wersję w przeglądarce, a odbiornik jest z pierwszego wiersza | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: sam most między SDR a stroną |
+| program, a odbiornik to RTL-SDR, Airspy, Airspy HF+, SDRplay albo RX888 | `modern-cw-decoder-<wersja>-windows-x64-sdr.zip`: ten sam program z bibliotekami SDR w środku (do SDRplay instalujesz jeszcze API producenta) |
+| program, a odbiornik jest inny (na przykład HackRF) | `modern-cw-decoder-<wersja>-windows-x64.zip`; SoapySDR i sterownik instalujesz osobno |
+| wersję w przeglądarce, a odbiornik jest z pierwszego wiersza | `modern-cw-decoder-<wersja>-windows-x64-web-bridge.zip`: sam most między SDR a stroną |
 
 Obie paczki SDR są nowe. Program sprawdzono na Windows z odbiornikiem SDRplay RSP1A; pozostałych odbiorników i paczki z samym mostem jeszcze nie. Kolejne kroki (po angielsku): [SDR](guide/sdr.md).
 
 Przy aktualizacji rozpakuj nowe archiwum i używaj całego nowego katalogu, nie samego `cw-app.exe`: nowa
-wersja może mieć nowe pliki modelu i danych. Ustawienia są osobno, w `%APPDATA%\ModernCwDecoder`.
+wersja może mieć nowe pliki modelu i danych. Ustawienia są osobno, w `%APPDATA%\ModernCwDecoder`. Nazwy plików ZIP
+i katalogi w środku są nowe od wersji 0.0.7; stary katalog możesz zastąpić nowym (przy RX888
+[najpierw przenieś plik z firmware](tools/windows-sdr.md#rx888-and-rx888-mkii), opis po angielsku).
 
 ### Szybki start
 
-1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `ModernCwDecoder-windows-x64.zip`, rozpakuj i uruchom `cw-app.exe`.
+1. [Pobierz](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `modern-cw-decoder-<wersja>-windows-x64.zip`, rozpakuj i uruchom `cw-app.exe`.
    Windows może ostrzec, że nie zna wydawcy, bo program nie ma podpisu cyfrowego:
    [dlaczego i jak sprawdzić plik (po angielsku)](guide/faq.md#why-does-windows-warn-me-when-i-start-it).
 2. Samouczek przy pierwszym uruchomieniu pyta o Twój znak (do alarmu; możesz pominąć)
@@ -375,7 +411,7 @@ dokumencie pokazuje jasny. Motyw wybierasz w Ustawieniach, karta **Wygląd**.
 Czwarty obszar pracy (Ctrl+4; w przeglądarce Alt+4) ćwiczy ucho na **prawdziwych stacjach, które
 nadają właśnie teraz**, a nie na wygenerowanym tekście. Słuchasz i próbujesz czytać sam, a tekst
 dekodera pokazuje się dopiero po krótkim opóźnieniu, więc działa jak klucz odpowiedzi. Nic nie
-wpisujesz i nikt nie zbiera statystyk. Potrzebne jest wejście na żywo (karta dźwiękowa). Używaj
+wpisujesz i Twoje wyniki nie są zapisywane. Potrzebne jest wejście na żywo (karta dźwiękowa). Używaj
 słuchawek: przy głośnikach mikrofon słyszy dźwięk i sprzęga.
 
 Są **trzy sposoby ćwiczenia**, wybierane opóźnieniem odsłaniania (`[` i `]`):
@@ -432,8 +468,8 @@ fazie jest napisane, czy to fakt (ze słów), czy przypuszczenie.
 
 - **Twoja strategia.** Ustaw własne tempo i wybierz *łatwą łączność*, *szybką łączność* albo *małą konkurencję*: według
   tego układa się kolejność stacji. To Twoje preferencje, **nie szansa na łączność**.
-- **[Magiczne zaznaczenie](guide/features.pl.md#magiczne-zaznaczenie-i-lupa)** (`Z` albo przeciągnięcie myszą po
-  waterfallu). Zaznacz fragment, odsłuchaj go przefiltrowany i wolniej i każ przeczytać go jeszcze raz.
+- **[Magiczne zaznaczenie](guide/features.pl.md#magiczne-zaznaczenie-i-lupa)** (`Z`).
+  Zaznacz fragment, odsłuchaj go przefiltrowany i wolniej i każ przeczytać go jeszcze raz.
 - **[RTTY też](guide/features.pl.md#zawody-rtty).** Radar, fazy i znaczki przy znakach działają w RTTY. W **CQ WW RTTY**
   karta wymiany czyta po strefie także stan lub prowincję.
 
@@ -645,7 +681,8 @@ Zobacz też [CONTRIBUTING.pl.md](CONTRIBUTING.pl.md), w tym jak poprawić tłuma
   budowaniu programu i nie należy do tego repozytorium.
 - **Reverse Beacon Network** ([reversebeacon.net](https://www.reversebeacon.net)): dane
   RBN posłużyły przy tworzeniu dekodera, do oceny i strojenia go na prawdziwych
-  nagraniach z pasma.
+  nagraniach z pasma. Z jej spotów z okresu 15 października – 25 listopada 2026 powstała
+  lista znaków ze zwykłego ruchu (`databases/active-calls.txt`).
 - Pliki krajów **cty.dat** autorstwa AD1C (licencja w `databases/cty-LICENSE.txt`).
 - Lista angielskich słów **SCOWL** (poziomy do 60; Kevin Atkinson i źródła wymienione w licencji; zmieniona, zob. nagłówek) do premii za słowa w „Poprawiaj na bieżąco” (licencja w `databases/scowl-LICENSE.txt`, dołączana obok listy).
 - Zbudowany z użyciem [Rust](https://www.rust-lang.org), [tract](https://github.com/sonos/tract),

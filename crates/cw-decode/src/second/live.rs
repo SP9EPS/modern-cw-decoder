@@ -5,6 +5,7 @@ use super::code::dots;
 use super::desk::{Answer, Asked, Order};
 use super::fist::MACHINE;
 use super::pace::Pace;
+use super::signal::FB;
 use super::tongue::is_same_talk;
 use super::{
     breaks, is_sure, speed, starts, Chances, Desk, HeardCalls, Reading, SecondChar, SecondReader,
@@ -13,7 +14,7 @@ use super::{
 use crate::context::END_BLANK_FRAMES;
 use crate::greedy::GreedyCtc;
 use crate::jobs::{Call, Step};
-use cw_core::consts::{FS, VOCAB};
+use cw_core::consts::{BB_DECIM, FS, VOCAB};
 use cw_core::decoder::DecodedChar;
 use cw_core::timing::out_time;
 use cw_core::token::{decode, BLANK, SPACE};
@@ -78,6 +79,11 @@ const PARTS_GAP_DOTS: f64 = 2.0;
 /// likely by so much ([`Job::is_likely`]; nats).
 const NEARLY_SURE: f64 = 0.95;
 const LEAST_LIKELY: f64 = -3.0;
+
+/// The strongest tone lies so far (Hz) from the one that the channel was tuned to when it may be that of another station.
+const DRAWN_HZ: f64 = 6.0;
+/// So much of the sound before a part is read with it once another station was taken out of both (rows).
+const APART_BEFORE: usize = 125;
 
 /// How many readings may run at the same time.
 pub(super) struct Turns {
@@ -152,6 +158,8 @@ struct Tail {
     owes_space: bool,
     /// What the parts of the transmission have told about the station so far.
     station: Option<Station>,
+    /// The tones of ours and of another station beside it in the last part (Hz).
+    apart_hz: Option<[f64; 2]>,
     /// What the texts of the station have told about the language of the conversation.
     tongue: Tongue,
 }
@@ -185,6 +193,7 @@ impl Tail {
             times: chars[from..].iter().map(|c| c.time_s).collect(),
             owes_space: false,
             station: None,
+            apart_hz: None,
             tongue: Tongue::default(),
         }
     }
@@ -301,6 +310,8 @@ pub(crate) struct Sound {
     early: bool,
     /// Whether the channel listens to one station ([`Sound::one_station`]).
     one_station: bool,
+    /// The tone to which the channel was tuned (Hz), before it followed the station.
+    tuned_hz: Option<f64>,
     /// The sound was cut since the last stretch was over: another station may have come.
     was_cut: bool,
     next: u64,
@@ -334,6 +345,7 @@ impl Sound {
             many: false,
             early: false,
             one_station: false,
+            tuned_hz: None,
             was_cut: false,
             next: 0,
             done: None,
@@ -365,8 +377,8 @@ impl Sound {
         self.parts = on;
     }
 
-    /// The channel listens to one station: where another one sends at the same time close to it, the text of the network stays (SPEC §35, "Obca
-    /// stacja obok").
+    /// The channel listens to one station: another one that sends at the same time close to it is taken out of the sound, and where that cannot be
+    /// done the text of the network stays (SPEC §35, "Obca stacja obok" and "Odjęcie obcej stacji").
     pub fn one_station(&mut self, on: bool) {
         self.one_station = on;
     }
@@ -414,6 +426,7 @@ impl Sound {
         if (self.tones.back()).is_none_or(|t| (t.1 - tone_hz).abs() > 1e-6) {
             self.tones.push_back((self.end(), tone_hz));
         }
+        self.tuned_hz.get_or_insert(tone_hz);
         self.samples.extend(audio);
         if let Some((pace, _)) = &self.pace {
             pace.sound(self.end_s());
@@ -437,6 +450,7 @@ impl Sound {
     /// and it may be another station that comes now.
     pub fn cut(&mut self) {
         self.whole = self.end();
+        self.tuned_hz = None;
         self.heard = self.heard.channel();
         self.open = None;
         self.steps.clear();
@@ -725,6 +739,7 @@ impl Sound {
         Some(Clip {
             first,
             audio,
+            tuned_hz: self.tuned_hz.unwrap_or(tone_hz),
             tone_hz,
             other_hz,
         })
@@ -854,6 +869,8 @@ struct Clip {
     /// Number of the row with which it begins.
     first: u64,
     audio: Vec<f32>,
+    /// See [`Order::tuned_hz`].
+    tuned_hz: f64,
     /// Tone of the station, or one near it (Hz), and the other one at which it may be.
     tone_hz: f64,
     other_hz: Option<f64>,
@@ -1075,6 +1092,7 @@ impl Job {
     /// The text of the second opinion once the sound was read (`None` = it was not), and where it ends.
     fn outcome(&self, text: &[u8], reading: Option<Reading>) -> (Option<Text>, Tail) {
         let told = reading.as_ref().and_then(station_of);
+        let apart_hz = reading.as_ref().and_then(|r| r.apart_hz);
         let again = reading.and_then(|reading| self.again(text, &reading));
         let was_read = again.is_some();
         let (found, mut tail) = match again {
@@ -1093,6 +1111,7 @@ impl Job {
             }
         };
         tail.station = self.station(told.filter(|_| was_read));
+        tail.apart_hz = apart_hz;
         // when nothing is left of a text, it stands between the words before it and after it
         let now = found.as_ref().map_or(text, |f| &f.tokens);
         tail.word = last_word(now).to_vec();
@@ -1252,6 +1271,13 @@ impl Job {
             true => self.tail_before().station,
             false => None,
         }
+    }
+
+    /// The tones of ours and of another station beside it in the part before; `None` where another station may have come. It waits for the job of
+    /// that part.
+    fn apart_before(&self) -> Option<[f64; 2]> {
+        let goes_on = self.one_station && !self.was_cut && self.same_line;
+        goes_on.then(|| self.tail_before().apart_hz).flatten()
     }
 
     /// Whether the reading of the stretch before has left a space to this one, whose text `now`, that of the network, does not begin with one.
@@ -1467,6 +1493,8 @@ impl Job {
         let spaced = text.last() == Some(&SPACE);
         let (mut found, tail) = self.part(&reading.chars, first, before, spaced);
         let is_better = match self.sure {
+            // what the network has made of two stations tells nothing about ours
+            _ if reading.apart_hz.is_some() => true,
             true => self.is_better(text, reading, &found.tokens),
             false => self.is_as_long(text, reading, &found.tokens),
         };
@@ -1566,6 +1594,8 @@ impl Job {
             one_station: self
                 .one_station
                 .then(|| self.rows.map(|r| r.saturating_sub(sound.first) as usize)),
+            tuned_hz: sound.tuned_hz,
+            apart_hz: self.apart_before(),
             chances: self.chances.as_ref().map(Cow::Borrowed),
             station: self.station_before().filter(|_| self.short),
         }
@@ -1702,10 +1732,19 @@ impl SecondReader {
         let words = decode(whole_words(&order.text, order.whole));
         let read = |tone_hz| {
             let clip = self.prepare(&order.audio, tone_hz).ok()?;
-            if !clip.is_readable()
-                || (order.one_station).is_some_and(|x| self.has_other_station(&clip, x))
-            {
+            if !clip.is_readable() {
                 return None;
+            }
+            if let Some(part) = order.one_station {
+                let is_there = self.has_other_station(&clip, part);
+                // it was there a moment ago, or the channel was drawn away
+                let is_moved = (tone_hz + clip.offset_hz - order.tuned_hz).abs() > DRAWN_HZ;
+                if is_there || order.apart_hz.is_some() || is_moved {
+                    let reading = self.read_without_other(order, &clip, part, is_there);
+                    if is_there || reading.is_some() {
+                        return reading;
+                    }
+                }
             }
             let (words, chances) = (words.trim(), order.chances.as_deref());
             let how = [order.whole[1], order.sure];
@@ -1713,7 +1752,7 @@ impl SecondReader {
                 .ok()
         };
         let one = read(order.tone_hz)?;
-        let Some(other_hz) = order.other_hz else {
+        let Some(other_hz) = order.other_hz.filter(|_| one.apart_hz.is_none()) else {
             return Some(one);
         };
         let letters: Vec<u8> = order.text.iter().copied().filter(|t| *t != SPACE).collect();
@@ -1722,6 +1761,34 @@ impl SecondReader {
         }
         let other = read(other_hz).filter(|other| is_other(&letters, &one.chars, &other.chars));
         Some(other.unwrap_or(one))
+    }
+}
+
+impl SecondReader {
+    /// The reading of a sound in which another station sends at the same time close to ours, in the rows `part` too: that one is taken out first. The
+    /// network has heard both, so its rows and its text tell nothing. `None` when it is not clear that there are two.
+    fn read_without_other(
+        &self,
+        order: &Order,
+        clip: &super::Prepared,
+        part: [usize; 2],
+        is_there: bool,
+    ) -> Option<Reading> {
+        const ROW: usize = ROW_SAMPLES as usize / BB_DECIM;
+        let near_hz = order.apart_hz.unwrap_or([order.tuned_hz, 0.0]);
+        let from = part[0].saturating_sub(APART_BEFORE) * ROW;
+        let part = part.map(|row| row * ROW);
+        let (clean, tones_hz) = self.without_other(clip, near_hz, part, from, is_there)?;
+        let (chances, how) = (order.chances.as_deref(), [order.whole[1], false]);
+        let mut reading = self
+            .read_part(&clean, &[], "", chances, how, order.station)
+            .ok()?;
+        for c in &mut reading.chars {
+            c.start_s += from as f64 / FB;
+            c.end_s += from as f64 / FB;
+        }
+        reading.apart_hz = Some(tones_hz);
+        Some(reading)
     }
 }
 
@@ -2469,6 +2536,114 @@ mod tests {
             }
             assert_ne!(text([hz, hz], Some(hz)).as_deref(), Some("K1ABC"));
         }
+    }
+
+    /// The sound of a key at this tone, `from` samples of it after the start of `x`, on top of it.
+    fn add(x: &mut [f32], key: &[bool], from: usize, hz: f64, level: f32) {
+        let tone = cw_testkit::tone(hz, level.into(), x.len());
+        for (i, (x, tone)) in x.iter_mut().zip(tone).enumerate().skip(from) {
+            *x += match key.get((i - from) / 16) {
+                Some(true) => tone,
+                _ => 0.0,
+            };
+        }
+    }
+
+    /// The order for the whole of a sound with a station at 600 Hz.
+    fn order_for(audio: &[f32], one_station: bool) -> Order<'_> {
+        Order {
+            audio: audio.into(),
+            net: Vec::new().into(),
+            text: Vec::new().into(),
+            tone_hz: 600.0,
+            other_hz: None,
+            whole: [true, true],
+            sure: false,
+            one_station: one_station.then_some([0, audio.len() / 128]),
+            tuned_hz: 600.0,
+            apart_hz: None,
+            chances: None,
+            station: None,
+        }
+    }
+
+    const OURS: &str = "CQ TEST DE K1ABC K1ABC TEST";
+
+    #[test]
+    fn two_stations_at_the_same_time_give_the_text_of_ours() {
+        let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+        let (key, _) = keyed("UR 5NN 5NN QTH LONDON NAME JOHN JOHN", 21);
+        for (hz, level) in [(610.0, 0.1), (625.0, 0.05), (582.0, 0.15), (555.0, 0.15)] {
+            let mut x = audio(OURS, 0.01);
+            add(&mut x, &key, 0, hz, level);
+            let mixed = r.make(&order_for(&x, false)).unwrap();
+            assert!(mixed.text != OURS || hz == 555.0, "{hz}");
+            let reading = r.make(&order_for(&x, true)).unwrap();
+            assert_eq!(reading.text, OURS, "{hz}");
+            // the times are those of the whole sound, and the tone is that of ours
+            let first = &reading.chars[0];
+            assert!((first.start_s - 1.0).abs() < 0.05 && (first.tone_hz - 600.0).abs() < 1.0);
+            // the channel has gone over to the other one: ours is where it was tuned to
+            let mut order = order_for(&x, true);
+            (order.tone_hz, order.one_station) = (hz, Some([200, x.len() / 128]));
+            let late = r.make(&order).unwrap();
+            assert!(OURS.ends_with(&late.text), "{hz}: {}", late.text);
+            let last = |r: &Reading| r.chars.last().unwrap().end_s;
+            assert!(late.chars.len() >= 15 && (last(&late) - last(&reading)).abs() < 0.03);
+            assert!((late.apart_hz.unwrap()[0] - 600.0).abs() < 0.5, "{hz}");
+        }
+    }
+
+    #[test]
+    fn a_station_alone_is_read_with_the_same_work_as_without_the_rule() {
+        let r = reader(SecondConfig::default(), &["K1ABC"]);
+        for sigma in [0.001, 0.02, 0.05] {
+            for x in [
+                audio(OURS, sigma),
+                super::super::tests::audio_by_hand(OURS, sigma),
+            ] {
+                let [on, off] = [true, false].map(|on| r.make(&order_for(&x, on)).unwrap());
+                assert_eq!(on, off);
+                assert!(on.apart_hz.is_none() && on.weighed > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_station_sends_that_waits_for_ours_is_not_taken_out() {
+        let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+        for (hz, level) in [(620.0, 0.1), (572.0, 0.05), (606.5, 0.15)] {
+            let (first, _) = keyed("CQ TEST K1ABC", 25);
+            let mut x = [audio("CQ TEST K1ABC", 0.01), audio("", 0.01)].concat();
+            x.extend(cw_testkit::noise(0.01, 8 * 8000, 77));
+            add(
+                &mut x,
+                &keyed("DL2XYZ 5NN", 21).0,
+                16 * first.len(),
+                hz,
+                level,
+            );
+            let [on, off] = [true, false].map(|on| r.make(&order_for(&x, on)));
+            assert_eq!(on, off, "{hz}");
+            assert!(on.unwrap().apart_hz.is_none());
+        }
+    }
+
+    #[test]
+    fn the_other_station_may_go_on_when_ours_is_over() {
+        let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
+        let mut x = audio("K1ABC K1ABC", 0.01);
+        let over_s = x.len() as f64 / 8000.0 - 1.0;
+        x.extend(cw_testkit::noise(0.01, 6 * 8000, 77));
+        let (key, _) = keyed("UR 5NN 5NN QTH LONDON NAME JOHN JOHN", 21);
+        add(&mut x, &key, 0, 622.0, 0.1);
+        let reading = r.make(&order_for(&x, true)).unwrap();
+        assert_eq!(reading.text, "K1ABC K1ABC");
+        // in the next part ours is not there any more: nothing is taken out, and nothing is made up for ours
+        let mut order = order_for(&x, true);
+        order.apart_hz = reading.apart_hz;
+        order.one_station = Some([(over_s / 0.016) as usize + 60, x.len() / 128]);
+        assert!(r.make(&order).is_none_or(|r| r.apart_hz.is_none()));
     }
 
     /// The letters of a text.

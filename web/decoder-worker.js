@@ -14,10 +14,11 @@
 //   {type:'watch', calls, quiet}             change the watched callsigns of the alarm while running (`quiet`: the DX callsign, one alarm)
 //   {type:'afc', on}                         switch the automatic tuning on or off while running (no channel is closed)
 //   {type:'checkcall', id, call}             is it a callsign (the rule of the alarm)? answered by `callchecked`
-//   {type:'scprelease', seq, scp?}              the callsign book the decoding would use and its release, for the About tab; answered by `scprelease`
+//   {type:'scprelease', seq, scp?}              the callsign book the decoding would use and its release, for the About tab, with what the settings say about the callsigns of ordinary traffic; answered by `scprelease`
 //   {type:'view', view}                      the cards' work area, exchange and DX callsign
 //   {type:'note', field, text} / {type:'newqso'} / {type:'clearcards'} / {type:'undoclear'}   the notes card (the last clear can be taken back)
 //   {type:'learn', learn}                   the settings of the Learn area (M49): {on, unit, lag, channel, clear?}; `{type:'learnshow'}` reveals all text
+//   {type:'away', s}                         the receiver of the bridge has been away for `s` seconds (0: it is there): the ages of the cards and the Radar count it
 //   {type:'letters', ask, number}                   the speed of the picture and what the letters of the waterfall stand on (FUNC6.2: `Session::set_letters`: {columns_per_s, picture}, a `picture` of null for none); the words come as {type:'letters', json, number}
 //   {type:'learnat', t} / {type:'learnword', upto}   the text at the stream time of a replay (null = live) / the start of the newest word (answer: {type:'learnword', start})
 //   {type:'forecast', on}                   the forecast of the end of a QSO on the Radar card (M50, T50.5; off by default)
@@ -137,6 +138,7 @@ async function init({ base, simd: allowSimd, place }) {
   const cty = await fetchOptional(`${base}data/cty.dat`, 'text');
   if (cty) assets.set_cty(cty);
   ctySet = Boolean(cty);
+  if (zoomAsk.piece) setZoom({ ...zoomAsk, columns: [] });
   post({ type: 'loaded', ms: Math.round(performance.now() - t0), simd, model, version: glue.version(), geometry: JSON.parse(glue.waterfall_geometry()) });
   // the model is read when the page starts (2 MB, the same file Start needs): a missing file is the state of the page
   // ("Loading failed", Start off; T39.44), not a surprise at Start. The page's Start waits for the same read.
@@ -194,7 +196,8 @@ function placeFor(config, on = true) {
     placeEnd('');
     return;
   }
-  const key = `${readerFilesVersion} ${JSON.stringify(config.context)}`;
+  // (the callsigns of ordinary traffic may be for one station only: then the mode makes another reader too, T67.68)
+  const key = `${readerFilesVersion} ${glue.active_calls_for(config.mode === 'multi')} ${JSON.stringify(config.context)}`;
   if (place && place.key === key) {
     if (place.ready) post({ type: 'second', on: true, why: '' });
     return;
@@ -315,6 +318,7 @@ function foreignLearn() {
 let contextLoaded = null; // what was loaded: {userScp: boolean, rolling: boolean, second: boolean}
 let lmTexts = { standard: null, ragchew: null }; // the language models once read (the assets hold the one in use)
 let bundledScp = false; // the callsign book in the assets is the bundled one (not a file of the person)
+let activeSet; // the callsigns of ordinary traffic (T67.68): undefined = not asked for yet, else {bytes, bad} or null (the page has no such file)
 let secondSet = false; // the character model of the second opinion is in the assets (T67.7)
 let wordsSet = false; // the word lists of the "revise as it goes" configuration are in the assets (T48.10)
 let abbrevSet = false; // the abbreviations too
@@ -333,6 +337,24 @@ async function fetchOptional(url, as) {
     lost.add(url);
     return null; // not there (offline, not cached): the feature works without it
   }
+}
+
+// The callsigns of ordinary traffic with their weights (`active-calls.txt`, T67.68), beside the callsign book: once read they stay. Which decoder uses
+// them is decided by the library. A page without the file works as before, and so does one with a file that is no such list. The answer is what
+// the settings say: {calls, days}, {bad: true} or null.
+async function loadActive() {
+  const url = `${assetBase}data/active-calls.txt`;
+  if (activeSet === undefined) {
+    const bytes = await fetchOptional(url, 'bytes');
+    if (!bytes) {
+      if (!lost.has(url)) activeSet = null;
+      return null;
+    }
+    if (activeSet !== undefined) return activeSet; // read meanwhile
+    giveFile('active', new Uint8Array(bytes));
+    activeSet = JSON.parse(assets.active_json()) ?? { bad: true };
+  }
+  return activeSet;
 }
 
 // The language model and the word lists of the "revise as it goes" configuration (T48.10), when `rolling` is wanted: the ragchew model
@@ -409,6 +431,7 @@ async function loadContext({ scp, rolling, second }) {
       book = 'bundled';
     }
   }
+  if (book !== 'none') await loadActive();
   if (!ctySet) {
     const cty = await fetchOptional(`${assetBase}data/cty.dat`, 'text');
     if (cty) assets.set_cty(cty);
@@ -524,7 +547,57 @@ let otherAt = 0;
 
 let lastTracks = ''; // the last list of tracks sent to the page (T39.67)
 
-function emit(json, bytes, rows, times) {
+// The zoomed waterfall (FUNC8): the sound of the picture and its finer spectrum. It lives as long as the picture, over the sessions.
+let zoomer = null; // `WebZoom`
+let zoomAsk = { id: 0, piece: null, columns: [] };
+const ZOOM_SLICE_MS = 8;
+
+function setZoom({ id, piece, columns }) {
+  if (!glue) {
+    zoomAsk = { id, piece, columns }; // `init` comes back to it
+    return;
+  }
+  zoomer ??= new glue.WebZoom();
+  zoomer.set(piece?.thin ?? 0, piece?.first ?? 0, piece?.cols ?? 0);
+  const waits = zoomAsk.columns.length > 0;
+  zoomAsk = { id, piece, columns: piece ? columns : [] };
+  if (!waits) makeColumns();
+}
+
+/** Makes the columns that the page asked for, a few at a time: between two slices the sound that has come is decoded. */
+function makeColumns() {
+  const { id, piece, columns } = zoomAsk;
+  if (!piece || columns.length === 0) return;
+  const end = performance.now() + ZOOM_SLICE_MS;
+  const done = [];
+  const made = [];
+  while (columns.length > 0 && performance.now() < end) {
+    const [no, rows] = columns.splice(0, 2);
+    const db = zoomer.column(no, rows);
+    if (db.length === 0) continue; // its sound is gone
+    done.push(no, rows);
+    made.push(db);
+  }
+  if (made.length > 0) {
+    const db = new Float32Array(made.length * piece.cols);
+    made.forEach((m, i) => db.set(m, i * piece.cols));
+    post({ type: 'zoomed', id, columns: done, db }, [db.buffer]);
+  }
+  if (columns.length > 0) setTimeout(makeColumns, 0);
+}
+
+/** The rows of the picture that `from` has made since the last call: `{db, times, numbers, zoom}`, or null. The zoomed picture takes their sound here. */
+function takeSpectrum(from) {
+  const db = from.take_spectrum_db();
+  const times = from.take_spectrum_times();
+  zoomer ??= new glue.WebZoom();
+  zoomer.feed(from);
+  const numbers = zoomer.take_numbers();
+  const rows = zoomer.take_rows();
+  return db.length > 0 ? { db, times, numbers, zoom: rows.length > 0 ? { id: zoomAsk.id, rows } : null } : null;
+}
+
+function emit(json, bytes, picture) {
   if (session) {
     // a channel opened or closed: its list goes with the cards, or the label at its tone would have no callsign until the next list (T39.36)
     if (json && /"type":"(opened|closed)"/.test(json)) postChannels();
@@ -548,8 +621,8 @@ function emit(json, bytes, rows, times) {
     postQuiet();
   }
   if (json && json !== '[]') post({ type: 'events', json });
-  const drawn = Boolean(rows && rows.length > 0); // the transfer below empties `rows`
-  if (drawn) post({ type: 'spectrum', db: rows, times }, [rows.buffer, times.buffer]);
+  const drawn = Boolean(picture);
+  if (drawn) post({ type: 'spectrum', ...picture }, [picture.db.buffer, picture.times.buffer, ...(picture.zoom ? [picture.zoom.rows.buffer] : [])]);
   if (session && drawn) {
     // the confirmed tracks, for the click that snaps to one (T39.67): sent when the list changed
     // the exact frequencies (the program decides the 30 Hz limit with the same numbers); the list is sent when one moved by 0.1 Hz
@@ -608,6 +681,16 @@ async function start({ config, port: p, place: elsewhere, answerMs: ms, foreignA
 
 function onAudio(e) {
   const buffer = e.data;
+  if (buffer.clock && session) {
+    // the receiver of the bridge came back after an outage: the hours count from here on anew (T44.41). The place is that of the sound, not of
+    // the decoder, which reads behind it.
+    for (const { offset, unix } of buffer.clock) {
+      const at = stats.audioS + offset / stats.rate;
+      session.set_clock_point(at, unix);
+      post({ type: 'clock', t: at, unix });
+    }
+    return;
+  }
   if (!(buffer instanceof ArrayBuffer) || !session) return;
   const block = new Float32Array(buffer);
   const samples = block.subarray(HEADER);
@@ -630,7 +713,7 @@ function onAudio(e) {
   stats.level = Math.max(stats.level, session.level_dbfs());
   placeSend();
   foreignCheck();
-  emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+  emit(json, session.take_tnc_bytes(), takeSpectrum(session));
   postLevels(block[0]);
   // the buffer goes back to the pool of the worklet
   port.postMessage(buffer, [buffer]);
@@ -688,14 +771,14 @@ function endRecording(full = false) {
 
 function mode({ config }) {
   if (!session) throw new Error('no session');
-  emit(session.set_mode(JSON.stringify(config)), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+  emit(session.set_mode(JSON.stringify(config)), session.take_tnc_bytes(), takeSpectrum(session));
 }
 
 function contextSettings({ config }) {
   if (!session) throw new Error('no session');
   const json = session.set_context(JSON.stringify(config), assets);
   placeFor(config, sessionPlace);
-  emit(json, session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+  emit(json, session.take_tnc_bytes(), takeSpectrum(session));
 }
 
 function viewSettings({ view }) {
@@ -711,6 +794,14 @@ function postRadar() {
   if (!session) return;
   const radar = session.take_radar();
   if (radar) post({ type: 'radar', json: radar });
+}
+// no sound comes while the receiver of the bridge is away, so the lists with ages are asked for here
+function receiverAway({ s }) {
+  if (!session) return;
+  session.set_away(s);
+  const cards = session.take_cards();
+  if (cards) post({ type: 'cards', json: cards });
+  postRadar();
 }
 function forecastSetting({ on }) {
   forecastOn = !!on;
@@ -868,7 +959,7 @@ function shiftTracks({ delta }) {
 /** A new reading of the radio the sound comes from, taken at `at` seconds of the page's clock (T39.36): the channels and the callsigns follow a
  * dial turned by hand; 'null' = none. */
 function readDial({ radio, at }) {
-  if (session) emit(session.read_dial(radio, at), session.take_tnc_bytes(), session.take_spectrum_db(), session.take_spectrum_times());
+  if (session) emit(session.read_dial(radio, at), session.take_tnc_bytes(), takeSpectrum(session));
 }
 
 /** The radio's PTT (T40.9): the operator transmits (true) or does not; what is decoded in between is the own transmission. */
@@ -903,7 +994,9 @@ async function scpRelease({ seq, scp }) {
     release = book.scp_release() ?? null;
     book.free();
   }
-  post({ type: 'scprelease', seq, loaded: bytes !== null, source, release });
+  // the callsigns of ordinary traffic belong to a book: without one they are not used
+  const active = bytes && assets ? await loadActive() : null;
+  post({ type: 'scprelease', seq, loaded: bytes !== null, source, release, active });
 }
 
 function checkCall({ id, call }) {
@@ -952,7 +1045,7 @@ function stop(keepRecording = false, played = false) {
     port.close();
     port = null;
   }
-  emit(played ? s.finish() : s.stop(), s.take_tnc_bytes(), s.take_spectrum_db(), s.take_spectrum_times());
+  emit(played ? s.finish() : s.stop(), s.take_tnc_bytes(), takeSpectrum(s));
   if (heard) {
     oldLetters = s.release_letters();
     postLetters(oldLetters);
@@ -1033,9 +1126,11 @@ async function handle(m) {
     else if (m.type === 'learn') learnSettings(m);
     else if (m.type === 'forecast') forecastSetting(m);
     else if (m.type === 'sap') sapSettings(m);
+    else if (m.type === 'away') receiverAway(m);
     else if (m.type === 'sapaction') sapAction(m);
     else if (m.type === 'learnshow') learnShow();
     else if (m.type === 'letters') lettersSettings(m);
+    else if (m.type === 'zoom') setZoom(m);
     else if (m.type === 'learnat') learnAt(m);
     else if (m.type === 'learnword') learnWord(m);
     else if (m.type === 'quizanswer') quizAnswer(m);

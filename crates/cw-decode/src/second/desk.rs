@@ -26,8 +26,13 @@ pub(super) struct Order<'a> {
     pub whole: [bool; 2],
     /// Whether the network is sure of the text.
     pub sure: bool,
-    /// The sound is not read when another station sends close to ours at the same time in these rows of it, the part whose text is wanted.
+    /// Another station that sends close to ours at the same time in these rows of it, the part whose text is wanted, is taken out, and the sound is not
+    /// read when that cannot be done.
     pub one_station: Option<[usize; 2]>,
+    /// The tone to which the channel was tuned (Hz), before it followed the station.
+    pub tuned_hz: f64,
+    /// The tones of ours and of another station beside it (Hz) that the part before had.
+    pub apart_hz: Option<[f64; 2]>,
     /// The chances of the callsigns.
     pub chances: Option<Cow<'a, Chances>>,
     /// What the part before it has told about the station.
@@ -202,7 +207,7 @@ impl SecondReader {
             let talk = self.talk.as_ref().map(|t| (model(&t.table), t.words.len()));
             let settings = format!("{:?} {talk:?} {:?}", self.cfg, model(&self.table));
             // FNV-1a
-            let bytes = settings.bytes().chain(self.calls.tokens().iter().copied());
+            let bytes = settings.bytes().chain(self.calls.bytes());
             bytes.fold(0xcbf2_9ce4_8422_2325, |h, x| {
                 (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3)
             })
@@ -231,6 +236,8 @@ impl Order<'_> {
         for x in self.one_station.unwrap_or_default() {
             out.u32(x);
         }
+        out.f64(self.tuned_hz);
+        out.tones(self.apart_hz);
         out.flag(self.chances.is_some());
         let more = self.chances.as_ref().map_or(&[][..], |c| c.more());
         out.u32(more.len());
@@ -257,6 +264,7 @@ impl Order<'_> {
         let (has_other, other) = (x.flag()?, x.f64()?);
         let [begins, ends, sure] = [x.flag()?, x.flag()?, x.flag()?];
         let (is_one, part) = (x.flag()?, [x.u32()?, x.u32()?]);
+        let (tuned_hz, apart_hz) = (x.f64()?, x.tones()?);
         let has_chances = x.flag()?;
         let n = x.u32()?;
         let more = (0..n)
@@ -276,6 +284,8 @@ impl Order<'_> {
             whole: [begins, ends],
             sure,
             one_station: is_one.then_some(part),
+            tuned_hz,
+            apart_hz,
             chances: has_chances.then(|| Cow::Owned(reader.calls.chances(more))),
             station: has_station.then_some(Station { wpm, class }),
         })
@@ -327,6 +337,15 @@ impl Out {
             self.flag(c.starts_word);
             self.flag(c.starts_transmission);
         }
+        self.tones(r.apart_hz);
+    }
+
+    /// Two tones (Hz), if there are any.
+    fn tones(&mut self, hz: Option<[f64; 2]>) {
+        self.flag(hz.is_some());
+        for hz in hz.unwrap_or_default() {
+            self.f64(hz);
+        }
     }
 }
 
@@ -358,6 +377,12 @@ impl<'a> In<'a> {
 
     fn f64(&mut self) -> Option<f64> {
         self.array().map(f64::from_le_bytes)
+    }
+
+    /// What [`Out::tones`] has written.
+    fn tones(&mut self) -> Option<Option<[f64; 2]>> {
+        let (is_there, hz) = (self.flag()?, [self.f64()?, self.f64()?]);
+        Some(is_there.then_some(hz))
     }
 
     fn flag(&mut self) -> Option<bool> {
@@ -402,6 +427,7 @@ fn reading_from(bytes: &[u8]) -> Answer {
                     score,
                     class,
                     weighed: weighed as usize,
+                    apart_hz: x.tones()?,
                 }))
             }
             _ => None,
@@ -412,7 +438,7 @@ fn reading_from(bytes: &[u8]) -> Answer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{audio, audio_by_hand, reader};
+    use super::super::tests::{audio, audio_by_hand, keyed, reader};
     use super::super::SecondConfig;
     use super::*;
     use cw_core::consts::VOCAB;
@@ -435,6 +461,8 @@ mod tests {
             whole: [true, false],
             sure: false,
             one_station: Some([0, 90]),
+            tuned_hz: 600.0,
+            apart_hz: None,
             chances: Some(Cow::Owned(
                 reader.calls.chances([(node, 7.25), (node, 0.1)]),
             )),
@@ -492,6 +520,32 @@ mod tests {
             order.station = station;
             let bytes = order.to_bytes(&r);
             assert_eq!(Order::from_bytes(In(&bytes), &r).unwrap().station, station);
+        }
+    }
+
+    #[test]
+    fn a_sound_of_two_stations_is_read_in_the_same_way_elsewhere() {
+        let [here, there] = [0, 1].map(|_| reader(SecondConfig::default(), &["K1ABC", "SP9XYZ"]));
+        let ours = audio("CQ DE K1ABC K1ABC K", 0.01);
+        let (key, _) = keyed("TEST UR 5NN QTH LONDON NAME JOHN", 21);
+        let other = cw_testkit::tone(622.0, 0.08, ours.len());
+        let both = ours.iter().zip(other).enumerate();
+        let both: Vec<f32> = both
+            .map(|(i, (x, y))| x + if key[i / 16] { y } else { 0.0 })
+            .collect();
+        for apart_hz in [None, Some([600.0, 622.0])] {
+            let mut order = order(&here, &both, "CQ DE K1", None);
+            (order.tuned_hz, order.apart_hz) = (601.0, apart_hz);
+            order.one_station = Some([20, both.len() / 128]);
+            let bytes = order.to_bytes(&here);
+            let known = Order::from_bytes(In(&bytes), &there).unwrap();
+            assert_eq!((known.tuned_hz, known.apart_hz), (601.0, apart_hz));
+            let far = made(reading_from(&there.answer(&[&[0; 8], &bytes[..]].concat())));
+            assert_eq!(far, here.make(&order));
+            let far = far.unwrap();
+            assert_eq!(far.text, "CQ DE K1ABC K1ABC K");
+            let [ours, other] = far.apart_hz.unwrap();
+            assert!((ours - 600.0).abs() < 0.5 && (other - 622.0).abs() < 0.5);
         }
     }
 

@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! Decoding with context: CTC prefix beam search with a pluggable scorer.
 
+pub mod active;
 pub mod alert;
 pub mod autopace;
 pub mod bandplan;
@@ -71,6 +72,7 @@ pub mod worked;
 pub mod workspace;
 pub mod zonecheck;
 
+pub use active::ActiveCalls;
 pub use beam::{
     beam_search, ctc_log_prob, ctc_places, Hypothesis, LengthScorer, NullScorer, Scorer,
 };

@@ -7,7 +7,7 @@
 //! this module names the first missing one.
 
 use crate::settings::find_book;
-use cw_lang::CallBook;
+use cw_lang::{ActiveCalls, CallBook};
 use std::path::{Path, PathBuf};
 
 /// Result of looking for and reading the book.
@@ -69,6 +69,77 @@ pub fn probe(rel: &str, exe_dir: Option<&Path>, cwd: &Path) -> (BookReport, Opti
     }
 }
 
+/// Result of looking for the callsigns of ordinary traffic (`active-calls.txt`, T67.68).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum ActiveReport {
+    /// There is no such file: the program works with the book alone.
+    #[default]
+    Missing,
+    /// Read: how many callsigns and, when the file says so, the first and the last day of its spots (`2026-10-15`).
+    Loaded {
+        /// Number of callsigns in it.
+        count: usize,
+        /// The days.
+        days: Option<[String; 2]>,
+    },
+    /// The file is there, but it cannot be read or is no such list: the program works without it.
+    Unusable {
+        /// The file.
+        path: PathBuf,
+        /// The reason.
+        error: String,
+    },
+}
+
+/// Looks for the callsigns of ordinary traffic as the context configuration does, reads them and joins them with `book`.
+pub fn probe_active(
+    book: Option<&CallBook>,
+    exe_dir: Option<&Path>,
+    cwd: &Path,
+) -> (ActiveReport, Option<CallBook>) {
+    let Some(path) = crate::models::find_active_calls(exe_dir, cwd) else {
+        return (ActiveReport::Missing, None);
+    };
+    match ActiveCalls::load(&path) {
+        Ok(list) => {
+            let days = list.days().map(|d| d.map(String::from));
+            let count = list.len();
+            let joined = book.map(|b| b.joined(&list));
+            (ActiveReport::Loaded { count, days }, joined)
+        }
+        Err(e) => {
+            let error = e.to_string();
+            (ActiveReport::Unusable { path, error }, None)
+        }
+    }
+}
+
+/// The line about that list under the callsign database in the settings: the text of the language and what goes into its places; `None`
+/// when there is nothing to say. `many`: the decoder of many stations has the list too (`cw_engine::ACTIVE_CALLS_FOR_MANY`); without it the
+/// line speaks of one station.
+pub fn active_line(s: &crate::strings::Strings, list: &ActiveReport, many: bool) -> Option<String> {
+    use crate::strings::fill;
+    match list {
+        ActiveReport::Missing => None,
+        ActiveReport::Loaded { count, days } => {
+            let days = match days {
+                Some([a, b]) => format!("{a} – {b}"),
+                None => cw_lang::active::ACTIVE_CALLS_FILE.to_string(),
+            };
+            let text = if many {
+                s.active_calls
+            } else {
+                s.active_calls_one
+            };
+            Some(fill(text, &[&count.to_string(), &days]))
+        }
+        ActiveReport::Unusable { path, .. } => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Some(fill(s.active_calls_bad, &[&name]))
+        }
+    }
+}
+
 /// The first link of the chain that is missing, in the order the engine needs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarksBlock {
@@ -113,6 +184,20 @@ pub fn selfcheck_line(book: &BookReport) -> String {
             format!("{} cannot be read: {error}", path.display())
         }
         BookReport::Unknown => "not checked".to_string(),
+    }
+}
+
+/// One English line about the callsigns of ordinary traffic for `--self-check`.
+pub fn selfcheck_active(list: &ActiveReport) -> String {
+    match list {
+        ActiveReport::Missing => "not found (the database alone is used)".to_string(),
+        ActiveReport::Loaded { count, days } => match days {
+            Some([a, b]) => format!("{count} callsigns, {a} to {b}"),
+            None => format!("{count} callsigns"),
+        },
+        ActiveReport::Unusable { path, error } => {
+            format!("{} cannot be used: {error}", path.display())
+        }
     }
 }
 
@@ -188,6 +273,62 @@ mod tests {
         let abs = d.join("data/scp/MISSING.SCP");
         let (rep, _) = probe(abs.to_str().unwrap(), None, &d);
         assert!(matches!(rep, BookReport::NotFound { .. }));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn the_list_of_ordinary_traffic_is_joined_and_a_bad_one_is_reported() {
+        use crate::strings::Lang;
+        const LIST: &str = "# 15 October to 25 November 2026.\n* 2\nK1ABC 7\nSP9ABC 3\n";
+        let d = tmp("active");
+        let book = CallBook::from_calls(["DL1XYZ", "SP9ABC"].map(String::from));
+        let look = || probe_active(Some(&book), Some(&d), &d);
+        assert_eq!(look(), (ActiveReport::Missing, None));
+        // the repository, then the package before it
+        std::fs::create_dir_all(d.join("databases")).unwrap();
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        std::fs::write(d.join("databases/active-calls.txt"), LIST).unwrap();
+        let (report, joined) = look();
+        let days = Some(["2026-10-15", "2026-11-25"].map(String::from));
+        assert_eq!(report, ActiveReport::Loaded { count: 2, days });
+        assert_eq!(joined.unwrap().weights(), Some(&[2, 7, 3][..]));
+        let en = Lang::En.strings();
+        let line = active_line(en, &report, true).unwrap();
+        assert!(
+            line.contains("2026-10-15") && line.contains("2026-11-25"),
+            "{line}"
+        );
+        // the decoder of many stations does not have the list: the line speaks of one station, in every language
+        assert!(!line.contains("one station"), "{line}");
+        for lang in Lang::ALL {
+            let s = lang.strings();
+            let one = active_line(s, &report, false).unwrap();
+            assert_ne!(Some(&one), active_line(s, &report, true).as_ref());
+            assert!(one.contains("2026-10-15 – 2026-11-25"), "{one}");
+        }
+        assert!(active_line(en, &report, false)
+            .unwrap()
+            .contains("one station"));
+        assert_eq!(
+            selfcheck_active(&report),
+            "2 callsigns, 2026-10-15 to 2026-11-25"
+        );
+        assert!(probe_active(None, Some(&d), &d).1.is_none());
+        // no days in the file
+        std::fs::write(d.join("data/active-calls.txt"), "* 2\nK1ABC 7\n").unwrap();
+        let line = active_line(en, &look().0, false).unwrap();
+        assert!(line.contains('1') && !line.contains("2026"), "{line}");
+        // empty, damaged, somebody else's and too big
+        let big = "#".repeat(cw_core::limits::MAX_ACTIVE_CALLS_BYTES as usize + 1);
+        for bad in ["", "* 2\nK1ABC 7\nSP9", "K1ABC\nSP9ABC\n", big.as_str()] {
+            std::fs::write(d.join("data/active-calls.txt"), bad).unwrap();
+            let (report, joined) = look();
+            assert!(matches!(report, ActiveReport::Unusable { .. }) && joined.is_none());
+            let line = active_line(en, &report, true).unwrap();
+            assert!(line.contains("active-calls.txt"), "{line}");
+            assert!(selfcheck_active(&report).contains("cannot be used"));
+        }
+        assert!(active_line(en, &ActiveReport::Missing, true).is_none());
         std::fs::remove_dir_all(&d).ok();
     }
 

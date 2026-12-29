@@ -49,6 +49,23 @@ pub fn level_index(v: f32) -> usize {
     }
 }
 
+impl Style {
+    /// The colours of all the levels in a row that is `age_frac` old: the picture of a zoomed view has many more cells than colours.
+    pub fn faded(&self, age_frac: f32) -> [[u8; 4]; 256] {
+        let f = age_frac.clamp(0.0, 1.0) * self.fade;
+        // (a level is never negative, so half is added in place of `round`, which is slow here)
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * f + 0.5) as u8;
+        self.lut.map(|c| {
+            [
+                mix(c[0], self.bg[0]),
+                mix(c[1], self.bg[1]),
+                mix(c[2], self.bg[2]),
+                255,
+            ]
+        })
+    }
+}
+
 /// The colour of one cell: the scale of the look at `unit`, faded towards the ground by `age_frac` (0 the newest, 1 the
 /// oldest; the mockup's `min(1, a / n) * fade`). With no fade the colour is the scale's own.
 fn cell_rgba(style: &Style, unit: f32, age_frac: f32) -> [u8; 4] {
@@ -101,6 +118,9 @@ pub fn scale_of_active(
     let span = natural + (range_db - DEFAULT_RANGE_DB);
     (lo, span.clamp(AUTO_SPAN_LIMITS_DB.0, AUTO_SPAN_LIMITS_DB.1))
 }
+
+/// A column whose loudest bins lie under this is digital silence, dB (nothing at all is -120).
+const NO_SOUND_DB: f32 = -119.0;
 
 /// The noise floor and the peak of one row of dB values: the median of the bins up to the floor limit, and the bin
 /// `PEAK_FRACTION` up the sorted row.
@@ -180,6 +200,21 @@ struct Pending {
     count: u32,
     /// When it began, stream seconds.
     start_s: f64,
+    /// The number of its newest decoder row ([`WfHistory::row_no`]).
+    no: u64,
+}
+
+/// A column of the picture, for the finer one of a zoomed view (FUNC8, `crate::wf_zoom`).
+#[derive(Clone, Copy, Debug)]
+pub struct Column<'a> {
+    /// Its number, counted from 1 since the history began.
+    pub seq: u64,
+    /// The number of its newest decoder row ([`WfHistory::row_no`]) and how many it has.
+    pub no: u64,
+    pub rows: u32,
+    /// Its levels, dB, and the smoothed floor, peak and floor of the active part.
+    pub db: &'a [f32],
+    pub levels: (f32, f32, f32),
 }
 
 /// The spectrum rows of the window in dB, with the smoothed noise floor and peak of each row, and the picture made from
@@ -211,6 +246,10 @@ pub struct WfHistory {
     pending: Option<Pending>,
     /// When each column of the picture began (FUNC6.2): the letters find their place by it.
     times: ColumnTimes,
+    /// The number that the sound of the next decoder row has (`cw_engine::zoom::Sound::push`); 0 without sound.
+    pub row_no: u64,
+    /// The number of the newest decoder row of each column and how many it has.
+    row_nos: Vec<(u64, u32)>,
     /// The newest decoder row in dB (`COLS` bins): the edge flash reads it, whatever the speed (UX38-2, D-1).
     now_db: Vec<f32>,
 }
@@ -232,6 +271,8 @@ impl Default for WfHistory {
             engine_rows: 0,
             pending: None,
             times: ColumnTimes::new(ROWS),
+            row_no: 0,
+            row_nos: vec![(0, 0); ROWS],
             now_db: Vec::new(),
         }
     }
@@ -253,7 +294,7 @@ impl WfHistory {
         let n = self.engine_rows;
         self.engine_rows += 1;
         if self.rows_per_s == 0 {
-            self.write_column(bins, 1, start_s);
+            self.write_column(bins, (self.row_no, 1), start_s);
             return;
         }
         let group = speed_group(n, self.rows_per_s);
@@ -264,6 +305,7 @@ impl WfHistory {
                 }
             }
             col.count += 1;
+            col.no = self.row_no;
         } else {
             self.finish_column();
             self.pending = Some(Pending {
@@ -271,6 +313,7 @@ impl WfHistory {
                 bins: bins.to_vec(),
                 count: 1,
                 start_s,
+                no: self.row_no,
             });
         }
     }
@@ -278,7 +321,7 @@ impl WfHistory {
     /// Writes the column being made, if there is one.
     fn finish_column(&mut self) {
         if let Some(col) = self.pending.take() {
-            self.write_column(&col.bins, col.count, col.start_s);
+            self.write_column(&col.bins, (col.no, col.count), col.start_s);
         }
     }
 
@@ -330,16 +373,21 @@ impl WfHistory {
         self.times.forget();
     }
 
-    /// Writes one column of `bins` (linear power) made of `count` decoder rows, which began at `start_s`, into the history.
-    fn write_column(&mut self, bins: &[f32], count: u32, start_s: f64) {
+    /// Writes one column of `bins` (linear power) made of `count` decoder rows up to the row `no`, which began at `start_s`, into the history.
+    fn write_column(&mut self, bins: &[f32], (no, count): (u64, u32), start_s: f64) {
         let db: Vec<f32> = bins
             .iter()
             .map(|&p| 10.0 * (p.max(0.0) + 1e-12).log10())
             .collect();
         let (floor, peak) = row_levels(&db);
-        track_noise(&mut self.noise_db, &db, count, !self.primed);
+        // a column without any sound (the silence of a receiver that was away, T44.41) tells nothing of the noise: the scale stays, or the sound that
+        // comes next is a bright line through the whole picture
+        let silent = self.primed && peak < NO_SOUND_DB;
+        if !silent {
+            track_noise(&mut self.noise_db, &db, count, !self.primed);
+        }
         let active = active_floor(&db, &self.noise_db);
-        let alpha = level_alpha(count);
+        let alpha = if silent { 0.0 } else { level_alpha(count) };
         if self.primed {
             self.floor_db += alpha * (floor - self.floor_db);
             self.peak_db += alpha * (peak - self.peak_db);
@@ -353,6 +401,7 @@ impl WfHistory {
         let at = self.head;
         self.db[at * COLS..(at + 1) * COLS].copy_from_slice(&db);
         self.levels[at] = (self.floor_db, self.peak_db, self.active_db);
+        self.row_nos[at] = (no, count);
         self.head = (at + 1) % ROWS;
         self.rows = (self.rows + 1).min(ROWS);
         self.times.push(start_s);
@@ -362,6 +411,27 @@ impl WfHistory {
     /// Number of rows pushed so far (the version of the picture).
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The number of columns the picture has, at most [`ROWS`].
+    pub fn columns(&self) -> usize {
+        self.rows
+    }
+
+    /// The column `age` (0 the newest); `None` past the oldest.
+    pub fn column(&self, age: usize) -> Option<Column<'_>> {
+        if age >= self.rows {
+            return None;
+        }
+        let at = (self.head + ROWS - 1 - age) % ROWS;
+        let (no, rows) = self.row_nos[at];
+        Some(Column {
+            seq: self.version - age as u64,
+            no,
+            rows,
+            db: &self.db[at * COLS..(at + 1) * COLS],
+            levels: self.levels[at],
+        })
     }
 
     /// The picture turned for the horizontal view (T39.2): `ROWS` columns of time, the newest at the right edge, and `COLS`
@@ -861,6 +931,27 @@ mod tests {
             (peak + 60.0).abs() < 1e-3,
             "one bin is not the peak: {peak}"
         );
+    }
+
+    /// T44.41: a receiver that was away leaves silence; the noise after it is as dark as the noise before.
+    #[test]
+    fn silence_does_not_move_the_scale() {
+        let mut h = WfHistory::default();
+        let noise = vec![1e-6f32; COLS];
+        for _ in 0..40 {
+            h.write_column(&noise, (0, 4), 0.0);
+        }
+        let before = h.column(0).unwrap().levels;
+        for _ in 0..30 {
+            h.write_column(&[0.0; COLS], (0, 4), 0.0);
+        }
+        h.write_column(&noise, (0, 4), 0.0);
+        let after = h.column(0).unwrap().levels;
+        assert!(
+            (before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01,
+            "{before:?} {after:?}"
+        );
+        assert!((before.2 - after.2).abs() < 0.01, "{before:?} {after:?}");
     }
 
     #[test]

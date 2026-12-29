@@ -6,6 +6,8 @@ import { placeFloors, MAX_FLOORS } from './wflabel.js';
 import { ageFrac, timeAt } from './magnify.js';
 import { LevelHistory, ColumnTimes, ROWS, HALF_ROW_S, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
 import { DEFAULT_STYLE } from './waterfall-looks.js';
+import { FinePicture, addGestures, stepAside, stepView, viewOnTone, wheelView } from './waterfall-zoom.js';
+import { SPAN_VIEWS, followDrift, followFrom, holdTones, khzDecimals, tickStep, viewName, viewTicks } from './zoom.js';
 import { LetterPainter, LINE_H, leftOfTrace, letterAsk, letterFont, letterInks, letterSpots, lineAsk, linePlaces, lineSpots, spotAt } from './wf-letters.js';
 
 const AXIS_H = 18;
@@ -112,11 +114,39 @@ const FLASH_LEVEL = 0.3;
 const TONE_MARK = 10;
 // the dash and the gap of the dashed line of the RTTY space tone in the horizontal view, CSS pixels
 const DASH = 4;
+// the smallest distance between two ticks of the axis of a zoomed view, CSS pixels: under the vertical picture and beside the horizontal one (as TICK_GAP_V and
+// TICK_GAP_H of the program)
+const TICK_GAP_V = 58;
+const TICK_GAP_H = 18;
+// the room between two labels of an axis in the radio's kHz, CSS pixels
+const KHZ_GAP = 6;
+// so long after the last movement a gesture is over: only then the letters are asked for, ms
+const GESTURE_MS = 120;
 // the profile lines of the ridge look; they stand 1/(RIDGE_ROWS - 4) of the picture apart
 const RIDGE_ROWS = 46;
 // The night draws the picture itself in amber: the brightness of each pixel scales this colour (as `Theme::night().wf_amber`
 // of the program, `amber_rgba`); the lines and labels are drawn after it, in their own colours.
 export const NIGHT_AMBER = [0xd0, 0x8c, 0x50];
+
+/** The least size of what a finger has to hit, CSS pixels. */
+const FINGER_PX = 44;
+
+/**
+ * Where a finger hits the sign that stands in `box` of a picture between `edges`, both `[left, top, right, bottom]` in CSS pixels: at least 44 px each way.
+ * A side that is near an edge of the picture reaches that edge; inwards it grows only by what is then missing.
+ */
+export function fingerBox(box, edges) {
+  const out = [...box];
+  for (const [a, b] of [[0, 2], [1, 3]]) {
+    const [before, after] = [box[a] - edges[a], edges[b] - box[b]];
+    if (Math.min(before, after) < FINGER_PX) out[before <= after ? a : b] = before <= after ? Math.min(box[a], edges[a]) : Math.max(box[b], edges[b]);
+    const more = Math.max(0, FINGER_PX - (out[b] - out[a]));
+    if (Math.min(before, after) >= FINGER_PX) (out[a] -= more / 2), (out[b] += more / 2);
+    else if (before <= after) out[b] += more;
+    else out[a] -= more;
+  }
+  return out;
+}
 
 /**
  * The width of the label strip at the right edge of the horizontal view (T39.39, as `label_strip_width` of the program): fixed
@@ -278,6 +308,7 @@ export class Waterfall {
     this.hoverStation = () => null; // the tone of the station that a click at this tone takes, or null (set by the page)
     this.hoverNote = () => ''; // where a click at this tone goes, or where a station out of reach is (T39.67; set by the page: it has the capture range and the texts)
     this.outOfRange = () => ''; // the tip "out of range" under the cursor there (set by the page: it has the texts)
+    this.followedHz = null; // the last tuning that the zoomed view followed
     this.tuneHz = null; // the tuning of the field outside the many-signals mode: its arrow at the edge when it lies outside the picture (T39.61), or null
     this.flashHz = null; // the tuned station of the single mode, which flashes at its edge too (T38.18), or null
     this.note = '';
@@ -305,6 +336,20 @@ export class Waterfall {
     this.picBox = null;
     this.drag = null; // {t, hz, x, y, moved}
     this.noClick = false; // the click that ends a drag is not a tuning
+    // the zoomed view (FUNC8): `[lowest Hz, highest Hz]`, or null for the span of the setting
+    this.zoom = null;
+    this.onZoomAsk = () => {}; // ({id, piece, columns}) => void: what the worker is to make
+    this.fine = new FinePicture(this.history, (ask) => this.onZoomAsk(ask));
+    this.onView = () => {}; // the view has changed: the page shows it beside the buttons
+    this.zoomTone = () => null; // the tone that is listened to, Hz, or null (set by the page)
+    this.heard = null; // the station that is listened to in the one-signal view, {channel, hz}, or null while none is open (set by the page)
+    this.arrowBox = null; // where the arrow of a tuning outside the picture stands, CSS pixels
+    // the signs at the edge of stations outside the picture, {box: [left, top, right, bottom] in CSS pixels, hz, channel}: a click shows the station and tunes nothing
+    this.signs = [];
+    this.tips = { view: () => '', back: () => '' }; // the tooltips of the picture and of a sign at the edge, () and (hz) => text (set by the page)
+    this.movedAt = -Infinity; // when the view changed last, ms
+    this.wordsView = null; // the view that the words were asked for: {lo, hi, size, zoomed}
+    addGestures(this);
     canvas.addEventListener('pointerdown', (e) => {
       this.noClick = false;
       if (!this.selectMode || e.button !== 0 || !this.picBox || !this.headS) return;
@@ -331,6 +376,8 @@ export class Waterfall {
       const p = this.tfAt(e.clientX, e.clientY, true);
       if (p && this.onSelect) this.onSelect({ t0: Math.min(d.t, p.t), t1: Math.max(d.t, p.t), fLo: Math.min(d.hz, p.hz), fHi: Math.max(d.hz, p.hz) }, true);
     });
+    // (the click of some browsers does not say what made it)
+    canvas.addEventListener('pointerdown', (e) => (this.pressedWith = e.pointerType));
     canvas.addEventListener('pointerleave', () => {
       this.pointer = null;
       this.dirty = true;
@@ -342,6 +389,13 @@ export class Waterfall {
       }
       // a click on the label of a station chooses it (M66, T66.4); the tuning stays
       const p = this.pointOf(e);
+      const sign = this.signAt(p, (e.pointerType || this.pressedWith) === 'touch');
+      if (sign) {
+        // back to the station of the sign; one of the queue is chosen too, as by its label in the picture
+        this.moveTo(viewOnTone(this.shownView(), sign.hz));
+        if (sign.channel !== undefined) this.onLabel?.(sign.channel);
+        return;
+      }
       if (this.onLabel) {
         const hit = this.labelHits.find((b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1);
         if (hit && this.onLabel(hit.channel)) return;
@@ -359,7 +413,12 @@ export class Waterfall {
       'wheel',
       (e) => {
         if (!this.onWheel) return;
-        e.preventDefault();
+        e.preventDefault(); // also with Ctrl: the page must not zoom
+        const view = wheelView(this, e);
+        if (view) {
+          this.moveTo(view);
+          return;
+        }
         const d = e.deltaY !== 0 ? e.deltaY : e.deltaX;
         if (d !== 0) this.onWheel(-Math.sign(d), e.shiftKey); // wheel up = higher frequency
       },
@@ -426,7 +485,62 @@ export class Waterfall {
   /** Changes the display span (`full`, `wide`, `cw`). */
   setSpan(name) {
     this.span = name in SPANS ? name : 'full';
+    this.setZoom(null);
+  }
+
+  /** The zoomed view, or null for the span of the setting; in RTTY it is kept as it is drawn, with both tones in it. */
+  setZoom(view) {
+    this.zoom = view && holdTones(view, this.tones);
+    this.movedAt = performance.now();
     this.dirty = true;
+    this.onView();
+  }
+
+  /** A gesture asks for this view: nothing happens when it is the one that is shown. */
+  moveTo(view) {
+    const now = this.shownView();
+    if (view[0] !== now[0] || view[1] !== now[1]) this.setZoom(view);
+  }
+
+  /** One step closer (`1`) or out (`-1`), with the keys and the buttons. */
+  zoomStep(closer) {
+    this.moveTo(stepView(this.shownView(), this.zoomTone(), closer));
+  }
+
+  /** One step down (`-1`) or up (`1`) the band. */
+  moveStep(up) {
+    this.moveTo(stepAside(this.shownView(), up));
+  }
+
+  /** The sign at the edge under a point of the canvas (CSS pixels), or null; for a `finger` also one beside the point (`fingerBox`), the nearest. */
+  signAt({ x, y }, finger = false) {
+    const within = (box) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3];
+    const hit = this.signs.find(({ box }) => within(box));
+    if (hit || !finger || !this.picBox) return hit ?? null;
+    const { l, t, r, b } = this.picBox;
+    const far = ({ box }) => Math.hypot(Math.max(box[0] - x, x - box[2], 0), Math.max(box[1] - y, y - box[3], 0));
+    return this.signs.filter(({ box }) => within(fingerBox(box, [l, t, r, b]))).sort((p, q) => far(p) - far(q))[0] ?? null;
+  }
+
+  /** The sign under the pointer, or null; the pointer is a hand there, and the tooltip says what a click does. */
+  hoverSign() {
+    const sign = this.pointer ? this.signAt(this.pointer) : null;
+    this.canvas.classList.toggle('on-sign', sign !== null);
+    const title = sign ? this.tips.back(sign.hz) : this.tips.view();
+    if (this.canvas.title !== title) this.canvas.title = title;
+    return sign;
+  }
+
+  /** Whether the marker is that of the tuning, or of the station that is listened to, outside the picture: the arrow at the edge is its only sign. */
+  onlyArrow(m) {
+    if (this.tuneHz === null || m.rtty) return false;
+    const view = this.viewFracOfHz(m.hz);
+    return (view < 0 || view > 1) && m.channel === this.heard?.channel;
+  }
+
+  /** The view that is drawn, `[from Hz, to Hz]`: in RTTY both tones are in it. */
+  shownView() {
+    return holdTones(this.zoom ?? SPAN_VIEWS[this.span], this.tones);
   }
 
   /** The direction of the picture: `true` for the horizontal view (time to the right, frequency down; T39.2). */
@@ -469,18 +583,25 @@ export class Waterfall {
 
   /** The RTTY tones `[mark, space]` that the picture must show, or null for CW. */
   setTones(tones) {
+    if (String(tones) === String(this.tones)) return;
+    const switched = (tones === null) !== (this.tones === null);
     this.tones = tones;
     this.dirty = true;
+    // a change between CW and RTTY ends the zoom; a view of RTTY goes with its tones
+    if (switched) this.zoom = null;
+    else if (this.zoom) this.zoom = holdTones(this.zoom, tones);
+    this.onView();
   }
 
-  /** The span that is drawn now (the chosen one, widened when RTTY tones would be hidden). */
+  /** The span that is drawn now (the chosen one, widened when RTTY tones would be hidden), or null for a zoomed view. */
   shownSpan() {
-    return spanForTones(this.span, this.tones);
+    return this.zoom ? viewName(this.shownView()) : spanForTones(this.span, this.tones);
   }
 
   /** The edges of the visible part as fractions of the whole picture `[left, right]`. */
   edges() {
-    const s = SPANS[this.shownSpan()];
+    const name = this.shownSpan();
+    const s = name === null ? this.shownView() : SPANS[name];
     return s ? [this.fracOfHz(s[0]), this.fracOfHz(s[1])] : [0, 1];
   }
 
@@ -533,9 +654,13 @@ export class Waterfall {
 
   /** The ticks of the axis for the visible part: `{hz, label}`; the first and last come first and last. */
   ticks() {
-    const s = SPANS[this.shownSpan()];
+    const name = this.shownSpan();
+    const s = SPANS[name];
     let out;
-    if (!s) out = this.g.axis.map((t) => ({ hz: t.hz, label: t.label }));
+    if (name === null) {
+      const b = this.picBox;
+      return this.zoomTicks(this.horizontal ? b.b - b.t : b.r - b.l).ticks;
+    } else if (!s) out = this.g.axis.map((t) => ({ hz: t.hz, label: t.label }));
     else {
       out = [];
       for (let hz = s[0]; hz <= s[1] + 1e-9; hz += s[2]) out.push({ hz, label: String(hz) });
@@ -544,6 +669,38 @@ export class Waterfall {
     // the radio's kHz in place of the audio Hz (M40): `rfLabel(hz)` gives the text, or null for "keep the audio label"
     if (this.rfLabel) for (const t of out) t.label = this.rfLabel(t.hz) ?? t.label;
     return out;
+  }
+
+  /**
+   * The ticks of a zoomed view on an axis `px` CSS pixels long, and the width of the strip that they need beside the horizontal picture. The radio's kHz have
+   * as many decimals as the step asks for, and the ticks stand so far apart that the texts do not meet (as `axis_labels` of the program).
+   */
+  zoomTicks(px) {
+    const view = this.shownView();
+    for (let gap = this.horizontal ? TICK_GAP_H : TICK_GAP_V; ; ) {
+      const decimals = khzDecimals(tickStep(view, px, gap));
+      let widest = 0;
+      const ticks = viewTicks(view, px, gap).map(([hz, label]) => {
+        const text = this.rfLabel?.(hz, decimals) ?? null;
+        // (measured in zeros: the strip must not tremble with the digits while the view moves)
+        if (text !== null) widest = Math.max(widest, this.axisTextWidth(text.replace(/\d/g, '0')));
+        return { hz, label: text ?? label };
+      });
+      // the first label begins at its tick; the others stand about theirs, the last is kept inside the canvas
+      const need = 1.5 * widest + KHZ_GAP;
+      if (this.horizontal || widest === 0 || need <= gap) return { ticks, strip: Math.max(HAXIS_W, Math.ceil(widest) + 8) };
+      gap = need;
+    }
+  }
+
+  /** The width of a text of the axis, CSS pixels. */
+  axisTextWidth(text) {
+    const ctx = this.canvas.getContext('2d');
+    ctx.save();
+    ctx.font = '11px system-ui, sans-serif';
+    const { width } = ctx.measureText(text);
+    ctx.restore();
+    return width;
   }
 
   /** Fraction of the width of a frequency (linear map from the geometry). */
@@ -571,15 +728,20 @@ export class Waterfall {
    * Adds dB rows (`cols` little-endian float32 per row, oldest first) from the decoder; the newest row is drawn at the top. `times` are the
    * times of their middles, seconds on the clock of the picture (FUNC6.2).
    * At a speed of `rowsPerS` columns per second (T38.16) the decoder rows are merged into columns: a column is drawn when the
-   * next one starts, so the newest column can lag by one column.
+   * next one starts, so the newest column can lag by one column. `numbers` are the numbers of the rows in the sound that the worker keeps, and `zoom`
+   * (`{id, rows}`) has for each the finer row of the one before it (FUNC8).
    */
-  addDb(bytes, times = []) {
+  addDb(bytes, times = [], numbers = [], zoom = null) {
     const cols = this.g.cols;
     const copy = new Uint8Array(bytes); // an aligned copy for the float view
     const f = new Float32Array(copy.buffer);
     const n = Math.floor(f.length / cols);
     let added = 0;
-    for (let i = 0; i < n; i++) added += this.addRow(f.subarray(i * cols, (i + 1) * cols), times[i]);
+    const finer = zoom && zoom.id === this.fine.id && this.fine.piece ? zoom.rows : null;
+    for (let i = 0; i < n; i++) {
+      if (finer) this.fine.row(numbers[i] - 1, finer, i * this.fine.piece.cols);
+      added += this.addRow(f.subarray(i * cols, (i + 1) * cols), times[i], numbers[i]);
+    }
     if (n === 0) return;
     // a row merged into the column being made changes no column, but the edge flash reads the newest row: it is drawn again
     // at once, so that it follows the keying with stepped scrolling too (UX38b-5)
@@ -614,26 +776,28 @@ export class Waterfall {
   }
 
   /** One decoder row with the time of its middle (T38.16): a column of the history, or merged into the column being made. Returns 1 when a column was added. */
-  addRow(row, timeS) {
+  addRow(row, timeS, no = 0) {
     const n = this.engineRows++;
     const startS = timeS - HALF_ROW_S;
     this.history.setNow(row); // the edge flash reads the newest decoder row, whatever the speed (UX38-2, D-1)
-    if (this.rowsPerS === 0) return this.writeColumn({ v: row, count: 1, startS });
+    if (this.rowsPerS === 0) return this.writeColumn({ v: row, count: 1, startS, no });
     const g = speedGroup(n, this.rowsPerS);
     if (this.pending && this.pending.g === g) {
       const v = this.pending.v;
       for (let k = 0; k < v.length; k++) if (row[k] > v[k]) v[k] = row[k];
       this.pending.count += 1;
+      this.pending.no = no;
       return 0;
     }
     const added = this.pending ? this.writeColumn(this.pending) : 0;
-    this.pending = { g, v: Float32Array.from(row), count: 1, startS };
+    this.pending = { g, v: Float32Array.from(row), count: 1, startS, no };
     return added;
   }
 
   /** Writes a column into the history; returns 1. */
-  writeColumn({ v, count, startS }) {
+  writeColumn({ v, count, startS, no }) {
     this.history.push(v, count);
+    this.fine.column(no, count);
     this.times.push(startS);
     return 1;
   }
@@ -687,10 +851,10 @@ export class Waterfall {
 
   /**
    * Dims the part outside the tuning range and, when the tuned station lies outside the visible part, writes the note of its
-   * side (T39.61). `part` is `dim` (right after the picture) or `note` (after the marks, in the colours of `plateLook`); `box` is the picture,
-   * `horizontal` its direction. Returns the box of the note `[left, top, right, bottom]`, canvas pixels, or null without one.
+   * side (T39.61), with `labels` (what its label says, the longest first) as far as there is room. `part` is `dim` (right after the picture) or
+   * `note` (after the marks, in the colours of `plateLook`); `box` is the picture, `horizontal` its direction. Returns the box of the note `[left, top, right, bottom]`, canvas pixels, or null without one.
    */
-  paintRange(ctx, box, horizontal, dpr, [back, ink], part) {
+  paintRange(ctx, box, horizontal, dpr, [back, ink], part, labels = []) {
     if (part === 'dim') {
       if (!this.dimRange) return null;
       const along = horizontal ? box.h : box.w;
@@ -707,11 +871,14 @@ export class Waterfall {
       return null;
     }
     if (this.tuneHz === null) return null;
-    const view = this.viewFracOfHz(this.tuneHz);
-    const text = offViewText(view, this.tuneHz, horizontal);
-    if (!text) return null;
+    const hz = this.heard?.hz ?? this.tuneHz;
+    const view = this.viewFracOfHz(hz);
+    const plain = offViewText(view, hz, horizontal);
+    if (!plain) return null;
     ctx.font = `${Math.round(12 * dpr)}px ui-monospace, Consolas, monospace`;
     ctx.textBaseline = 'middle';
+    const arrow = plain.split(' ')[0];
+    const text = labels.filter(Boolean).map((l) => `${arrow} ${l}`).find((l) => ctx.measureText(l).width <= box.w - 36 * dpr) ?? plain;
     const tw = ctx.measureText(text).width;
     const beyondEnd = view > 1;
     let x;
@@ -733,12 +900,38 @@ export class Waterfall {
     return [x - 2 * dpr, y - 8 * dpr, x + tw + 2 * dpr, y + 8 * dpr];
   }
 
-  /** The tuning of the field, for the arrow at the edge when it lies outside the visible part (T39.61): in Hz, or null (RTTY, many signals). */
-  setTuneHz(hz) {
-    const v = hz === null || hz === undefined ? null : Number(hz);
-    if (v === this.tuneHz) return;
-    this.tuneHz = Number.isFinite(v) ? v : null;
-    this.dirty = true;
+  setArrow(box, dpr) {
+    this.arrowBox = box && box.map((v) => v / dpr);
+    if (box) this.signs.unshift({ box: this.arrowBox, hz: this.heard?.hz ?? this.tuneHz });
+  }
+
+  /**
+   * The tuning of the field, for the arrow at the edge when it lies outside the visible part (T39.61): in Hz, or null (RTTY, many signals); `heard` is
+   * the station that is listened to, {channel, hz}, or null. A zoomed view goes with a tuning that comes to its edge by a step, and with the station
+   * when that drifts into the last tenth of the picture (`followDrift`); a view that was moved away from it stays away.
+   */
+  setTuneHz(hz, heard = null) {
+    const v = hz === null || hz === undefined || !Number.isFinite(Number(hz)) ? null : Number(hz);
+    const before = this.heard;
+    this.heard = v === null ? null : heard;
+    if (v !== this.tuneHz || before?.hz !== this.heard?.hz || before?.channel !== this.heard?.channel) this.dirty = true;
+    this.tuneHz = v;
+    if (v === null) return;
+    const from = this.followedHz ?? v;
+    this.followedHz = v;
+    if (!this.zoom) return;
+    if (v !== from) this.moveTo(followFrom(this.zoom, from, v));
+    else if (before && this.heard && before.channel === this.heard.channel) {
+      const next = followDrift(this.zoom, before.hz, this.heard.hz, v === this.clickedHz ? v : null);
+      if (next !== this.zoom) this.moveTo(next);
+    }
+  }
+
+  /** A click in the picture is about to tune to `hz`: a tone that is in the picture moves nothing, however near the edge. */
+  keepFor(hz) {
+    const [lo, hi] = this.shownView();
+    this.clickedHz = null;
+    if (hz >= lo && hz <= hi) this.followedHz = this.clickedHz = hz;
   }
 
   /** The tuned station that flashes at the edge (T38.18): its frequency in Hz, or null when none (RTTY, multi). */
@@ -798,9 +991,10 @@ export class Waterfall {
     this.lettersAsked = json;
     // the heights and the places across of the words are those of the picture they were asked for: in another one they would stand beside their stations
     // until the answer comes (T67.46b), so they go at once
+    // (but those of a view that a gesture has moved are drawn beside their stations: `movedWords`)
     const at = JSON.stringify([on.picture, on.lines].map((a) => a && [a.height, a.width, a.lo_hz, a.hi_hz]));
     if (at !== this.lettersAt) {
-      this.words = this.wordSpots = [];
+      if (!this.zoom && !this.wordsView?.zoomed) this.words = this.wordSpots = [];
       this.lettersNumber++; // an answer to a question about the same picture still stands right
     }
     this.lettersAt = at;
@@ -809,6 +1003,7 @@ export class Waterfall {
 
   /** A new decoder worker counts its time from 0 again and was told nothing yet: the picture stays, without the letters of the old one. */
   newClock() {
+    this.fine.newWorker();
     this.times = new ColumnTimes(ROWS);
     this.words = this.wordSpots = [];
     this.lettersAsked = '';
@@ -826,7 +1021,24 @@ export class Waterfall {
     const on = words.length === 0 ? picture ?? lines : 'words' in words[0] ? lines : picture;
     if (!on) return;
     this.words = words;
+    this.wordsView = { lo: on.lo_hz, hi: on.hi_hz, size: on.height ?? on.width, zoomed: this.zoom !== null };
     this.dirty = true;
+  }
+
+  /** Whether the view is being moved: the letters are asked for again when it stands. */
+  moving() {
+    const on = performance.now() - this.movedAt < GESTURE_MS && this.words.length > 0 && (this.zoom !== null || this.wordsView?.zoomed);
+    if (on) this.dirty = true;
+    return on;
+  }
+
+  /** The words where their stations are in the view that is drawn, `size` CSS pixels along the frequency; the answer has them for the view of the question. */
+  movedWords(loHz, hiHz, size) {
+    const was = this.wordsView;
+    if (!was || (was.lo === loHz && was.hi === hiHz)) return this.words;
+    if (was.size !== size) return [];
+    const by = (hz) => ((hz - loHz) / (hiHz - loHz) - (hz - was.lo) / (was.hi - was.lo)) * size;
+    return this.words.map((w) => ('words' in w ? { ...w, x: w.x + by(w.words[0]?.hz ?? loHz) } : { ...w, y: w.y + by(w.hz) }));
   }
 
   /** The width of a letter on the picture, canvas pixels. */
@@ -843,7 +1055,7 @@ export class Waterfall {
     const across = this.columnsAcross();
     const charW = this.letterWidth(ctx, dpr);
     const [top, bottom] = this.edges().map((f) => this.g.hz_at_left + f * this.g.hz_span);
-    this.askLetters({ picture: letterAsk({ w: box.w / dpr, h: box.h / dpr, loHz: top, hiHz: bottom, across, charW: charW / dpr, choices: this.lettersWanted() }), lines: null });
+    if (!this.moving()) this.askLetters({ picture: letterAsk({ w: box.w / dpr, h: box.h / dpr, loHz: top, hiHz: bottom, across, charW: charW / dpr, choices: this.lettersWanted() }), lines: null });
     this.wordSpots = [];
     if (this.words.length === 0) return;
     // the first column that the picture shows; a profile line of the ridge look stands where its column ends, a column of the others around its middle
@@ -852,7 +1064,7 @@ export class Waterfall {
       const column = this.placeOf(tS);
       return column === null ? null : column - first;
     };
-    this.wordSpots = letterSpots(this.words, { box, across, place, charW, dpr });
+    this.wordSpots = letterSpots(this.movedWords(top, bottom, box.h / dpr), { box, across, place, charW, dpr });
     this.spotsDpr = dpr;
     this.letterPainter.paint(ctx, this.wordSpots, box, letterInks(document.documentElement.dataset.theme, this.style.light), dpr);
   }
@@ -866,7 +1078,7 @@ export class Waterfall {
     const letterW = this.letterWidth(ctx, dpr) / dpr;
     const [loHz, hiHz] = this.edges().map((f) => this.g.hz_at_left + f * this.g.hz_span);
     const choices = this.style.kind === 'ridge' ? null : this.lettersWanted();
-    this.askLetters({ picture: null, lines: lineAsk({ w: box.w / dpr, h: box.h / dpr, loHz, hiHz, rows: ROWS, charW: letterW, choices }) });
+    if (!this.moving()) this.askLetters({ picture: null, lines: lineAsk({ w: box.w / dpr, h: box.h / dpr, loHz, hiHz, rows: ROWS, charW: letterW, choices }) });
     this.wordSpots = [];
     if (this.words.length === 0) return;
     const rowH = box.h / dpr / ROWS;
@@ -876,8 +1088,9 @@ export class Waterfall {
       return column === null ? null : (ROWS - column + slid) * rowH;
     };
     const boxes = taken.map(([left, top, right, bottom]) => [left / dpr, (top - box.y) / dpr, right / dpr, (bottom - box.y) / dpr]);
-    const places = linePlaces(this.words, { letterW, rowH, height: (seen.y + seen.h - box.y) / dpr }, boxes, depth);
-    this.wordSpots = lineSpots(this.words, places, { box, letterW, dpr });
+    const words = this.movedWords(loHz, hiHz, box.w / dpr);
+    const places = linePlaces(words, { letterW, rowH, height: (seen.y + seen.h - box.y) / dpr }, boxes, depth);
+    this.wordSpots = lineSpots(words, places, { box, letterW, dpr });
     this.spotsDpr = dpr;
     this.letterPainter.paint(ctx, this.wordSpots, seen, letterInks(document.documentElement.dataset.theme, this.style.light), dpr);
   }
@@ -924,6 +1137,12 @@ export class Waterfall {
     ctx.restore();
   }
 
+  /** Whether the band of the capture is drawn: in a zoomed view only when one of its edges is in it (it would only make all of the picture lighter). */
+  bandSeen() {
+    const seen = (hz) => this.viewFracOfHz(hz) >= 0 && this.viewFracOfHz(hz) <= 1;
+    return this.shownSpan() !== null || seen(this.band.from) || seen(this.band.to);
+  }
+
   setMarkers(markers, band) {
     this.markers = markers;
     this.band = band;
@@ -936,7 +1155,8 @@ export class Waterfall {
    * `CQ` when it runs; the RTTY mark and space) stands at the right edge, on a dark backing, at that height.
    */
   drawHorizontal(ctx, w, h, dpr, col) {
-    const axisW = HAXIS_W * dpr;
+    const ph = Math.round(pictureHeight(h / dpr) * dpr); // the seconds are under it
+    const axisW = (this.shownSpan() === null ? this.zoomTicks(ph / dpr).strip : HAXIS_W) * dpr;
     const gap = LABEL_GAP * dpr;
     const labelColor = col.label || '#fff';
     const plate = plateLook(labelColor, this.style.light, col.night);
@@ -956,9 +1176,9 @@ export class Waterfall {
     const labelW = labelStripWidth(labelsOn, ctx.measureText('0'.repeat(HLABEL_CHARS)).width, w, gap);
     const pl = axisW;
     const pr = w - labelW;
-    const ph = Math.round(pictureHeight(h / dpr) * dpr); // the seconds are under it
     const box = { x: pl, y: 0, w: pr - pl, h: ph };
     this.labelHits = []; // the labels of this view take no clicks: those of the vertical one must not stay behind
+    this.signs = [];
     this.picBox = { l: pl / dpr, t: 0, r: pr / dpr, b: ph / dpr, deep: ph / dpr };
     const yOf = (hz) => this.viewFracOfHz(hz) * ph;
     // the picture: the visible part of the turned image (night: in amber, as the vertical view)
@@ -973,14 +1193,18 @@ export class Waterfall {
     } else {
       this.amberDirty = true;
     }
-    const [edgeA, edgeB] = this.edges();
-    this.paintPicture(ctx, box, { x: 0, y: edgeA * this.offH.height, w: this.offH.width, h: (edgeB - edgeA) * this.offH.height }, source, true, col, dpr);
+    let [edgeA, edgeB] = this.edges();
+    if (this.fine.piece) {
+      source = this.fine.canvas;
+      [edgeA, edgeB] = this.fine.part(this.shownView());
+    }
+    this.paintPicture(ctx, box, { x: 0, y: edgeA * source.height, w: source.width, h: (edgeB - edgeA) * source.height }, source, true, col, dpr);
     if (this.brightness < 1) {
       ctx.fillStyle = `rgba(0,0,0,${1 - this.brightness})`;
       ctx.fillRect(pl, 0, pr - pl, ph);
     }
     this.paintRange(ctx, box, true, dpr, plate, 'dim');
-    if (this.band) {
+    if (this.band && this.bandSeen()) {
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       const y1 = yOf(this.band.from);
       ctx.fillRect(pl, y1, pr - pl, yOf(this.band.to) - y1);
@@ -1007,7 +1231,7 @@ export class Waterfall {
         ctx.lineTo(pr, py);
         ctx.stroke();
       }
-      const t = textOf(m);
+      const t = this.onlyArrow(m) ? null : textOf(m);
       // the callsigns (and the RTTY tones) are placed first; a frequency label only where it fits at its own tone (T39.32)
       if (t) labels.push({ y: py, tone: py, text: t, m, prio: m.call != null || Boolean(m.rtty) });
     }
@@ -1063,10 +1287,11 @@ export class Waterfall {
     if (ph < h) this.paintTimeScale(ctx, box, dpr, col);
     // the flash after the marks and their labels, so that nothing covers it (UX38-2)
     this.paintEdges(ctx, box, true, dpr, labelColor);
-    this.paintRange(ctx, box, true, dpr, plate, 'note');
+    this.setArrow(this.paintRange(ctx, box, true, dpr, plate, 'note', this.markers.filter((m) => this.onlyArrow(m)).map(textOf)), dpr);
     this.paintPlaces(ctx, box, true, dpr, plate);
-    // the cursor: a thin line across the picture and its frequency inside it
-    const hover = this.pointer && this.viewFracAt(this.pointer);
+    const sign = this.hoverSign();
+    // the cursor: a thin line across the picture and its frequency inside it; none over a sign at the edge, where a click tunes nothing
+    const hover = this.pointer && !sign ? this.viewFracAt(this.pointer) : null;
     if (hover !== null) {
       const py = hover * ph;
       const hz = this.g.hz_at_left + this.toImageFrac(hover) * this.g.hz_span;
@@ -1101,6 +1326,9 @@ export class Waterfall {
       return { hz, label, y, at, left: at - half, right: at + half };
     });
     const labelled = pickAxisLabels(ticks, 0);
+    this.axisDrawn = ticks
+      .filter((_, i) => labelled[i])
+      .map((t) => ({ label: t.label, left: (pl - 6 * dpr - ctx.measureText(t.label).width) / dpr, right: pl / dpr - 6, top: t.left / dpr, bottom: t.right / dpr })); // read by the tests
     ticks.forEach(({ label, y, at }, i) => {
       ctx.beginPath();
       ctx.moveTo(pl - 4 * dpr, Math.round(y) + 0.5);
@@ -1165,19 +1393,22 @@ export class Waterfall {
     if (this.anim.bloom && !this.style.light && 'filter' in ctx) {
       // the glow: the picture blurred and lifted, drawn over it with a little strength (the mockup's screen blend; the
       // browsers without a canvas filter, Safari, show no glow)
-      if (this.glowDirty || this.glow.width !== source.width || this.glow.height !== source.height) {
-        this.glow.width = source.width;
-        this.glow.height = source.height;
+      // the finer picture has three times as many columns: a glow of every third is enough
+      const [gw, gh] = this.fine.piece ? (horizontal ? [source.width, Math.ceil(source.height / 3)] : [Math.ceil(source.width / 3), source.height]) : [source.width, source.height];
+      const [sx, sy] = [gw / source.width, gh / source.height];
+      if (this.glowDirty || this.glow.width !== gw || this.glow.height !== gh) {
+        this.glow.width = gw;
+        this.glow.height = gh;
         const g = this.glow.getContext('2d');
         g.clearRect(0, 0, this.glow.width, this.glow.height);
         g.filter = 'blur(4px) brightness(1.25)';
-        g.drawImage(source, 0, 0);
+        g.drawImage(source, 0, 0, gw, gh);
         g.filter = 'none';
         this.glowDirty = false;
       }
       const alpha = ctx.globalAlpha;
       ctx.globalAlpha = 0.35;
-      ctx.drawImage(this.glow, src.x, src.y, src.w, src.h, dst.x + dx, dst.y + dy, dst.w, dst.h);
+      ctx.drawImage(this.glow, src.x * sx, src.y * sy, src.w * sx, src.h * sy, dst.x + dx, dst.y + dy, dst.w, dst.h);
       ctx.globalAlpha = alpha;
     } else {
       this.glowDirty = true;
@@ -1254,7 +1485,8 @@ export class Waterfall {
     const frac = this.slideFrac();
     const { x, y, w, h } = dst;
     const at = (along, across) => (horizontal ? [x + (1 - across) * w, y + along * h] : [x + along * w, y + across * h]);
-    const [from, to] = this.edges();
+    const finer = this.fine.piece ? this.fine : null;
+    const [from, to] = finer ? finer.part(this.shownView()) : this.edges();
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, w, h);
@@ -1262,7 +1494,7 @@ export class Waterfall {
     const line = col.night ? [0xb0, 0x78, 0x40] : [95, 170, 205];
     for (let a = 0; a < RIDGE_ROWS; a++) {
       const base = (a + frac) * step;
-      const units = this.history.unitsRow(a, this.range, this.auto, POINTS, from, to);
+      const units = (finer ?? this.history).unitsRow(a, this.range, this.auto, POINTS, from, to);
       const top = [];
       for (let i = 0; i < POINTS; i++) top.push({ along: i / (POINTS - 1), v: units[i], y: base - units[i] ** 1.1 * amp });
       const fd = 1 - style.fade * Math.min(1, a / RIDGE_ROWS);
@@ -1321,9 +1553,23 @@ export class Waterfall {
     }
     // the rows slide between the steps of the decoder: a frame each time, with the smooth scrolling only
     if (this.anim.smoothScroll && this.rowAt) this.dirty = true;
-    if (!this.dirty) return;
+    if (!this.dirty && !this.fine.dirty) return;
     this.dirty = false;
-    if (this.picDirty) {
+    const colours = this.colors();
+    Object.assign(this.fine, { range: this.range, auto: this.auto });
+    this.fine.show(this.zoom && this.shownView());
+    if (this.fine.ask) this.fine.askNow();
+    if (this.fine.piece) {
+      // (the night is in the colours of this picture, so nothing is read back)
+      if (this.picDirty || this.fine.dirty || this.fineNight !== colours.night) {
+        this.fineNight = colours.night;
+        this.glowDirty = true;
+        this.fine.paint(this.range, this.auto, this.style, this.horizontal, colours.night ? amberRgba : null);
+      }
+      this.fineShown = true;
+      this.picDirty = false;
+    } else if (this.picDirty || this.fineShown) {
+      this.fine.dirty = this.fineShown = false;
       this.picDirty = false;
       this.amberDirty = true;
       this.glowDirty = true;
@@ -1336,7 +1582,7 @@ export class Waterfall {
       }
     }
     const ctx = c.getContext('2d');
-    const col = this.colors();
+    const col = colours;
     const axis = AXIS_H * dpr;
     const imgH = h - axis;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1354,7 +1600,7 @@ export class Waterfall {
     const seen = { x: 0, y: top, w, h: imgH - top }; // the part of the picture that is seen
     this.picBox = { l: 0, t: top / dpr, r: w / dpr, b: imgH / dpr, deep: imgH / dpr };
     ctx.imageSmoothingEnabled = true;
-    const [edgeA, edgeB] = this.edges();
+    let [edgeA, edgeB] = this.edges();
     let source = this.off;
     if (col.night) {
       if (this.amberDirty) {
@@ -1366,11 +1612,15 @@ export class Waterfall {
     } else {
       this.amberDirty = true;
     }
+    if (this.fine.piece) {
+      source = this.fine.canvas;
+      [edgeA, edgeB] = this.fine.part(this.shownView());
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(seen.x, seen.y, seen.w, seen.h);
     ctx.clip();
-    this.paintPicture(ctx, pic, { x: edgeA * this.off.width, y: 0, w: (edgeB - edgeA) * this.off.width, h: this.off.height }, source, false, col, dpr);
+    this.paintPicture(ctx, pic, { x: edgeA * source.width, y: 0, w: (edgeB - edgeA) * source.width, h: source.height }, source, false, col, dpr);
     ctx.restore();
     if (this.brightness < 1) {
       ctx.fillStyle = `rgba(0,0,0,${1 - this.brightness})`;
@@ -1380,7 +1630,7 @@ export class Waterfall {
     const plate = plateLook(labelColor, this.style.light, col.night);
     this.paintRange(ctx, seen, false, dpr, plate, 'dim');
     const x = (hz) => this.viewFracOfHz(hz) * w;
-    if (this.band) {
+    if (this.band && this.bandSeen()) {
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       ctx.fillRect(x(this.band.from), top, x(this.band.to) - x(this.band.from), imgH - top);
     }
@@ -1389,6 +1639,7 @@ export class Waterfall {
     // the lines first, then the labels on a dark backing, so that no line crosses a label; the lines and labels are
     // drawn after the picture, without any filter, in the colours of the palette
     const labels = [];
+    let arrowLabels = [];
     // under a banner a low picture (Ragchew) has no room for a label and a line of words: the words stay, the callsign that raised the alarm is one of them,
     // and the labels are back when the banner goes
     const low = top > 0 && imgH - top < (LABEL_FLOOR_H + LINE_H) * dpr;
@@ -1417,6 +1668,10 @@ export class Waterfall {
         ctx.lineTo(px, imgH);
         ctx.stroke();
         ctx.setLineDash([]);
+      }
+      if (this.onlyArrow(m)) {
+        if (this.showLabel(m)) arrowLabels = [m.label, m.short].filter(Boolean).map((l) => tagged(m, l));
+        continue;
       }
       if (this.showLabel(m) && !bare) labels.push({ px: Math.min(w, Math.max(0, px)), m, arrow: inside ? '' : px < 0 ? '\u25c0 ' : '\u25b6 ' });
     }
@@ -1466,6 +1721,7 @@ export class Waterfall {
     };
     // where the labels of the stations stand, in CSS pixels: a click on one chooses its station (M66, T66.4)
     this.labelHits = [];
+    this.signs = [];
     items.forEach((it, i) => {
       const pl = plan[i];
       if (!pl) {
@@ -1473,19 +1729,23 @@ export class Waterfall {
         return;
       }
       const [x0, y0, x1, y1] = draw(pl.short ? it.short : it.full, pl.floor, it.m).map((v) => v / dpr);
-      if (it.m.channel !== undefined) this.labelHits.push({ x0, x1, y0, y1, channel: it.m.channel });
+      if (it.m.channel === undefined) return;
+      this.labelHits.push({ x0, x1, y0, y1, channel: it.m.channel });
+      const view = this.viewFracOfHz(it.m.hz);
+      if (view < 0 || view > 1) this.signs.push({ box: [x0, y0, x1, y1], hz: it.m.hz, channel: it.m.channel });
     });
     if (hidden > 0) {
       const text = `+${hidden}`;
       const tw = ctx.measureText(text).width;
       draw({ text, tw, lx: w - LABEL_GAP * dpr, placeLeft: true, span: [w - LABEL_GAP * dpr - tw - 2 * dpr, w - LABEL_GAP * dpr + 2 * dpr] }, 0);
     }
-    const note = this.paintRange(ctx, seen, false, dpr, plate, 'note');
+    const note = this.paintRange(ctx, seen, false, dpr, plate, 'note', arrowLabels);
+    this.setArrow(note, dpr);
     this.drawLines(ctx, pic, seen, note ? [...taken, note] : taken, dpr);
     // the flash at the top edge, over all (UX38-2)
     this.paintEdges(ctx, seen, false, dpr, labelColor);
     this.paintPlaces(ctx, seen, false, dpr, plate);
-    const hover = this.pointer && this.viewFracAt(this.pointer);
+    const hover = this.pointer && !this.hoverSign() ? this.viewFracAt(this.pointer) : null;
     if (hover !== null) {
       const px = hover * w;
       const hz = this.g.hz_at_left + this.toImageFrac(hover) * this.g.hz_span;

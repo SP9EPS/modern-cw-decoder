@@ -37,6 +37,7 @@ fn book_only(scp: PathBuf) -> ContextConfig {
         cty_path: None,
         lm_path: PathBuf::new(),
         scp_path: Some(scp),
+        active_path: None,
         lm_weight: 0.3,
         call_bonus: 2.0,
         profile: ContextProfile::General,

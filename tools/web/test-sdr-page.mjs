@@ -3,6 +3,7 @@
 // bridge). Needs the Rust bridge: SDR_BRIDGE_BIN=<cw-cli> (default target/release/cw-cli or target/debug/cw-cli that has `--sdr`); without one the test says so
 // and passes. usage: node tools/web/test-sdr-page.mjs
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { start, root } from './harness.mjs';
@@ -216,9 +217,53 @@ try {
   await page.fill('#sdr-bridge', sdr.url.replace('http://', ''));
   await page.dispatchEvent('#sdr-bridge', 'change');
   check('an address without http:// finds the bridge and is completed in the field', (await until(page, () => /^SDR Pokaz \(symulowany odbiornik\) · /.test(document.getElementById('sdr-status').textContent))) && (await page.inputValue('#sdr-bridge')) === sdr.url, `${await page.textContent('#sdr-status')} | ${await page.inputValue('#sdr-bridge')}`);
+  // T44.38: the helper behind the bridge does not work: said in the language of the page with what helps, the technical words in brackets
+  await page.route('**/api/sdr/state', async (r) => { const a = await r.fetch(); r.fulfill({ response: a, json: { ...(await a.json()), ended: true, link: 'ended', error: 'helper: end of stream' } }); });
+  check('a fault of the helper is said in the language of the page', await until(page, () => /Pomocnik SDR nie działa\. .*SDR\.md \(end of stream\)$/.test(document.getElementById('sdr-status').textContent)), await page.textContent('#sdr-status'));
+  await page.unrouteAll({ behavior: 'wait' });
   await page.uncheck('#sdr-use');
   check('the switch off hides the fields and the status', !(await page.isVisible('#sdr-dial')) && (await page.textContent('#sdr-status')) === '');
   await page.context().close();
+
+  // T44.38: the states of a real receiver, which the bridge has instead of its Demo: `now` says what the page is told
+  const real = await t.open({ width: 1366, height: 768 });
+  let now = { link: 'connecting', audio_end: 0, error: '' };
+  await real.route('**/api/sdr/state', async (r) => { if (!r.request().url().startsWith(sdr.url)) return r.continue(); const a = await r.fetch(); return r.fulfill({ response: a, json: { ...(await a.json()), name: 'SDR', ...now } }); });
+  await openSettings(real, 'audio');
+  await real.check('#sdr-use');
+  await real.fill('#sdr-bridge', sdr.url);
+  await real.dispatchEvent('#sdr-bridge', 'change');
+  await until(real, () => /^SDR SDR · /.test(document.getElementById('sdr-status').textContent));
+  await closeSettings(real);
+  const words = () => real.evaluate(() => ({ run: document.getElementById('run-btn').textContent, rx: document.getElementById('status-rx').textContent, empty: document.getElementById('decoded-text').dataset.placeholder, radar: document.getElementById('radar-none').textContent, level: document.getElementById('status-level').textContent, error: document.getElementById('error-banner').hidden ? '' : document.getElementById('error-banner').firstChild.textContent }));
+  const opens = () => until(real, () => /łączenie/.test(document.getElementById('status-rx').textContent) && document.getElementById('run-btn').textContent === 'Stop');
+  await real.click('#run-btn');
+  check('Start waits for the receiver the bridge is opening and says so', await opens(), JSON.stringify(await words()));
+  const w1 = await words();
+  check('nothing asks for a Start meanwhile', /^Otwieram odbiornik SDR/.test(w1.empty) && w1.radar === 'łączenie' && w1.error === '', JSON.stringify(w1));
+  await real.click('#run-btn');
+  check('Stop gives that up without a word', await until(real, () => document.getElementById('run-btn').textContent === 'Start') && (await words()).error === '' && /Naciśnij Start/.test((await words()).radar), JSON.stringify(await words()));
+  await real.click('#run-btn');
+  await opens();
+  now = { link: 'reconnecting', audio_end: 0, error: 'the receiver is in use' };
+  check('a receiver that did not open begins no session: the banner says why', await until(real, () => !document.getElementById('error-banner').hidden && document.getElementById('run-btn').textContent === 'Start'), JSON.stringify(await words()));
+  const w2 = await words();
+  check('the banner has the words of the driver and no name of the decoder', w2.error === 'Odbiornik SDR nie dał się otworzyć. Czy używa go inny program? (the receiver is in use)', w2.error);
+  now = { link: 'running' };
+  await real.click('#run-btn');
+  await until(real, () => /poziom/.test(document.getElementById('status-level').textContent), null, 20000);
+  check('the receiver runs: the level has its word', /poziom/.test((await words()).level), JSON.stringify(await words()));
+  now = { link: 'reconnecting' };
+  check('a lost receiver is said in place of the reception and its level', await until(real, () => /urządzenie utracone/.test(document.getElementById('status-rx').textContent) && document.getElementById('status-level').textContent === ''), JSON.stringify(await words()));
+  const meter = () => real.evaluate(() => ({ lit: document.querySelectorAll('#level-meter .on, #level-meter .hot').length, db: document.getElementById('level-db').textContent }));
+  check('and its level meter is dark: the last level is old', await until(real, () => document.querySelectorAll('#level-meter .on, #level-meter .hot').length === 0 && document.getElementById('level-db').textContent === '-- dBFS'), JSON.stringify(await meter()));
+  now = { link: 'running' };
+  check('the receiver is back: so is its level', await until(real, () => document.querySelectorAll('#level-meter .on, #level-meter .hot').length > 0 && /poziom/.test(document.getElementById('status-level').textContent)), JSON.stringify([await meter(), await words()]));
+  now = { link: 'ended', ended: true, error: 'the driver has ended' };
+  check('what ended the receiver is not an error of the decoder', await until(real, () => document.getElementById('error-banner').firstChild?.textContent === 'the driver has ended'), JSON.stringify(await words()));
+  await until(real, () => document.getElementById('run-btn').textContent === 'Start');
+  await real.unrouteAll({ behavior: 'wait' });
+  await real.context().close();
 
   // T67.19: the stations of the Demo send texts that are read; they are not on the air, so none of them is a spot
   const demo = await t.open({ width: 1200, height: 700, storage: { mycall: 'SP0XXX' } });
@@ -271,6 +316,89 @@ try {
   await demo.click('#run-btn');
   check('the page of the Demo has no errors (a 404 is the probe of its own server, which has no bridge)', demo.errors.every((e) => /404/.test(e)), JSON.stringify(demo.errors));
   await demo.context().close();
+
+  // T44.41: the receiver is taken by another program when the bridge starts (its helper refuses twice) and free after that: a Start on the page asks for
+  // one new try, without a new start of the bridge
+  const SIM = path.join(path.dirname(BIN), 'cw-sdr-sim');
+  if (process.platform === 'win32' || !fs.existsSync(SIM)) {
+    console.log('SKIP a receiver that is tried again: no cw-sdr-sim next to cw-cli (cargo build --release -p cw-sdr --bin cw-sdr-sim), or Windows');
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-sdr-again-'));
+    fs.writeFileSync(path.join(dir, 'helper.sh'), `cd '${dir}'; echo start >> log; if [ $(grep -c start log) -le 2 ]; then '${SIM}' --refuse; else '${SIM}' --realtime; fi; echo end >> log`);
+    const helpers = () => fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().replaceAll('\n', ' ');
+    const taken = await bridge(['--sdr', '--sdr-device', `helper:sh ${dir}/helper.sh`]);
+    try {
+      for (let i = 0; i < 100 && !(await taken.state()).error; i += 1) await new Promise((r) => setTimeout(r, 100));
+      const again = await t.open({ width: 1200, height: 700 });
+      await openSettings(again, 'audio');
+      await again.check('#sdr-use');
+      await again.fill('#sdr-bridge', taken.url);
+      await again.dispatchEvent('#sdr-bridge', 'change');
+      await until(again, () => document.getElementById('sdr-status').textContent.length > 0);
+      await closeSettings(again);
+      await again.waitForTimeout(2500);
+      check('nobody asks: the bridge does not try by itself', helpers() === 'start end', helpers());
+      const said = 'Odbiornik SDR nie dał się otworzyć. Czy używa go inny program? (refused: the receiver is in use)';
+      const banner = () => again.evaluate(() => (document.getElementById('error-banner').hidden ? '' : document.getElementById('error-banner').firstChild?.textContent));
+      await again.click('#run-btn');
+      check('a Start asks for one new try; a new refusal is said with its reason', await until(again, (w) => !document.getElementById('error-banner').hidden && document.getElementById('error-banner').firstChild?.textContent === w && document.getElementById('run-btn').textContent === 'Start', said), await banner());
+      const card = await again.evaluate(() => document.getElementById('sdr-status').textContent);
+      check('the card says why as well, not that the receiver was lost', card === said, card);
+      check('it was one try, and its helper began after the first had ended', helpers().startsWith('start end start') && helpers().split('start').length === 3, helpers());
+      await again.click('#run-btn');
+      check('the next Start receives, and the banner is gone', await until(again, () => document.getElementById('run-btn').textContent !== 'Start' && (window.__cwTest.waterfallInfo()?.rows ?? 0) > 5, null, 30000) && (await banner()) === '', `${await banner()} ${JSON.stringify(await taken.state())}`);
+      check('by a third helper', helpers() === 'start end start end start', helpers());
+      // a second tab, a Stop and a reload leave the receiver that works alone
+      const second = await t.open({ width: 1200, height: 700 });
+      await openSettings(second, 'audio');
+      await second.check('#sdr-use');
+      await second.fill('#sdr-bridge', taken.url);
+      await second.dispatchEvent('#sdr-bridge', 'change');
+      await until(second, () => document.getElementById('sdr-status').textContent.length > 0);
+      await closeSettings(second);
+      await second.click('#run-btn');
+      check('a second tab receives too', await until(second, () => (window.__cwTest.waterfallInfo()?.rows ?? 0) > 5, null, 30000));
+      const end = (await taken.state()).audio_end;
+      await again.click('#run-btn');
+      await again.reload();
+      await again.waitForTimeout(1000);
+      await again.click('#run-btn');
+      check('and so does the first one after a reload', await until(again, () => (window.__cwTest.waterfallInfo()?.rows ?? 0) > 5, null, 30000));
+      check('the receiver that works was left alone', helpers() === 'start end start end start' && (await taken.state()).audio_end > end, `${helpers()} ${JSON.stringify(await taken.state())}`);
+      check('the pages have no errors (a 404 is the probe of their own server)', [...again.errors, ...second.errors].every((e) => /404/.test(e)), JSON.stringify([again.errors, second.errors]));
+      await second.context().close();
+      await again.context().close();
+    } finally {
+      await taken.close();
+      for (let i = 0; i < 50 && !helpers().endsWith('end'); i += 1) await new Promise((r) => setTimeout(r, 100)); // (the helper ends after its bridge)
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // the cable falls out while the page receives (its helper ends) and is back at the second try: the page says so meanwhile and goes on by itself
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-sdr-cable-'));
+    fs.writeFileSync(path.join(dir2, 'helper.sh'), `cd '${dir2}'; echo start >> log; case $(grep -c start log) in 1) exec 3<&0; '${SIM}' --realtime <&3 & p=$!; while kill -0 $p 2>/dev/null && [ ! -e out ]; do sleep 0.1; done; kill $p;; 2) ;; *) '${SIM}' --realtime;; esac; echo end >> log`);
+    const cable = await bridge(['--sdr', '--sdr-device', `helper:sh ${dir2}/helper.sh`]);
+    try {
+      const p = await t.open({ width: 1200, height: 700 });
+      await openSettings(p, 'audio');
+      await p.check('#sdr-use');
+      await p.fill('#sdr-bridge', cable.url);
+      await p.dispatchEvent('#sdr-bridge', 'change');
+      await until(p, () => document.getElementById('sdr-status').textContent.length > 0);
+      await closeSettings(p);
+      await p.click('#run-btn');
+      check('the receiver is received', await until(p, () => (window.__cwTest.waterfallInfo()?.rows ?? 0) > 5, null, 30000), JSON.stringify(await cable.state()));
+      fs.writeFileSync(path.join(dir2, 'out'), '');
+      check('the cable is out: the page says that the receiver is lost and opened again', await until(p, () => document.getElementById('status-rx').textContent.includes('urządzenie utracone, otwieram ponownie'), null, 20000), await p.textContent('#status-rx'));
+      const end = (await cable.state()).audio_end;
+      check('the cable is back: the reception goes on by itself', await until(p, () => !document.getElementById('status-rx').textContent.includes('utracone') && !document.getElementById('status-rx').textContent.includes('łączenie'), null, 40000) && (await p.textContent('#run-btn')) !== 'Start' && (await cable.state()).link === 'running' && (await cable.state()).audio_end > end, `${await p.textContent('#status-rx')} ${JSON.stringify(await cable.state())}`);
+      await p.context().close();
+    } finally {
+      await cable.close();
+      await new Promise((r) => setTimeout(r, 1000)); // (the helper ends after its bridge)
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  }
 } finally {
   await sdr.close();
   await plain.close();

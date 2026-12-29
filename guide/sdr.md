@@ -9,10 +9,14 @@ transmits.
 
 | You want | File from the [release page](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) | To install yourself |
 |---|---|---|
-| no SDR at all | `ModernCwDecoder-windows-x64.zip` | nothing; you need not read on |
-| the program with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `ModernCwDecoder-With-SDR-Support-windows-x64.zip` | at most a USB driver; for an SDRplay the API of its manufacturer, for the RX888 its firmware file |
-| the program with another receiver, for example a HackRF | `ModernCwDecoder-windows-x64.zip` | [SoapySDR and the driver](#installing-soapysdr-yourself-windows) |
-| the web version with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip` | as in the second line |
+| no SDR at all | `modern-cw-decoder-<version>-windows-x64.zip` | nothing; you need not read on |
+| the program with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `modern-cw-decoder-<version>-windows-x64-sdr.zip` | at most a USB driver; for an SDRplay the API of its manufacturer, for the RX888 its firmware file |
+| the program with another receiver, for example a HackRF | `modern-cw-decoder-<version>-windows-x64.zip` | [SoapySDR and the driver](#installing-soapysdr-yourself-windows) |
+| the web version with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `modern-cw-decoder-<version>-windows-x64-web-bridge.zip` | as in the second line |
+
+`<version>` is the number of the release, for example 0.0.7. In every package the programs lie in the main folder and everything for the SDR in
+the folder `sdr`. The names and this layout are new since 0.0.7; you can replace an old folder with the new one, because your settings are not in
+it (only the firmware file of an RX888 is: [move it first](../tools/windows-sdr.md#rx888-and-rx888-mkii)).
 
 The program with the SDR libraries has been tried on Windows with an SDRplay RSP1A. The other receivers and the bridge package have not been
 tried with a real receiver yet.
@@ -49,7 +53,8 @@ cw-cli sdr decode --device file:recording.wav --mode band --secs 60
 Devices: `sim[:noise=...,seed=...,tone=OFFSET/AMPLITUDE[/ON_MS/OFF_MS][+...],cw=OFFSET/AMPLITUDE/WPM/TEXT[+...]]` (the simulator; `cw=` is a
 station that sends its text again and again, for example `cw=700/0.3/20/CQ DE DL1ABC K`; a comma ends the text and a plus starts the next
 station, so the text holds neither), `file:PATH` (an IQ recording),
-`helper:PROGRAM [ARGUMENTS]` (a program that speaks the helper protocol). A wrong `--label`, a helper that does
+`helper` (the receiver of the helper `cw-sdr-soapy` that came with the program), `helper:PROGRAM [ARGUMENTS]` (another program that speaks the
+helper protocol). A wrong `--label`, a helper that does
 not answer or a device that cannot be opened ends the command with a message after `--open-timeout` seconds (10 by default)
 and a non-zero exit code; it does not hang.
 
@@ -60,25 +65,29 @@ and a non-zero exit code; it does not hang.
 3. **SDRplay only:** install the API of the manufacturer, version 3.15 or later ([SDRplay hardware API](https://sdrplay.com/hardware-api/)).
 4. **RX888 only:** the package does not have the firmware file. Which folder it goes into depends on the USB port:
    see "RX888 and RX888 MkII" in [Portable Windows SDR packages](../tools/windows-sdr.md).
-5. Check it from the folder: `.\cw-sdr-soapy.exe --self-check`. The last line must be `self-check: OK`.
+5. Check it: open PowerShell in the unzipped folder and run `.\sdr\cw-sdr-soapy.exe --self-check`. The last line must be `self-check: OK`.
 6. Start `cw-app.exe`, open Settings, **SDR**, and choose the device. For the web version see [The web page](#the-web-page).
 
 These packages use only their own SoapySDR, also when another one is installed on the computer. Everything else about them:
-[Portable Windows SDR packages](../tools/windows-sdr.md); in the ZIP it is the file `SDR-RUNTIME.md`.
+[Portable Windows SDR packages](../tools/windows-sdr.md); in the ZIP it is the file `sdr\SDR-RUNTIME.md`.
 
 ## Installing SoapySDR yourself (Windows)
 
 This is for the standard package and a receiver that the SDR packages do not have, for example a HackRF. The
-standard package contains the helper `cw-sdr-soapy.exe`. Check with `cw-sdr-soapy.exe --version`: it must say "with SoapySDR", not "stub".
+standard package contains the helper `sdr\cw-sdr-soapy.exe`. Check with `.\sdr\cw-sdr-soapy.exe --version`: it must say "with SoapySDR", not "stub".
 
 1. Install SoapySDR for Windows (for example PothosSDR) and add its `bin` folder to `PATH`, so that `cw-sdr-soapy.exe` finds
    `SoapySDR.dll`.
 2. Install the manufacturer's driver for your receiver and the SoapySDR module for it (for example SoapyHackRF for
    a HackRF).
 3. Check the setup: `SoapySDRUtil --info` (the modules that are loaded) and `SoapySDRUtil --find` (your device is listed).
-4. Check the helper from the program's folder: `cw-sdr-soapy.exe --version`, then `cw-sdr-soapy.exe --self-check` (see
+4. Check the helper from the program's folder: `.\sdr\cw-sdr-soapy.exe --version`, then `.\sdr\cw-sdr-soapy.exe --self-check` (see
    below); the last line must be `self-check: OK`.
-5. Start `cw-app`, or run `cw-cli sdr list --device helper:cw-sdr-soapy`, and choose the device.
+5. Start `cw-app`, or run `.\cw-cli.exe sdr list --device helper`, and choose the device.
+
+**"The SDR helper failed" in the standard package.** Without SoapySDR on the computer the helper `cw-sdr-soapy.exe` of this package does not start
+at all, because `SoapySDR.dll` is missing. Install SoapySDR (steps 1 to 4), or take the package `modern-cw-decoder-<version>-windows-x64-sdr.zip`,
+which has it inside.
 
 On Linux the packages are `soapysdr-module-rtlsdr`, `soapysdr-module-airspy` and `soapysdr-module-airspyhf`, plus the udev
 rules of the vendor.
@@ -141,7 +150,7 @@ The web page has no USB and no sockets, so it reads an SDR through a local bridg
 start the bridge in PowerShell, in the folder of the package:
 
 ```powershell
-.\cw-cli.exe bridge --sdr --sdr-device 'helper:./cw-sdr-soapy.exe' --sdr-dial 7030000 --allow-origin https://sp9eps.github.io
+.\cw-cli.exe bridge --sdr --sdr-device helper --sdr-dial 7030000 --allow-origin https://sp9eps.github.io
 ```
 
 `--sdr-dial` is the frequency in Hz (7030000 needs a receiver that hears HF); there are also `--sdr-rate` and `--sdr-gain`. Without `--sdr-device` you get the simulator. If you serve the page
@@ -188,6 +197,7 @@ reads 41 of 94 RTTY stations at least once; earlier versions took the wrong tone
 |---|---|
 | `cw-sdr-soapy --version` says "stub" | A stub was built (without the `soapy` feature). It receives nothing. |
 | `cw-cli sdr list --device helper:...` shows no devices | With an SDR package: does Windows have a USB driver for the receiver, and does the RX888 have its firmware file, and the SDRplay the API of its manufacturer? With SoapySDR of your own: does `SoapySDRUtil --find` see it? Is the manufacturer's driver installed? Is the module for it in the list of `SoapySDRUtil --info`? |
+| "The receiver ... could not be opened" | Another program has it, or its driver refused; the words in brackets are the driver's. Close the other program and press Start again. |
 | Lost frames (`lost` in `watch`) | USB 3 instead of a hub, a lower sample rate, close programs that load USB. In Band mode watch for the message that the weakest tracks are being closed. |
 | `frequency ... is out of range (RTL-SDR tuners ...)` | A plain RTL-SDR and an Airspy R2 / Mini do not receive HF without a converter. Set the dial in the tuning range (for example 144.050 MHz), or use an RTL-SDR Blog V3 or V4, or an Airspy HF+. "not recognised as an RTL-SDR Blog V3 or V4" on a Blog dongle means the driver did not report "Blog V3/V4" about the hardware (look at the `device:` and `profile:` lines of `--self-check`; use the driver of the "Blog" release). |
 | `direct sampling (direct_samp=2) was refused by the driver` | The SoapySDR module has no `direct_samp` setting (an older `soapyrtlsdr`): install the module of the "Blog" release. |

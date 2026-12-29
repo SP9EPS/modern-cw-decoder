@@ -121,6 +121,8 @@ pub struct Args {
     pub wf_orient: Option<String>,
     /// `--wf-span full|wide|cw`: the span of the waterfall (T39.61, for the screenshots).
     pub wf_span: Option<String>,
+    /// `--wf-view LO:HI`: a zoomed view of the waterfall, Hz (FUNC8, for the screenshots).
+    pub wf_view: Option<(f64, f64)>,
     /// `--tone-hz F`: the tuning of the one-signal view (T39.61, for the screenshots).
     pub tone_hz: Option<f64>,
     /// `--try-tone F`: types this tone into the frequency field once the window is up, as a person would (T39.61, for the
@@ -342,6 +344,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     return Err(format!("unknown span '{v}' (full, wide, cw)"));
                 }
                 out.wf_span = Some(v);
+            }
+            "--wf-view" => {
+                let v = value("--wf-view")?;
+                let hz = v.split_once(':').and_then(|(lo, hi)| {
+                    let hz: (f64, f64) = (lo.parse().ok()?, hi.parse().ok()?);
+                    (hz.0 < hz.1).then_some(hz)
+                });
+                out.wf_view = Some(hz.ok_or(format!("--wf-view needs LO:HI in Hz, got '{v}'"))?);
             }
             "--tone-hz" | "--try-tone" => {
                 let v: f64 = value(a)?
@@ -717,6 +727,9 @@ mod tests {
         let c = parse_args(&s(&["--demo", "dx", "--compact"])).unwrap();
         assert!(c.compact);
         assert!(parse_args(&s(&["--compact"])).is_err());
+        let v = parse_args(&s(&["--demo", "dx", "--wf-view", "560:760"])).unwrap();
+        assert_eq!(v.wf_view, Some((560.0, 760.0)));
+        assert!(parse_args(&s(&["--demo", "dx", "--wf-view", "760:560"])).is_err());
         let w = parse_args(&s(&["--demo", "dx", "--workspace", "contest"])).unwrap();
         assert_eq!(w.workspace, Some(crate::workspace::Workspace::Contest));
         assert!(parse_args(&s(&["--workspace", "x"])).is_err());

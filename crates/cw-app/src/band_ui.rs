@@ -3,10 +3,11 @@
 //! to a signal by a click. The thread and the table are in `band.rs`; the settings and the opening of the receiver in `sdr.rs`.
 
 use crate::app::CwApp;
-use crate::band::{BandRun, TrackEntry, TrackState, KEEP_ROWS};
+use crate::band::{BandContext, BandRun, TrackEntry, TrackState, KEEP_ROWS};
+use crate::opening::LoadedContext;
 use crate::revision::DChar;
 use crate::sdr;
-use crate::sdr_ui::{failure_text, link_text, read_dial};
+use crate::sdr_ui::{link_text, read_dial};
 use crate::strings::{fill, s as txt};
 use crate::textpanel::Span;
 use crate::topbar::{body_width, strip_line};
@@ -238,34 +239,40 @@ impl CwApp {
         self.start_band_with(true);
     }
 
-    /// [`CwApp::start_band`]; `realtime` = false lets the Demo run as fast as it is read (the tests).
+    /// [`CwApp::start_band`]; `realtime` = false lets the Demo run as fast as it is read (the tests). The receiver and the model are opened on a
+    /// thread of their own; [`CwApp::start_band_opened`] goes on with them.
     pub(crate) fn start_band_with(&mut self, realtime: bool) {
-        self.error_closed = None;
-        self.iq_offer = None;
         let Some(model_dir) = self.model_path(crate::settings::DecoderChoice::NeuralSmall) else {
+            self.error_closed = None;
+            self.iq_offer = None;
             self.ui_error = Some(txt().iq_run_no_model.to_string());
             return;
         };
-        let model = match cw_iq::trackdec::load_model(&model_dir) {
-            Ok(m) => m,
-            Err(e) => {
-                self.ui_error = Some(e.to_string());
-                return;
-            }
-        };
-        let (rx, name, _rate) =
-            match sdr::open_band(&self.extra.sdr, self.exe_dir.as_deref(), realtime) {
-                Ok(x) => x,
-                Err(e) => {
-                    self.ui_error = Some(failure_text(&e));
-                    return;
-                }
-            };
+        self.open_receiver(Some(model_dir), realtime);
+    }
+
+    /// What the context of the decoders of the band is made from, as the settings are now.
+    pub(crate) fn band_context(&self) -> Option<cw_engine::ContextConfig> {
+        let dir = self.exe_dir.as_deref();
+        self.extra.context_config_band(dir, &self.cwd)
+    }
+
+    /// Goes on with the opened receiver of the band mode.
+    pub(crate) fn start_band_opened(
+        &mut self,
+        rx: cw_sdr::Receiver,
+        name: String,
+        model: std::sync::Arc<cw_decode::Model>,
+        loaded: LoadedContext,
+    ) {
         let device = self.extra.listen_device.clone();
-        let context = self
-            .extra
-            .context_config_band(self.exe_dir.as_deref(), &self.cwd);
-        let second = context.is_some();
+        let now = self.band_context();
+        let second = now.is_some();
+        let same = now == loaded.of;
+        let context = now.map(|now| match same {
+            true => BandContext::Loaded(loaded.context),
+            false => BandContext::ToLoad(Box::new(now)),
+        });
         match BandRun::start(
             rx,
             name,
@@ -366,7 +373,12 @@ impl CwApp {
         // `21:14 UTC`: how old the table is
         let at = self.band_ui.stopped_at.unwrap_or_default().max(0.0) as u64;
         let date = crate::replay_ui::film_date(at);
-        let said = fill(txt().band_stopped, &[date.get(11..).unwrap_or(&date)]);
+        let words = if self.connecting() {
+            txt().band_stopped_opening
+        } else {
+            txt().band_stopped
+        };
+        let said = fill(words, &[date.get(11..).unwrap_or(&date)]);
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(self.theme.warn, format!("\u{25a0} {said}"));
             if ui.button(txt().clear).clicked() {
@@ -1065,6 +1077,7 @@ mod tests {
     fn the_strips_wrap_without_a_line_at_the_end_of_a_row_or_a_part_over_the_edge() {
         let mut app = band_app("wrap");
         app.start_band_with(false);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         let check =
             |width: f32,
@@ -1087,6 +1100,7 @@ mod tests {
         app.stop();
         app.extra.sdr.mode = Default::default();
         app.start_sdr();
+        app.wait_for_start();
         assert!(app.sdr.is_some(), "{:?}", app.ui_error);
         for width in (600..1700).step_by(20) {
             let width = width as f32;
@@ -1169,6 +1183,7 @@ mod tests {
     fn the_band_goes_on_without_the_window_being_drawn() {
         let mut app = band_app("hidden");
         app.start_band_with(false);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         assert_eq!(
             app.bar_state_now(),
@@ -1189,6 +1204,7 @@ mod tests {
     fn the_band_finds_the_signals_of_the_demo_listens_retunes_and_stops_clean() {
         let mut app = band_app("life");
         app.start_band_with(false);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         assert!(!crate::sdr_ui::sdr_wanted(&app.extra.sdr));
         let ctx = egui::Context::default();
@@ -1243,6 +1259,7 @@ mod tests {
     fn the_band_reads_the_stations_of_the_demo() {
         let mut app = band_app("texts");
         app.start_band_with(false);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         let ctx = egui::Context::default();
         let calls = ["DL1ABC", "SP9ABC", "EA3XYZ", "OK1XYZ", "OH2XYZ", "LA5ABC/B"];
@@ -1460,6 +1477,7 @@ mod tests {
         let mut app = band_app("copy");
         app.extra.my_call = "SP9XYZ".into();
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         let ctx = egui::Context::default();
         app.band_ui.tracks.clear();
@@ -1680,6 +1698,7 @@ mod tests {
             };
             check_one_signal(&app);
             app.start_band_with(false);
+            app.wait_for_start();
             assert!(app.band.is_some(), "{:?}", app.ui_error);
             let ctx = egui::Context::default();
             let t0 = std::time::Instant::now();
@@ -1762,12 +1781,14 @@ mod tests {
         };
         // nothing found yet: nothing to keep
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         app.band_ui.tracks.clear();
         app.stop_band();
         assert!(!app.band_shown());
         for by_start in [false, true] {
             app.start_band_with(true);
+            app.wait_for_start();
             assert!(app.band_ui.tracks.is_empty() && !app.band_ui.stopped);
             app.band_ui.tracks = table();
             app.stop_band();
@@ -1789,6 +1810,7 @@ mod tests {
             assert_eq!(app.band_ui.tracks.len(), 2);
             if by_start {
                 app.start_band_with(true);
+                app.wait_for_start();
                 assert!(app.band.is_some() && app.band_ui.tracks.is_empty());
                 assert!(!app.band_ui.stopped);
                 app.stop_band();
@@ -1845,6 +1867,7 @@ mod tests {
     fn a_refused_centre_is_said_and_the_window_shows_the_one_received() {
         let mut app = band_app("refused");
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         let ctx = egui::Context::default();
         let centre = app.extra.sdr.dial_hz;
@@ -1865,6 +1888,7 @@ mod tests {
     fn the_top_bar_button_starts_and_stops_the_band_and_nothing_else_runs() {
         let mut app = band_app("toggle");
         app.toggle_run();
+        app.wait_for_start();
         assert!(app.band.is_some() && app.worker.is_none() && app.sdr.is_none());
         app.toggle_run();
         assert!(app.band.is_none());
@@ -1884,6 +1908,7 @@ mod tests {
         assert!(app.second_off_reason().is_some(), "the classic decoder");
         assert!(!app.band_second_is_old(), "no band runs");
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         assert!(app.band_ui.second, "switched on");
         assert!(app.second_off_reason().is_none());
@@ -1895,6 +1920,7 @@ mod tests {
         app.stop_band();
         assert!(!app.band_second_is_old());
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(!app.band_ui.second && !app.band_second_is_old());
         // the context switched off takes it away too: off is what the band was started with
         app.extra.context = false;
@@ -2040,6 +2066,7 @@ mod tests {
     fn the_small_window_shows_the_newest_text_of_the_band_with_its_frequency() {
         let mut app = band_app("bar");
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         let b = "CQ DE DL1ABC";
         let at = |hz: f64, text: &str| format!("{} {text}", crate::rig::khz_text(hz));
@@ -2073,6 +2100,7 @@ mod tests {
         let mut app = band_app("narrow-bar");
         app.extra.my_call = "SP9XYZ".into();
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         app.band_ui.tracks = table_of(&[(700.0, 1.0, "CQ CQ DE SP9ABC")]);
         (app.band_ui.link, app.band_ui.found) = (Some(cw_sdr::LinkState::Running), 26);

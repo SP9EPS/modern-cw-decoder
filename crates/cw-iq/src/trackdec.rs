@@ -589,6 +589,7 @@ pub(crate) mod second_tests {
         let config = ContextConfig {
             lm_path: lm_path.clone(),
             scp_path: None,
+            active_path: None,
             cty_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
@@ -679,6 +680,7 @@ mod memory_tests {
         TrackContext::load(ContextConfig {
             lm_path: root("models/lm-v1.json"),
             scp_path: None,
+            active_path: None,
             cty_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,

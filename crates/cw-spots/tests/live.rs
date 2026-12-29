@@ -28,6 +28,26 @@ fn feed(l: &mut LiveReadings, ch: u32, text: &str, t0: f64) -> Vec<Reading> {
     out
 }
 
+/// T44.41: the receiver was away for 40 s. A transmission of before keeps its hour, also when it is read out later; one of after has the hour of the clock.
+#[test]
+fn the_hours_of_spots_after_an_outage_are_those_of_the_clock() {
+    let mut l = LiveReadings::new(1_000.0);
+    feed(&mut l, 1, "CQ TEST W1AW W1AW K", 10.0);
+    let mut clock = cw_engine::utc::StreamClock::new(1_000.0);
+    clock.set(17.0, 1_057.0);
+    l.set_clock(clock);
+    feed(&mut l, 2, "CQ TEST DL1ABC DL1ABC K", 20.0);
+    let r = l.finish();
+    let hour = |call: &str| {
+        let x = r.iter().find(|x| x.call == call).unwrap();
+        (x.t_first, x.t_last)
+    };
+    let (first, last) = hour("W1AW");
+    assert!(first >= 1_010.0 && last < 1_017.0, "{first} {last}");
+    let (first, last) = hour("DL1ABC");
+    assert!(first >= 1_060.0 && last < 1_068.0, "{first} {last}");
+}
+
 #[test]
 fn a_transmission_gives_its_callsign_after_the_gap() {
     let mut l = LiveReadings::new(1_000.0);

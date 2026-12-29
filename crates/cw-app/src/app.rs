@@ -18,8 +18,9 @@ use crate::theme::{Theme, ThemeChoice};
 use crate::tnc::TncOutput;
 use crate::transcript::{copy_text, show_transcript, TranscriptCtx, TranscriptView};
 use cw_audio::{list_input_devices, Capture, DeviceInfo};
-use cw_engine::wav::{read_wav, read_wav_channel};
-use cw_engine::{Command, ContextProfile, DecoderKind, EngineEvent, FileSource, Mode, Worker};
+use cw_engine::utc::StreamClock;
+use cw_engine::wav::read_wav;
+use cw_engine::{Command, ContextProfile, DecoderKind, EngineEvent, Mode, Worker};
 use cw_lang::calls::CallBook;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -59,12 +60,21 @@ pub struct CwApp {
     /// What Start hears in place of the sound card (tests only).
     #[cfg(test)]
     pub(crate) test_sound: Option<random_tests::Sound>,
+    /// Every event of the engine but the status, while a test writes them down (tests only).
+    #[cfg(test)]
+    pub(crate) test_tape: Option<Vec<String>>,
     pub(crate) state: AppState,
     pub(crate) worker: Option<Worker>,
     pub(crate) events: Option<Receiver<EngineEvent>>,
     pub(crate) capture: Option<Capture>,
     /// The SDR that is the source of the signal now (M44).
     pub(crate) sdr: Option<crate::sdr::SdrRun>,
+    /// The start of a receiver that is under way (T44.38): Stop stands in the place of Start, and nothing of it runs in the window yet.
+    pub(crate) opening: Option<crate::opening::Opening>,
+    /// The engine for the sound card that is being made (T44.42).
+    pub(crate) making: Option<crate::making::LiveStart>,
+    /// The file that is being read for the engine, with the engine that is made for it (T44.42); what runs goes on until it is there.
+    pub(crate) reading: Option<crate::making::FileStart>,
     /// What the window keeps for the SDR besides the settings.
     pub(crate) sdr_ui: crate::sdr_ui::SdrUi,
     /// The band mode of the SDR (T44.11): the thread that scans the whole stream and decodes the signals.
@@ -110,6 +120,8 @@ pub struct CwApp {
     pub(crate) rec_path: Option<PathBuf>,
     /// Path of the WAV file chosen in the dialog (or dropped on the window) last.
     pub(crate) wav_path: String,
+    /// The path of the file that plays: `wav_path` is that of a file chosen since as well.
+    pub(crate) played_path: String,
     /// The control of the file that plays: pause, jumps and the place in it (T55.6); `None` for a capture.
     pub(crate) file_ctl: Option<cw_engine::FileControl>,
     /// The file that was played last, for its bar and for Start to go on from where it stopped (T55.6, T62.2).
@@ -266,7 +278,7 @@ pub struct CwApp {
     /// A changed wanted state of the server and since when it has stayed so (the restart waits for it to settle).
     pub(crate) spots_pending: Option<(Option<(u16, String)>, std::time::Instant)>,
     /// The anchor of the window's clock the feed was started for (a new capture has a new one).
-    pub(crate) spots_anchor: Option<f64>,
+    pub(crate) spots_anchor: Option<StreamClock>,
     /// The contest catalogue for the list (id, name, verified), read at start (T10.7).
     pub(crate) contests: Vec<(String, String, bool)>,
     /// The entries behind the list (for the rules of a contest, T15.21).
@@ -387,6 +399,8 @@ pub struct CwApp {
     pub(crate) bar_channel: Option<u32>,
     /// The speed of the waterfall written on the picture for a moment after a key (T38.16): the text and the time it ends.
     pub(crate) wf_note: Option<(String, f64)>,
+    /// The zoomed view of the waterfall and the gesture that changes it (FUNC8); never saved.
+    pub(crate) wf_view: crate::wf_zoom::ViewState,
     /// The stations of the Radar for the labels of the waterfall (M66, T66.4), from the last frame of the Radar.
     pub(crate) wf_stations: Vec<crate::waterfall_ui::WfStation>,
     /// Where the labels of the vertical view were drawn in the last frame: a click on one chooses its station.
@@ -396,6 +410,8 @@ pub struct CwApp {
     /// The bottom edge of the banner that lies over the top of the picture in this frame (an alarm, an error): the vertical view begins under it
     /// (FUNC6.4).
     pub(crate) banner_bottom: Option<f32>,
+    /// How tall the error banner was when it was drawn last (a long text takes two rows).
+    pub(crate) error_banner_h: f32,
     /// The decoded letters of the horizontal picture as they were last worked out (FUNC6.3).
     pub(crate) letter_words: crate::wf_letters_ui::LetterWords,
     /// The lines of words of the vertical picture as they were last worked out (FUNC6.4).
@@ -422,8 +438,13 @@ pub struct CwApp {
     pub(crate) sound_lost: bool,
     /// Names of the output devices for the beep.
     pub(crate) output_devices: Vec<String>,
-    /// The callsign book of the alarm and the context (read with the models).
+    /// The callsign book of the alarm and the context (read with the models): that of the file, or the one joined with the callsigns of
+    /// ordinary traffic where the work area uses them ([`CwApp::sync_book`]).
     pub(crate) scp_book: Option<Arc<CallBook>>,
+    /// The two of them, `None` without a list.
+    books: Option<[Arc<CallBook>; 2]>,
+    /// What was found when the callsigns of ordinary traffic were looked for (T67.68).
+    pub(crate) active_report: crate::bookinfo::ActiveReport,
     /// What was found when the callsign book was looked for (T24.6).
     pub(crate) book_report: crate::bookinfo::BookReport,
     /// UI clock, seconds (egui time), set every frame.
@@ -451,7 +472,13 @@ pub struct CwApp {
     /// The channel chosen in the multi-signal table.
     pub(crate) multi_selected: Option<u32>,
     /// System UTC (Unix seconds) at stream time 0 of the running capture; `None` for files.
-    pub(crate) utc_anchor: Option<f64>,
+    pub(crate) utc_anchor: Option<StreamClock>,
+    /// Whether the receiver of the running capture is away, and since when.
+    pub(crate) outage: cw_engine::utc::Outage,
+    /// The steady clock of `outage`.
+    pub(crate) outage_t0: Instant,
+    /// How long it has been away, seconds, while the clock above does not know it yet ([`CwApp::ages`]).
+    pub(crate) away_s: f64,
     /// Tab shown in the settings window.
     pub(crate) settings_tab: crate::settings_ui::SettingsTab,
     /// A change needs `SetMode` sent to the running engine.
@@ -587,6 +614,9 @@ impl CwApp {
             events: None,
             capture: None,
             sdr: None,
+            opening: None,
+            making: None,
+            reading: None,
             sdr_ui: crate::sdr_ui::SdrUi::default(),
             band: None,
             band_ui: crate::band_ui::BandUi::default(),
@@ -645,6 +675,8 @@ impl CwApp {
             test_live: false,
             #[cfg(test)]
             test_sound: None,
+            #[cfg(test)]
+            test_tape: None,
             sdr_follow_last: None,
             rig_note: None,
             rig_logged: None,
@@ -697,6 +729,7 @@ impl CwApp {
             stepped_hz: 0.0,
             rec_path: None,
             wav_path: String::new(),
+            played_path: String::new(),
             file_ctl: None,
             file_resume: None,
             file_scrub: None,
@@ -756,10 +789,12 @@ impl CwApp {
             bar_exchange_shown: false,
             bar_channel: None,
             wf_note: None,
+            wf_view: Default::default(),
             wf_stations: Vec::new(),
             wf_label_hits: Vec::new(),
             wf_reader_labels: Vec::new(),
             banner_bottom: None,
+            error_banner_h: 0.0,
             letter_words: crate::wf_letters_ui::LetterWords::default(),
             letter_lines: crate::wf_letters_ui::LetterLines::default(),
             exchange_more_open: false,
@@ -775,6 +810,8 @@ impl CwApp {
             sound_lost: false,
             output_devices: Vec::new(),
             scp_book: None,
+            books: None,
+            active_report: crate::bookinfo::ActiveReport::Missing,
             book_report: crate::bookinfo::BookReport::Unknown,
             ui_time_s: 0.0,
             ui_clock: (Instant::now(), 0.0),
@@ -792,6 +829,9 @@ impl CwApp {
             layout_probe: LayoutProbe::default(),
             multi_selected: None,
             utc_anchor: None,
+            outage: cw_engine::utc::Outage::default(),
+            outage_t0: Instant::now(),
+            away_s: 0.0,
             settings_tab: crate::settings_ui::SettingsTab::Audio,
             pending_mode_send: false,
             settings_editing: false,
@@ -946,6 +986,10 @@ impl CwApp {
             }
             app.extra.rig_tune = true;
         }
+        app.wf_view.zoom = args
+            .wf_view
+            .map(|(lo, hi)| cw_engine::zoom::View::new(lo, hi));
+        app.wf_view.followed_hz = app.freq_hz; // (the tone at the start is no tuning)
         if let Some(file) = &args.ears {
             app.extra.sdr.ears = true;
             app.ears.file = Some(file.clone());
@@ -1044,6 +1088,7 @@ impl CwApp {
             app.extra.sdr.mode = crate::sdr::MODE_BAND.into();
             app.extra.sdr.dial_hz = 7_048_000.0;
             app.start_band();
+            app.wait_for_start();
             return match app.ui_error.take() {
                 Some(e) => Err(e),
                 None => Ok(app),
@@ -1052,6 +1097,7 @@ impl CwApp {
         if args.sdr {
             app.extra.sdr.use_sdr = true;
             app.start_sdr();
+            app.wait_for_start();
             return match app.ui_error.take() {
                 Some(e) => Err(e),
                 None => Ok(app),
@@ -1233,6 +1279,7 @@ impl CwApp {
     /// Tells a running engine about a changed profile: only when the profile settings really
     /// differ from what it has (every send rebuilds its scorers).
     pub(crate) fn sync_context(&mut self) {
+        self.sync_book();
         let now = ProfileKey::of(&self.extra);
         if now != self.profile_applied {
             self.profile_applied = now;
@@ -1316,7 +1363,9 @@ impl CwApp {
     /// Whether the band mode runs, or is what Start would run: the Context tab then speaks of it (T67.33b).
     pub(crate) fn band_is_meant(&self) -> bool {
         let nothing = self.worker.is_none() && self.sdr.is_none() && !self.wide_view_shown();
-        self.band.is_some() || (nothing && crate::sdr_ui::band_wanted(&self.extra.sdr))
+        self.band.is_some()
+            || self.band_opens()
+            || (nothing && crate::sdr_ui::band_wanted(&self.extra.sdr))
     }
 
     /// Whether the band mode runs without the second opinion that the settings now ask for, or with one they no longer do: its decoders
@@ -1668,6 +1717,8 @@ impl CwApp {
         // what the last frame drew (the frame that follows says it anew)
         let queue_shown = std::mem::take(&mut self.queue_shown)
             && crate::run::radar_area(self.extra.workspace_kind());
+        // (the band mode and an open IQ file have a picture of their own: the keys must not change a view that nobody sees)
+        let wf_drawn = std::mem::take(&mut self.wf_view.on_screen) && self.wf_speed_key_applies();
         // the button of the card is the key, not a second way to the radio (FUNC2.9)
         let tune_due = self.take_tune_click();
         if tune_due && !pressed.contains(&TUNE_NEXT_KEY) {
@@ -1775,7 +1826,8 @@ impl CwApp {
                     | egui::Key::Home
                     | egui::Key::End
             );
-            let action = action_for(key, mods, editing || (in_group && arrow));
+            // (a group takes the arrows alone: with Ctrl they are the keys of the waterfall)
+            let action = action_for(key, mods, editing || (in_group && arrow && !mods.command));
             // T61.1: under a modal window the keys of the page do nothing (the arrows only move the focus inside the window)
             if modal && !action.as_ref().is_some_and(|a| self.modal_allows(a)) {
                 continue;
@@ -1910,6 +1962,10 @@ impl CwApp {
                     let now = ctx.input(|i| i.time);
                     self.step_wf_speed(d, now);
                 }
+                // the zoomed view of the waterfall (FUNC8)
+                Some(Action::WfZoom(d)) if wf_drawn => self.zoom_step(d),
+                Some(Action::WfMove(d)) if wf_drawn => self.move_step(d),
+                Some(Action::WfBack) if wf_drawn => self.wf_view.zoom = None,
                 // PgUp/PgDn move the dial of a received SDR (not the tone): the keys of the wide-band view keep them there
                 Some(Action::SdrDial(k)) if self.sdr.is_some() && !self.wide_view_shown() => {
                     self.sdr_set_dial(self.extra.sdr.dial_hz + k * 1000.0);
@@ -1994,7 +2050,7 @@ impl CwApp {
     /// Whether the mode is "All" whatever is chosen: an open IQ file and the band mode of the SDR. The buttons One and RTTY and their keys
     /// wait until it is over.
     pub(crate) fn mode_is_fixed(&self) -> bool {
-        self.wide_view_shown() || self.band.is_some()
+        self.wide_view_shown() || self.band.is_some() || self.band_opens()
     }
 
     /// One signal or every signal (Ctrl+M and the bar): the Assisted mode of the contest is not
@@ -2267,7 +2323,7 @@ impl CwApp {
     /// each other (the text stays; the line says which receiver the text below comes from and when).
     pub(crate) fn note_receiver_change(&mut self, rtty: bool) {
         let name = if rtty { txt().mode_rtty } else { "CW" };
-        let clock = crate::cards::clock_for(self.utc_anchor, self.state.stream_time_s);
+        let clock = crate::cards::clock_for(self.utc_anchor.as_ref(), self.state.stream_time_s);
         self.state.dividers.push(crate::state::Divider {
             t_s: self.state.stream_time_s,
             text: fill(txt().rx_divider, &[name, &clock]),
@@ -2341,8 +2397,11 @@ impl CwApp {
             .map(Arc::new);
         let (report, book) =
             crate::bookinfo::probe(&self.extra.scp_path, self.exe_dir.as_deref(), &self.cwd);
-        (self.book_report, self.scp_book) = (report, book.map(Arc::new));
-        self.state.exch.set_book(self.scp_book.clone());
+        let (list, joined) =
+            crate::bookinfo::probe_active(book.as_ref(), self.exe_dir.as_deref(), &self.cwd);
+        (self.book_report, self.active_report) = (report, list);
+        self.scp_book = book.map(Arc::new);
+        self.books = (self.scp_book.clone().zip(joined)).map(|(b, j)| [b, Arc::new(j)]);
         self.model = DecoderChoice::NeuralSmall.model_name().and_then(|n| {
             find_model(
                 &self.extra.models_dir,
@@ -2351,6 +2410,35 @@ impl CwApp {
                 &self.cwd,
             )
         });
+        self.take_book();
+        self.state.exch.set_book(self.scp_book.clone());
+    }
+
+    /// Puts the book of the work area in place; true when it is another one than before.
+    fn take_book(&mut self) -> bool {
+        let Some(books) = &self.books else {
+            return false;
+        };
+        // the classic decoder has no context, and RTTY keeps the book alone: the list was made of CW spots
+        let with_list = !self.extra.rtty_enabled
+            && self.extra.context
+            && matches!(self.effective_decoder(), DecoderKind::Neural { .. })
+            && (self.extra).wants_active_calls(self.mode == ModeChoice::Multi);
+        let book = &books[usize::from(with_list)];
+        if self.scp_book.as_ref().is_some_and(|b| Arc::ptr_eq(b, book)) {
+            return false;
+        }
+        self.scp_book = Some(book.clone());
+        true
+    }
+
+    /// After a change of the work area, the mode, the decoder or the receiver: the cards and the alarms get the book that the decoder has.
+    /// Cheap enough to call every frame.
+    pub(crate) fn sync_book(&mut self) {
+        if self.take_book() {
+            self.state.exch.set_book(self.scp_book.clone());
+            self.configure_alerts();
+        }
     }
 
     pub(crate) fn model_path(&self, choice: DecoderChoice) -> Option<PathBuf> {
@@ -2501,9 +2589,7 @@ impl CwApp {
         self.file_resume = None;
         // a capture is not the file: a failed start leaves no offer of "Open as IQ" either (the page does the same)
         self.iq_offer = None;
-        if self.extra.sdr.use_sdr {
-            self.ears.stop_and_wait();
-        }
+        self.give_up_starts();
         if crate::sdr_ui::band_wanted(&self.extra.sdr) {
             self.start_band();
             return;
@@ -2526,42 +2612,12 @@ impl CwApp {
                 return;
             }
         };
-        self.input_name = self
+        let name = self
             .device
             .clone()
             .unwrap_or_else(|| txt().device_default.into());
-        let mut cfg = self
-            .current_settings()
-            .to_engine_config(capture.sample_rate());
-        cfg.decoder = self.effective_decoder();
-        cfg.rtty = self.effective_rtty();
-        self.rtty_sent = cfg.rtty.clone();
-        self.afc_sent = cfg.afc;
-        self.keyruns_sent = false;
-        self.pileup_sent = false;
-        let source = self.tap_source(Box::new(RingSource(consumer)), capture.sample_rate());
-        match Worker::spawn(cfg, source) {
-            Ok((worker, events)) => {
-                self.wide_detach();
-                self.state = self.fresh_state();
-                self.forget_session_before();
-                self.replay.new_times();
-                self.configure_alerts();
-                self.utc_anchor = system_unix_s();
-                self.note_sent_mode();
-                self.worker = Some(worker);
-                self.events = Some(events);
-                self.source_rate = Some(capture.sample_rate());
-                self.start_session(capture.sample_rate());
-                self.capture = Some(capture);
-                self.iq_offer = None;
-                self.ui_error = None;
-            }
-            Err(e) => {
-                self.monitor = None;
-                self.ui_error = Some(e.to_string());
-            }
-        }
+        let rate = capture.sample_rate();
+        self.make_engine(Some(capture), Box::new(RingSource(consumer)), rate, name);
     }
 
     /// Passes the audio of a live input on to the engine and to the monitor of the Learn area (T49.4): the monitor thread starts
@@ -2671,13 +2727,9 @@ impl CwApp {
 
     /// "Open as IQ" for the file that plays as audio and offers it (the status bar).
     pub(crate) fn open_offered_as_iq(&mut self) {
-        if let Some(path) = self.iq_offer.take() {
+        if let Some(path) = self.iq_offer.clone() {
             self.wav_path = path.display().to_string();
             self.start_file_as(FileOpen::AsIq);
-            // the next thing to do is the frequency (the field is there when the file does not say it)
-            if let Some(open) = self.iq_file.as_mut() {
-                open.focus_center = open.info.center_hz.is_none();
-            }
         }
     }
 
@@ -2694,179 +2746,40 @@ impl CwApp {
             (!open.center_text.trim().is_empty()).then(|| (path.clone(), open.center_text.clone()));
         self.wav_path = path.display().to_string();
         self.start_file_as(FileOpen::AsAudio);
-        // the keyboard goes on to Start (the button that was clicked is gone with the panel)
-        if self.iq_file.is_none() {
-            self.focus_start = true;
-        }
     }
 
-    /// [`CwApp::start_file`] with the way the person asked for ([`FileOpen`]).
+    /// [`CwApp::start_file`] with the way the person asked for ([`FileOpen`]). The file is read and its engine is made on a thread of its own;
+    /// [`CwApp::file_ready`] goes on with them. What runs goes on until then: a file that cannot be read must not stop it.
     pub(crate) fn start_file_as(&mut self, how: FileOpen) {
         // a new attempt shows its error again, even when it is the one the banner was closed for (T39.57)
         self.error_closed = None;
-        // every attempt starts without the offer of the file before: it comes back only for the file that is opened now
-        self.iq_offer = None;
+        self.ui_error = None;
         // a file that goes on from where it stopped (T62.2): its path, its place and the offer it came with
-        let resume = if how == FileOpen::Resume {
-            self.file_resume.take()
-        } else {
-            None
-        };
+        let resume = (how == FileOpen::Resume)
+            .then(|| self.file_resume.clone())
+            .flatten();
         if let Some(r) = &resume {
             self.wav_path = r.path.display().to_string();
         }
-        let path = self.wav_path.trim().to_string();
-        // an IQ recording is not played: it opens in its own panel (T43.2); a file the IQ reader does not take goes on as audio.
-        // Asked to open as audio, the file is not looked at (it is one the IQ reader took, so it can be offered back as IQ).
-        let probe = match how {
-            FileOpen::AsAudio => cw_iq::info::Probe::Audio {
-                problem: None,
-                iq_offer: true,
-            },
-            // the file was read as audio before: it is not looked at again, and the offer it had is the one it keeps
-            FileOpen::Resume => cw_iq::info::Probe::Audio {
-                problem: None,
-                iq_offer: resume.as_ref().is_some_and(|r| r.offer),
-            },
-            FileOpen::Auto => cw_iq::info::probe_path(Path::new(&path)),
-            FileOpen::AsIq => {
-                cw_iq::info::probe_path_as(Path::new(&path), cw_iq::info::OpenMode::AsIq)
-            }
-        };
-        let (problem, iq_offer) = match probe {
-            cw_iq::info::Probe::Iq { info } => {
-                self.open_iq_file(*info, PathBuf::from(&path));
-                return;
-            }
-            cw_iq::info::Probe::Refused { refusal } => {
-                self.ui_error = Some(format!(
-                    "{}: {}",
-                    file_name_of(&path),
-                    crate::iq_file::refusal_text(&refusal)
-                ));
-                return;
-            }
-            // what is wrong with the file as a WAV file, for the message when the audio reader cannot read it either
-            cw_iq::info::Probe::Audio { problem, iq_offer } => (problem, iq_offer),
-            cw_iq::info::Probe::HeaderTooLong => (None, false),
-        };
-        // a two-channel file that does not play as audio (not closed, a rate the decoder does not take, a card that does not
-        // start) can still be opened as IQ: the offer stays, unless an IQ file is open (then the panel is the way back)
-        let offer = iq_offer.then(|| PathBuf::from(&path));
-        let kept = offer.clone().filter(|_| self.iq_file.is_none());
-        // the header says the rate before a byte of the data is read: a file of 2 GiB is not read to find that it cannot play
-        if let Ok((rate, _)) = cw_engine::wav::wav_info(Path::new(&path)) {
-            if !cw_core::limits::AUDIO_SAMPLE_RATES.contains(&rate) {
-                self.ui_error = Some(fill(
-                    txt().wav_failed,
-                    &[
-                        &file_name_of(&path),
-                        &fill(txt().wav_rate, &[&rate.to_string()]),
-                    ],
-                ));
-                self.iq_offer = kept;
-                return;
-            }
-        }
-        // load first: a bad path must not stop a running capture
-        let channel = cw_engine::wav::WavChannel::parse(&self.extra.input_channel);
-        let (samples, rate) = match read_wav_channel(Path::new(&path), channel) {
-            Ok(x) => x,
-            Err(e) => {
-                // a file that cannot be read now keeps the place it had
-                self.file_resume = resume.clone().or(self.file_resume.take());
-                self.iq_offer = kept;
-                self.ui_error = Some(fill(
-                    txt().wav_failed,
-                    &[
-                        &file_name_of(&path),
-                        &crate::iq_file::wav_reason(
-                            problem,
-                            e.to_string().trim_start_matches("wav error: "),
-                        ),
-                    ],
-                ));
-                return;
-            }
-        };
-        // a file opened over a sound-card capture stops the capture and plays on; the text, the chips and the exchange
-        // stay, and a line says where the file starts
-        // (a second file opened while such a file plays, or after it, keeps that text too: L5-4)
-        let over_capture = (self.worker.is_some() && self.live_source())
-            || self.state.has_earlier_session()
-            || resume.is_some();
-        // (the band mode too: its view would cover the text of the file)
-        if self.receiving() {
-            self.stop();
-        }
-        self.input_name = txt().input_file.into();
-        let mut cfg = self.current_settings().to_engine_config(rate);
-        cfg.decoder = self.effective_decoder();
-        cfg.rtty = self.effective_rtty();
-        self.rtty_sent = cfg.rtty.clone();
-        self.afc_sent = cfg.afc;
-        self.keyruns_sent = false;
-        self.pileup_sent = false;
-        let start_frame = resume
-            .as_ref()
-            .map_or(0, |r| usize::try_from(r.frame).unwrap_or(0));
-        let (source, control) = FileSource::with_control(samples, rate, true, start_frame);
-        let source = self.film_source(Box::new(source), rate, true);
-        match Worker::spawn(cfg, source) {
-            Ok((worker, events)) => {
-                if over_capture {
-                    // the file starts where the wall clock is now on the time axis of the capture (the idle time between
-                    // the two is in it), so its UTC times are right
-                    let wall_pos = self
-                        .utc_anchor
-                        .zip(system_unix_s())
-                        .map_or(0.0, |(anchor, now)| now - anchor);
-                    let at = self.state.begin_session_not_before(wall_pos);
-                    self.clear_undo = None;
-                    let name = Path::new(&path)
-                        .file_name()
-                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                    // the file that goes on from where it stopped is the same text: no line says it starts
-                    if resume.is_none() {
-                        self.state.dividers.push(crate::state::Divider {
-                            t_s: at,
-                            text: fill(txt().file_divider, &[&name]),
-                        });
-                    }
-                } else {
-                    self.state = self.fresh_state();
-                    self.forget_session_before();
-                    self.replay.new_times();
-                }
-                self.film_begin();
-                self.wide_detach();
-                self.configure_alerts();
-                // the text of an earlier capture keeps its UTC times (the capture's clock goes on: a file plays in
-                // real time); a file alone has no wall clock
-                if !over_capture {
-                    self.utc_anchor = None;
-                }
-                self.file_ctl = Some(control);
-                self.file_resume = None;
-                self.note_sent_mode();
-                self.iq_file = None;
-                self.iq_offer = offer;
-                self.worker = Some(worker);
-                self.events = Some(events);
-                self.capture = None;
-                self.source_rate = Some(rate);
-                self.ui_error = None;
-            }
-            Err(e) => {
-                // the file did not start (the engine refused it): the offer of the file stays, as for a file that cannot be read
-                self.ui_error = Some(e.to_string());
-                self.iq_offer = kept;
-                self.file_resume = resume;
-            }
-        }
+        // a file chosen before this one is given up
+        self.reading = None;
+        self.reading = Some(crate::making::FileStart::new(
+            how,
+            self.wav_path.trim().to_string(),
+            resume,
+            cw_engine::wav::WavChannel::parse(&self.extra.input_channel),
+            self.engine_config(cw_core::limits::AUDIO_SAMPLE_RATES[0]),
+        ));
     }
 
+    /// Stops what runs and gives up a start that is under way.
     pub(crate) fn stop(&mut self) {
+        self.give_up_starts();
+        self.end_source();
+    }
+
+    /// Ends what runs; a file that is being read goes on (what ran before it can come to its end meanwhile).
+    pub(crate) fn end_source(&mut self) {
         // what is played or received next is not the station the radio was sent to
         self.state.tune_check = None;
         self.cq.tuned_hz = None;
@@ -2874,7 +2787,7 @@ impl CwApp {
         if let Some(ctl) = self.file_ctl.take() {
             if self.worker.is_some() {
                 self.file_resume = Some(FileResume {
-                    path: PathBuf::from(self.wav_path.trim()),
+                    path: PathBuf::from(self.played_path.trim()),
                     frame: ctl.position_frames(),
                     total: ctl.total_frames(),
                     rate: self.source_rate.unwrap_or(0),
@@ -3027,11 +2940,12 @@ impl CwApp {
         if self.file_bar_shown() && self.iq_file.is_none() {
             egui::Panel::top("file-bar").show(ui, |ui| self.file_bar(ui));
         }
-        let open_as_iq = egui::Panel::bottom("status")
+        let status = egui::Panel::bottom("status")
             .frame(crate::theme::footer_frame(ui.style()))
             .show(ui, |ui| self.status_bar(ui));
-        self.cq.bottom = open_as_iq.response.rect.top();
-        if open_as_iq.inner {
+        self.cq.bottom = status.response.rect.top();
+        let repo = status.inner.repo;
+        if status.inner.open_as_iq {
             self.open_offered_as_iq();
         }
         let ctx = ui.ctx().clone();
@@ -3045,6 +2959,7 @@ impl CwApp {
         self.sync_engine(eff_before);
         if self.band_shown() {
             self.band_view(ui);
+            self.repo_link(ui, repo);
             return;
         }
         // the Learn area (M49): its controls are a copy of the settings, written back after the frame
@@ -3174,7 +3089,7 @@ impl CwApp {
             Some(open) if iq_open && !wide_open => crate::iq_file::panel_height(
                 open,
                 ui.ctx().content_rect().height(),
-                self.visible_errors().len() as f32 * crate::alert_ui::BANNER_HEIGHT,
+                self.error_banner_height(),
             ),
             _ => default_h,
         };
@@ -3238,12 +3153,13 @@ impl CwApp {
         let revised = self.revised_shown();
         let empty_line = self.empty_text_line();
         let empty_warns = self.empty_text_warns();
+        let ages = self.ages();
         let tcx = TranscriptCtx {
             policy: &policy,
             revised,
             theme: &self.theme,
             size: self.extra.text_size_pt,
-            anchor_unix_s: self.utc_anchor,
+            clock: self.utc_anchor.as_ref(),
             now_s: self.state.stream_time_s,
             cty: self.cty.as_deref(),
             highlights: self.state.alert.highlights(),
@@ -3340,7 +3256,7 @@ impl CwApp {
                     {
                         let text = copy_text(
                             &self.state.channels,
-                            self.utc_anchor,
+                            self.utc_anchor.as_ref(),
                             &policy,
                             revised,
                             &self.state.marks,
@@ -3415,8 +3331,9 @@ impl CwApp {
                                 theme: &self.theme,
                                 cty: self.cty.as_deref(),
                                 now_s: self.state.stream_time_s,
+                                ages: &ages,
                                 my_call: &self.extra.my_call,
-                                anchor_unix_s: self.utc_anchor,
+                                clock: self.utc_anchor.as_ref(),
                                 marks_note: None,
                                 fade_end_s: self.extra.chip_fade_s,
                                 chips_max: self.state.calls_limit,
@@ -3540,13 +3457,16 @@ impl CwApp {
                                 self.extra.learn_stations_collapsed,
                             );
                         } else {
+                            if let Some(line) = &empty_line {
+                                ui.label(line);
+                            }
                             // with no signal picked, or one that a Clear or a new start took away, there is no text below, and the table has the whole place
                             let alone = !picked_is_there;
                             crate::textpanel::table_place(ui, alone, |ui| {
                                 if let Some(id) = show_table(
                                     ui,
                                     &self.state.channels,
-                                    self.state.stream_time_s,
+                                    &|t| ages.of(t, self.state.stream_time_s),
                                     &policy,
                                     revised,
                                     &self.theme,
@@ -3603,6 +3523,7 @@ impl CwApp {
                 }
             });
         self.side_panel(ui);
+        self.repo_link(ui, repo);
         if learn_controls != self.learn_controls() {
             self.set_learn_controls(learn_controls);
         }
@@ -3663,6 +3584,7 @@ impl eframe::App for CwApp {
             self.dialog_parent = Some(rfd::FileDialog::new().set_parent(frame));
         }
         self.look_tick(ui.ctx());
+        self.sync_book();
         self.sync_watch();
         self.sync_rig(ui.ctx());
         self.sync_spots(ui.ctx());
@@ -3693,7 +3615,7 @@ impl eframe::App for CwApp {
         // a file that played to its end stops the engine thread by itself
         if self.worker.as_ref().is_some_and(Worker::is_finished) {
             self.sdr_end_note();
-            self.stop();
+            self.end_source();
         }
         self.drain_events();
         self.alert_attention(ui.ctx());
@@ -3792,5 +3714,7 @@ pub(crate) fn pressed_keys(ctx: &egui::Context) -> Vec<(egui::Key, egui::Modifie
 mod random_tests;
 #[cfg(test)]
 mod soak_tests;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

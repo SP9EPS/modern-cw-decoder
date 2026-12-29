@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | clique: descodificar só este sinal
 menu_listen | Descodificar aqui
 menu_copy_freq | Copiar frequência
+menu_zoom_here | Ampliar aqui
 meter_tip | Ajuste o nível para que os picos fiquem abaixo de −6 dBFS
 overload | sobrecarga
 wf_range_label | Contraste da cascata
@@ -392,6 +393,9 @@ models_dir | Pasta dos modelos
 context_files | Ficheiros de contexto
 lm_path | Modelo de linguagem
 scp_path | Livro de indicativos (MASTER.SCP)
+active_calls | Indicativos do tráfego normal: {} ({}). Ajudam em CW fora das áreas Contest e DX.
+active_calls_one | Indicativos do tráfego normal: {} ({}). Ajudam em CW na receção de uma só estação, fora das áreas Contest e DX.
+active_calls_bad | Não é possível usar {}: o descodificador funciona sem os indicativos do tráfego normal.
 cty_path | Países e zonas (cty.dat)
 lm_weight | Peso do modelo de linguagem
 call_bonus | Bónus por um indicativo conhecido
@@ -467,12 +471,13 @@ about_contact | Contacto
 about_license | Licença
 about_license_link | Apache-2.0 (o ficheiro LICENSE)
 about_repo | Repositório
+repo_link_tip | GitHub: código-fonte, manual e transferências
 about_coffee | Pague-me um café
 about_scp_label | Base de indicativos
 about_scp_release | , versão {}
 about_scp_missing | , não carregada
 about_data_label | Agradecimentos
-about_rbn | No desenvolvimento do descodificador foram usados dados da Reverse Beacon Network ({}).
+about_rbn | No desenvolvimento do descodificador foram usados dados da Reverse Beacon Network ({}). A lista de indicativos do tráfego normal foi feita com os spots dela de 15 de outubro a 25 de novembro de 2026.
 record_tip | Grava agora o áudio de entrada num ficheiro WAV (a pedido). O arquivo automático de sessão no disco liga-se nas definições, no separador Sessão.
 card_seen | ouvido {}×
 record_page_tip | Grava agora o áudio de entrada num ficheiro WAV (a pedido).
@@ -615,6 +620,8 @@ iq_status | Ficheiro IQ: {} ({})
 open_wav_tip | Abrir um ficheiro WAV ou uma gravação IQ (24 bits, taxa de amostragem acima de 48 kHz ou marcas de um gravador). O estéreo normal de 16 bits até 48 kHz abre como som, com a oferta «Abrir como IQ»; a gravação pode ser escolhida juntamente com o seu ficheiro .xattr.
 card_to | para {}
 file_divider | — ficheiro: {} —
+file_loading | a carregar o ficheiro…
+file_loading_text | A carregar o ficheiro {}. Parar interrompe.
 note_0 | Indicativo
 note_1 | Nome
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | Um
 bar_many | Todos
 tab_rtty_none | Este separador não tem definições para RTTY.
 session_web_help | O diário da sessão só é transferido a seu pedido; a página nunca escreve no disco por iniciativa própria.
+usage_label | Enviar estatísticas de utilização anónimas
+usage_help | Contamos apenas como a página é usada. Os servidores estão na UE (PostHog). Não recolhemos endereços IP, áudio, texto descodificado nem indicativos.
 status_baud | =
 call_none | Meu indicativo
 journal_btn | Transferir diário
@@ -811,6 +820,7 @@ tut_learn_page_text | A área Aula (Ctrl+4) treina a leitura de CW de ouvido em 
 pick_input_btn | Escolher a entrada
 audio_settings_btn | Definições de áudio
 decoder_settings_btn | Definições do descodificador
+sdr_settings_btn | Definições do SDR
 close_error_btn | Fechar (Esc)
 state_load_failed | Falha no carregamento
 no_input_hint | Não foi encontrada nenhuma entrada de áudio. Ligue uma placa de som ou a interface do rádio e prima «Atualizar».
@@ -854,9 +864,15 @@ stream_busy | ocupada, talvez outro programa a use
 stream_permission | sem permissão; verifique as definições do microfone do sistema
 retry_load | Tentar novamente
 sc_wf_speed | + / − velocidade da cascata
+sc_wf_zoom | Ctrl+↑/↓ ampliar / reduzir a cascata
+sc_wf_move | Ctrl+←/→ deslocar a cascata ampliada
+sc_wf_back | Ctrl+Home cascata no intervalo escolhido
 wf_speed_label | Velocidade
 wf_speed_unit | linhas/s
 wf_speed_tip | + e − mudam a velocidade enquanto a cascata está visível
+wf_seen | visível: tom {}–{} Hz, largura {} Hz
+wf_view_tip | Ctrl+roda: ampliar. Arrastar: mover.
+wf_back_to | Voltar a {} Hz
 card_swap | Trocar
 card_swap_tip | Troca a estação que chama e a que responde nesta troca (tecla X)
 card_swapped | trocado manualmente (X desfaz)
@@ -962,9 +978,15 @@ sdr_src_card | Placa de som ou ficheiro
 sdr_src_sdr | Recetor SDR
 sdr_receiver | Recetor
 sdr_searching | a procurar recetores…
+sdr_found | encontrado: {}
+sdr_found_pick | escolha-o na lista
+sdr_found_source | defina {}: {}
 sdr_demo | Demonstração (recetor simulado)
-sdr_no_helper | O programa auxiliar SDR não está junto do programa. O SoapySDR e o auxiliar instalam-se como descreve SDR.md.
+sdr_no_helper | O programa auxiliar SDR não está na pasta sdr junto do programa. O SoapySDR e o auxiliar instalam-se como descreve sdr\SDR.md.
 sdr_no_device | O auxiliar não vê nenhum recetor SDR. Ligue-o e prima Atualizar.
+sdr_not_seen | O recetor {} não aparece. Está ligado? Outro programa usa-o?
+sdr_not_opened | Não foi possível abrir o recetor {}. Outro programa usa-o? ({})
+sdr_helper_failed | O programa auxiliar SDR não funciona. O cw-sdr-soapy é deste pacote? Outro programa usa o recetor? Ajuda: sdr\SDR.md ({})
 sdr_dial | Frequência (kHz)
 sdr_dial_tip | A frequência do recetor, como num rádio: um sinal em frequência + 700 Hz ouve-se como um tom de 700 Hz. Escreva kHz ou junte uma unidade (7,03 MHz).
 sdr_dial_bad | Não é uma frequência: escreva kHz, por exemplo 7030.
@@ -989,6 +1011,7 @@ sdr_link_running | a receber
 sdr_link_stuck | não responde
 sdr_link_reconnecting | dispositivo perdido, a abrir de novo
 sdr_link_ended | terminado
+sdr_opening | A abrir o recetor SDR. Pode demorar alguns segundos; Parar interrompe.
 sdr_lost | tramas perdidas: {}
 sdr_rf | Tom {} Hz = RF {} kHz
 sdr_rec | Gravar IQ
@@ -1013,6 +1036,7 @@ band_click_tip | Clique na imagem ou num sinal da tabela para o ouvir.
 band_volume | Volume do som
 band_empty | Ainda não há sinais. Um sinal entra na lista depois de transmitir durante alguns segundos.
 band_stopped | Parado {}: os últimos textos ficam até ao próximo início.
+band_stopped_opening | Parado {}: os últimos textos ficam até o recetor abrir.
 band_col_freq | Frequência (kHz)
 band_col_snr | SNR
 band_col_state | Estado

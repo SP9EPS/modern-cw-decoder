@@ -1623,10 +1623,10 @@
  },
  {
   "id": "a14-two-runners-on-two-channels",
-  "source": "L8-a14 (multi mode: rules per channel wait for the owner after 13.12)",
+  "source": "L8-a14 (multi mode: rules per channel wait for a decision after 13.12)",
   "status": "known_wrong",
   "finding": "L8-a14",
-  "note": "multi mode: all channels feed one rule (the switch for per-channel rules stays OFF until the owner decides after 13.12); correct: no exchange of one channel under the other's runner",
+  "note": "multi mode: all channels feed one rule (the switch for per-channel rules stays OFF until it is decided after 13.12); correct: no exchange of one channel under the other's runner",
   "events": [
    {
     "t": 1,

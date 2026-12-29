@@ -57,6 +57,7 @@ fn config(foreign: Option<PathBuf>) -> EngineConfig {
         cty_path: None,
         lm_path: models.join("lm-v1.json"),
         scp_path: None,
+        active_path: None,
         lm_weight: 0.1,
         call_bonus: 4.0,
         profile: cw_engine::ContextProfile::General,

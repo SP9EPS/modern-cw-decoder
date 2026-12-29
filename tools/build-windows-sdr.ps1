@@ -1,4 +1,4 @@
-# Build the allowlisted x64 SDR runtime for both portable ZIPs. Run from the repository root.
+# Build the allowlisted x64 SDR runtime for both portable ZIPs: what lies in runtime/ goes into their folder sdr. Run from the repository root.
 param([string]$OutputDirectory = 'target/windows-sdr')
 
 $ErrorActionPreference = 'Stop'
@@ -64,13 +64,13 @@ function Write-AirspyNotices([string]$Source, [string]$Library) {
     }
   }
   if (-not $notices) { throw "No BSD notices found for $Library" }
-  $notices | Set-Content "$staging/SDR-LICENSES/$Library.txt"
+  $notices | Set-Content "$staging/licenses/$Library.txt"
 }
 
 $staging = "$work/runtime"
 $prefix = "$work/install"
 $modules = 'lib/SoapySDR/modules0.8'
-New-Item -ItemType Directory -Path "$staging/SDR-LICENSES", "$staging/SDR-SOURCES", "$staging/sdr-runtime/$modules" | Out-Null
+New-Item -ItemType Directory -Path "$staging/licenses", "$staging/sources", "$staging/sdr-runtime/$modules" | Out-Null
 try {
   # What can fail without a compiler comes first, before the long builds: the patches and the downloads.
   $sdrplay = Get-Source SoapySDRPlay3 pothosware/SoapySDRPlay3 8ef31b232a904ac3061edaa70d96f0155c0bba45
@@ -109,7 +109,7 @@ try {
   $threadsLibrary = "$deps/lib/pthreadVC3.lib"
 
   $soapy = Get-Source SoapySDR pothosware/SoapySDR 1cf5a539a21414ff509ff7d0eedfc5fa8edb90c6
-  # In the portable runtime, dynamic driver dependencies come from the application and system directories.
+  # In the portable runtime, dynamic driver dependencies come from the folder of the helper and the system directory.
   $loader = "$soapy/lib/Modules.in.cpp"
   $code = Get-Content -LiteralPath $loader -Raw
   $oldLoad = 'HMODULE handle = LoadLibrary(path.c_str());'
@@ -165,24 +165,24 @@ try {
   if (-not $crt) { throw 'Visual Studio 2022 x64 app-local CRT was not found' }
   Copy-Item -Path "$(Split-Path $crt -Parent)/*.dll" -Destination $staging
 
-  Copy-Item "$soapy/LICENSE_1_0.txt" "$staging/SDR-LICENSES/SoapySDR.txt"
-  Copy-Item "$rtl/COPYING" "$staging/SDR-LICENSES/rtl-sdr-blog-GPL-2.txt"
-  Copy-Item tools/licenses/GPL-3.0.txt "$staging/SDR-LICENSES/"
-  Copy-Item "$deps/share/libusb/copyright" "$staging/SDR-LICENSES/libusb.txt"
-  Copy-Item "$deps/share/pthreads/copyright" "$staging/SDR-LICENSES/pthreads4w.txt"
-  Copy-Item "$deps/share/fftw3/copyright" "$staging/SDR-LICENSES/FFTW.txt"
-  Copy-Item "$rx888/LICENSE.txt" "$staging/SDR-LICENSES/SDDC_Driver.txt"
+  Copy-Item "$soapy/LICENSE_1_0.txt" "$staging/licenses/SoapySDR.txt"
+  Copy-Item "$rtl/COPYING" "$staging/licenses/rtl-sdr-blog-GPL-2.txt"
+  Copy-Item tools/licenses/GPL-3.0.txt "$staging/licenses/"
+  Copy-Item "$deps/share/libusb/copyright" "$staging/licenses/libusb.txt"
+  Copy-Item "$deps/share/pthreads/copyright" "$staging/licenses/pthreads4w.txt"
+  Copy-Item "$deps/share/fftw3/copyright" "$staging/licenses/FFTW.txt"
+  Copy-Item "$rx888/LICENSE.txt" "$staging/licenses/SDDC_Driver.txt"
   foreach ($source in $rtlModule, $airspyModule, $airspyhfModule, $sdrplay) {
-    Copy-Item "$source/LICENSE.txt" "$staging/SDR-LICENSES/$(Split-Path $source -Leaf).txt"
+    Copy-Item "$source/LICENSE.txt" "$staging/licenses/$(Split-Path $source -Leaf).txt"
   }
   Write-AirspyNotices $airspy libairspy
   Write-AirspyNotices $airspyhf libairspyhf
   Copy-Item tools/windows-sdr.md "$staging/SDR-RUNTIME.md"
-  Copy-Item $PSCommandPath "$staging/SDR-SOURCES/"
-  Copy-Item "$vcpkg/ports/libusb", "$vcpkg/ports/pthreads", "$vcpkg/ports/fftw3" "$staging/SDR-SOURCES/" -Recurse
+  Copy-Item $PSCommandPath "$staging/sources/"
+  Copy-Item "$vcpkg/ports/libusb", "$vcpkg/ports/pthreads", "$vcpkg/ports/fftw3" "$staging/sources/" -Recurse
   foreach ($source in $soapy, $rtl, $rtlModule, $sdrplay) {
     $name = Split-Path $source -Leaf
-    Invoke-Checked git @('-C', $source, 'archive', '--format=zip', "--prefix=$name/", "--output=$staging/SDR-SOURCES/$name.zip", 'HEAD')
+    Invoke-Checked git @('-C', $source, 'archive', '--format=zip', "--prefix=$name/", "--output=$staging/sources/$name.zip", 'HEAD')
   }
   $rxPaths = @('CMakeLists.txt', 'Core', 'Interface.h', 'LICENSE.txt', 'SoapySDDC')
   $rxFiles = & git -C $rx888 ls-tree --name-only -r HEAD -- @rxPaths
@@ -190,15 +190,15 @@ try {
     throw 'The RX888 source selection contains firmware, SDK or driver files'
   }
   Invoke-Checked git (@('-C', $rx888, 'archive', '--format=zip', '--prefix=SDDC_Driver/',
-    "--output=$staging/SDR-SOURCES/SDDC_Driver.zip", 'HEAD', '--') + $rxPaths)
-  Copy-Item $rxPatch "$staging/SDR-SOURCES/"
-  Copy-Item $sdrplayPatch "$staging/SDR-SOURCES/"
-  Copy-Item $loader "$staging/SDR-SOURCES/SoapySDR-Modules.in.cpp"
+    "--output=$staging/sources/SDDC_Driver.zip", 'HEAD', '--') + $rxPaths)
+  Copy-Item $rxPatch "$staging/sources/"
+  Copy-Item $sdrplayPatch "$staging/sources/"
+  Copy-Item $loader "$staging/sources/SoapySDR-Modules.in.cpp"
   $usbArchives = @(Get-ChildItem "$vcpkg/downloads/libusb-libusb-*.tar.gz" -File)
   if ($usbArchives.Count -ne 1) { throw 'The exact libusb source archive used by vcpkg was not found' }
-  Copy-Item $usbArchives[0].FullName "$staging/SDR-SOURCES/"
-  Copy-Item "$vcpkg/downloads/pthreads4w-code-v3.0.0.zip" "$staging/SDR-SOURCES/"
-  Copy-Item "$vcpkg/downloads/fftw-3.3.10.tar.gz" "$staging/SDR-SOURCES/"
+  Copy-Item $usbArchives[0].FullName "$staging/sources/"
+  Copy-Item "$vcpkg/downloads/pthreads4w-code-v3.0.0.zip" "$staging/sources/"
+  Copy-Item "$vcpkg/downloads/fftw-3.3.10.tar.gz" "$staging/sources/"
 
   # Keep build inputs separate from the exact tree copied to users.
   New-Item -ItemType Directory -Path "$work/result" | Out-Null

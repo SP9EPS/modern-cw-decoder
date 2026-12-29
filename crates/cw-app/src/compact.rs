@@ -201,7 +201,10 @@ impl CwApp {
     pub(crate) fn stopped_bar_text(&self, short: bool) -> (String, egui::Color32) {
         match &self.iq_file {
             Some(open) => (crate::iq_file::compact_label(open), self.theme.text),
-            None if short => (short_state(txt().bar_stopped).to_string(), self.theme.warn),
+            // (the shortcut would give up a start that is under way)
+            None if short || self.starting() => {
+                (short_state(txt().bar_stopped).to_string(), self.theme.warn)
+            }
             None => (txt().bar_stopped.to_string(), self.theme.warn),
         }
     }
@@ -280,13 +283,19 @@ impl CwApp {
     }
 
     /// What stands in the place of the tempo while something runs, when the tempo of one station says nothing: a decoder that
-    /// stopped, or the band mode (its link when that is bad, else the signals found and decoded).
+    /// stopped, a receiver that brings nothing, a long file that is being read, or the band mode (the signals found and decoded).
     pub(crate) fn bar_running_text(&self) -> Option<(String, egui::Color32)> {
         if self.state.decoder_failed.is_some() {
             return Some((txt().state_decoder_failed.to_string(), self.theme.error));
         }
-        self.band.as_ref()?;
-        let link = self.band_ui.link.unwrap_or(cw_sdr::LinkState::Connecting);
+        if self.link_lost().is_none() && self.loading().is_some() {
+            return Some((txt().file_loading.to_string(), self.theme.warn));
+        }
+        let link = match (self.link_lost(), &self.band) {
+            (Some(lost), _) => lost,
+            (None, Some(_)) => (self.band_ui.link).unwrap_or(cw_sdr::LinkState::Connecting),
+            (None, None) => return None,
+        };
         if link != cw_sdr::LinkState::Running {
             return Some((crate::sdr_ui::link_text(link).to_string(), self.theme.warn));
         }
@@ -304,7 +313,7 @@ impl CwApp {
 
     /// The state place of the bar now (T39.43).
     pub(crate) fn bar_state_now(&self) -> BarState {
-        if self.band.is_some() {
+        if self.band.is_some() || self.link_lost().is_some() || self.loading().is_some() {
             // the band mode receives without the decoder of one station, whose level says nothing here
             return BarState::Running;
         }
@@ -320,7 +329,7 @@ impl CwApp {
         let channels = &self.state.channels;
         let Some((view, complete, chars)) = newest_text(
             channels,
-            self.utc_anchor,
+            self.utc_anchor.as_ref(),
             self.revised_shown(),
             self.state.alert.highlights(),
             &self.state.turns,

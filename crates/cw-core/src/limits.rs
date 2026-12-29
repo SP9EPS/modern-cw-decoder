@@ -12,6 +12,9 @@ use std::path::Path;
 /// session (tens of MB); 512 MiB leaves a wide margin.
 pub const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Largest list of callsigns with weights (`active-calls.txt`, T67.68): 4 MiB. The real one has 0.2 MB.
+pub const MAX_ACTIVE_CALLS_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Largest model file (`model.onnx`) read into memory: 256 MiB. The small model is 2.3 MB;
 /// a medium model is expected to stay below 100 MB.
 pub const MAX_MODEL_FILE_BYTES: u64 = 256 * 1024 * 1024;

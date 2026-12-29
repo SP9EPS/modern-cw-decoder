@@ -28,6 +28,7 @@ pub mod spectrum;
 pub mod spots;
 pub mod wideindex;
 pub mod words;
+pub mod zoom;
 
 pub use assets::Assets;
 pub use config::{check_my_call, parse_config, WebConfig, WebContext, WebDecoder, WebMode};

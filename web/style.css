@@ -78,8 +78,8 @@ button, select, input[type="number"], input[type="text"] {
   border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 9px; min-height: 28px;
 }
 button { cursor: pointer; }
-button:hover:not(:disabled), select:hover { border-color: var(--call); }
-button:disabled { opacity: .65; cursor: default; }
+button:hover:not(:disabled, #wf-out[aria-disabled="true"], #wf-in[aria-disabled="true"]), select:hover { border-color: var(--call); }
+button:disabled, #wf-out[aria-disabled="true"], #wf-in[aria-disabled="true"] { opacity: .65; cursor: default; }
 button.primary { color: #031923; background: #5accff; border-color: #5accff; font-weight: 700; }
 :root[data-theme="night"] button.primary { color: #120d09; background: #dca250; border-color: #dca250; }
 #record-btn > span:first-child { color: var(--error); }
@@ -187,6 +187,15 @@ body.level-narrow #clip-indicator { position: absolute; top: calc(100% + 2px); l
    It is outside the picture, so it covers neither the signal, nor the labels, nor the axis, in both views and on every look */
 .wf-bar { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 2px 4px; background: var(--bg-panel); border-top: 1px solid var(--line); }
 .wf-quick button { font-size: 12px; min-height: 22px; padding: 1px 8px; }
+/* − and + of the zoomed view and what it shows (FUNC8) */
+.wf-zoom { display: inline-flex; gap: 2px; }
+.wf-zoom button { min-width: 28px; font-size: 15px; }
+.wf-seen { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+/* two fingers move and zoom the picture, not the page; one finger still scrolls the page */
+#waterfall { touch-action: pan-y; }
+.horizontal #waterfall { touch-action: pan-x pan-y; }
+#waterfall.on-sign { cursor: pointer; }
+#waterfall.panning { cursor: grabbing; }
 
 /* the panel of an open IQ recording (T43.2) stands in the place of the waterfall: the same height, the same two columns as the program's */
 .iq-panel { flex: none; min-height: var(--wf-h, 124px); max-height: 50vh; overflow: auto; padding: 4px var(--gutter) 6px; background: var(--bg-panel); border-bottom: 1px solid var(--line); }
@@ -1125,6 +1134,9 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 /* the footer: one ground, the margin of the text above, no rules between the items, the reception state first and a little larger */
 :root:root .statusbar { margin-top: var(--calm-1); padding: var(--calm-2) var(--calm-4); gap: var(--calm-1) var(--calm-4); min-height: 32px; font-size: 12px; line-height: 16px; background: var(--bg-panel); }
 :root:root .statusbar > span:not(.spacer):not(:empty) { padding: 0; border-left: 0; }
+/* an item without a text takes no gap either: while the page receives eight of them held 128 px, which the link at the end needs. A margin that takes the gap back and not
+   display: none, because some of them are live regions, which have to be there before their text comes */
+:root:root .statusbar > span:empty:not(.spacer) { margin-left: calc(-1 * var(--calm-4)); }
 :root:root #status-rx { font-size: 13px; line-height: 16px; padding: 0; color: var(--text); } /* on the footer ground (not on a control fill: ok, warn and error keep 4.5:1 in both themes) */
 :root:root #status-rx[data-state="stopped"] { color: var(--text-dim); } /* as the program: nothing runs, the quiet colour */
 :root:root #status-rx[data-state="receiving"] { color: var(--ok); }
@@ -1134,6 +1146,15 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
 /* T51.8: when the line is too long the privacy note gives way (an ellipsis), never the session time at the right edge */
 :root:root #status-time { flex: none; }
 :root:root #status-privacy { min-width: 0; flex-shrink: 100; overflow: hidden; text-overflow: ellipsis; }
+/* T39.68: the link to the repository stands before the time and takes only room that is left over: it gives way before anything else of the bar is cut.
+   Its place has the width of the word and of the gap before it (the negative margin takes the gap of the bar back), shrinks first, and hides the
+   word, from the keyboard too, as soon as the whole of it does not fit */
+:root:root .statusbar > #status-repo { --repo-w: 48px; flex: 0 1000000 calc(var(--repo-w) + var(--calm-4)); min-width: 0; margin-left: calc(-1 * var(--calm-4)); container-type: inline-size; text-align: right; }
+#repo-link { color: var(--call); text-decoration: none; }
+#repo-link:hover, #repo-link:focus-visible { text-decoration: underline; }
+@container (max-width: 60px) { #repo-link { visibility: hidden; } }
+/* on a phone the finger gets more than the word: the free ground around it belongs to the link */
+@media (max-width: 640px) { #repo-link { position: relative; } #repo-link::after { content: ""; position: absolute; inset: -14px -8px; } }
 /* a phone keeps the bar as it was (T51.5 takes it up: 44 px targets, the common left margin): rows of 26 px, no extra ground padding */
 @media (max-width: 600px) {
   :root:root .topbar { min-height: 0; }
@@ -1186,6 +1207,13 @@ body[data-ws="learn"] .learn-quiz:not([hidden]) { display: flex; }
   /* the strip of the waterfall and the work area start on the same margin as the bar */
   :root:root .wf-bar { padding: 0 var(--phone-m); }
   :root:root .wf-quick.segmented:not(.seg) button { min-height: var(--touch); font-size: 13px; }
+  /* two fingers zoom; while the view is zoomed − and + with the range take the place of the two spans that are not chosen and of the settings button, so that
+     the strip is always one row and nothing under the picture moves; the chosen span is the way back (FUNC8) */
+  .wf-bar:not(.zoomed) > :is(.wf-zoom, .wf-seen) { display: none; }
+  .wf-bar.zoomed :is(.wf-quick button:not([data-chosen]), #wf-panel-btn) { display: none; }
+  .wf-bar.zoomed > .wf-quick { flex: 0 1 auto; min-width: var(--touch); }
+  :root:root .wf-bar.zoomed > .wf-quick button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wf-bar.zoomed > .wf-seen { flex: 1 0 auto; text-align: right; }
   :root:root .wf-panel-btn { min-height: var(--touch); min-width: var(--touch); font-size: 13px; }
   :root:root .waterfall { height: min(var(--wf-h, 124px), 14dvh); }
   :root:root .work { padding: var(--calm-2) var(--phone-m) 0; gap: var(--calm-2); }

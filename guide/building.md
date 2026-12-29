@@ -46,13 +46,13 @@ pwsh -File tools\package-windows.ps1
 
 The `dist` profile is the one for programs you hand to people (with link-time optimization); `--release` builds
 faster and decodes the same, and is meant for day-to-day work. The package script collects `cw-app.exe`,
-`cw-cli.exe`, the model and the data files into `ModernCwDecoder\` and `ModernCwDecoder-windows-x64.zip`, then
-unpacks the zip into an empty folder and runs the self-tests from there (`SELFTEST.txt`).
-It also makes `ModernCwDecoder-With-SDR-Support-windows-x64.zip` (the same program with the SDR libraries) and
-`ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip` (only the bridge for the web page):
+`cw-cli.exe`, the model and the data files into `modern-cw-decoder-<version>-windows-x64\` and a ZIP of the same name, then
+unpacks the zip into an empty folder and runs the self-tests from there (`docs\SELFTEST.txt`).
+It also makes `modern-cw-decoder-<version>-windows-x64-sdr.zip` (the same program with the SDR libraries) and
+`modern-cw-decoder-<version>-windows-x64-web-bridge.zip` (only the bridge for the web page):
 [which file is for whom](sdr.md#which-windows-file), [what is inside](../tools/windows-sdr.md).
 
-Start `cw-app.exe` from the `ModernCwDecoder` folder.
+`<version>` is the version of `Cargo.toml`. Start `cw-app.exe` from that folder.
 
 ### Command-line tool
 
@@ -74,7 +74,7 @@ cw-cli --help
 cw-cli decode recording.wav --decoder neural --context --lm models/lm-v1.json --scp data/scp/MASTER.SCP --second-lm models/lm-v1.json
 ```
 
-(In the `ModernCwDecoder` folder the list of callsigns is `data/MASTER.SCP`.) After a contest `cw-cli log-check` compares your log with what was
+(In the folder of the package the list of callsigns is `data/MASTER.SCP`.) After a contest `cw-cli log-check` compares your log with what was
 read: [Check your log after the contest](features.md#check-your-log-after-the-contest).
 
 ## Web version
@@ -122,7 +122,7 @@ cargo build --profile dist -p cw-sdr-soapy --features soapy
 target\dist\cw-sdr-soapy.exe --version
 ```
 
-`--version` must say "with SoapySDR". A helper built by hand needs SoapySDR and the module of your receiver on the computer; the two SDR packages
+`--version` must say "with SoapySDR". Put it into the folder `sdr` beside `cw-app.exe` and `cw-cli.exe`. A helper built by hand needs SoapySDR and the module of your receiver on the computer; the two SDR packages
 have them inside. See [SDR](sdr.md).
 
 ## Checks

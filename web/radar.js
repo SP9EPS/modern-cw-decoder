@@ -369,6 +369,7 @@ export class RadarView {
   constructor(root, t, comma = () => false, summary = null, listening = () => true, opts = {}) {
     this.windowHz = opts.windowHz || (() => null); // the window of the waterfall, [from, to] in Hz
     this.pills = opts.pills || (() => false); // the pills of the events stand in the details card while the labels of the waterfall are on (M66, T66.5)
+    this.opening = opts.opening || (() => false); // a receiver is being opened: an empty card says that
     this.act = opts.act || (() => {}); // (kind, channel, epoch) of the queue, as the buttons of the queue
     this.onShown = opts.onShown || (() => {}); // the card shows another station after a click outside the queue: its label on the waterfall follows
     this.shown = null; // the channel of the station the card shows (its pin and its label on the waterfall are filled)
@@ -490,7 +491,7 @@ export class RadarView {
     const frame = this.lines?.parentElement;
     for (const e of [...this.root.children]) if (e !== frame) e.remove();
     if (rows.length) this.renderMap(rows);
-    if (this.summary) this.summary.textContent = rows.length === 0 ? t(this.listening() ? 'stations_none' : 'radar_idle') : t('radar_summary', rows.length);
+    if (this.summary) this.summary.textContent = rows.length === 0 ? t(this.opening() ? 'sdr_link_connecting' : this.listening() ? 'stations_none' : 'radar_idle') : t('radar_summary', rows.length);
   }
 
   /** The width of the map strip, px: the list is laid out in its parent (`display: contents`), so the parent is measured. */

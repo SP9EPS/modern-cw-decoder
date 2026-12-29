@@ -2,6 +2,7 @@
 //! the code that writes the window's session log) written to a buffer in memory. The page hands it
 //! out as a file; nothing is stored or sent anywhere. No audio is recorded.
 
+use cw_engine::utc::StreamClock;
 use cw_engine::{AnchorSchedule, EngineEvent, EventLog, LogHeader, LogRecord, EVENTLOG_VERSION};
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -80,7 +81,9 @@ pub struct Journal {
     log: Option<EventLog<CappedBuffer>>,
     shared: Rc<RefCell<Shared>>,
     anchors: AnchorSchedule,
-    anchor_unix_s: Option<f64>,
+    clock: Option<StreamClock>,
+    /// The last outage of the receiver that is in the journal, stream seconds.
+    back_s: f64,
 }
 
 impl Journal {
@@ -90,7 +93,7 @@ impl Journal {
         sample_rate: u32,
         mode: &str,
         decoder: &str,
-        anchor_unix_s: Option<f64>,
+        clock: Option<StreamClock>,
         limit: usize,
     ) -> Self {
         let header = LogHeader {
@@ -108,10 +111,11 @@ impl Journal {
             log: EventLog::new(CappedBuffer(shared.clone()), &header).ok(),
             shared,
             anchors: AnchorSchedule::default(),
-            anchor_unix_s,
+            clock,
+            back_s: 0.0,
         };
         j.anchors.due(0.0);
-        if let Some(u) = anchor_unix_s {
+        if let Some(u) = j.clock.as_ref().map(|c| c.at(0.0)) {
             let r = j.log.as_mut().map(|l| l.anchor(0.0, u));
             j.check(r);
         }
@@ -131,11 +135,24 @@ impl Journal {
         self.check(r);
     }
 
-    /// Stream time advanced to `t`: writes the anchor when it is due (every 60 s).
+    /// The clock of the stream knows more now: the receiver came back after an outage. [`Journal::tick`] writes it when the stream is there.
+    pub fn set_clock(&mut self, clock: Option<StreamClock>) {
+        self.clock = clock;
+    }
+
+    /// Stream time advanced to `t`: writes the anchors of an outage before it (T44.41), and the anchor when it is due (every 60 s).
     pub fn tick(&mut self, t: f64) {
-        let Some(u) = self.anchor_unix_s else { return };
-        if t > 0.0 && self.anchors.due(t) {
-            let r = self.log.as_mut().map(|l| l.anchor(t, u + t));
+        let Some(clock) = self.clock.clone() else {
+            return;
+        };
+        while let Some(back) = clock.next_break(self.back_s).filter(|b| *b <= t) {
+            self.back_s = back;
+            let r = self.log.as_mut().map(|l| l.back(&clock, back));
+            self.check(r);
+        }
+        let follows = self.log.as_ref().is_some_and(|l| l.may_follow(t.max(0.0)));
+        if follows && self.anchors.due(t) {
+            let r = self.log.as_mut().map(|l| l.anchor(t, clock.at(t)));
             self.check(r);
         }
     }
@@ -240,7 +257,7 @@ mod tests {
             48_000,
             "fixed",
             "neural",
-            Some(1_700_000_000.0),
+            Some(1_700_000_000.0.into()),
             LIMIT_BYTES,
         );
         j.event(&ch("C", 1.0));

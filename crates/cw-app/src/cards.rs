@@ -559,6 +559,8 @@ pub(crate) struct RadarFrame {
     pub rtty: bool,
     /// A receiver runs (T57.1, D7): an empty card waits for a signal; when nothing is received it says it does not listen.
     pub listening: bool,
+    /// A receiver is being opened: an empty card says that.
+    pub starts: Option<&'static str>,
     /// The window of the waterfall in Hz, which the map of the new look frames (M66, T66.3).
     pub window_hz: Option<(f64, f64)>,
     /// An action of the queue chose a station: its line comes into view in the list (`MapOpts::reveal`).
@@ -620,7 +622,7 @@ pub(crate) fn show_radar_frame(
                 extra.radar_collapsed,
                 extra.radar_settings_open,
                 f.rtty,
-                f.listening,
+                (f.listening, f.starts),
                 rows_max_h,
                 &crate::radar_map_ui::MapOpts {
                     window_hz: f.window_hz,
@@ -3156,7 +3158,7 @@ impl crate::app::CwApp {
 
     /// Clock text of a stream time: UTC when the anchor is known, else minutes:seconds.
     pub(crate) fn clock_text(&self, t_s: f64) -> String {
-        clock_for(self.utc_anchor, t_s)
+        clock_for(self.utc_anchor.as_ref(), t_s)
     }
 
     /// The notes card in the side panel.
@@ -3164,7 +3166,7 @@ impl crate::app::CwApp {
         let my = self.extra.my_call.trim().to_uppercase();
         self.state.notes.set_my_call((!my.is_empty()).then_some(my));
         let view = self.state.notes.view();
-        let anchor = self.utc_anchor;
+        let clock = self.utc_anchor.clone();
         let now_clock = self.clock_text(self.state.stream_time_s);
         let mut out = NotesOut::default();
         let mut goto = None;
@@ -3185,7 +3187,7 @@ impl crate::app::CwApp {
                         &view,
                         self.state.notes.history(),
                         &self.theme,
-                        &|t| clock_for(anchor, t),
+                        &|t| clock_for(clock.as_ref(), t),
                         &now_clock,
                     );
                     // the history of the alarms has its own place below the card, as on the page
@@ -3235,7 +3237,7 @@ impl crate::app::CwApp {
             return;
         }
         let now = self.state.sound_now_s();
-        let free = dx_free(&self.state.dx.view(now), now);
+        let free = dx_free(&self.dx_seen(now), now);
         self.wf_stations = self
             .channel_call_labels()
             .into_iter()
@@ -3249,6 +3251,24 @@ impl crate::app::CwApp {
             .collect();
     }
 
+    /// What the DX card knows at `now`, its times as if the receiver had never been away: `now` less one of them is its age by the clock.
+    fn dx_seen(&self, now: f64) -> DxView {
+        let ages = self.ages();
+        let mut view = self.state.dx.view(now);
+        if let Some(l) = &mut view.listening {
+            l.t = ages.as_if(l.t, now);
+        }
+        view.free_since = view.free_since.map(|t| ages.as_if(t, now));
+        view
+    }
+
+    /// Where the DX station listens, with the time of the newest place as in [`CwApp::dx_seen`].
+    pub(crate) fn dx_places_seen(&self, now: f64) -> DxListenView {
+        let mut view = self.state.dx_listen.view(now);
+        view.offset_t = view.offset_t.map(|t| self.ages().as_if(t, now));
+        view
+    }
+
     /// The DX card in the side panel.
     fn dx_side(&mut self, ui: &mut egui::Ui) {
         let call = self.extra.dx_call.trim().to_uppercase();
@@ -3256,8 +3276,9 @@ impl crate::app::CwApp {
             .dx
             .set_dx_call((!call.is_empty()).then(|| call.clone()));
         let now = self.state.sound_now_s();
-        let view = self.state.dx.view(now);
-        let unjudged = self.state.dx_unjudged(&view);
+        let unjudged = self.state.dx.view(now);
+        let unjudged = self.state.dx_unjudged(&unjudged);
+        let view = self.dx_seen(now);
         let countries: std::collections::BTreeMap<String, String> = view
             .worked
             .iter()
@@ -3268,14 +3289,14 @@ impl crate::app::CwApp {
             })
             .collect();
         let country = |c: &str| countries.get(c).cloned();
-        let anchor = self.utc_anchor;
+        let clock = self.utc_anchor.clone();
         let areas = self.state.exch.areas(self.zone_table());
         let read = self.state.exch.read_on(None, &areas);
         let rst = dx_report(&areas, &read, &self.extra.dx_call);
         let measured = DxMeasured {
             on: self.extra.dx_listen,
             possible: self.pileup_possible(),
-            at: self.state.dx_listen.view(now),
+            at: self.dx_places_seen(now),
             no_call: self.dx_call_wanted(),
         };
         let mut out = DxCardOut::default();
@@ -3335,7 +3356,7 @@ impl crate::app::CwApp {
                                 my_call,
                                 &country,
                                 theme,
-                                &|t| clock_for(anchor, t),
+                                &|t| clock_for(clock.as_ref(), t),
                                 rst.as_deref(),
                             )
                         })
@@ -3375,17 +3396,18 @@ impl crate::app::CwApp {
         }
     }
 
+    /// The rows of the Radar now, with their ages by the clock.
+    pub(crate) fn radar_rows(&self) -> Vec<cw_lang::radar::RadarRow> {
+        let ages = self.ages();
+        let (now, running) = (self.state.stream_time_s, self.worker.is_some());
+        (self.state.radar).rows_aged(now, running, &|t, now| ages.more(t, now))
+    }
+
     /// What the Radar card is drawn from this frame, with the scores and the queue of Smart S&P (M50, T50.3, T50.4) and the forecast (T50.5).
     /// Nothing of it goes to the decoder, the log or the radio. Empty (`on` false) outside the Contest area.
     pub(crate) fn radar_frame(&mut self) -> RadarFrame {
         let on = self.state.radar_on;
-        let mut rows = if on {
-            self.state
-                .radar
-                .rows(self.state.stream_time_s, self.worker.is_some())
-        } else {
-            Vec::new()
-        };
+        let mut rows = if on { self.radar_rows() } else { Vec::new() };
         // one source of the certainty of a callsign: a station on an exchange card is as sure as the card shows it (decision after the review
         // T66.12; the page's `Cards::card_certainty`)
         if !rows.is_empty() {
@@ -3417,7 +3439,8 @@ impl crate::app::CwApp {
                 || crate::next_ui::has_stations(&sap)
                 || self.next_open && self.worker.is_some());
         self.state.radar.set_forecast(self.extra.radar_forecast);
-        let forecasts = self.state.radar.forecast_view(self.state.stream_time_s);
+        let (ages, now) = (self.ages(), self.state.stream_time_s);
+        let forecasts = (self.state.radar).forecast_aged(now, &|t, now| ages.more(t, now));
         // the stations for the labels of the waterfall (M66, T66.4)
         self.wf_stations = rows
             .iter()
@@ -3451,12 +3474,10 @@ impl crate::app::CwApp {
             forecasts,
             rtty: self.effective_rtty().is_some(),
             listening: self.worker.is_some(),
+            starts: self.start_words(),
             window_hz: {
-                let (l, r) = cw_engine::waterfall::span_fracs(self.shown_span());
-                Some((
-                    cw_engine::waterfall::hover_freq(l),
-                    cw_engine::waterfall::hover_freq(r),
-                ))
+                let view = self.shown_view();
+                Some((view.hz_at(0.0), view.hz_at(1.0)))
             },
             reveal: false,
             next_open: self.next_open,
@@ -3518,12 +3539,12 @@ impl crate::app::CwApp {
             .dx
             .set_dx_call((!call.is_empty()).then(|| call.clone()));
         let now = self.state.sound_now_s();
-        let view = self.state.dx.view(now);
+        let view = self.dx_seen(now);
         Some(DxLine {
             text: dx_line(
                 &view,
                 (self.pileup_wanted() && self.pileup_possible())
-                    .then(|| self.state.dx_listen.view(now))
+                    .then(|| self.dx_places_seen(now))
                     .as_ref(),
                 &call,
                 now,
@@ -3581,7 +3602,11 @@ impl crate::app::CwApp {
         let previous = self.exchange_previous();
         // the cards per channel (multi mode, the switch on): a list of the channels and the card of the selected one; the list under
         // the card and the one-line forms are the selected channel's too (RU-7)
-        let cards = self.state.exch.channel_cards(self.zone_table());
+        let mut cards = self.state.exch.channel_cards(self.zone_table());
+        let (ages, now) = (self.ages(), self.state.stream_time_s);
+        for age in cards.iter_mut().filter_map(|c| c.closed_for.as_mut()) {
+            *age += ages.more(now - *age, now);
+        }
         // a picked channel that has no card any more (closed for 60 s, a new session): back to following the last speaker, with the
         // toggle in the right position (RC5-5, RU5-8)
         if let Some(p) = self.state.card_channel {
@@ -6403,6 +6428,55 @@ mod tests {
         );
         // no data: the dash, and no callsign before the first one
         assert_eq!(dx_line(&DxView::default(), None, "", 0.0), "—/h");
+    }
+
+    /// T44.41: what the DX card says is as old as the clock says, while the receiver is away and after it is back; a file has the ages of its sound.
+    #[test]
+    fn t4441_the_ages_of_the_window_count_the_time_without_a_receiver() {
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-ages-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut app = crate::app::CwApp::with_settings(
+            crate::settings::Settings::default(),
+            dir.join("settings.json"),
+        );
+        app.extra.side_card = "dx".into();
+        for (i, c) in "TU SP9DX UP ".chars().enumerate() {
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            let ch = crate::state::tests::ch(token, 9.0 + 0.2 * i as f64);
+            app.state
+                .apply(cw_engine::EngineEvent::Char { channel: 0, ch });
+        }
+        app.state.dx.tick(13.0);
+        app.state.stream_time_s = 13.0;
+        let old = 13.0 - app.state.dx.view(13.0).listening.expect("UP").t;
+        let line = |app: &mut crate::app::CwApp| app.narrow_dx_line(800.0).unwrap().text;
+        let plain = line(&mut app);
+        assert!(
+            plain.contains(&format!("UP ({})", ago_text(old))),
+            "{plain}"
+        );
+        app.away_s = 36.0;
+        let away = line(&mut app);
+        assert!(
+            away.contains(&format!("UP ({})", ago_text(old + 36.0))),
+            "{away}"
+        );
+        app.away_s = 0.0;
+        let mut clock = cw_engine::utc::StreamClock::new(1000.0);
+        app.utc_anchor = Some(clock.clone());
+        assert_eq!(line(&mut app), plain);
+        clock.set(12.5, 1052.5);
+        app.utc_anchor = Some(clock);
+        let back = line(&mut app);
+        assert!(
+            back.contains(&format!("UP ({})", ago_text(old + 40.0))),
+            "{back}"
+        );
+        // an alarm of the second opinion says the same, and a line of the Radar and a chip have the same clock
+        assert!((app.ages().of(13.0 - old, 13.0) - old - 40.0).abs() < 1e-6);
     }
 
     #[test]

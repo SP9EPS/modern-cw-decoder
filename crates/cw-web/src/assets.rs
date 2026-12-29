@@ -5,7 +5,7 @@ use cw_core::limits::MAX_PAGE_TEXT_BYTES;
 use cw_decode::second::Desk;
 use cw_decode::Model;
 use cw_lang::cty::CtyTable;
-use cw_lang::{CallBook, NgramModel};
+use cw_lang::{ActiveCalls, CallBook, ContextProfile, NgramModel};
 use std::sync::Arc;
 
 /// Bytes and text of the downloaded files. Nothing here touches a file system or a network.
@@ -24,6 +24,9 @@ pub struct Assets {
     pub foreign_lm_json: Option<String>,
     /// Bytes of a `MASTER.SCP` callsign book; optional.
     pub scp: Option<Vec<u8>>,
+    /// The callsigns of ordinary traffic (`active-calls.txt`, T67.68) that go with the book; optional. A file that is no such list is not kept
+    /// ([`Assets::set_active`]).
+    pub active: Option<ActiveCalls>,
     /// Text of `cty.dat` for the zone check; optional.
     pub cty: Option<String>,
     /// Text of the English word list (`scowl-60.txt`) of the "revise as it goes" configuration (T48.10); optional.
@@ -71,6 +74,26 @@ impl Assets {
     /// The callsign book, if one was supplied.
     pub fn book(&self) -> Option<CallBook> {
         self.scp.as_deref().map(CallBook::from_bytes)
+    }
+
+    /// Reads the callsigns of ordinary traffic; false when the file is no such list: everything works as without it.
+    pub fn set_active(&mut self, bytes: &[u8]) -> bool {
+        self.active = ActiveCalls::from_bytes(bytes).ok();
+        self.active.is_some()
+    }
+
+    /// Whether a decoder with `profile` for one station or, with `many`, for many has these callsigns in its book.
+    pub fn uses_active(&self, profile: &ContextProfile, many: bool) -> bool {
+        self.active.is_some() && cw_engine::active_calls_wanted(profile, many)
+    }
+
+    /// The callsign book of such a decoder, if one was supplied.
+    pub fn book_for(&self, profile: &ContextProfile, many: bool) -> Option<CallBook> {
+        let list = (self.active.as_ref()).filter(|_| self.uses_active(profile, many));
+        self.book().map(|b| match list {
+            Some(list) => b.joined(list),
+            None => b,
+        })
     }
 
     /// The release of the callsign book (`# Release …` in its header), when a book was supplied and has one (T-R10).
@@ -184,6 +207,33 @@ mod tests {
         };
         assert_eq!(a.book_release().as_deref(), Some("2026.12.04"));
         assert_eq!(Assets::default().book_release(), None);
+    }
+
+    #[test]
+    fn the_callsigns_of_ordinary_traffic_are_in_the_book_of_ordinary_traffic() {
+        let mut a = Assets {
+            scp: Some(b"SP9ABC\nW1AW\n".to_vec()),
+            ..Default::default()
+        };
+        let (general, dx) = (
+            ContextProfile::General,
+            ContextProfile::Dx { dx_call: None },
+        );
+        let without = a.book();
+        assert!(a.set_active(b"* 2\nK1ABC 7\nSP9ABC 3\n"));
+        let b = a.book_for(&general, false).unwrap();
+        assert!(b.contains("K1ABC") && b.weights() == Some(&[7, 3, 2][..]));
+        assert_eq!(a.book_for(&dx, false), without);
+        let many = cw_engine::ACTIVE_CALLS_FOR_MANY;
+        assert_eq!(a.uses_active(&general, true), many);
+        assert_eq!(a.book_for(&general, true).unwrap().contains("K1ABC"), many);
+        for bad in [&b""[..], b"* 2\nK1ABC\n", b"K1ABC\nSP9ABC\n", &[0xff; 9]] {
+            assert!(!a.set_active(bad) && !a.uses_active(&general, false));
+            assert_eq!(a.book_for(&general, false), without);
+        }
+        // the list alone is no book
+        a.scp = None;
+        assert!(a.set_active(b"* 2\nK1ABC 7\n") && a.book_for(&general, false).is_none());
     }
 
     #[test]

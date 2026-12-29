@@ -6,7 +6,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const { TncPort, CAPACITY, OPEN_OPTIONS, TEST_TEXT } = await import(pathToFileURL(path.join(root, 'web/tnc.js')).href);
 // T39.46: the level in words and the TNC mark (the limits of `statusbar.rs`)
-const { LevelClock, levelWord, tncMark, tncLabel } = await import(pathToFileURL(path.join(root, 'web/levelword.js')).href);
+const { HELD_MAX_DBFS, LevelClock, levelWord, shownPeak, tncMark, tncLabel } = await import(pathToFileURL(path.join(root, 'web/levelword.js')).href);
 
 let failures = 0;
 async function test(name, fn) {
@@ -284,6 +284,8 @@ await test('the level is said in words only while a signal runs (T39.46)', async
   assert.equal(levelWord(true, -100, false, clock, 4.9), null, 'silence for a moment');
   assert.equal(levelWord(true, -100, false, clock, 5), 'silent', 'no sound at all for five seconds (T67.38a)');
   assert.equal(levelWord(true, -3, false, clock, 0.1), 'loud', 'above -6 dBFS');
+  assert.equal(levelWord(true, shownPeak(0, true), false, clock, 0.1), 'good', 'a peak of the level control of a receiver is not too loud (T44.38)');
+  assert.deepEqual([shownPeak(0, true), shownPeak(-20, true), shownPeak(0, null)], [HELD_MAX_DBFS, -20, 0]);
   assert.equal(levelWord(true, -50, true, clock, 0.1), 'loud', 'the overload light');
   assert.equal(levelWord(true, -20, false, clock, 0.1), 'good');
   assert.equal(levelWord(true, -50, false, clock, 4.9), 'good', 'quiet only after five seconds');

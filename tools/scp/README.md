@@ -19,4 +19,13 @@ confirmed on the real site; `--url` overrides). Files in the list on 2026-11-29:
 
 Replacing `databases/MASTER.SCP` changes context decoding and the `mycall`/`callrep` measurements: commit it on its own.
 
-Tests: `pytest` in this directory (a local HTTP server, no network).
+`active.py` makes `databases/active-calls.txt`, the callsigns of ordinary traffic with their weights, from the daily zip files of the
+archive of the Reverse Beacon Network (it downloads nothing; the rules are at the top of the script, the format in `docs/scp.md`):
+
+```
+python3 tools/scp/active.py FOLDER_OF_ZIPS databases/MASTER.SCP databases/active-calls.txt --first 20261015 --last 20261125
+```
+
+It changes decoding as well: commit the new file on its own.
+
+Tests: `pytest` in this directory (a local HTTP server and a small invented archive, no network).

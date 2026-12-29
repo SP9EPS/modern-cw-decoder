@@ -38,6 +38,7 @@ pub fn rtty_context(
     ContextConfig {
         lm_path,
         scp_path,
+        active_path: None,
         lm_weight: RTTY_LM_WEIGHT,
         call_bonus: RTTY_CALL_BONUS,
         profile,

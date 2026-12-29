@@ -55,14 +55,14 @@ export class ChipSlots {
    * Brings the places up to date with `incoming` (the session's candidates, newest first) at stream time `now`.
    * A candidate that matches a slot takes its data and keeps the place; a new one goes to the end; a slot silent for
    * `removeAfter` seconds goes; a full list (`capacity` slots) gives its least recently heard slot up for a newer
-   * candidate. Empty `incoming` (the text was cleared) empties the list at once.
+   * candidate. `age(t)` tells how old a moment of the stream is by the clock. Empty `incoming` (the text was cleared) empties the list at once.
    */
-  update(incoming, now, removeAfter, capacity) {
+  update(incoming, now, removeAfter, capacity, age = (t) => now - t) {
     if (incoming.length === 0) {
       this.slots = [];
       return;
     }
-    const idle = (c) => now - c.t_last >= removeAfter;
+    const idle = (c) => age(c.t_last) >= removeAfter;
     this.slots = this.slots.filter((s) => !idle(s));
     const cap = Math.max(1, capacity);
     for (const c of incoming) {

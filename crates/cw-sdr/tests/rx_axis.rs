@@ -97,7 +97,7 @@ fn rows_accepted_by_the_axis_log_lie_on_the_axis_of_their_dial() {
     let (mut accepted, mut wrong, mut dropped, mut naive_wrong) = (0u32, 0u32, 0u32, 0u32);
     let log = h.axis_log();
     for x in &ev {
-        let EngineEvent::Spectrum { time_s, power } = x else {
+        let EngineEvent::Spectrum { time_s, power, .. } = x else {
             continue;
         };
         let (start, end) = (

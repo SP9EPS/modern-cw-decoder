@@ -10,6 +10,7 @@ use cw_audio::Playback;
 use cw_core::decoder::chars_to_string;
 use cw_core::token::SPACE;
 use cw_decode::Model;
+use cw_engine::utc::StreamClock;
 use cw_engine::{ContextConfig, EngineEvent};
 use cw_iq::live::{CloseReason, LiveConfig, LiveEvent, WaterRow};
 use cw_iq::trackdec::TrackContext;
@@ -372,8 +373,8 @@ pub struct BandView {
     /// Callsign readings of the finished transmissions (each with the exact radio frequency of its track, T44.13) that the window has not
     /// taken yet; the oldest go first when the window does not take them.
     pub readings: Vec<cw_spots::Reading>,
-    /// Unix time of stream time 0 (the clock when the thread started).
-    pub start_unix: f64,
+    /// Unix time of [`BandView::time_s`].
+    pub now_unix: f64,
     /// The averages of the spectrum, for the places to call CQ (FUNC4.3), at the frequencies the SDR measures.
     pub(crate) quiet: Option<crate::ears::Quiet>,
     /// Answers of the receiver to the changes asked for that the window has not taken yet (at most [`PENDING_READINGS`]); `settings` is at
@@ -405,8 +406,8 @@ pub struct BandRun {
 
 impl BandRun {
     /// Starts decoding what `rx` delivers. `device` is the output device for listening (`None` = the system default). `context` is the
-    /// configuration of the context of the decoders (T67.7): the thread loads it (some hundred milliseconds) before it builds the
-    /// decoder, and the band works without it when it cannot be loaded. An error is the text for the person (the model or the rate
+    /// context of the decoders (T67.7), loaded or still to be loaded by the thread (some hundred milliseconds) before it builds the
+    /// decoder; the band works without it when it cannot be loaded. An error is the text for the person (the model or the rate
     /// cannot be used; with a context that error is the one of [`BandView::error`], as the decoder is built in the thread).
     pub fn start(
         rx: Receiver,
@@ -415,7 +416,7 @@ impl BandRun {
         max_tracks: usize,
         rtty: bool,
         device: Option<String>,
-        context: Option<ContextConfig>,
+        context: Option<BandContext>,
     ) -> Result<BandRun, String> {
         let settings = rx.settings();
         let mut cfg = LiveConfig::new(settings.sample_rate, Some(settings.center_hz));
@@ -519,7 +520,15 @@ struct Pending {
     rx: Receiver,
     cfg: LiveConfig,
     model: Arc<Model>,
-    context: ContextConfig,
+    context: BandContext,
+}
+
+/// The context of the decoders of the band mode.
+pub enum BandContext {
+    /// Loaded where the receiver was opened, so that a Stop has nothing to wait for (T44.42); `None` = it cannot be loaded.
+    Loaded(Option<Arc<TrackContext>>),
+    /// The settings were changed since: the thread of the band loads it.
+    ToLoad(Box<ContextConfig>),
 }
 
 /// The decoder of a [`Source`]: for a pending one the context is loaded first (without it when that fails) and then the decoder is built.
@@ -533,7 +542,10 @@ fn build_runner(source: Source) -> Result<BandRunner, String> {
                 model,
                 context,
             } = *p;
-            cfg.context = TrackContext::load(context).ok().map(Arc::new);
+            cfg.context = match context {
+                BandContext::Loaded(c) => c,
+                BandContext::ToLoad(c) => TrackContext::load(*c).ok().map(Arc::new),
+            };
             BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())
         }
     }
@@ -573,11 +585,13 @@ fn run(
     let start_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
-    let mut tap = cw_spots::LiveReadings::new(start_unix);
+    let mut clock = StreamClock::new(start_unix);
+    let mut tap = cw_spots::LiveReadings::new(clock.clone());
     let mut pending: Vec<cw_spots::Reading> = Vec::new();
     let mut answers: Vec<cw_sdr::CommandAnswer> = Vec::new();
+    runner.set_start(start_unix);
     if let Ok(mut v) = shared.lock() {
-        v.start_unix = start_unix;
+        v.now_unix = start_unix;
     }
     while !quit.load(Ordering::Relaxed) {
         while let Ok(c) = cmds.try_recv() {
@@ -636,6 +650,11 @@ fn run(
         }
         answers.extend(std::iter::from_fn(|| runner.receiver().take_answer()));
         let n = runner.pump(PUMP_FRAMES, &mut events);
+        // the hours of the readings follow the receiver that came back after an outage (T44.41)
+        if let Some(c) = runner.clock().filter(|c| **c != clock) {
+            clock = c.clone();
+            tap.set_clock(clock.clone());
+        }
         let new_rows = runner.band_mut().take_rows();
         let tx = sending.load(Ordering::Relaxed);
         feed_tx |= tx;
@@ -728,10 +747,13 @@ fn run(
                     v.link = Some(rx.link_state());
                     v.counters = rx.counters().snapshot();
                     v.settings = Some(rx.settings());
-                    v.overload = overload_until.is_some_and(|t| now < t);
+                    // (a receiver that brings nothing is not overdriven: its link says what is the matter)
+                    v.overload = v.link == Some(LinkState::Running)
+                        && overload_until.is_some_and(|t| now < t);
                     v.tracks = table.list();
                     v.found = runner.band().found_tracks();
                     v.time_s = runner.band().time_s();
+                    v.now_unix = clock.at(v.time_s);
                     v.listening = listening;
                     v.sound_error = sound_error.clone();
                     v.error = runner.error().map(str::to_string);

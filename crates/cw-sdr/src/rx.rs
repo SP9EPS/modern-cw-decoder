@@ -302,6 +302,16 @@ pub const AXIS_GUARD: u64 = 128;
 pub const OVERLOAD_PEAK: f32 = 0.891;
 /// How long the overload indicator stays on after the last overdrive.
 pub const OVERLOAD_HOLD: Duration = Duration::from_secs(2);
+/// Frames lost this soon after a receiver began to deliver (again) belong to its opening and light no overload.
+const OPENING_LOSS: Duration = Duration::from_secs(1);
+/// Silence put into the sound when the receiver is back after an outage, seconds: the decoders, the second opinion and the cards end there what
+/// was being sent, as after any long pause.
+pub const BACK_SILENCE_S: f64 = 3.0;
+/// The sound dies away into that silence and comes back out of it over so many samples (10 ms): cut off at once, a tone would click through the whole
+/// spectrum, and a letter could come of it.
+const SOFT_EDGE: usize = 80;
+/// How many times a receiver came back are remembered.
+const CLOCK_KEEP: usize = 256;
 /// How many changes of the axis are remembered.
 const AXIS_KEEP: usize = 2048;
 
@@ -314,6 +324,16 @@ pub struct AxisChange {
     pub dial_hz: f64,
     /// The centre frequency of the SDR (Hz).
     pub center_hz: f64,
+}
+
+/// The receiver came back after an outage: at this sample of the sound it was this hour (T44.41). The sample lies in the middle of the silence
+/// of [`BACK_SILENCE_S`], so that nothing that was sent is near it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClockPoint {
+    /// Index (8 kHz samples since the start of the audio).
+    pub audio_index: u64,
+    /// Unix time, seconds.
+    pub unix_s: f64,
 }
 
 /// Answers of the receiver kept for the display and the bridge.
@@ -366,7 +386,8 @@ pub struct SdrStatus {
     /// The text of the last error, or of the fault that stopped the source (empty when none). A refused change is not here: see
     /// [`SdrHandle::answers_after`].
     pub error: String,
-    /// The input was overdriven (peak at least [`OVERLOAD_PEAK`], or frames were lost) within the last [`OVERLOAD_HOLD`].
+    /// The input was overdriven (peak at least [`OVERLOAD_PEAK`], or frames were lost) within the last [`OVERLOAD_HOLD`]. Never while the link brings
+    /// nothing: what is lost when a receiver goes away and comes back is an outage, and `link` says so.
     pub overload: bool,
     /// The highest peak since the previous status, dBFS (`None` when no frames came).
     pub peak_dbfs: Option<f32>,
@@ -378,6 +399,33 @@ pub struct SdrStatus {
 struct OverloadMemo {
     seen: CountersSnapshot,
     until: Option<Instant>,
+    /// Since when the receiver delivers without a break (`None` while it does not).
+    running: Option<Instant>,
+}
+
+impl OverloadMemo {
+    /// Whether the overload light is on at `now`, from the state of the link, the peak since the last look and the counters.
+    fn look(
+        &mut self,
+        now: Instant,
+        link: LinkState,
+        peak: f32,
+        counters: CountersSnapshot,
+    ) -> bool {
+        let lost = counters.lost_frames > self.seen.lost_frames
+            || counters.overflows > self.seen.overflows
+            || counters.ring_drops > self.seen.ring_drops;
+        self.seen = counters;
+        if link != LinkState::Running {
+            (self.until, self.running) = (None, None);
+            return false;
+        }
+        let since = *self.running.get_or_insert(now);
+        if peak >= OVERLOAD_PEAK || lost && now.duration_since(since) >= OPENING_LOSS {
+            self.until = Some(now + OVERLOAD_HOLD);
+        }
+        self.until.is_some_and(|u| now < u)
+    }
 }
 
 /// A cloneable handle to a running [`SdrAudioSource`] that has moved into the engine: tune, send commands, read the state and
@@ -388,6 +436,7 @@ pub struct SdrHandle {
     monitor: Monitor,
     changes: Arc<Mutex<Changes>>,
     axis: Arc<Mutex<Vec<AxisChange>>>,
+    clock: Arc<Mutex<VecDeque<ClockPoint>>>,
     memo: Arc<Mutex<OverloadMemo>>,
     rec: Arc<Mutex<Option<Option<Recorder>>>>,
     fault: Arc<Mutex<String>>,
@@ -455,17 +504,14 @@ impl SdrHandle {
     pub fn status(&self, now: Instant) -> SdrStatus {
         let counters = self.monitor.counters().snapshot();
         let peak = self.monitor.counters().take_peak();
-        let mut memo = self.memo.lock().unwrap_or_else(|p| p.into_inner());
-        let lost = counters.lost_frames > memo.seen.lost_frames
-            || counters.overflows > memo.seen.overflows
-            || counters.ring_drops > memo.seen.ring_drops;
-        if peak >= OVERLOAD_PEAK || lost {
-            memo.until = Some(now + OVERLOAD_HOLD);
-        }
-        memo.seen = counters;
-        let overload = memo.until.is_some_and(|u| now < u);
+        let link = self.monitor.link_state();
+        let overload = self
+            .memo
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .look(now, link, peak, counters);
         SdrStatus {
-            link: self.monitor.link_state(),
+            link,
             counters,
             settings: self.monitor.settings(),
             error: {
@@ -488,6 +534,16 @@ impl SdrHandle {
         let log = self.axis.lock().ok()?;
         let c = log.iter().rev().find(|c| c.audio_index <= end)?;
         (c.audio_index + AXIS_GUARD <= start || c.audio_index == 0 && start == 0).then_some(*c)
+    }
+
+    /// The times the receiver came back after an outage, from the audio sample `after` on (0: all that are kept), in order. A point is here before
+    /// the audio after it leaves the source.
+    pub fn clock_after(&self, after: u64) -> Vec<ClockPoint> {
+        let Ok(log) = self.clock.lock() else {
+            return Vec::new();
+        };
+        let new = log.iter().filter(|p| p.audio_index > after);
+        new.copied().collect()
     }
 
     /// Starts recording the raw IQ stream (see [`crate::record`]); the first file is opened here, so a failure is the answer. The view
@@ -513,14 +569,30 @@ impl SdrHandle {
     }
 }
 
+/// The part of the sound that is left `k` samples into an edge of [`SOFT_EDGE`] samples, from nearly 1 to nearly 0.
+fn edge_gain(k: usize) -> f32 {
+    let u = (k as f64 + 0.5) / SOFT_EDGE as f64;
+    (0.5 + 0.5 * (std::f64::consts::PI * u).cos()) as f32
+}
+
+/// What was handed out cannot be made softer any more: `sound` (its end) goes on backwards into the silence that follows it and dies away there.
+fn dying_away(sound: &[f32]) -> Vec<f32> {
+    let end = sound.iter().rev().take(SOFT_EDGE).enumerate();
+    end.map(|(k, x)| x * edge_gain(k)).collect()
+}
+
 /// An SDR [`Receiver`] as an [`AudioSource`] for the engine: reads the frames that have arrived, converts them and hands
 /// out the audio. A gap of known length becomes silence of the same length; a retune or a loss of unknown length restarts the
-/// filters. Never blocks.
+/// filters. A receiver that comes back after an outage brings [`BACK_SILENCE_S`] of silence and a [`ClockPoint`]. Never blocks.
 pub struct SdrAudioSource {
     rx: Receiver,
     conv: SsbConverter,
     tune: TuneHandle,
     audio: Vec<f32>,
+    /// The last [`SOFT_EDGE`] samples of the audio before `audio`.
+    last: Vec<f32>,
+    /// How many samples of the edge after an outage are still to come.
+    rising: usize,
     head: usize,
     scratch: Vec<f32>,
     drained_end: bool,
@@ -528,6 +600,7 @@ pub struct SdrAudioSource {
     produced: u64,
     changes: Arc<Mutex<Changes>>,
     axis: Arc<Mutex<Vec<AxisChange>>>,
+    clock: Arc<Mutex<VecDeque<ClockPoint>>>,
     memo: Arc<Mutex<OverloadMemo>>,
     rec: Arc<Mutex<Option<Option<Recorder>>>>,
     recorder: Option<Recorder>,
@@ -545,6 +618,8 @@ impl SdrAudioSource {
             conv,
             tune: TuneHandle(Arc::new(AtomicU64::new(tune_hz.to_bits()))),
             audio: Vec::new(),
+            last: Vec::new(),
+            rising: 0,
             head: 0,
             scratch: Vec::new(),
             drained_end: false,
@@ -556,6 +631,7 @@ impl SdrAudioSource {
                 dial_hz: tune_hz,
                 center_hz: s.center_hz,
             }])),
+            clock: Arc::new(Mutex::new(VecDeque::new())),
             memo: Arc::new(Mutex::new(OverloadMemo::default())),
             rec: Arc::new(Mutex::new(None)),
             recorder: None,
@@ -570,6 +646,7 @@ impl SdrAudioSource {
             monitor: self.rx.monitor(),
             changes: Arc::clone(&self.changes),
             axis: Arc::clone(&self.axis),
+            clock: Arc::clone(&self.clock),
             memo: Arc::clone(&self.memo),
             rec: Arc::clone(&self.rec),
             fault: Arc::clone(&self.fault),
@@ -685,7 +762,9 @@ impl SdrAudioSource {
         // without a retune on its way nothing will bring a centre for a dial that does not fit
         let settled = self.changes.lock().is_ok_and(|ch| !ch.retunes());
         let mut changes: Vec<AxisChange> = Vec::new();
+        let mut back: Vec<ClockPoint> = Vec::new();
         let recorder = &self.recorder;
+        let (last, rising) = (&self.last, &mut self.rising);
         let (conv, audio, scratch, error) = (
             &mut self.conv,
             &mut self.audio,
@@ -700,6 +779,10 @@ impl SdrAudioSource {
                 if error.is_none() {
                     scratch.clear();
                     conv.process(f, scratch);
+                    for x in scratch.iter_mut().take(*rising) {
+                        *rising -= 1;
+                        *x *= edge_gain(*rising);
+                    }
                     audio.extend_from_slice(scratch);
                     produced += scratch.len() as u64;
                 }
@@ -763,6 +846,23 @@ impl SdrAudioSource {
                     }
                 }
                 MarkKind::State(_) => {}
+                MarkKind::Back { unix_s } => {
+                    let n = (BACK_SILENCE_S * f64::from(AUDIO_RATE)) as u64;
+                    let from = audio.len();
+                    let need = SOFT_EDGE.saturating_sub(from).min(last.len());
+                    let end = [
+                        &last[last.len() - need..],
+                        &audio[from.saturating_sub(SOFT_EDGE)..],
+                    ];
+                    audio.extend(dying_away(&end.concat()));
+                    audio.resize(from + n as usize, 0.0);
+                    *rising = SOFT_EDGE;
+                    back.push(ClockPoint {
+                        audio_index: produced + n / 2,
+                        unix_s: unix_s - BACK_SILENCE_S / 2.0,
+                    });
+                    produced += n;
+                }
             },
         };
         let n = self.rx.drain(1 << 16, &mut sink);
@@ -777,6 +877,13 @@ impl SdrAudioSource {
                 log.extend(changes);
             }
         }
+        if !back.is_empty() {
+            if let Ok(mut log) = self.clock.lock() {
+                log.extend(back);
+                let drop = log.len().saturating_sub(CLOCK_KEEP);
+                log.drain(..drop);
+            }
+        }
         if n == 0 && self.rx.link_state() == LinkState::Ended {
             self.drained_end = true;
         }
@@ -787,6 +894,10 @@ impl SdrAudioSource {
 impl AudioSource for SdrAudioSource {
     fn read(&mut self, buf: &mut [f32]) -> usize {
         if self.head >= self.audio.len() {
+            let from = self.audio.len().saturating_sub(SOFT_EDGE);
+            self.last.extend_from_slice(&self.audio[from..]);
+            let more = self.last.len().saturating_sub(SOFT_EDGE);
+            self.last.drain(..more);
             self.audio.clear();
             self.head = 0;
             self.pump();
@@ -799,5 +910,37 @@ impl AudioSource for SdrAudioSource {
 
     fn is_finished(&self) -> bool {
         self.error.is_some() || (self.drained_end && self.head >= self.audio.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use LinkState::{NotResponding, Reconnecting, Running};
+
+    /// The cable falls out and is put back: frames are lost at both ends, and the state of the link says so. While the receiver delivers, a peak lights the
+    /// overload at once, and lost frames do.
+    #[test]
+    fn a_receiver_that_goes_and_comes_back_is_not_overdriven() {
+        let t0 = Instant::now();
+        let mut memo = OverloadMemo::default();
+        let mut look = |ms: u64, link: LinkState, peak: f32, lost_frames: u64| {
+            let counters = CountersSnapshot {
+                lost_frames,
+                ..CountersSnapshot::default()
+            };
+            memo.look(t0 + Duration::from_millis(ms), link, peak, counters)
+        };
+        assert!(!look(0, Running, 0.1, 10), "lost while it opened");
+        assert!(!look(250, Running, 0.1, 20), "lost while it opened");
+        assert!(look(1250, Running, 0.1, 30), "lost while it runs");
+        assert!(look(3200, Running, 0.1, 30));
+        assert!(!look(3300, Running, 0.1, 30));
+        assert!(look(4000, Running, 0.95, 30), "a peak");
+        assert!(!look(4250, NotResponding, 0.95, 90));
+        assert!(!look(4500, Reconnecting, 0.0, 90));
+        assert!(!look(9000, Running, 0.1, 500), "back: what the outage cost");
+        assert!(!look(9250, Running, 0.1, 600));
+        assert!(look(9500, Running, 0.95, 600), "a peak needs no second");
     }
 }

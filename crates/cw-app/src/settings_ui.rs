@@ -626,6 +626,10 @@ impl CwApp {
 
     /// Applies a change and, if an engine is running, sends what it needs to know.
     pub(crate) fn change(&mut self, c: Setting) {
+        // a span that is chosen, wherever, ends the zoom (FUNC8)
+        if matches!(c, Setting::WfSpan(_)) {
+            self.wf_view.zoom = None;
+        }
         if matches!(c, Setting::MyCall(_)) {
             self.n1mm_call_set_by_hand();
         }
@@ -735,7 +739,7 @@ impl CwApp {
     /// The input device list with "Refresh": the audio tab and the tutorial share it. While the
     /// decoder runs the row is grey and says how to change it.
     pub(crate) fn device_row(&mut self, ui: &mut egui::Ui) {
-        let locked = self.worker.is_some();
+        let locked = self.worker.is_some() || self.receiver_opens() || self.making.is_some();
         ui.horizontal(|ui| {
             field_label(ui, txt().input_device);
             let selected = self
@@ -785,7 +789,7 @@ impl CwApp {
         });
         ui.weak(txt().drop_hint);
         // the channel of a stereo input; read at the start of the capture
-        let locked = self.worker.is_some();
+        let locked = self.worker.is_some() || self.receiver_opens() || self.making.is_some();
         ui.horizontal(|ui| {
             field_label(ui, txt().input_channel_label);
             let now = cw_audio::ChannelSelect::parse(&self.extra.input_channel);
@@ -1240,6 +1244,7 @@ impl CwApp {
             ui.strong(txt().context_files);
             app.path_field(ui, txt().lm_path, lm, Setting::LmPath, PathField::Model);
             app.path_field(ui, txt().scp_path, scp, Setting::ScpPath, PathField::Scp);
+            app.active_calls_row(ui);
             app.path_field(ui, txt().cty_path, cty, Setting::CtyPath, PathField::Cty);
             let (mut w, mut b, fixed) = app.context_weights();
             // the context of RTTY has weights of its own (T67.19)
@@ -1273,6 +1278,30 @@ impl CwApp {
                 ui.add(egui::Label::new(why.small().weak()).wrap());
             }
         });
+    }
+
+    /// Under the callsign database: the callsigns of ordinary traffic beside it (T67.68), or that their file cannot be used.
+    fn active_calls_row(&self, ui: &mut egui::Ui) {
+        use crate::bookinfo::{active_line, ActiveReport, BookReport};
+        // without the database the list is not used, and the line about the marks says what is missing
+        if !matches!(self.book_report, BookReport::Loaded { .. }) {
+            return;
+        }
+        let Some(line) = active_line(txt(), &self.active_report, cw_engine::ACTIVE_CALLS_FOR_MANY)
+        else {
+            return;
+        };
+        let line = egui::RichText::new(line).small();
+        match &self.active_report {
+            ActiveReport::Unusable { path, error } => {
+                let line = egui::Label::new(line.color(self.theme.warn)).wrap();
+                let why = format!("{}: {error}", path.display());
+                ui.add(line).on_hover_text(why);
+            }
+            _ => {
+                ui.add(egui::Label::new(line.weak()).wrap());
+            }
+        }
     }
 
     /// All the settings of the waterfall (T39.3 to T39.22): the contrast and Auto, the brightness, the span, the direction,
@@ -1330,7 +1359,7 @@ impl CwApp {
                 let now = items
                     .iter()
                     .map(|(v, _)| *v)
-                    .find(|v| *v == this.extra.wf_span);
+                    .find(|v| Some(*v) == this.pressed_span()); // (none while the view is zoomed)
                 if let Some(v) = crate::group::pick(ui, &items, now) {
                     this.change(Setting::WfSpan(v.into()));
                 }
@@ -3605,6 +3634,7 @@ mod tests {
         };
         assert_eq!(said(&mut app), [false, true], "Start would run the band");
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         assert_eq!(said(&mut app), [false, true]);
         app.stop_band();
@@ -3640,6 +3670,7 @@ mod tests {
         let (old, rtty) = (txt().band_profile_old, txt().band_rtty_contest);
         assert_eq!(said(&mut app, old), [false; 2], "nothing runs");
         app.start_band_with(true);
+        app.wait_for_start();
         assert!(app.band.is_some(), "{:?}", app.ui_error);
         assert_eq!(said(&mut app, old), [false; 2]);
         app.extra.contest_id = "b".into();
@@ -3677,6 +3708,7 @@ mod tests {
         app.extra.second_opinion = false;
         app.extra.contest_id = "a".into();
         app.start_band_with(true);
+        app.wait_for_start();
         app.extra.contest_id = "b".into();
         assert_eq!(said(&mut app, old), [false; 2]);
         app.stop_band();

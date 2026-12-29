@@ -31,6 +31,8 @@ fn same_chip(slot: &CallCandidate, c: &CallCandidate) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct ChipSlots {
     slots: Vec<CallCandidate>,
+    /// The ages by the clock, by which a silent chip goes.
+    pub ages: cw_engine::utc::Ages,
 }
 
 impl ChipSlots {
@@ -54,7 +56,8 @@ impl ChipSlots {
             self.slots.clear();
             return;
         }
-        let idle = |c: &CallCandidate| now_s - c.t_last >= remove_after;
+        let ages = &self.ages;
+        let idle = |c: &CallCandidate| ages.of(c.t_last, now_s) >= remove_after;
         self.slots.retain(|s| !idle(s));
         let cap = capacity.max(1);
         for c in incoming {

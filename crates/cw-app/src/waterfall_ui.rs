@@ -8,11 +8,12 @@ use crate::app::CwApp;
 use crate::settings::ModeChoice;
 use crate::strings::{fill, s as txt};
 use crate::waterfall::{
-    axis_ticks_in, click_freq_in_range, hover_freq, hz_to_frac, hz_to_span_frac,
-    outside_tune_range, place_labels, segments_for, span_fracs, span_to_image_frac, time_ticks,
-    wheel_to_freq_by, LabelSpans, Style, ROWS,
+    click_freq_in_range, hover_freq, hz_to_frac, outside_tune_range, place_labels, segments_for,
+    time_ticks, wheel_to_freq_by, LabelSpans, Style, ROWS,
 };
 use crate::waterfall_look::{look_of, Kind};
+use crate::wf_zoom::EdgeSign;
+use cw_engine::zoom::{self, View};
 use cw_lang::wf_label::LabelLevel;
 use cw_lang::wf_letters::LINE_H;
 
@@ -29,8 +30,8 @@ fn label_span(x: f32, left: bool, w: f32, rect: egui::Rect) -> (f32, f32) {
 
 /// The note for a tuning that lies outside the picture of the span (`None` when it is inside): an arrow towards it and the
 /// frequency. In the vertical view the arrow points right or left, in the horizontal view (frequency runs down) down or up.
-pub(crate) fn off_view_text(span: &str, hz: f64, horizontal: bool) -> Option<String> {
-    let v = hz_to_span_frac(span, hz);
+pub(crate) fn off_view_text(view: View, hz: f64, horizontal: bool) -> Option<String> {
+    let v = view.frac_of(hz);
     if (0.0..=1.0).contains(&v) {
         return None;
     }
@@ -42,6 +43,14 @@ pub(crate) fn off_view_text(span: &str, hz: f64, horizontal: bool) -> Option<Str
     };
     Some(format!("{arrow} {hz:.0} Hz"))
 }
+
+/// The least distance between two ticks of the frequency axis of a zoomed view, points: under the vertical picture and beside the horizontal one.
+const TICK_GAP_V: f64 = 58.0;
+const TICK_GAP_H: f64 = 18.0;
+/// The room between two labels of an axis in the radio's kHz, points.
+const KHZ_GAP: f64 = 6.0;
+/// How long the tooltip of the picture is shown in one visit of the pointer, s.
+const PICTURE_TIP_S: f64 = 4.0;
 
 /// A label to place: the line's x, the side it wants, the full text, the short text, the channel it belongs to, the ground of the
 /// chosen station.
@@ -332,13 +341,15 @@ impl CwApp {
             crate::rxstate::RxState::File => rx.quiet_s >= crate::rxstate::WAIT_S,
             state => state == crate::rxstate::RxState::Waiting,
         };
-        if !(single && here && waits && self.state.session_begun())
+        let lost = self.link_lost().is_some();
+        if !(single && here && waits && !lost && self.state.session_begun())
             || !self.state.copy_is_empty(self.revised_shown())
         {
             return None;
         }
         // the operator is told to click it: only what the picture shows
-        let shown = crate::waterfall::span_hz(self.shown_span());
+        let shown = self.shown_view();
+        let shown = (shown.hz_at(0.0), shown.hz_at(1.0));
         let hz = self
             .state
             .tracks
@@ -348,9 +359,17 @@ impl CwApp {
     }
 
     /// What the empty text area of one CW signal says (T67.46b), the first that is true: where a signal is that nobody listens to ([`Self::elsewhere_line`]),
-    /// that the input is silent or too quiet, and before the first start how to begin.
+    /// that the input is silent or too quiet, and before the first start how to begin. While a receiver opens or a long file is read it says that, in every mode.
     pub(crate) fn empty_text_line(&mut self) -> Option<String> {
         use crate::statusbar::{level_place_text, LevelWord};
+        if self.connecting() {
+            let empty = self.state.copy_is_empty(self.revised_shown());
+            return empty.then(|| txt().sdr_opening.to_string());
+        }
+        if let Some(name) = self.loading() {
+            let empty = self.state.copy_is_empty(self.revised_shown());
+            return empty.then(|| fill(txt().file_loading_text, &[&name]));
+        }
         let elsewhere = self.elsewhere_line();
         if elsewhere.is_some() {
             return elsewhere;
@@ -365,7 +384,11 @@ impl CwApp {
                 let word = sentence(&level_place_text(LevelWord::Quiet));
                 Some(format!("{word}. {}", txt().level_quiet_tip))
             }
-            _ => (self.worker.is_none() && !self.state.session_begun() && !self.extra.rtty_enabled)
+            // (after the click on Start there is nothing to begin with any more)
+            _ => (self.worker.is_none()
+                && !self.starting()
+                && !self.state.session_begun()
+                && !self.extra.rtty_enabled)
                 .then(|| txt().tut_begin_text.to_string()),
         }
     }
@@ -374,7 +397,8 @@ impl CwApp {
     pub(crate) fn empty_text_warns(&mut self) -> bool {
         use crate::statusbar::LevelWord;
         let level = self.level_word_now();
-        self.elsewhere_line().is_none()
+        self.loading().is_none()
+            && self.elsewhere_line().is_none()
             && matches!(level, Some(LevelWord::Silent | LevelWord::Quiet))
     }
 
@@ -463,21 +487,6 @@ impl CwApp {
         self.pending_mode_send = true;
     }
 
-    /// The span of the picture that is drawn: the one of the setting, widened in RTTY when it
-    /// would hide a tone (the tones and the centre are always in view).
-    pub(crate) fn shown_span(&self) -> &'static str {
-        let chosen = crate::waterfall::SPAN_NAMES
-            .into_iter()
-            .find(|n| *n == self.extra.wf_span)
-            .unwrap_or("full");
-        let rtty = &self.extra.rtty;
-        let tones = self.extra.rtty_enabled.then_some((
-            rtty.center_hz - 0.5 * rtty.shift_hz,
-            rtty.center_hz + 0.5 * rtty.shift_hz,
-        ));
-        crate::waterfall::span_for_tones(chosen, tones)
-    }
-
     /// Whether the picture runs horizontally (the setting `wf_orient`, T39.2).
     pub(crate) fn wf_horizontal(&self) -> bool {
         self.extra.wf_orient == "horizontal"
@@ -560,7 +569,10 @@ impl CwApp {
             && self.texture_style.1 == self.extra.wf_fade_pct;
         let smooth = self.extra.wf_smooth_image;
         let glow = self.extra.wf_bloom;
+        // a zoomed view has a picture of its own, made of the finer spectrum (FUNC8)
+        let fine = self.follow_zoom(ui.ctx());
         if self.texture.is_none()
+            || self.wf_view.drawn != fine
             || self.texture_version != version
             || self.texture_amber != amber.is_some()
             || self.texture_levels != levels
@@ -569,6 +581,7 @@ impl CwApp {
             || self.texture_smooth != smooth
             || self.texture_bloom != glow
         {
+            self.wf_view.drawn = fine;
             self.texture_amber = amber.is_some();
             self.texture_levels = levels;
             self.texture_horizontal = horizontal;
@@ -581,7 +594,14 @@ impl CwApp {
                 self.bloom_tex = None;
                 return;
             }
-            let (w, h, rgba) = if horizontal {
+            let (w, h, rgba) = if fine.is_some() {
+                self.state.zoomed.rgba(
+                    &self.state.waterfall,
+                    (self.extra.wf_range_db, self.extra.wf_auto),
+                    &style,
+                    horizontal,
+                )
+            } else if horizontal {
                 self.state.waterfall.rgba_horizontal(
                     self.extra.wf_range_db,
                     self.extra.wf_auto,
@@ -599,8 +619,15 @@ impl CwApp {
             };
             // the glow of the picture (not on the light look, as the mockup): the same picture, blurred and lifted
             if glow && !style.light {
-                let halo = crate::waterfall::bloom_rgba(w, h, &rgba);
-                let image = crate::waterfall::color_image(w, h, &halo, amber);
+                // the finer picture has three times as many columns: every third one is enough for a glow
+                let (gw, gh, thin) = if fine.is_some() {
+                    crate::wf_zoom::every_third(w, h, &rgba, horizontal)
+                } else {
+                    (w, h, Vec::new())
+                };
+                let from = if fine.is_some() { &thin } else { &rgba };
+                let halo = crate::waterfall::bloom_rgba(gw, gh, from);
+                let image = crate::waterfall::color_image(gw, gh, &halo, amber);
                 match &mut self.bloom_tex {
                     Some(b) => b.set(image, options),
                     None => {
@@ -752,10 +779,13 @@ impl CwApp {
             .unwrap_or(egui::Color32::from_rgb(95, 170, 205));
         for a in 0..RIDGE_ROWS {
             let base = (a as f32 + frac) * step;
-            let units = self
-                .state
-                .waterfall
-                .units_row(a, range, auto, POINTS, from, to);
+            let history = &self.state.waterfall;
+            let units = if self.wf_view.drawn.is_some() {
+                let zoomed = &self.state.zoomed;
+                zoomed.units_row(history, a, (range, auto), POINTS, (from, to))
+            } else {
+                history.units_row(a, range, auto, POINTS, from, to)
+            };
             let mut top = Vec::with_capacity(POINTS);
             for (i, &v) in units.iter().enumerate() {
                 let along = i as f32 / (POINTS - 1) as f32;
@@ -862,7 +892,7 @@ impl CwApp {
         painter: &egui::Painter,
         rect: egui::Rect,
         horizontal: bool,
-        span: &str,
+        view: View,
     ) {
         let style = self.wf_style();
         let (range, auto) = (self.extra.wf_range_db, self.extra.wf_auto);
@@ -892,18 +922,18 @@ impl CwApp {
         let (ink, outline) =
             flash_colours(look_of(&self.extra.wf_look).light, self.theme.wf_label, bg);
         for hz in tones {
-            let view = hz_to_span_frac(span, hz).clamp(0.0, 1.0);
-            let full = span_to_image_frac(span, view).clamp(0.0, 1.0);
+            let at = view.frac_of(hz).clamp(0.0, 1.0);
+            let full = view.image_frac(at).clamp(0.0, 1.0);
             let col =
                 ((full * crate::waterfall::COLS as f32) as usize).min(crate::waterfall::COLS - 1);
             if self.state.waterfall.level_now(col, range, auto) < FLASH_LEVEL {
                 continue;
             }
             let (size, centre) = if horizontal {
-                let y = rect.top() + view * rect.height();
+                let y = rect.top() + at * rect.height();
                 (FLASH_H, egui::pos2(rect.right() - 2.0 - FLASH_H.x / 2.0, y))
             } else {
-                let x = rect.left() + view * rect.width();
+                let x = rect.left() + at * rect.width();
                 (
                     FLASH_V,
                     egui::pos2(x, rect.top() + FLASH_V_TOP + FLASH_V.y / 2.0),
@@ -927,13 +957,13 @@ impl CwApp {
         painter: &egui::Painter,
         rect: egui::Rect,
         horizontal: bool,
-        span: &str,
+        view: View,
     ) {
         if self.extra.rtty_enabled {
             return;
         }
         let dim = egui::Color32::from_black_alpha(110);
-        let at = |hz: f64| hz_to_span_frac(span, hz).clamp(0.0, 1.0);
+        let at = |hz: f64| view.frac_of(hz).clamp(0.0, 1.0);
         let (lo, hi) = (
             at(cw_engine::waterfall::TUNE_MIN_HZ),
             at(cw_engine::waterfall::TUNE_MAX_HZ),
@@ -961,11 +991,11 @@ impl CwApp {
 
     /// The places where the DX station found its last callers (FUNC3.4), as triangles at the frequency axis: the newest full, the older
     /// ones dimmed. A place is counted from where the DX station is heard now. The newest outside the picture points over its edge.
-    fn dx_places(&self, rect: egui::Rect, horizontal: bool, span: &str) -> Vec<DxPlace> {
+    fn dx_places(&self, rect: egui::Rect, horizontal: bool, seen: View) -> Vec<DxPlace> {
         if !(self.pileup_wanted() && self.pileup_possible()) {
             return Vec::new();
         }
-        let view = self.state.dx_listen.view(self.state.stream_time_s);
+        let view = self.dx_places_seen(self.state.stream_time_s);
         let dx_hz = self
             .state
             .channels
@@ -980,7 +1010,7 @@ impl CwApp {
         let places = view.places.iter().enumerate().rev();
         places
             .filter_map(|(i, offset)| {
-                let frac = hz_to_span_frac(span, dx_hz + offset);
+                let frac = seen.frac_of(dx_hz + offset);
                 Some(DxPlace {
                     points: place_triangle(rect, horizontal, frac, i == 0)?,
                     dim: if i == 0 && fresh { 1.0 } else { 0.5 },
@@ -1002,25 +1032,32 @@ impl CwApp {
         }
     }
 
-    /// In the one-signal view, when the tuning lies outside the picture (the narrow views), a note at the edge it is beyond:
-    /// an arrow and the frequency, `-> 2500 Hz` (the picture is not switched; T39.61). Gives back where it stands.
+    /// In the one-signal view, when the station that is heard lies outside the picture (the narrow views), its sign at the edge it is beyond: an arrow and
+    /// what its label says, `label` with its short form, or the frequency, `-> 2500 Hz` (the picture is not switched; T39.61). Gives back where it stands.
     fn paint_off_view_tuning(
-        &self,
+        &mut self,
         painter: &egui::Painter,
         rect: egui::Rect,
         horizontal: bool,
-        span: &str,
+        view: View,
+        label: Option<(String, Option<String>)>,
     ) -> Option<egui::Rect> {
         if self.extra.rtty_enabled || self.mode != ModeChoice::Single {
             return None;
         }
-        let target = if self.worker.is_some() {
-            self.sent_freq_hz
-        } else {
-            self.freq_hz
-        };
-        let text = off_view_text(span, target, horizontal)?;
-        let beyond_end = hz_to_span_frac(span, target) > 1.0;
+        let target = self.heard_channel().map_or(self.tuned_hz(), |(_, hz)| hz);
+        let text = off_view_text(view, target, horizontal)?;
+        let (ink, backing) = self.label_colours(self.theme.wf_label);
+        let set = |text: String| painter.layout_no_wrap(text, egui::FontId::monospace(12.0), ink);
+        let arrow = text.split(' ').next().unwrap_or_default();
+        let galley = label
+            .into_iter()
+            .flat_map(|(full, short)| [Some(full), short])
+            .flatten()
+            .map(|said| set(format!("{arrow} {said}")))
+            .find(|g| g.size().x <= rect.width() - 36.0)
+            .unwrap_or_else(|| set(text.clone()));
+        let beyond_end = view.frac_of(target) > 1.0;
         let (pos, align) = match (horizontal, beyond_end) {
             (false, true) => (
                 egui::pos2(rect.right() - 3.0, rect.center().y),
@@ -1040,12 +1077,56 @@ impl CwApp {
                 egui::Align2::LEFT_TOP,
             ),
         };
-        let (ink, backing) = self.label_colours(self.theme.wf_label);
-        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), ink);
         let at = align.anchor_size(pos, galley.size());
         painter.rect_filled(at.expand(2.0), 2.0, backing);
         painter.galley(at.min, galley, ink);
+        self.wf_view.signs.push(EdgeSign {
+            rect: at.expand(2.0),
+            hz: target,
+            channel: None,
+        });
         Some(at.expand(2.0))
+    }
+
+    /// The tooltip and the pointer over the picture: over a sign at the edge a hand and where a click goes back to, else what a click does while every signal
+    /// is decoded, and how the picture is zoomed and moved. That one covers the row under the panel and the pointer rests on the picture all the time, so it
+    /// is shown for `PICTURE_TIP_S` and then not again until the pointer has left the picture.
+    fn wf_hover(
+        &mut self,
+        resp: &egui::Response,
+        picture: egui::Rect,
+        sign: Option<EdgeSign>,
+        single: bool,
+    ) {
+        // `resp` is the whole panel: over the bar under the picture the buttons say what they do
+        let over = resp
+            .hover_pos()
+            .is_some_and(|p| picture.contains(p) || sign.is_some());
+        if !over {
+            self.wf_view.tip_since = None;
+            return;
+        }
+        let resp = resp.clone();
+        if let Some(sign) = sign {
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(fill(txt().wf_back_to, &[&format!("{:.0}", sign.hz)]));
+            return;
+        }
+        let now = resp.ctx.input(|i| i.time);
+        let left = PICTURE_TIP_S - self.wf_view.tip_since.map_or(0.0, |since| now - since);
+        if left <= 0.0 {
+            return;
+        }
+        let resp = if single {
+            resp.on_hover_text(txt().wf_view_tip)
+        } else {
+            resp.on_hover_text(format!("{}\n{}", txt().click_listen_tip, txt().wf_view_tip))
+        };
+        if resp.is_tooltip_open() {
+            self.wf_view.tip_since.get_or_insert(now);
+            let left = std::time::Duration::from_secs_f64(left);
+            resp.ctx.request_repaint_after(left);
+        }
     }
 
     /// A label of a line at `x` on a dark backing, `LABEL_GAP` from the line, at the axis under the picture (FUNC6.4): on its `floor`, counted from the
@@ -1127,6 +1208,9 @@ impl CwApp {
             self.iq_panel(ui);
             return;
         }
+        self.wf_view.on_screen = true;
+        self.wf_view.signs.clear();
+        self.zoom_follows_tone();
         self.refresh_waterfall_texture(ui);
         if self.extra.wf_smooth_scroll && self.worker.is_some() {
             // the rows slide between the engine's steps: a frame each time (only with the smooth scrolling)
@@ -1385,21 +1469,24 @@ impl CwApp {
         let now = items
             .iter()
             .map(|(v, _)| *v)
-            .find(|v| *v == self.extra.wf_span);
-        let picked = ui
+            .find(|v| Some(*v) == self.pressed_span());
+        let (picked, right) = ui
             .scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
                     ui.spacing_mut().interact_size.y = 22.0; // see `wf_panel_button` (T51.8)
-                    crate::group::pick(ui, &items, now)
+                    let picked = crate::group::pick(ui, &items, now);
+                    self.zoom_buttons(ui);
+                    (picked, ui.min_rect().right())
                 },
             )
             .inner;
         if let Some(v) = picked {
             self.change(crate::settings_ui::Setting::WfSpan(v.into()));
         }
+        self.zoom_text(ui, bar, right);
     }
 
     /// The vertical view: time runs down, frequency across, the frequency axis under the picture. The words of the stations stand beside their traces and
@@ -1421,9 +1508,9 @@ impl CwApp {
         let rect = pic.with_max_y(whole.top() + pic_h);
         let painter = ui.painter_at(whole);
         // the span (setting): only the picture is cropped; the rows are the same
-        let span = self.shown_span();
+        let view = self.shown_view();
         let style = self.wf_style();
-        let (a, b) = span_fracs(span);
+        let (a, b) = self.picture_part(view);
         let uv = egui::Rect::from_min_max(egui::pos2(a, 0.0), egui::pos2(b, 1.0));
         // the brightness of the setting dims the picture only (the night)
         let frac = self.scroll_frac(ui);
@@ -1432,8 +1519,8 @@ impl CwApp {
         if style.crt {
             self.paint_crt(&painter, rect);
         }
-        self.paint_range_dim(&painter, rect, false, span);
-        let x_of = |hz: f64| rect.left() + hz_to_span_frac(span, hz) * rect.width();
+        self.paint_range_dim(&painter, rect, false, view);
+        let x_of = |hz: f64| rect.left() + view.frac_of(hz) * rect.width();
         let single = self.mode == ModeChoice::Single;
         let reverse = self.extra.rtty.reverse;
         // the label of a tone stands on the outer side of the pair, so that the other tone's line does not cross it
@@ -1459,7 +1546,9 @@ impl CwApp {
                 egui::pos2(x_of(target - self.extra.capture_hz), rect.top()),
                 egui::pos2(x_of(target + self.extra.capture_hz), rect.bottom()),
             );
-            painter.rect_filled(band, 0.0, egui::Color32::from_white_alpha(30));
+            if self.capture_edge_seen(view, target) {
+                painter.rect_filled(band, 0.0, egui::Color32::from_white_alpha(30));
+            }
         }
         // the markers with a label: the channels (CW), the mark tone (RTTY: it is the one tuned, the centre is internal);
         // a label has its full text and, for a channel, its short form: the frequency alone (S-1). The text, the colour of the
@@ -1567,6 +1656,9 @@ impl CwApp {
         let font = egui::FontId::monospace(12.0);
         let mut items: Vec<LabelItem> = Vec::new();
         let mut reader = Vec::new();
+        // the station that is heard has one sign when it is outside, the arrow, with what its label says
+        let heard = self.heard_channel().map(|(ch, _)| ch);
+        let mut arrow_label = None;
         for m in markers {
             let raw = x_of(m.hz);
             let x = raw.clamp(rect.left(), rect.right());
@@ -1590,6 +1682,10 @@ impl CwApp {
             if let Some(label) = m.full {
                 if !self.extra.rtty_enabled {
                     reader.push((m.hz, label.clone(), m.channel));
+                }
+                if !inside && heard.is_some() && m.channel == heard {
+                    arrow_label = Some((label, m.short));
+                    continue;
                 }
                 if bare {
                     continue;
@@ -1631,7 +1727,7 @@ impl CwApp {
                 })
                 .collect()
         };
-        let places = self.dx_places(rect, false, span);
+        let places = self.dx_places(rect, false, view);
         // what a line of words must not touch: the triangles, the labels, the note of a tuning outside the picture
         let mut taken: Vec<egui::Rect> = places
             .iter()
@@ -1668,6 +1764,19 @@ impl CwApp {
             taken.push(r);
             if let Some(ch) = channel {
                 hits.push((r, *ch));
+                let hz = self
+                    .state
+                    .channels
+                    .iter()
+                    .find(|c| c.id == *ch)
+                    .map(|c| c.freq_hz);
+                if let Some(hz) = hz.filter(|hz| !(0.0..=1.0).contains(&view.frac_of(*hz))) {
+                    self.wf_view.signs.push(EdgeSign {
+                        rect: r,
+                        hz,
+                        channel: Some(*ch),
+                    });
+                }
             }
         }
         self.wf_label_hits = hits;
@@ -1683,11 +1792,13 @@ impl CwApp {
                 0,
             ));
         }
-        taken.extend(self.paint_off_view_tuning(&painter, rect, false, span));
-        let words = self.paint_lines(&painter, pic, rect, span, frac, &style, &taken);
+        self.wf_view.arrow = self.paint_off_view_tuning(&painter, rect, false, view, arrow_label);
+        let sign = resp.hover_pos().and_then(|p| self.wf_view.sign_at(p));
+        taken.extend(self.wf_view.arrow);
+        let words = self.paint_lines(&painter, pic, rect, view, frac, &style, &taken);
         let word_at = |p: egui::Pos2| crate::wf_letters_ui::word_at(&words, rect, p);
         if self.extra.wf_edge_flash {
-            self.paint_edge_flashes(&painter, rect, false, span);
+            self.paint_edge_flashes(&painter, rect, false, view);
         }
         self.paint_dx_places(&painter, &places);
         // the position as a fraction of the whole picture (the arithmetic of the tuning); on a word it is the trace of its station
@@ -1695,11 +1806,13 @@ impl CwApp {
             if let Some(hz) = word_at(p) {
                 return hz_to_frac(hz);
             }
-            let view = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-            span_to_image_frac(span, view)
+            let at = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            view.image_frac(at)
         };
-        // the cursor: a thin line and its frequency at the top, on a backing, because a trace or a word can stand there; a pointer at the top has it below
-        if let Some(pos) = resp.hover_pos().filter(|p| rect.contains(*p)) {
+        // the cursor: a thin line and its frequency at the top, on a backing, because a trace or a word can stand there; a pointer at the top has it below; over a
+        // sign at the edge there is none, because a click there tunes nothing
+        let free = |p: &egui::Pos2| rect.contains(*p) && sign.is_none();
+        if let Some(pos) = resp.hover_pos().filter(free) {
             let hz = hover_freq(frac_at(pos));
             let at = x_of(hz);
             let mut text;
@@ -1777,10 +1890,9 @@ impl CwApp {
         }
         // the frequency axis
         let axis_top = rect.bottom();
-        let ticks = axis_ticks_in(span);
+        let (ticks, _) = self.axis_labels(ui.painter(), view, rect.width(), false);
         let n = ticks.len();
         for (i, (hz, label)) in ticks.into_iter().enumerate() {
-            let label = self.rig_axis_label(hz, label);
             let x = x_of(hz);
             ui.painter().line_segment(
                 [egui::pos2(x, axis_top), egui::pos2(x, axis_top + 4.0)],
@@ -1802,13 +1914,49 @@ impl CwApp {
                 self.theme.text_dim,
             );
         }
-        self.magnify_picture(&painter, resp, self.magnify_geo(pic, rect, false, span));
+        self.magnify_picture(&painter, resp, self.magnify_geo(pic, rect, false, view));
         self.paint_wf_note(&painter, rect, ui.ctx());
-        if single {
-            self.wf_interact(ui, resp, true, rect, frac_at);
-        } else {
-            resp.clone().on_hover_text(txt().click_listen_tip);
-            self.wf_interact(ui, resp, false, rect, frac_at);
+        self.wf_hover(resp, rect, sign, single);
+        self.wf_interact(ui, resp, single, rect, frac_at);
+    }
+
+    /// The ticks of the frequency axis, `px` long, with their labels, and the width of the strip that they need beside the horizontal picture. In a
+    /// zoomed view the radio's kHz have as many decimals as the step asks for, and the ticks stand so far apart that the texts do not meet.
+    fn axis_labels(
+        &self,
+        painter: &egui::Painter,
+        view: View,
+        px: f32,
+        horizontal: bool,
+    ) -> (Vec<(f64, String)>, f32) {
+        let px = f64::from(px);
+        let mut gap = if horizontal { TICK_GAP_H } else { TICK_GAP_V };
+        loop {
+            let decimals = zoom::khz_decimals(view.tick_step(px, gap));
+            let mut widest = 0.0f32;
+            let ticks = view.ticks(px, gap).into_iter().map(|(hz, label)| {
+                let Some(rf) = self.rig_axis_hz(hz) else {
+                    return (hz, label);
+                };
+                if view.name().is_some() {
+                    return (hz, crate::rig::khz_text(rf));
+                }
+                let text = crate::iq_file::local(&zoom::khz_fixed(rf, decimals));
+                // (measured in zeros: the strip must not tremble with the digits while the view moves)
+                let zeros = text.replace(|c: char| c.is_ascii_digit(), "0");
+                let font = egui::FontId::proportional(11.0);
+                let galley = painter.layout_no_wrap(zeros, font, egui::Color32::WHITE);
+                widest = widest.max(galley.size().x);
+                (hz, text)
+            });
+            let ticks = ticks.collect();
+            // the first label begins at its tick and the last ends there; the others stand about theirs
+            let need = f64::from(widest) * 1.5 + KHZ_GAP;
+            if horizontal || widest == 0.0 || need <= gap {
+                // (6 points of the strip are between a label and the picture)
+                return (ticks, AXIS_W.max(widest.ceil() + 8.0));
+            }
+            gap = need;
         }
     }
 
@@ -1818,13 +1966,13 @@ impl CwApp {
         pic: egui::Rect,
         shown: egui::Rect,
         horizontal: bool,
-        span: &'static str,
+        view: View,
     ) -> crate::magnify::Geo {
         crate::magnify::Geo {
             pic,
             shown,
             horizontal,
-            span,
+            view,
             head_s: self
                 .monitor
                 .as_ref()
@@ -1837,7 +1985,7 @@ impl CwApp {
     /// down. The frequency axis is at the left and the seconds are under the picture; each open channel has its line at its tone and, at the
     /// right edge, its callsign (`CQ <call>` when it runs, else the caller's) when that is known.
     fn draw_horizontal(&mut self, ui: &mut egui::Ui, whole: egui::Rect, resp: &egui::Response) {
-        let span = self.shown_span();
+        let view = self.shown_view();
         let single = self.mode == ModeChoice::Single;
         let rtty = self.extra.rtty_enabled;
         let painter = ui.painter_at(whole);
@@ -1864,22 +2012,24 @@ impl CwApp {
             .x;
         let label_w = label_strip_width(labels_on, char_w, whole.width());
         let (_, strip) = picture_and_seconds(whole.height());
+        let high = whole.height() - strip;
+        let (ticks, axis_w) = self.axis_labels(ui.painter(), view, high, true);
         let pic = egui::Rect::from_min_max(
-            egui::pos2(whole.left() + AXIS_W, whole.top()),
+            egui::pos2(whole.left() + axis_w, whole.top()),
             egui::pos2(whole.right() - label_w, whole.bottom() - strip),
         );
         // the height of a frequency in the picture: the same linear map as the vertical view, along the height
-        let y_of = |hz: f64| pic.top() + hz_to_span_frac(span, hz) * pic.height();
+        let y_of = |hz: f64| pic.top() + view.frac_of(hz) * pic.height();
         // the texture is the picture turned: its rows are the frequencies (lowest at the top), so the same crop applies
         let style = self.wf_style();
-        let (a, b) = span_fracs(span);
+        let (a, b) = self.picture_part(view);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, a), egui::pos2(1.0, b));
         let frac = self.scroll_frac(ui);
         self.paint_picture(&painter, pic, uv, true, frac, &style);
         if style.crt {
             self.paint_crt(&painter, pic);
         }
-        self.paint_range_dim(&painter, pic, true, span);
+        self.paint_range_dim(&painter, pic, true, view);
         if single && !rtty && pic.height() > 0.0 {
             // the target the engine uses while it runs, as in the vertical view
             let target = if self.worker.is_some() {
@@ -1891,7 +2041,9 @@ impl CwApp {
                 egui::pos2(pic.left(), y_of(target - self.extra.capture_hz)),
                 egui::pos2(pic.right(), y_of(target + self.extra.capture_hz)),
             );
-            painter.rect_filled(band, 0.0, egui::Color32::from_white_alpha(30));
+            if self.capture_edge_seen(view, target) {
+                painter.rect_filled(band, 0.0, egui::Color32::from_white_alpha(30));
+            }
         }
         // the tones: a short mark at each edge of the picture (T39.12), so that the keying across the middle stays
         // visible; the RTTY space tone is a thin dashed line across (it is not a signal of its own)
@@ -1919,12 +2071,22 @@ impl CwApp {
                 stroke,
             );
         }
-        let words = self.paint_letters(&painter, pic, span, frac, &style);
+        let words = self.paint_letters(&painter, pic, view, frac, &style);
         // the labels at the right edge, on a dark backing, each beside its own tone (T39.32). The callsigns are placed
         // first, each within half a label's height of its tone; a frequency label is shown only where it fits at its own
         // tone. The labels that do not fit are left out and counted in "+N" in a free place of the strip.
+        // (the station that is heard has only its arrow while it is outside the picture)
+        let heard = self
+            .heard_channel()
+            .filter(|(_, hz)| !(0.0..=1.0).contains(&view.frac_of(*hz)))
+            .map(|(ch, _)| ch);
+        let outside = |m: &Marker| heard.is_some() && m.channel == heard;
+        let arrow_label = markers
+            .iter()
+            .find(|m| outside(m))
+            .and_then(|m| Some((m.label.clone()?, None)));
         let labelled: Vec<usize> = (0..markers.len())
-            .filter(|&i| markers[i].label.is_some())
+            .filter(|&i| markers[i].label.is_some() && !outside(&markers[i]))
             .collect();
         let calls: Vec<usize> = labelled
             .iter()
@@ -2003,24 +2165,26 @@ impl CwApp {
             self.paint_time_scale(&painter, pic);
         }
         if self.extra.wf_edge_flash {
-            self.paint_edge_flashes(&painter, pic, true, span);
+            self.paint_edge_flashes(&painter, pic, true, view);
         }
-        self.paint_off_view_tuning(&painter, pic, true, span);
-        self.paint_dx_places(&painter, &self.dx_places(pic, true, span));
+        self.wf_view.arrow = self.paint_off_view_tuning(&painter, pic, true, view, arrow_label);
+        let sign = resp.hover_pos().and_then(|p| self.wf_view.sign_at(p));
+        self.paint_dx_places(&painter, &self.dx_places(pic, true, view));
         // the position as a fraction of the whole picture (the arithmetic of the tuning); on a word it is the trace of its station (FUNC6.3)
         let frac_of = |p: egui::Pos2| {
             if let Some(hz) = crate::wf_letters_ui::word_at(&words, pic, p) {
                 return hz_to_frac(hz);
             }
-            let view = if pic.height() > 0.0 {
+            let at = if pic.height() > 0.0 {
                 ((p.y - pic.top()) / pic.height()).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            span_to_image_frac(span, view)
+            view.image_frac(at)
         };
         // the cursor: a thin line across the picture and its frequency at the left inside it
-        if let Some(pos) = resp.hover_pos().filter(|p| pic.contains(*p)) {
+        let free = |p: &egui::Pos2| pic.contains(*p) && sign.is_none();
+        if let Some(pos) = resp.hover_pos().filter(free) {
             let hz = hover_freq(frac_of(pos));
             let y = y_of(hz);
             painter.line_segment(
@@ -2044,7 +2208,6 @@ impl CwApp {
             painter.galley(at, galley, ink);
         }
         // the frequency axis at the left: a tick, and a label where there is room for it
-        let ticks = axis_ticks_in(span);
         let tones: Vec<(f64, f32)> = ticks
             .iter()
             .map(|&(hz, _)| (hz, y_of(hz) - pic.top()))
@@ -2062,19 +2225,15 @@ impl CwApp {
             ui.painter().text(
                 egui::pos2(pic.left() - 6.0, pic.top() + at),
                 egui::Align2::RIGHT_CENTER,
-                self.rig_axis_label(hz, label),
+                label,
                 egui::FontId::proportional(11.0),
                 self.theme.text_dim,
             );
         }
-        self.magnify_picture(&painter, resp, self.magnify_geo(pic, pic, true, span));
+        self.magnify_picture(&painter, resp, self.magnify_geo(pic, pic, true, view));
         self.paint_wf_note(&painter, pic, ui.ctx());
-        if single {
-            self.wf_interact(ui, resp, true, pic, frac_of);
-        } else {
-            resp.clone().on_hover_text(txt().click_listen_tip);
-            self.wf_interact(ui, resp, false, pic, frac_of);
-        }
+        self.wf_hover(resp, pic, sign, single);
+        self.wf_interact(ui, resp, single, pic, frac_of);
     }
 
     /// The time scale of the horizontal view (T39.16) in the strip under the picture `pic`: a tick every step seconds back from the newest
@@ -2200,7 +2359,16 @@ impl CwApp {
         picture: egui::Rect,
         frac_of: impl Fn(egui::Pos2) -> f32,
     ) {
-        if resp.clicked() {
+        self.zoom_gestures(ui, resp, picture);
+        let pressed = resp.interact_pointer_pos().filter(|_| resp.clicked());
+        if let Some(sign) = pressed.and_then(|p| self.wf_view.sign_at(p)) {
+            // back to the station of the sign; one of the queue is chosen too, as by its label in the picture; the tuning stays
+            self.view_to(sign.hz);
+            let queue = |ch: &u32| self.state.sap.queue().view().tag(*ch).is_some();
+            if let Some(ch) = sign.channel.filter(queue) {
+                self.choose_by_label(ch);
+            }
+        } else if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos().filter(|p| picture.contains(*p)) {
                 let frac = frac_of(pos);
                 // a click on the label of a station of the queue chooses that station (M66, T66.4), the tuning stays
@@ -2218,6 +2386,7 @@ impl CwApp {
                 } else if click_freq_in_range(frac).is_some() {
                     // a confirmed track near the click takes it (T39.67)
                     self.listen_to(self.click_target(hover_freq(frac)).tune_hz());
+                    self.click_keeps_view();
                 } else {
                     // the dimmed part of the picture: the tuning stays and the status bar says so (T39.61)
                     self.note_cw_out_of_range();
@@ -2225,6 +2394,7 @@ impl CwApp {
             }
         }
         if resp.hovered() && single {
+            let horizontal = self.wf_horizontal();
             // one wheel event is one notch: one step, whatever its size
             let notches: Vec<(f32, bool)> = ui.input(|i| {
                 i.events
@@ -2232,7 +2402,7 @@ impl CwApp {
                     .filter_map(|e| match e {
                         egui::Event::MouseWheel {
                             delta, modifiers, ..
-                        } => {
+                        } if !crate::wf_zoom::is_view_wheel(*delta, *modifiers, !horizontal) => {
                             let d = if delta.y != 0.0 { delta.y } else { delta.x };
                             (d != 0.0).then_some((d, modifiers.shift))
                         }
@@ -2275,6 +2445,10 @@ impl CwApp {
             }
             if ui.button(txt().menu_copy_freq).clicked() {
                 copy = true;
+                ui.close();
+            }
+            if ui.button(txt().menu_zoom_here).clicked() {
+                self.set_view(View::around(menu_hz, zoom::HERE_HZ));
                 ui.close();
             }
             // "A place for CQ" (FUNC4.3): the same as the Q key, and the way there in a narrow window
@@ -2330,6 +2504,7 @@ impl CwApp {
         }
         if listen {
             self.listen_to((menu_hz / 5.0).round() * 5.0);
+            self.click_keeps_view();
         }
         if copy {
             ui.ctx().copy_text(format!("{menu_hz:.0}"));
@@ -2338,21 +2513,23 @@ impl CwApp {
 
     /// Whether the input is overloaded now (a signal is being read and the overload light is still on).
     pub(crate) fn overload_now(&self) -> bool {
-        overload_active(
-            self.worker.is_some(),
-            self.state.stream_time_s,
-            self.state.overload_until_s,
-        ) || self.sdr.as_ref().is_some_and(|r| r.status.overload)
+        // (the last level of a receiver that brings nothing is old; with the level held a peak of the sound tells nothing of the input)
+        self.link_lost().is_none()
+            && (!self.level_held()
+                && overload_active(
+                    self.worker.is_some(),
+                    self.state.stream_time_s,
+                    self.state.overload_until_s,
+                )
+                || self.sdr.as_ref().is_some_and(|r| r.status.overload))
     }
 
     /// The level meter of the top bar: four segments, the value, and the overload warning.
     pub(crate) fn level_meter(&self, ui: &mut egui::Ui) {
-        let running = self.worker.is_some() && self.state.stream_time_s > 0.0;
-        let peak = if running {
-            self.state.input_peak_dbfs
-        } else {
-            -120.0
-        };
+        // (the last level of a receiver that brings nothing is old)
+        let running =
+            self.worker.is_some() && self.state.stream_time_s > 0.0 && self.link_lost().is_none();
+        let peak = if running { self.peak_now() } else { -120.0 };
         self.draw_level_meter(ui, running, peak, self.overload_now());
     }
 
@@ -2518,6 +2695,7 @@ mod tests {
             app.state.apply(EngineEvent::Spectrum {
                 time_s: f64::from(i) * 0.032,
                 power: row.clone(),
+                sound: Vec::new(),
             });
         }
         app.mode = ModeChoice::Single;
@@ -2550,30 +2728,30 @@ mod tests {
     fn a_tuning_outside_the_narrow_views_gets_an_arrow_note_and_none_inside() {
         // the narrow view (300-1200 Hz) and the wide one (200-2000 Hz)
         assert_eq!(
-            off_view_text("cw", 2500.0, false).as_deref(),
+            off_view_text(View::span("cw"), 2500.0, false).as_deref(),
             Some("→ 2500 Hz")
         );
         assert_eq!(
-            off_view_text("cw", 250.0, false).as_deref(),
+            off_view_text(View::span("cw"), 250.0, false).as_deref(),
             Some("← 250 Hz")
         );
         assert_eq!(
-            off_view_text("cw", 2500.0, true).as_deref(),
+            off_view_text(View::span("cw"), 2500.0, true).as_deref(),
             Some("↓ 2500 Hz")
         );
         assert_eq!(
-            off_view_text("cw", 250.0, true).as_deref(),
+            off_view_text(View::span("cw"), 250.0, true).as_deref(),
             Some("↑ 250 Hz")
         );
-        assert_eq!(off_view_text("cw", 800.0, false), None);
-        assert_eq!(off_view_text("wide", 1900.0, false), None);
+        assert_eq!(off_view_text(View::span("cw"), 800.0, false), None);
+        assert_eq!(off_view_text(View::span("wide"), 1900.0, false), None);
         assert_eq!(
-            off_view_text("wide", 2100.0, false).as_deref(),
+            off_view_text(View::span("wide"), 2100.0, false).as_deref(),
             Some("→ 2100 Hz")
         );
         // the whole band shows every tone of the range
         for hz in [200.0, 600.0, 3500.0] {
-            assert_eq!(off_view_text("full", hz, false), None, "{hz}");
+            assert_eq!(off_view_text(View::span("full"), hz, false), None, "{hz}");
         }
     }
 
@@ -3001,7 +3179,7 @@ mod tests {
         let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 100.0));
         let moved = whole.translate(egui::vec2(0.0, 34.0));
         let shown = moved.with_max_y(100.0);
-        let geo = |pic, shown| app.magnify_geo(pic, shown, false, "full");
+        let geo = |pic, shown| app.magnify_geo(pic, shown, false, View::span("full"));
         let (plain, under) = (geo(whole, whole), geo(moved, shown));
         for y in [0.0, 40.0, 60.0] {
             let (a, _) = plain.to_tf(egui::pos2(450.0, y));
@@ -3629,7 +3807,7 @@ mod tests {
         );
         assert_eq!(app.columns_across(), 256);
         let pic = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        let magnified = |app: &CwApp| app.magnify_geo(pic, pic, true, "cw").span_s;
+        let magnified = |app: &CwApp| app.magnify_geo(pic, pic, true, View::span("cw")).span_s;
         assert!((magnified(&app) - 32.0).abs() < 1e-9);
         app.extra.wf_look = "ridges".into();
         let oldest = seconds(&mut app);

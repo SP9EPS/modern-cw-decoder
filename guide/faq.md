@@ -131,7 +131,8 @@ number that applies to your station and your band.
 
 What was measured: on real recordings of a contest Saturday, from one receiver, the callsign of the calling station stood in the program's text in
 64.9% of 33,702 logged contacts, in most cases because the run station repeated it. Without the second opinion it was 58.7%. In more than half of
-these contacts the run station was very weak at that receiver. Ordinary traffic outside contests has not been measured. All the numbers:
+these contacts the run station was very weak at that receiver. In ordinary traffic outside contests, on two weekdays in December, the program read 53.5% of the stations that the Reverse Beacon
+Network heard calling CQ and that had a signal at our receiver; without the second opinion it was 44.2%. All the numbers:
 [What each idea gave](how-it-reads.md#what-each-idea-gave).
 
 Treat the text as help, check what matters (callsigns, exchanges), and send us recordings where it fails.
@@ -225,7 +226,7 @@ keeps goes with it, also its copy for work without the internet.
 The program is not code-signed. If you downloaded it, compare its SHA-256 checksum with the one published next to
 the download (`Get-FileHash` in PowerShell). Releases built from 2026-12-20 on also carry a build provenance attestation,
 which shows that the package was built by this repository's release workflow from the tagged commit:
-`gh attestation verify ModernCwDecoder-windows-x64.zip --repo SP9EPS/modern-cw-decoder` (needs the GitHub CLI; put in the name of the file
+`gh attestation verify modern-cw-decoder-0.0.7-windows-x64.zip --repo SP9EPS/modern-cw-decoder` (needs the GitHub CLI; put in the name of the file
 that you downloaded).
 If the file is the right one, choose **More info** in the warning and then **Run anyway**.
 

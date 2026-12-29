@@ -18,7 +18,7 @@ All screenshots show simulated signals; the callsigns are only examples.
 
 | | |
 |---|---|
-| **Listen and decode** | [One, All and RTTY](#one-all-and-rtty) · [Tuning and AFC](#tuning-and-afc) · [Waterfall](#waterfall-views-and-looks) · [Letters on the waterfall](#letters-on-the-waterfall) |
+| **Listen and decode** | [One, All and RTTY](#one-all-and-rtty) · [Tuning and AFC](#tuning-and-afc) · [Waterfall](#waterfall-views-and-looks) · [Zoom](#zooming-the-waterfall) · [Letters on the waterfall](#letters-on-the-waterfall) |
 | **Understand the text** | [Context and callsign hints](#context-callsign-hints-and-alternative-readings) · [Second opinion](#second-opinion) · [Alarms](#own-call-alarm-and-watched-callsigns) · [Transcript](#transcript) |
 | **Work areas** | [Ragchew, Contest, DX](#work-areas-ragchew-contest-and-dx) · [Learn](#learn-practise-reading-cw-on-the-live-band) |
 | **Contests** | [Next stations](#next-stations) · [Radar and Smart S&P](#contest-radar-and-smart-sp) · [Contest rules](#contest-rules) · [A place for CQ](#a-place-for-cq) · [Magic Selection](#magic-selection-and-the-magnifier) · [RTTY contests](#rtty-contests) |
@@ -143,6 +143,14 @@ display only: it never changes what is decoded.
 
 **Good to know.** The desktop app has the same views and settings. In **All** mode the
 horizontal waterfall has a card per channel.
+
+### Zooming the waterfall
+
+Two stations close together? Hold Ctrl and turn the mouse wheel over them (on a phone, spread two fingers) until each has a
+trace of its own; the closest view is 100 Hz wide. Drag the picture to move along the band. The buttons **−** and **+**,
+Ctrl+↑ / Ctrl+↓ and Ctrl+← / Ctrl+→ do the same, and **Zoom in here** in the right-click menu goes straight to 200 Hz.
+The arrow at the edge brings back the station you are listening to, without tuning; Ctrl+Home or a span button ends the zoom. A click still
+tunes. Up close the traces are sharper across the band but softer in time, so single dots run together.
 
 ### Letters on the waterfall
 
@@ -631,9 +639,10 @@ that part, filtered, and have the decoder read it again.
 
 **How to use**
 
-1. Press `Z`, or right-click, or drag on the waterfall. A rectangle appears: by default the last
+1. Press `Z` or right-click on the waterfall. A rectangle appears: by default the last
    6 seconds and about 150 Hz either side of the tuning.
-2. Move it with the arrows, resize it with Shift and the arrows.
+2. Drag on the waterfall to mark another part, or move the rectangle with the arrows and resize it
+   with Shift and the arrows.
 3. Press Enter to read it again, Space to listen, `S` to change the speed, Esc to close.
 4. The second reading appears next to the original with differing words marked.
 
@@ -1037,6 +1046,9 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
 | End | To the end of the text |
 | Ctrl +/−/0 | Text size |
 | + / − | Waterfall speed |
+| Ctrl+↑/↓ | Zoom the waterfall in / out |
+| Ctrl+←/→ | Move the zoomed waterfall |
+| Ctrl+Home | Waterfall back to the chosen span |
 | Z | Magic Selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc) |
 | [ / ] | Reveal delay in Learn |
 | R | Show all text in Learn |
@@ -1065,6 +1077,8 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
   enter its address yourself.
 - The web version loads its files once; after that it works without the internet, too, with the context and the second opinion. **Audio and text
   never leave your computer**: everything is decoded in your browser.
+  The public page counts visits and decoder starts anonymously (PostHog, servers in the EU, no cookies);
+  you can switch this off in Settings, Session.
 - Nothing is learned from your recordings. If you want to help, send a short recording with an
   [issue report](https://github.com/SP9EPS/modern-cw-decoder/issues).
 - Session files stay on your disk and contain other stations' callsigns. The film of the [replay](#replay-of-the-dx) is made on

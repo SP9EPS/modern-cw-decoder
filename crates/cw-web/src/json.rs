@@ -4,6 +4,16 @@ use cw_core::token::{token_str, BLANK};
 use cw_engine::{ChannelInfo, EngineEvent};
 use serde::Serialize;
 
+/// What the settings of the page say about the callsigns of ordinary traffic (T67.68): how many, from which days, and whether the
+/// decoder of many stations has them too; `null` without them.
+pub fn active_json(list: Option<&cw_lang::ActiveCalls>) -> String {
+    let about = |l: &cw_lang::ActiveCalls| {
+        let many = cw_engine::ACTIVE_CALLS_FOR_MANY;
+        serde_json::json!({"calls": l.len(), "days": l.days(), "many": many})
+    };
+    list.map_or(serde_json::Value::Null, about).to_string()
+}
+
 /// One event as the page sees it; the field `type` names the variant.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -299,6 +309,21 @@ mod tests {
 
     fn tok(s: &str) -> u8 {
         encode(s).unwrap()[0]
+    }
+
+    #[test]
+    fn the_list_of_ordinary_traffic_says_how_long_it_is_and_its_days() {
+        let read = |t: &str| cw_lang::ActiveCalls::from_bytes(t.as_bytes()).ok();
+        assert_eq!(active_json(None), "null");
+        let bare = read("* 1\nK1ABC 2\n");
+        let many = cw_engine::ACTIVE_CALLS_FOR_MANY;
+        let want = |days: &str| format!(r#"{{"calls":1,"days":{days},"many":{many}}}"#);
+        assert_eq!(active_json(bare.as_ref()), want("null"));
+        let dated = read("# 1 May to 2 June 2026\n* 1\nK1ABC 2\n");
+        assert_eq!(
+            active_json(dated.as_ref()),
+            want(r#"["2026-05-01","2026-06-02"]"#)
+        );
     }
 
     #[test]

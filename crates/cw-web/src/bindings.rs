@@ -49,6 +49,16 @@ impl WebAssets {
         self.inner.scp = Some(bytes.to_vec());
     }
 
+    /// The callsigns of ordinary traffic (`active-calls.txt`, T67.68); a file that is no such list is not used.
+    pub fn set_active(&mut self, bytes: &[u8]) {
+        self.inner.set_active(bytes);
+    }
+
+    /// What the settings say about that list: `{"calls":20235,"days":["2026-10-15","2026-11-25"]}` (`days` may be `null`), `null` without it.
+    pub fn active_json(&self) -> String {
+        crate::json::active_json(self.inner.active.as_ref())
+    }
+
     /// The text of `cty.dat`.
     pub fn set_cty(&mut self, text: &str) {
         self.inner.cty = Some(text.to_string());
@@ -146,6 +156,47 @@ impl WebLetters {
     /// The words as JSON when they changed since the last call, else an empty string.
     pub fn take_letters(&mut self) -> String {
         self.inner.take().unwrap_or_default()
+    }
+}
+
+/// The finer picture of the zoomed waterfall (see [`crate::zoom::PageZoom`]); one for the whole life of the worker.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct WebZoom {
+    inner: crate::zoom::PageZoom,
+}
+
+#[wasm_bindgen]
+impl WebZoom {
+    /// Without sound and without a piece.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WebZoom {
+        WebZoom::default()
+    }
+
+    /// Chooses the piece of the band (`cw_engine::zoom::Piece`); `cols` 0 for none.
+    pub fn set(&mut self, thin: u32, first: u32, cols: u32) {
+        self.inner.set(thin, first, cols);
+    }
+
+    /// Takes the sound of the rows that `session` made since the last call; call it with every `take_spectrum_db`.
+    pub fn feed(&mut self, session: &mut WebSession) {
+        session.inner.feed_zoom(&mut self.inner);
+    }
+
+    /// The numbers of the rows fed since the last call.
+    pub fn take_numbers(&mut self) -> Vec<f64> {
+        self.inner.take_numbers()
+    }
+
+    /// The finer rows made since the last call, dB: for each number the row before it.
+    pub fn take_rows(&mut self) -> Vec<f32> {
+        self.inner.take_rows()
+    }
+
+    /// A column of the past, dB: the loudest of the `rows` rows that end with the row `no`; empty when its sound is gone.
+    pub fn column(&mut self, no: f64, rows: u32) -> Vec<f32> {
+        self.inner.column(no, rows)
     }
 }
 
@@ -338,6 +389,16 @@ impl WebSession {
     /// Changes the cards' view: `{"workspace":"dx","exchange":"RstZone","dx_call":"ZL7DX"}`.
     pub fn set_view(&mut self, json: &str) -> Result<(), JsError> {
         Ok(self.inner.set_view(json)?)
+    }
+
+    /// The receiver of the bridge came back after an outage: the second `t_s` of the stream was the Unix time `unix_s`.
+    pub fn set_clock_point(&mut self, t_s: f64, unix_s: f64) {
+        self.inner.set_clock_point(t_s, unix_s);
+    }
+
+    /// The receiver of the bridge has been away for `away_s` seconds (0: it is there), for the ages of the cards and the Radar.
+    pub fn set_away(&mut self, away_s: f64) {
+        self.inner.set_away(away_s);
     }
 
     /// Starts or stops (`""`/`null`) the spots for the logger: `{"node":"SP0XXX","start_unix":1795867200}`.
@@ -540,6 +601,13 @@ impl WebSession {
 pub fn check_config(config_json: &str) -> Result<(), JsError> {
     crate::config::parse_config(config_json)?;
     Ok(())
+}
+
+/// Whether a decoder of ordinary traffic for one station or, with `many`, for many uses the callsigns of `active-calls.txt` when they are
+/// there (T67.68).
+#[wasm_bindgen]
+pub fn active_calls_for(many: bool) -> bool {
+    cw_engine::active_calls_wanted(&cw_engine::ContextProfile::General, many)
 }
 
 /// Checks the own callsign the way the alarm does; returns it in upper case ("" for none) or

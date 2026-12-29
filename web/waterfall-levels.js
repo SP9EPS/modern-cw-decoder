@@ -103,6 +103,9 @@ export function timeTicks(columns, columnS, stepS) {
   for (let s = stepS; stepS > 0 && s < total; s += stepS) out.push({ secs: s, frac: s / total });
   return out;
 }
+/** A column whose loudest bins lie under this is digital silence, dB (nothing at all is -120). */
+const NO_SOUND_DB = -119;
+
 /** Smoothing of the noise floor and of the peak, per row (as `LEVEL_ALPHA`). */
 export const LEVEL_ALPHA = 0.05;
 
@@ -281,10 +284,13 @@ export class LevelHistory {
   push(row, count = 1) {
     if (row.length !== this.cols) return;
     const { floor, peak } = rowLevels(row);
-    trackNoise(this.noise, row, count, !this.primed);
+    // a column without any sound (the silence of a receiver that was away, T44.41) tells nothing of the noise: the scale stays, or the sound that comes
+    // next is a bright line through the whole picture
+    const silent = this.primed && peak < NO_SOUND_DB;
+    if (!silent) trackNoise(this.noise, row, count, !this.primed);
     const active = activeFloor(row, this.noise);
     if (this.primed) {
-      const alpha = levelAlpha(count);
+      const alpha = silent ? 0 : levelAlpha(count);
       this.floor += alpha * (floor - this.floor);
       this.peak += alpha * (peak - this.peak);
       this.active += alpha * (active - this.active);

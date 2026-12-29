@@ -20,12 +20,13 @@ const fetchFn = async (url) => {
   v.setBigUint64(0, BigInt(from), true);
   v.setFloat64(8, bridge.dial, true);
   for (let i = 0; i < n; i += 1) v.setInt16(16 + 2 * i, (from + i) % 1000, true);
-  return { ok: true, status: 200, arrayBuffer: async () => b };
+  return { ok: true, status: 200, headers: new Headers(bridge.clock ? { 'X-CW-Clock': bridge.clock } : {}), arrayBuffer: async () => b };
 };
 /** A decoder's port: it keeps the blocks and gives a buffer back when told to (`back()`), or at once (`fast`). */
 const decoder = (fast) => ({
-  got: [], due: 0, closed: false, onmessage: null,
+  got: [], clocks: [], due: 0, closed: false, onmessage: null,
   postMessage(buffer) {
+    if (buffer.clock) return void this.clocks.push([this.got.length, ...buffer.clock]);
     this.got.push(new Float32Array(buffer));
     this.due += 1;
     if (fast) queueMicrotask(() => this.back());
@@ -87,6 +88,24 @@ check('a new start of the bridge is told, with its dial', told.at(-1).again && t
 bridge.made = 6000;
 await turn();
 check('and followed', !told.at(-1).again && told.at(-1).samples === 5900 && told.at(-1).dial === 7000000, JSON.stringify(told.at(-1)));
+
+// T44.41: the hour of a sample goes to the decoder just before the block that holds it, once, with the place in that block; no answer comes to it
+{
+  const before = [...a.clocks, ...slow.clocks];
+  check('no hour is told without an outage', before.length === 0, JSON.stringify(before));
+  const started = b.clocks.length; // (the bridge that was started again: the page's own silence and hour)
+  check('a new start of the bridge gives an hour', started === 1 && Math.abs(b.clocks[0][1].unix - Date.now() / 1000) < 10, JSON.stringify(b.clocks));
+  const waiting = pump.queue.waiting;
+  bridge.clock = `${bridge.made + 3000} 1700000040.5`;
+  const blocks = b.got.length;
+  bridge.made += 8000;
+  await turn();
+  await turn();
+  const [at, point] = b.clocks.at(-1);
+  check('the hour of the receiver that came back goes with its block, once', b.clocks.length === started + 1 && b.got.length > blocks && point.unix === 1700000040.5
+    && (at - blocks) * 2048 + point.offset === waiting + 3000 && point.offset < 2048, JSON.stringify([waiting, blocks, b.clocks]));
+  bridge.clock = null;
+}
 
 // a session replaced for 9 s: the queue takes what fits and the bridge (a ring of 8 s) keeps the rest
 {

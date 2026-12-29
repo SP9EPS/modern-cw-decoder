@@ -93,7 +93,7 @@ const decode = (page, elsewhere = false) =>
   }, [clipBase64, elsewhere]);
 const corrected = (r) => r.corrected > 0 && r.second > 0;
 const show = (r) => JSON.stringify({ ...r, marks: undefined, text: r.text.slice(0, 60), error: r.error.slice(0, 60), note: r.note.slice(0, 60) });
-const CONTEXT_FILES = ['models/lm-v1.json', 'models/lm-ragchew-open-v2.json', 'data/scowl-60.txt', 'data/cw-abbrev.txt', 'data/MASTER.SCP'];
+const CONTEXT_FILES = ['models/lm-v1.json', 'models/lm-ragchew-open-v2.json', 'data/scowl-60.txt', 'data/cw-abbrev.txt', 'data/MASTER.SCP', 'data/active-calls.txt'];
 /** The browser has lost the files of the context (or never got them), whatever the installation stores. */
 const forget = (page) =>
   page.evaluate(async (files) => {

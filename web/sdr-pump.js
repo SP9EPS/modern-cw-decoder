@@ -63,6 +63,8 @@ export class SdrPump {
     block[0] = this.queue.lost; // as the microphone's worklet: the decoder reports it as the lost sound of the status bar
     block[1] = this.counter;
     this.counter += 1;
+    const clock = this.queue.takePoints(BLOCK);
+    if (clock.length > 0) this.port.postMessage({ clock }); // the hours change in this block (an outage of the receiver); no answer comes to it
     this.queue.fill(block.subarray(HEADER));
     this.inflight = true;
     this.port.postMessage(block.buffer, [block.buffer]);

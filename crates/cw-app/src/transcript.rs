@@ -15,6 +15,7 @@ use crate::textpanel::{
 use crate::theme::Theme;
 use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
+use cw_engine::utc::StreamClock;
 use cw_lang::cty::CtyTable;
 use cw_lang::lines::TurnTracker;
 use cw_lang::revised::stretch;
@@ -44,9 +45,9 @@ pub struct Paragraph {
     pub range: Range<usize>,
 }
 
-/// Splits the channels' characters into paragraphs, ordered by start time. `anchor_unix_s` is
-/// the system UTC at stream time 0 (`None` for a file source).
-pub fn paragraphs(channels: &[ChannelView], anchor_unix_s: Option<f64>) -> Vec<Paragraph> {
+/// Splits the channels' characters into paragraphs, ordered by start time. `clock` is
+/// the clock of the stream (`None` for a file source).
+pub fn paragraphs(channels: &[ChannelView], clock: Option<&StreamClock>) -> Vec<Paragraph> {
     let mut out = Vec::new();
     for (view, c) in channels.iter().enumerate() {
         // spaces are inserted by the decoder inside a long quiet break (each less than the gap
@@ -65,7 +66,7 @@ pub fn paragraphs(channels: &[ChannelView], anchor_unix_s: Option<f64>) -> Vec<P
                     view,
                     t_start_s: t0,
                     t_end_s: c.chars[end - 1].time_s,
-                    utc_unix_s: anchor_unix_s.map(|a| a + t0),
+                    utc_unix_s: clock.map(|c| c.at(t0)),
                     range: f..end,
                 });
             }
@@ -75,7 +76,10 @@ pub fn paragraphs(channels: &[ChannelView], anchor_unix_s: Option<f64>) -> Vec<P
             if ch.token == SPACE {
                 continue;
             }
-            if begins && last.is_some() {
+            // (the text of before an outage of the receiver does not go on after it, T44.41)
+            let broke =
+                last.is_some_and(|l| clock.is_some_and(|k| k.breaks(c.chars[l].time_s, ch.time_s)));
+            if (begins || broke) && last.is_some() {
                 flush(start, i, &mut out);
                 start = i;
             }
@@ -313,12 +317,12 @@ pub fn paragraph_rows(paras: &[Paragraph], texts: &[Vec<Vec<DChar>>]) -> Vec<Row
 /// other, it is the newest one. `None` before the first character.
 pub fn newest_text(
     channels: &[ChannelView],
-    anchor_unix_s: Option<f64>,
+    clock: Option<&StreamClock>,
     revised: bool,
     highlights: &[Highlight],
     turns: &FastTurns,
 ) -> Option<(usize, bool, Vec<DChar>)> {
-    let paras = paragraphs(channels, anchor_unix_s);
+    let paras = paragraphs(channels, clock);
     let mut left: Vec<Option<Vec<Vec<DChar>>>> = vec![None; channels.len()];
     let mut newest = None;
     for p in paras.iter().rev() {
@@ -345,12 +349,12 @@ pub fn newest_text(
 /// All text for the clipboard: one paragraph per line, with its time stamp.
 pub fn copy_text(
     channels: &[ChannelView],
-    anchor_unix_s: Option<f64>,
+    clock: Option<&StreamClock>,
     policy: &Policy,
     revised: bool,
     marks: &[f64],
 ) -> String {
-    let paras = paragraphs(channels, anchor_unix_s);
+    let paras = paragraphs(channels, clock);
     let mut texts: Vec<Vec<Vec<DChar>>> = Vec::new();
     for (view, ch) in channels.iter().enumerate() {
         let mine: Vec<&Paragraph> = paras.iter().filter(|p| p.view == view).collect();
@@ -364,7 +368,7 @@ pub fn copy_text(
     }
     let mut next = vec![0usize; channels.len()];
     let mut out = String::new();
-    let lines = mark_lines(marks, anchor_unix_s);
+    let lines = mark_lines(marks, clock);
     let mut mark = 0;
     for p in &paras {
         let k = next[p.view];
@@ -408,7 +412,7 @@ const MARK_MERGE_S: f64 = 2.0;
 
 /// The lines of the marks of the operator for the copy: `(stream time, "⚑ decoded wrongly 12:34:56")`, repeated marks within
 /// [`MARK_MERGE_S`] of the first one as `... ×3`, in time order (T62.3: the copy of the page has them, the copy of the program lacked them).
-pub fn mark_lines(marks: &[f64], anchor_unix_s: Option<f64>) -> Vec<(f64, String)> {
+pub fn mark_lines(marks: &[f64], clock: Option<&StreamClock>) -> Vec<(f64, String)> {
     let mut sorted: Vec<f64> = marks.iter().copied().filter(|t| t.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
     let mut groups: Vec<(f64, usize)> = Vec::new();
@@ -421,8 +425,8 @@ pub fn mark_lines(marks: &[f64], anchor_unix_s: Option<f64>) -> Vec<(f64, String
     groups
         .into_iter()
         .map(|(t, n)| {
-            let clock = match anchor_unix_s {
-                Some(a) => utc_hms(a + t),
+            let clock = match clock {
+                Some(c) => utc_hms(c.at(t)),
                 None => crate::recording::mmss(t),
             };
             let line = crate::strings::fill(txt().mark_line, &[&clock]);
@@ -512,7 +516,7 @@ pub struct TranscriptCtx<'a> {
     /// Text size, points.
     pub size: f32,
     /// System UTC at stream time 0, if known.
-    pub anchor_unix_s: Option<f64>,
+    pub clock: Option<&'a StreamClock>,
     /// Stream time now.
     pub now_s: f64,
     /// Country file for the callsign tooltip.
@@ -761,7 +765,7 @@ pub fn show_transcript(
         .filter(|c| only.is_none_or(|id| c.id == id))
         .cloned()
         .collect();
-    let paras = paragraphs(&shown, cx.anchor_unix_s);
+    let paras = paragraphs(&shown, cx.clock);
     // the newest paragraph of each channel: its last word may still be on the air
     let mut newest: Vec<Option<usize>> = vec![None; shown.len()];
     for (i, p) in paras.iter().enumerate() {
@@ -1347,6 +1351,7 @@ mod tests {
                 .collect(),
             revisions: Vec::new(),
             zone_marks: Vec::new(),
+            gaps: Vec::new(),
             settled_t: None,
             closed: false,
             closed_at_s: None,
@@ -1480,7 +1485,7 @@ mod tests {
 
     #[test]
     fn utc_and_stream_clocks() {
-        let p = paragraphs(&[view(0, &[3725.0])], Some(1_700_000_000.0));
+        let p = paragraphs(&[view(0, &[3725.0])], Some(&1_700_000_000.0.into()));
         assert_eq!(clock_text(&p[0]), utc_hms(1_700_003_725.0));
         let q = paragraphs(&[view(0, &[65.0])], None);
         assert_eq!(clock_text(&q[0]), "01:05");
@@ -1822,7 +1827,13 @@ mod tests {
             );
             // a mark before the first paragraph stands first, and with a clock anchor it is a UTC time
             let v = view(0, &[10.0, 10.5]);
-            let text = copy_text(&[v], Some(3600.0), &Policy::default(), false, &[2.0]);
+            let text = copy_text(
+                &[v],
+                Some(&3600.0.into()),
+                &Policy::default(),
+                false,
+                &[2.0],
+            );
             assert_eq!(text, "\u{2691} decoded wrongly 01:00:02\n01:00:10  EE\n");
         });
     }
@@ -2295,7 +2306,7 @@ mod tests {
                 revised: true,
                 theme: &self.theme,
                 size: 24.0,
-                anchor_unix_s: None,
+                clock: None,
                 now_s: 1000.0,
                 cty: None,
                 highlights: &[],
@@ -2381,7 +2392,16 @@ mod tests {
             crate::textpanel::table_place(ui, alone, |ui| {
                 let policy = Policy::default();
                 crate::textpanel::show_table(
-                    ui, &stations, 600.0, &policy, false, &theme, 20.0, None, None, "",
+                    ui,
+                    &stations,
+                    &|t| 600.0 - t,
+                    &policy,
+                    false,
+                    &theme,
+                    20.0,
+                    None,
+                    None,
+                    "",
                 )
             });
         };
@@ -2603,9 +2623,10 @@ mod tests {
         let drawn = paragraph_chars(&v, &refs, false, &[], &FastTurns::default());
         let spans = classified_spans(&drawn[0], &[], &Policy::default(), true);
         let plain = Plain::default();
+        let clock = StreamClock::from(1.7e9);
         let cx = TranscriptCtx {
             revised: false,
-            anchor_unix_s: utc.then_some(1.7e9),
+            clock: utc.then_some(&clock),
             dim_low_confidence: with_slot,
             ..plain.cx()
         };

@@ -12,7 +12,7 @@ use cw_iq::pyramid::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use cw_iq::wideview::{
     clock_text, freq_label, freq_steps_hz, freq_ticks, length_text, pick_step, time_label,
@@ -151,6 +151,29 @@ struct State {
 struct Shared {
     store: Mutex<Option<Box<dyn TileStore + Send>>>,
     state: Mutex<State>,
+    /// The window wants the store, which the build has: the build lets it in after its step (T44.42).
+    wanted: AtomicBool,
+}
+
+/// How long the build waits after a step for a window that wants the store: a little more than a frame. (One that is not drawn does not come.)
+const LET_IN: std::time::Duration = std::time::Duration::from_millis(40);
+
+impl Shared {
+    /// The store for the thread of the window, which does not wait for a step of the build: `None` = not now, ask again in the next frame.
+    fn store_now(&self) -> Option<MutexGuard<'_, Option<Box<dyn TileStore + Send>>>> {
+        let store = self.store.try_lock().ok();
+        self.wanted.store(store.is_none(), Ordering::Relaxed);
+        store
+    }
+
+    /// Between two steps of the build, with the store free: gives the window its turn.
+    fn let_the_window_in(&self) {
+        let since = std::time::Instant::now();
+        while self.wanted.load(Ordering::Relaxed) && since.elapsed() < LET_IN {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.wanted.store(false, Ordering::Relaxed);
+    }
 }
 
 /// A copy of what the job has now, for the frame.
@@ -354,6 +377,7 @@ fn build_into(
                     s.done_frames = read;
                     s.total_frames = total;
                 });
+                shared.let_the_window_in();
             }
             Step::Done => break,
         }
@@ -448,6 +472,7 @@ impl WideWf {
                 version: 0,
                 memory_why: None,
             }),
+            wanted: AtomicBool::new(false),
         });
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, s, c) = (path.clone(), shared.clone(), cancel.clone());
@@ -603,11 +628,11 @@ impl WideWf {
         if same_but_version && snap.phase == Phase::Building && now_s - self.last_render_s < 0.25 {
             return false;
         }
-        self.last_render_s = now_s;
         let view = self.view.to_pyramid(px_time, px_freq, self.plane);
-        let Ok(mut guard) = self.shared.store.lock() else {
+        let Some(mut guard) = self.shared.store_now() else {
             return false;
         };
+        self.last_render_s = now_s;
         let Some(store) = guard.as_mut() else {
             return false;
         };
@@ -732,11 +757,11 @@ impl WideWf {
                 return;
             }
         }
-        self.last_map_s = now_s;
         let view = WideView::whole(ext).to_pyramid(px_time, px_freq, self.plane);
-        let Ok(mut guard) = self.shared.store.lock() else {
+        let Some(mut guard) = self.shared.store_now() else {
             return;
         };
+        self.last_map_s = now_s;
         let Some(store) = guard.as_mut() else {
             return;
         };
@@ -770,6 +795,11 @@ impl WideWf {
         (wanted && waited < DETAIL_REST_S + 1.0).then(|| (DETAIL_REST_S - waited).max(0.0))
     }
 
+    /// `true` when a picture could not be made in this frame, because the build has the store: a frame is wanted soon.
+    pub fn waits_for_the_store(&self) -> bool {
+        self.shared.wanted.load(Ordering::Relaxed)
+    }
+
     /// `true` while a detail is being computed.
     pub fn detail_running(&self) -> bool {
         self.detail.is_some()
@@ -799,6 +829,30 @@ impl Drop for WideWf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T44.42: the window does not stand still while the build has the store, and gets it between two steps.
+    #[test]
+    fn the_window_does_not_wait_for_the_store_and_the_build_lets_it_in() {
+        let mut w = WideWf::building_forever(PathBuf::from("none.wav"));
+        let sh = w.shared.clone();
+        *sh.store.lock().unwrap() = Some(Box::new(MemStore::new()));
+        let step = sh.store.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(sh.store_now().is_none() && w.waits_for_the_store());
+        assert!(t0.elapsed() < LET_IN);
+        drop(step);
+        // a window that comes ends the wait of the build, and one that does not come holds it for a moment only
+        std::thread::scope(|s| {
+            s.spawn(|| sh.let_the_window_in());
+            assert!(sh.store_now().is_some());
+        });
+        assert!(!w.waits_for_the_store());
+        sh.wanted.store(true, Ordering::Relaxed);
+        let t0 = std::time::Instant::now();
+        sh.let_the_window_in();
+        assert!(t0.elapsed() >= LET_IN && !w.waits_for_the_store());
+        w.cancel_detail();
+    }
     use cw_iq::wideview::{MIN_SPAN_HZ, MIN_SPAN_S};
 
     fn ext() -> Extent {

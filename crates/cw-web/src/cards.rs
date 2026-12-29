@@ -6,11 +6,12 @@
 use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
 use cw_engine::paragraph::clock_for;
+use cw_engine::utc::{Ages, StreamClock};
 use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_lang::calltracker::{CallCandidate, CallStatus};
 use cw_lang::cty::CtyTable;
 use cw_lang::dxlisten::{DxListenTracker, Trend};
-use cw_lang::dxwatch::{DxView, DxWatch};
+use cw_lang::dxwatch::{DxView, DxWatch, FREE_SHOWN_S};
 use cw_lang::exchtracker::{display_field, ExchangeView};
 use cw_lang::firstwords::{AreaFirst, First, FirstWords};
 use cw_lang::qso::QsoBank;
@@ -386,7 +387,9 @@ pub struct Cards {
     format: ExchangeFormat,
     dx_call: Option<String>,
     my_call: String,
-    anchor_unix_s: Option<f64>,
+    clock: Option<StreamClock>,
+    /// (stream time, seconds): there the receiver had been away for so long, and the clock did not know it yet.
+    away: (f64, f64),
     cty: Option<Arc<CtyTable>>,
     /// The country list for the check of the zone on the card as the field is read: set only where the engine's zone check
     /// runs too (a contest profile with a CQ zone, with the language model), so that the card never warns without it.
@@ -439,7 +442,7 @@ impl Cards {
         format: ExchangeFormat,
         dx_call: Option<String>,
         my_call: &str,
-        anchor_unix_s: Option<f64>,
+        clock: Option<StreamClock>,
         cty: Option<Arc<CtyTable>>,
     ) -> Self {
         let mine = my_call.trim().to_uppercase();
@@ -457,7 +460,8 @@ impl Cards {
             dx_call,
             notes: QsoNotes::new((!mine.is_empty()).then(|| mine.clone())),
             my_call: mine,
-            anchor_unix_s,
+            clock,
+            away: (0.0, 0.0),
             cty,
             zone_cty: None,
             calls: Vec::new(),
@@ -634,6 +638,28 @@ impl Cards {
     pub fn card_certainty(&self, rows: &mut [cw_lang::radar::RadarRow]) {
         let cards = self.exch.cards_as_heard(self.zone_cty.as_deref());
         cw_lang::exch_card::card_certainty(rows, &cards.iter().collect::<Vec<_>>());
+    }
+
+    /// At the stream time `now_s` the receiver has been away for `away_s` seconds (0: it is there), for the ages.
+    pub fn set_away(&mut self, away_s: f64, now_s: f64) {
+        self.away = (now_s, away_s);
+    }
+
+    /// The ages at the stream time `now_s`: the outage counts until the sound that came after it is as long, or the clock knows it.
+    pub fn ages(&self, now_s: f64) -> Ages {
+        let (at, away_s) = self.away;
+        let known = self.clock.as_ref().is_some_and(|c| c.breaks(at, now_s));
+        let left = if known {
+            0.0
+        } else {
+            away_s - (now_s - at).max(0.0)
+        };
+        Ages::new(self.clock.as_ref(), left.max(0.0))
+    }
+
+    /// The clock of the stream knows more now: the receiver came back after an outage (T44.41).
+    pub fn set_clock(&mut self, clock: Option<StreamClock>) {
+        self.clock = clock;
     }
 
     /// Changes the own callsign (the notes and the DX card's own line).
@@ -918,7 +944,7 @@ impl Cards {
             .exchanges_as_read(cw_lang::quiz::SESSION_SCAN, self.zone_cty.as_deref())
     }
 
-    fn exchange_card(&mut self) -> ExchangeCard {
+    fn exchange_card(&mut self, now_s: f64) -> ExchangeCard {
         // the zone is checked as the field is read, not when the engine's check of the transmission arrives (L7-U4)
         let view: ExchangeView = self.exch.view(self.zone_cty.as_deref()).unwrap_or_default();
         let fmt = &self.format;
@@ -961,7 +987,7 @@ impl Cards {
                 .iter()
                 .rev()
                 .map(|v| Previous {
-                    clock: clock_for(self.anchor_unix_s, v.t_first),
+                    clock: clock_for(self.clock.as_ref(), v.t_first),
                     call: v.sender_text(),
                     report: v.report.clone(),
                     field: previous_field(v, fmt),
@@ -969,7 +995,11 @@ impl Cards {
                 })
                 .collect()
         };
-        let cards = self.exch.channel_cards(self.zone_cty.as_deref());
+        let mut cards = self.exch.channel_cards(self.zone_cty.as_deref());
+        let ages = self.ages(now_s);
+        for age in cards.iter_mut().filter_map(|c| c.closed_for.as_mut()) {
+            *age += ages.more(now_s - *age, now_s);
+        }
         let follow = self.exch.selected_channel(&cards, None);
         let channels = cards
             .iter()
@@ -1048,6 +1078,7 @@ impl Cards {
 
     fn dx_card(&self, now_s: f64) -> DxCard {
         let v: DxView = self.dx.view(now_s);
+        let ages = self.ages(now_s);
         let per_hour = v.rate_per_hour();
         let at = self.dx_listen.view(now_s);
         let areas = self.exch.areas(self.zone_cty.as_deref());
@@ -1056,7 +1087,7 @@ impl Cards {
         DxCard {
             dx_call: self.dx_call.clone(),
             rst,
-            free: v.free_since.is_some(),
+            free: (v.free_since).is_some_and(|t| ages.of(t, now_s) < FREE_SHOWN_S),
             listening: v.listening.map(|l| Listening {
                 text: l.text,
                 t: l.t,
@@ -1070,7 +1101,7 @@ impl Cards {
                 .iter()
                 .rev()
                 .map(|w| Worked {
-                    clock: clock_for(self.anchor_unix_s, w.t),
+                    clock: clock_for(self.clock.as_ref(), w.t),
                     country: self.country(&w.call).map(|c| c.0),
                     mine: !self.my_call.is_empty() && w.call == self.my_call,
                     partial: w.partial,
@@ -1101,7 +1132,7 @@ impl Cards {
 
     fn notes_card(&self) -> NotesCard {
         let v: NotesView = self.notes.view();
-        let clock = clock_for(self.anchor_unix_s, v.t_start);
+        let clock = clock_for(self.clock.as_ref(), v.t_start);
         NotesCard {
             fields: NoteField::ALL
                 .into_iter()
@@ -1122,7 +1153,7 @@ impl Cards {
                 .history()
                 .iter()
                 .rev()
-                .map(|h| h.line(&clock_for(self.anchor_unix_s, h.t_start)))
+                .map(|h| h.line(&clock_for(self.clock.as_ref(), h.t_start)))
                 .collect(),
         }
     }
@@ -1157,7 +1188,7 @@ impl Cards {
             calls: self.chips(),
             calls_wait: self.calls_wait,
             channel_calls: self.channel_calls(now_s),
-            exchange: (self.workspace == Workspace::Contest).then(|| self.exchange_card()),
+            exchange: (self.workspace == Workspace::Contest).then(|| self.exchange_card(now_s)),
             dx: (self.workspace == Workspace::Dx).then(|| self.dx_card(now_s)),
             notes: (self.workspace == Workspace::Ragchew).then(|| self.notes_card()),
         };

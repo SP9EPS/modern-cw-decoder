@@ -32,6 +32,7 @@ mod fist;
 mod glued;
 mod heard;
 mod keying;
+mod keys;
 mod language;
 mod level;
 mod live;
@@ -174,6 +175,8 @@ pub struct Reading {
     pub class: usize,
     /// How many possible marks all searches have weighed: a measure of their time that is the same on every computer.
     pub weighed: usize,
+    /// Where another station beside ours was taken out of the sound: the tones of both (Hz).
+    pub apart_hz: Option<[f64; 2]>,
 }
 
 /// A path that a run of all passes found.
@@ -255,6 +258,8 @@ pub struct SecondReader {
     banks: Banks,
     tones: Bank,
     side: Side,
+    /// The tables for [`SecondReader::without_other`].
+    two_tones: keys::Tones,
     turns: Option<live::Turns>,
     desk: Option<Arc<Desk>>,
     /// What tells it from another reader ([`Desk`]); made when it is first asked for.
@@ -280,6 +285,7 @@ impl SecondReader {
             banks: Banks::new(cfg.tone_search_hz),
             tones: tones(),
             side: Side::new(),
+            two_tones: keys::Tones::new(),
             turns: None,
             desk: None,
             mark: OnceLock::new(),
@@ -359,27 +365,29 @@ impl SecondReader {
                 offset_hz: 0.0,
             });
         }
-        let mut b = baseband(audio, tone_hz);
+        let mut clip = self.prepare_channel(baseband(audio, tone_hz), tone_hz);
+        if is_cut(audio, tone_hz) {
+            let still = rotate(&clip.b, |_| clip.offset_hz);
+            clip.noise = noise_behind(&still, &self.banks).map_or(Noise::Unknown, Noise::Behind);
+        }
+        Ok(clip)
+    }
+
+    /// [`SecondReader::prepare`] for the channel around `tone_hz`, with the same noise all the time.
+    fn prepare_channel(&self, mut b: Vec<Cx>, tone_hz: f64) -> Prepared {
         let mut noise = noise_level(&b, &self.banks);
         let (rest, tones) = without_carriers(&b, self.cfg.carriers, noise, &self.tones);
         if let Some(rest) = rest {
             b = rest;
             noise = noise_level(&b, &self.banks);
         }
-        let offset_hz = tone_offset(&b, &self.banks);
-        let noise = if !is_cut(audio, tone_hz) {
-            Noise::Flat(noise)
-        } else {
-            let still = rotate(&b, |_| offset_hz);
-            noise_behind(&still, &self.banks).map_or(Noise::Unknown, Noise::Behind)
-        };
-        Ok(Prepared {
+        Prepared {
+            offset_hz: tone_offset(&b, &self.banks),
             b,
             tones,
-            noise,
+            noise: Noise::Flat(noise),
             tone_hz,
-            offset_hz,
-        })
+        }
     }
 
     /// Whether another station sends in these rows of the clip at the same time as ours and close to it (SPEC §35, "Obca stacja obok").
@@ -392,6 +400,35 @@ impl SecondReader {
         // 16 ms a row, 500 samples a second
         let part = rows.map(|row| 8 * row);
         self.side.is_there(&clip.b, part, clip.offset_hz, noise)
+    }
+
+    /// The clip from the sample `from` of its channel on, without another station that sends close to ours at the same time, and the tones of both (Hz).
+    /// `near_hz` = about where they are, 0 = not known; `part` = the samples in which both have to send; `is_there` = [`Side::is_there`] has seen one.
+    /// `None` when it is not clear that there are two.
+    fn without_other(
+        &self,
+        clip: &Prepared,
+        near_hz: [f64; 2],
+        part: [usize; 2],
+        from: usize,
+        is_there: bool,
+    ) -> Option<(Prepared, [f64; 2])> {
+        let Noise::Flat(noise) = clip.noise else {
+            return None;
+        };
+        let near = near_hz.map(|hz| (hz > 0.0).then_some(hz - clip.tone_hz));
+        let seen_in = (!is_there).then_some(part);
+        let tones = keys::pair(&self.two_tones, &clip.b, near, seen_in, noise)?;
+        if ((clip.b.len().saturating_sub(from)) as f64) < MIN_CLIP_S * FB {
+            return None;
+        }
+        let early = from.saturating_sub(keys::EDGE);
+        let b = clip.b.get(early..)?;
+        let rest = keys::without(b, tones, noise, part.map(|n| n.saturating_sub(early)))?;
+        // the channel may have followed the other one
+        let rest = rotate(rest.get(from - early..)?, |_| tones.ours);
+        let tones_hz = [tones.ours, tones.other].map(|hz| clip.tone_hz + hz);
+        Some((self.prepare_channel(rest, tones_hz[0]), tones_hz))
     }
 
     /// Reads a clip. `net` = log-probabilities of the network for the sound of the clip at its tone, rows of [`VOCAB`] values
@@ -520,6 +557,7 @@ impl SecondReader {
             score: found.score,
             class: found.class,
             weighed: work.weighed.get(),
+            apart_hz: None,
         })
     }
 
@@ -1022,6 +1060,28 @@ pub(crate) mod tests {
             assert_eq!((x.text.as_str(), y.text.as_str()), (text, text));
             assert_eq!(x.score > y.score, listed);
         }
+    }
+
+    #[test]
+    fn a_weight_decides_between_two_callsigns_that_sound_alike() {
+        let list = |weights: [u32; 2]| {
+            let calls = CallTree::with_weights(["K1ABH", "K1ABS"].into_iter().zip(weights));
+            let table = Arc::new(CharTable::every_letter());
+            SecondReader::new(SecondConfig::default(), table, Arc::new(calls)).unwrap()
+        };
+        // the largest and the smallest weight of the real list
+        let [h, s, same] = [[4622, 20], [20, 4622], [7, 7]].map(list);
+        let bare = reader(SecondConfig::default(), &["K1ABH", "K1ABS"]);
+        // a sound in which the last letter is hard to tell
+        let a = sound(&keyed("CQ TEST K1ABS", 25).0, 0.35, 0);
+        assert_eq!(read(&h, &a).text, "CQ TEST K1ABH");
+        assert_eq!(read(&s, &a).text, "CQ TEST K1ABS");
+        // without weights, and with the same one for both, only the sound decides
+        assert_eq!(read(&bare, &a).text, "CQ TEST K1ABS");
+        assert_eq!(read(&same, &a).text, "CQ TEST K1ABS");
+        // and a weight does not outvote a clear sound
+        let clear = sound(&keyed("CQ TEST K1ABS", 25).0, 0.02, 0);
+        assert_eq!(read(&h, &clear).text, "CQ TEST K1ABS");
     }
 
     #[test]

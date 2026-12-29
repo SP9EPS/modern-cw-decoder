@@ -5,7 +5,7 @@
 //! delete and the writer are here; the window only calls them.
 
 use cw_engine::eventlog::{LogHeader, LogRecord, MARK_BAD_SPAN_S};
-use cw_engine::utc::{unix_from_civil, utc_stamp, Civil};
+use cw_engine::utc::{unix_from_civil, utc_stamp, Civil, StreamClock};
 use cw_engine::{AnchorSchedule, EngineEvent, EventLog, EVENTLOG_VERSION};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -114,6 +114,8 @@ pub fn purge_old_days(dir: &Path, now_unix: u64, keep_days: u32) -> Result<Vec<S
 pub struct SessionLog {
     log: Option<EventLog<File>>,
     anchors: AnchorSchedule,
+    /// The last outage of the receiver that is in the log, stream seconds.
+    back_s: f64,
     path: PathBuf,
     error: Option<String>,
 }
@@ -152,6 +154,7 @@ impl SessionLog {
         Ok(SessionLog {
             log: Some(log),
             anchors,
+            back_s: 0.0,
             path,
             error: None,
         })
@@ -177,6 +180,20 @@ impl SessionLog {
         self.error = Some(format!("{}: {e}", self.path.display()));
     }
 
+    /// The stream is at `t` by `clock`: writes the anchors of an outage of the receiver that lies before it and is not in the log yet
+    /// (T44.41). Returns whether there was one.
+    pub fn passes(&mut self, clock: &StreamClock, t: f64) -> bool {
+        let mut any = false;
+        while let Some(back) = clock.next_break(self.back_s).filter(|b| *b <= t) {
+            self.back_s = back;
+            any = true;
+            if let Some(Err(e)) = self.log.as_mut().map(|l| l.back(clock, back)) {
+                self.fail(e);
+            }
+        }
+        any
+    }
+
     /// One engine event; a status event also writes the anchor when it is due. `now_unix` is the
     /// system UTC at this moment.
     pub fn event(&mut self, ev: &EngineEvent, now_unix: f64) {
@@ -184,7 +201,7 @@ impl SessionLog {
         let mut r = log.write(ev);
         if r.is_ok() {
             if let EngineEvent::Status { stream_time_s, .. } = ev {
-                if *stream_time_s > 0.0 && self.anchors.due(*stream_time_s) {
+                if log.may_follow(stream_time_s.max(0.0)) && self.anchors.due(*stream_time_s) {
                     r = log.anchor(*stream_time_s, now_unix);
                 }
             }

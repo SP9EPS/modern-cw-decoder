@@ -60,6 +60,7 @@ fn config(profile: ContextProfile, rolling: bool) -> EngineConfig {
         context: Some(ContextConfig {
             lm_path: root().join("models/lm-v1.json"),
             scp_path: None,
+            active_path: None,
             lm_weight: 0.3,
             call_bonus: 2.0,
             profile,

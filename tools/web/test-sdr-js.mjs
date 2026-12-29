@@ -1,5 +1,5 @@
 // T44.12: web/sdr.js, the dial typed, the audio body and the link against stand-ins. usage: node tools/web/test-sdr-js.mjs
-import { parseDial, dialText, dialForClick, parseAudio, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
+import { parseDial, dialText, dialForClick, parseAudio, parseClock, unixAt, awayBetween, Outage, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -104,6 +104,50 @@ q.take({ start: 8, samples: new Float32Array(0) });
 check('a bridge started again is followed from its own count', q.since === 8 && q.lost === lost);
 q.take(part(8, 10));
 check('and its audio goes on', q.since === 18 && q.lost === lost);
+
+// T44.41: the hours after an outage of the receiver
+check('the header of the hour is read', JSON.stringify(parseClock('24000 1795867240.5')) === '{"sample":24000,"unix":1795867240.5}');
+check('and nothing else is', [null, undefined, '', '1', '1 2 3', '-1 5', 'a b', '1 NaN'].every((x) => parseClock(x) === null));
+const pts = [{ t: 10, unix: 1050 }, { t: 20, unix: 1100 }];
+check('an hour before the outage stays, one after it follows the receiver', [5, 10, 12, 25].map((x) => unixAt(1000, pts, x)).join() === '1005,1050,1052,1105');
+check('no outage between two moments: nothing is missing', awayBetween(1000, pts, 1, 9) === 0 && awayBetween(1000, pts, 10, 12) === 0 && awayBetween(1000, [], 1, 9) === 0);
+check('and one or two between them', awayBetween(1000, pts, 5, 12) === 40 && awayBetween(1000, pts, 5, 25) === 80 && awayBetween(1000, pts, 12, 25) === 40);
+const o = new Outage();
+const looks = [[false, 4.5, 5], [true, 4.5, 6], [true, 4.5, 40.5], [false, 5, 44.6], [false, 7.5, 44.8], [false, 8, 45.3]].map(([lost, at, wall]) => o.look(lost, at, wall, wall > 44.7 ? [{ t: 6, unix: 5043 }] : []));
+check('while it is away the clock of the computer counts, until the hours know it', looks.map((x) => x.toFixed(1)).join() === '0.0,1.0,35.5,39.1,0.0,0.0', looks.join());
+const h = new SdrQueue(1000, 48000);
+const block = new Float32Array(2048);
+const clocked = (start, n, sample, unix) => ({ ...part(start, n), clock: { sample, unix } });
+h.take(clocked(1000, 4000, 900, 50));
+check('an outage before the start is in the clock of the session already', h.takePoints(4000).length === 0);
+h.take(clocked(5000, 4000, 6000, 500));
+h.take(clocked(9000, 4000, 6000, 500));
+check('the hour waits for its sample', h.takePoints(2048).length === 0 && h.fill(block) && h.takePoints(2048).length === 0 && h.fill(block));
+check('and is told once, with its place in the block', JSON.stringify(h.takePoints(2048)) === JSON.stringify([{ offset: 5000 - 4096, unix: 500 }]) && h.fill(block) && h.takePoints(99999).length === 0);
+const w = new SdrQueue(0, 48000);
+w.take(clocked(0, 40000, 100, 700));
+w.take(part(40000, 16000));
+w.take(part(56000, 8000));
+check('sound that was lost here takes its time from the hour', JSON.stringify(w.takePoints(2048)) === JSON.stringify([{ offset: 0, unix: 700 + (40000 - 100) / 8000 }]), JSON.stringify(w.points));
+const n = new SdrQueue(80000, 48000);
+n.take(part(80000, 2048), 1000);
+n.take(part(0, 800), 2000);
+const [again, ...more] = n.takePoints(99999);
+check('a bridge that was started again: a silence, and the hour is now', n.waiting === 2048 + 24000 + 800 && more.length === 0 && Math.abs(again.unix + (n.waiting - again.offset) / 8000 - 2000) < 1e-6, JSON.stringify(again));
+{
+  // the sound dies away into that silence and comes back out of it (`SOFT_EDGE` of cw_sdr)
+  const tone = (start, n, from) => ({ start, samples: Float32Array.from({ length: n }, (_, i) => 0.3 * Math.cos(0.5 * (from + i))) });
+  const e = new SdrQueue(80000, 48000);
+  e.take(tone(80000, 30, 0));
+  e.take(tone(80030, 2018, 30));
+  e.take(tone(0, 60, 0), 2000);
+  e.take(tone(60, 740, 60));
+  const all = new Float32Array(2048 + 24000 + 800);
+  e.fill(all);
+  const step = (a, b) => all.subarray(a, b).reduce((m, x, i, v) => (i === 0 ? 0 : Math.max(m, Math.abs(x - v[i - 1]))), 0);
+  const own = step(100, 1900);
+  check('no step at the two edges of the silence', step(1900, 26200) <= 1.02 * own && all.subarray(2048 + 80, 2048 + 24000).every((x) => x === 0) && step(26200, 26848) > 0.9 * own, `${own} ${step(1900, 26200)}`);
+}
 
 console.log(failed === 0 ? 'ALL PASS (sdr-js)' : `${failed} FAILED (sdr-js)`);
 process.exit(failed === 0 ? 0 : 1);

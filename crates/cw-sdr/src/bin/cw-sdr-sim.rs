@@ -1,5 +1,6 @@
 //! A helper made of a simulated device, speaking CWIQ/1 on stdin and stdout. It stands in for `cw-sdr-soapy` in tests
-//! and demonstrations: no hardware is needed. Options: `--realtime` paces the stream at the sample rate.
+//! and demonstrations: no hardware is needed. Options: `--realtime` paces the stream at the sample rate,
+//! `--refuse` refuses to open the receiver, as a driver does whose receiver is taken by another program.
 
 use cw_sdr::proto::DeviceEntry;
 use cw_sdr::{
@@ -9,6 +10,7 @@ use std::io::{BufReader, Write};
 
 struct SimHost {
     realtime: bool,
+    refuse: bool,
 }
 
 impl Host for SimHost {
@@ -22,6 +24,9 @@ impl Host for SimHost {
     fn open(&mut self, label: &str) -> Result<Box<dyn IqDevice>, DeviceError> {
         if label != "sim:1" {
             return Err(DeviceError::Refused(format!("no device {label}")));
+        }
+        if self.refuse {
+            return Err(DeviceError::Refused("the receiver is in use".to_string()));
         }
         let scene = SimScene {
             seed: 1,
@@ -43,6 +48,7 @@ impl Host for SimHost {
 
 fn main() {
     let realtime = std::env::args().any(|a| a == "--realtime");
+    let refuse = std::env::args().any(|a| a == "--refuse");
     let stdin = BufReader::new(std::io::stdin());
     let stdout = std::io::stdout();
     let cfg = ReceiverConfig {
@@ -52,7 +58,7 @@ fn main() {
     if let Err(e) = serve(
         stdin,
         stdout.lock(),
-        SimHost { realtime },
+        SimHost { realtime, refuse },
         "cw-sdr-sim",
         cfg,
     ) {

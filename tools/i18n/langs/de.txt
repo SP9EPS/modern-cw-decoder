@@ -165,6 +165,7 @@ channel_label | {} Hz · {} WPM
 click_listen_tip | klicken: nur dieses Signal dekodieren
 menu_listen | Hier dekodieren
 menu_copy_freq | Frequenz kopieren
+menu_zoom_here | Hier vergrößern
 meter_tip | Pegel so einstellen, dass die Spitzen unter −6 dBFS bleiben
 overload | Übersteuerung
 wf_range_label | Wasserfall-Kontrast
@@ -392,6 +393,9 @@ models_dir | Modellordner
 context_files | Kontextdateien
 lm_path | Sprachmodell
 scp_path | Rufzeichenbuch (MASTER.SCP)
+active_calls | Rufzeichen aus dem normalen Funkverkehr: {} ({}). Sie helfen in CW außerhalb der Bereiche Contest und DX.
+active_calls_one | Rufzeichen aus dem normalen Funkverkehr: {} ({}). Sie helfen in CW beim Empfang einer Station, außerhalb der Bereiche Contest und DX.
+active_calls_bad | {} ist nicht verwendbar: Der Dekoder arbeitet ohne die Rufzeichen aus dem normalen Funkverkehr.
 cty_path | Länder und Zonen (cty.dat)
 lm_weight | Gewicht des Sprachmodells
 call_bonus | Bonus für ein bekanntes Rufzeichen
@@ -467,12 +471,13 @@ about_contact | Kontakt
 about_license | Lizenz
 about_license_link | Apache-2.0 (die Datei LICENSE)
 about_repo | Repository
+repo_link_tip | GitHub: Quellcode, Anleitung und Downloads
 about_coffee | Spendiere mir einen Kaffee
 about_scp_label | Rufzeichen-Datenbank
 about_scp_release | , Ausgabe {}
 about_scp_missing | , nicht geladen
 about_data_label | Danksagungen
-about_rbn | Bei der Entwicklung des Dekoders wurden Daten des Reverse Beacon Network ({}) verwendet.
+about_rbn | Bei der Entwicklung des Dekoders wurden Daten des Reverse Beacon Network ({}) verwendet. Die Liste der Rufzeichen aus dem normalen Funkverkehr entstand aus seinen Spots vom 15. Oktober bis 25. November 2026.
 record_tip | Das Eingangsaudio jetzt in eine WAV-Datei aufnehmen (auf Abruf). Das automatische Sitzungsarchiv auf der Platte wird in den Einstellungen auf dem Reiter Sitzung eingeschaltet.
 card_seen | {}× gehört
 record_page_tip | Das Eingangsaudio jetzt in eine WAV-Datei aufnehmen (auf Abruf).
@@ -615,6 +620,8 @@ iq_status | IQ-Datei: {} ({})
 open_wav_tip | Eine WAV-Datei oder IQ-Aufnahme öffnen (24 Bit, Abtastrate über 48 kHz oder mit Spuren eines Rekorders). Gewöhnliches 16-Bit-Stereo bis 48 kHz öffnet sich als Ton, mit dem Angebot „Als IQ öffnen“; die Aufnahme lässt sich zusammen mit ihrer .xattr-Datei wählen.
 card_to | an {}
 file_divider | — Datei: {} —
+file_loading | Datei wird geladen…
+file_loading_text | Die Datei {} wird geladen. Stopp bricht ab.
 note_0 | Rufz.
 note_1 | Name
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | Eins
 bar_many | Alle
 tab_rtty_none | Dieser Reiter hat keine Einstellungen für RTTY.
 session_web_help | Das Sitzungsjournal lädst du selbst herunter; die Seite schreibt von sich aus nie auf die Platte.
+usage_label | Anonyme Nutzungsstatistik senden
+usage_help | Wir zählen nur, wie die Seite genutzt wird. Die Server stehen in der EU (PostHog). Wir erfassen keine IP-Adressen, kein Audio, keinen dekodierten Text und keine Rufzeichen.
 status_baud | =
 call_none | Mein Rufz.
 journal_btn | Journal herunterladen
@@ -811,6 +820,7 @@ tut_learn_page_text | Im Bereich Lernen (Strg+4) übst du, CW nach Gehör an Liv
 pick_input_btn | Eingang wählen
 audio_settings_btn | Audioeinstellungen
 decoder_settings_btn | Dekoder-Einstellungen
+sdr_settings_btn | SDR-Einstellungen
 close_error_btn | Schließen (Esc)
 state_load_failed | Laden fehlgeschlagen
 no_input_hint | Kein Audioeingang gefunden. Schließe eine Soundkarte oder das Interface des Funkgeräts an und drücke „Aktualisieren“.
@@ -854,9 +864,15 @@ stream_busy | belegt, vielleicht nutzt ihn ein anderes Programm
 stream_permission | keine Berechtigung; Mikrofoneinstellungen des Systems prüfen
 retry_load | Erneut versuchen
 sc_wf_speed | + / − Wasserfall-Tempo
+sc_wf_zoom | Strg+↑/↓ Wasserfall vergrößern / verkleinern
+sc_wf_move | Strg+←/→ vergrößerten Wasserfall verschieben
+sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich
 wf_speed_label | Tempo
 wf_speed_unit | Zeilen/s
 wf_speed_tip | + und − ändern das Tempo, solange der Wasserfall zu sehen ist
+wf_seen | sichtbar: Ton {}–{} Hz, Breite {} Hz
+wf_view_tip | Strg+Rad: zoomen. Ziehen: verschieben.
+wf_back_to | Zurück auf {} Hz
 card_swap | Tauschen
 card_swap_tip | Tauscht CQ-Station und Anrufer in diesem Austausch (Taste X)
 card_swapped | von Hand getauscht (X macht es rückgängig)
@@ -962,9 +978,15 @@ sdr_src_card | Soundkarte oder Datei
 sdr_src_sdr | SDR-Empfänger
 sdr_receiver | Empfänger
 sdr_searching | suche Empfänger…
+sdr_found | gefunden: {}
+sdr_found_pick | aus der Liste wählen
+sdr_found_source | {} einstellen: {}
 sdr_demo | Demo (simulierter Empfänger)
-sdr_no_helper | Das SDR-Hilfsprogramm liegt nicht neben dem Programm. SoapySDR und das Hilfsprogramm werden wie in SDR.md beschrieben installiert.
+sdr_no_helper | Das SDR-Hilfsprogramm liegt nicht im Ordner sdr neben dem Programm. SoapySDR und das Hilfsprogramm werden wie in sdr\SDR.md beschrieben installiert.
 sdr_no_device | Das Hilfsprogramm sieht keinen SDR-Empfänger. Anschließen und Aktualisieren drücken.
+sdr_not_seen | Der Empfänger {} ist nicht zu sehen. Ist er angeschlossen? Nutzt ihn ein anderes Programm?
+sdr_not_opened | Der Empfänger {} ließ sich nicht öffnen. Nutzt ihn ein anderes Programm? ({})
+sdr_helper_failed | SDR-Hilfsprogramm gestört. Ist cw-sdr-soapy aus diesem Paket? Nutzt ein anderes Programm den Empfänger? Hilfe: sdr\SDR.md ({})
 sdr_dial | Frequenz (kHz)
 sdr_dial_tip | Die Frequenz des Empfängers wie bei einem Funkgerät: Ein Signal bei Frequenz + 700 Hz hört man als 700-Hz-Ton. kHz eingeben oder eine Einheit anfügen (7,03 MHz).
 sdr_dial_bad | Keine Frequenz: kHz eingeben, zum Beispiel 7030.
@@ -989,6 +1011,7 @@ sdr_link_running | Empfang
 sdr_link_stuck | antwortet nicht
 sdr_link_reconnecting | Gerät verloren, wird neu geöffnet
 sdr_link_ended | beendet
+sdr_opening | Der SDR-Empfänger wird geöffnet. Das kann einige Sekunden dauern; Stopp bricht ab.
 sdr_lost | verlorene Rahmen: {}
 sdr_rf | Ton {} Hz = HF {} kHz
 sdr_rec | IQ aufnehmen
@@ -1013,6 +1036,7 @@ band_click_tip | Auf das Bild oder ein Signal in der Tabelle klicken, um es zu h
 band_volume | Lautstärke
 band_empty | Noch keine Signale. Ein Signal erscheint, sobald es einige Sekunden getastet wurde.
 band_stopped | Gestoppt {}: Die letzten Texte bleiben bis zum nächsten Start.
+band_stopped_opening | Gestoppt {}: Die letzten Texte bleiben, bis der Empfänger geöffnet ist.
 band_col_freq | Frequenz (kHz)
 band_col_snr | SNR
 band_col_state | Zustand

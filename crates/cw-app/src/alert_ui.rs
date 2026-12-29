@@ -58,7 +58,7 @@ impl CwApp {
     /// When the alarm on the screen was sent: `clock`, or how long ago for one of the second opinion, which comes seconds later (T67.16).
     pub(crate) fn alert_when(&self, a: &cw_lang::alert::Alert, clock: String) -> String {
         match a.second {
-            true => crate::cards::ago_text(self.state.stream_time_s - a.t_end),
+            true => crate::cards::ago_text(self.ages().of(a.t_end, self.state.stream_time_s)),
             false => clock,
         }
     }

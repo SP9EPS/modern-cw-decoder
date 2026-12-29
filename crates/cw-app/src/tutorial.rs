@@ -204,7 +204,7 @@ impl CwApp {
     /// the text is empty. The start itself takes an older text away (as every start of a capture), so it is asked after it.
     fn begin_level_check(&mut self, start: impl FnOnce(&mut Self)) {
         start(self);
-        let started = self.worker.is_some() && self.capture.is_some();
+        let started = self.captures();
         let was_empty = self.state.text_is_empty();
         if let Some(t) = &mut self.tutorial {
             t.checking = started;
@@ -220,7 +220,7 @@ impl CwApp {
         if let Some(t) = &mut self.tutorial {
             t.checking = false;
         }
-        if stops_level_check(by_check, self.worker.is_some(), self.capture.is_some()) {
+        if stops_level_check(by_check, self.captures(), self.captures()) {
             self.end_level_check(was_empty);
         }
     }
@@ -239,7 +239,7 @@ impl CwApp {
         let Some(step) = self.tutorial.as_ref().map(|t| t.step) else {
             return;
         };
-        if self.worker.is_none() {
+        if self.worker.is_none() && self.making.is_none() {
             // the capture of the level check ended (Stop in the window): it is not this tutorial's any more
             if let Some(t) = &mut self.tutorial {
                 t.checking = false;
@@ -336,13 +336,12 @@ impl CwApp {
     fn tutorial_audio(&mut self, ui: &mut egui::Ui) {
         ui.heading(txt().tut_audio_head);
         ui.label(txt().tut_audio_text);
-        let running = self.receiving();
+        let running = self.receiving() || self.starting();
         // the same device list and "Refresh" as the audio tab of the settings window
         self.device_row(ui);
         ui.horizontal(|ui| {
-            let checking = running
-                && self.capture.is_some()
-                && self.tutorial.as_ref().is_some_and(|t| t.checking);
+            let checking =
+                running && self.captures() && self.tutorial.as_ref().is_some_and(|t| t.checking);
             let caption = if checking {
                 txt().tut_check_stop
             } else {
@@ -469,7 +468,13 @@ impl CwApp {
         ui.heading(txt().tut_learn_head);
         ui.label(txt().tut_learn_text);
         ui.add_space(6.0);
-        ui.strong(txt().tut_begin_text);
+        if self.connecting() {
+            ui.label(txt().sdr_opening);
+        } else if let Some(name) = self.loading() {
+            ui.label(fill(txt().file_loading_text, &[&name]));
+        } else {
+            ui.strong(txt().tut_begin_text);
+        }
     }
 
     fn tutorial_buttons(&mut self, ui: &mut egui::Ui, step: Step) {

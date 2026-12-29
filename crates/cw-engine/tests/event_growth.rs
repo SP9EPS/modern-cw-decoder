@@ -117,7 +117,9 @@ fn name(e: &EngineEvent) -> &'static str {
 /// Bytes a queued event occupies: the slot of the queue plus what it owns on the heap.
 fn bytes(e: &EngineEvent) -> usize {
     let heap = match e {
-        EngineEvent::Spectrum { power, .. } => power.capacity() * size_of::<f32>(),
+        EngineEvent::Spectrum { power, sound, .. } => {
+            (power.capacity() + sound.capacity()) * size_of::<f32>()
+        }
         EngineEvent::Status { channels, .. } => channels.capacity() * size_of::<ChannelInfo>(),
         EngineEvent::Error(s) | EngineEvent::DecoderStopped(s) => s.capacity(),
         EngineEvent::Revision {

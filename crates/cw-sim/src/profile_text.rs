@@ -31,6 +31,8 @@ pub struct TrafficText {
     pub callsigns: Vec<String>,
     /// Exchange fields (or, for DX, the expedition's callsign) that appear as whole words.
     pub fields: Vec<String>,
+    /// Where the callsigns, names and towns of a conversation stand (`ragchew-open` only, T74.6; empty for the other suites).
+    pub places: Vec<crate::ragchew_open::Place>,
 }
 
 const CONTEST_CQ: &[(f64, &str)] = &[
@@ -184,6 +186,7 @@ pub fn gen_traffic(kind: Traffic, wpm: f64, min_s: f64, max_s: f64, rng: &mut Rn
         text,
         callsigns,
         fields,
+        places: Vec::new(),
     }
 }
 

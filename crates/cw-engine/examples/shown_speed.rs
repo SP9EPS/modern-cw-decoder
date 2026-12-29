@@ -148,6 +148,7 @@ fn clip(cell: &Cell, n: u64, model: &DecoderKind, second: bool) -> serde_json::V
         let base = ContextConfig {
             lm_path: "models/lm-v1.json".into(),
             scp_path: Some("databases/MASTER.SCP".into()),
+            active_path: None,
             lm_weight: 0.0,
             call_bonus: 0.0,
             profile: ContextProfile::General,

@@ -2,6 +2,7 @@
 
 use crate::{MarkKind, Piece, Receiver};
 use cw_decode::Model;
+use cw_engine::utc::StreamClock;
 use cw_iq::live::{LiveBand, LiveConfig, LiveEvent};
 use cw_iq::IqError;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ pub struct BandRunner {
     model: Arc<Model>,
     band: LiveBand,
     error: Option<String>,
+    clock: Option<StreamClock>,
 }
 
 impl BandRunner {
@@ -28,6 +30,7 @@ impl BandRunner {
             model,
             band,
             error: None,
+            clock: None,
         })
     }
 
@@ -51,6 +54,16 @@ impl BandRunner {
         self.cfg.center_hz.unwrap_or_default()
     }
 
+    /// The stream began at the Unix time `unix_s`: from now on [`BandRunner::clock`] knows the hour, also after an outage of the receiver.
+    pub fn set_start(&mut self, unix_s: f64) {
+        self.clock = Some(StreamClock::new(unix_s));
+    }
+
+    /// The clock of the stream after [`BandRunner::set_start`].
+    pub fn clock(&self) -> Option<&StreamClock> {
+        self.clock.as_ref()
+    }
+
     /// The error that stopped the decoding, if any.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -67,8 +80,13 @@ impl BandRunner {
         if self.error.is_some() {
             return 0;
         }
-        let (band, cfg, model, error) =
-            (&mut self.band, &mut self.cfg, &self.model, &mut self.error);
+        let (band, cfg, model, error, clock) = (
+            &mut self.band,
+            &mut self.cfg,
+            &self.model,
+            &mut self.error,
+            &mut self.clock,
+        );
         let mut sink = |p: Piece<'_>| {
             if error.is_some() {
                 return;
@@ -97,6 +115,12 @@ impl BandRunner {
                         }
                     }
                     MarkKind::State(_) => Ok(()),
+                    MarkKind::Back { unix_s } => {
+                        if let Some(c) = clock.as_mut() {
+                            c.set(band.time_s(), unix_s);
+                        }
+                        Ok(())
+                    }
                 },
             };
             if let Err(e) = r {

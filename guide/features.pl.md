@@ -20,7 +20,7 @@ jest angielski interfejs albo ten, który wskazuje podpis.
 
 | | |
 |---|---|
-| **Słuchanie i dekodowanie** | [Jeden, Wiele i RTTY](#jeden-wiele-i-rtty) · [Strojenie i AFC](#strojenie-i-afc) · [Waterfall](#waterfall-widoki-i-wyglądy) · [Litery na waterfallu](#litery-na-waterfallu) |
+| **Słuchanie i dekodowanie** | [Jeden, Wiele i RTTY](#jeden-wiele-i-rtty) · [Strojenie i AFC](#strojenie-i-afc) · [Waterfall](#waterfall-widoki-i-wyglądy) · [Przybliżanie](#przybliżanie-waterfalla) · [Litery na waterfallu](#litery-na-waterfallu) |
 | **Zrozumieć tekst** | [Kontekst i podpowiedzi znaków](#kontekst-podpowiedzi-znaków-i-alternatywne-odczyty) · [Druga opinia](#druga-opinia) · [Alarmy](#alarm-własnego-znaku-i-obserwowane-znaki) · [Transkrypt](#transkrypt) |
 | **Obszary pracy** | [Ragchew, Contest, DX](#obszary-pracy-ragchew-contest-i-dx) · [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie) |
 | **Zawody** | [Następne stacje](#następne-stacje) · [Radar i Smart S&P](#radar-zawodów-i-smart-sp) · [Regulamin](#regulamin-zawodów) · [Miejsce na CQ](#miejsce-na-cq) · [Magiczne zaznaczenie](#magiczne-zaznaczenie-i-lupa) · [Zawody RTTY](#zawody-rtty) |
@@ -147,6 +147,14 @@ wyświetlania: nigdy nie zmienia tego, co jest dekodowane.
 
 **Warto wiedzieć.** Program ma te same widoki i ustawienia. W trybie **Wiele** poziomy waterfall
 ma kartę na każdy kanał.
+
+### Przybliżanie waterfalla
+
+Dwie stacje blisko siebie? Przytrzymaj Ctrl i pokręć nad nimi kółkiem myszy (na telefonie rozsuń dwa palce), aż każda będzie
+miała własny ślad; najbliższy widok ma 100 Hz szerokości. Przeciągnij obraz, żeby przesunąć się po paśmie. To samo robią
+przyciski **−** i **+**, Ctrl+↑ / Ctrl+↓ i Ctrl+← / Ctrl+→, a **Przybliż tutaj** w menu prawego przycisku pokazuje od razu
+200 Hz. Strzałka przy krawędzi wraca do słuchanej stacji, a Ctrl+Home albo przycisk zakresu kończy przybliżenie. Klik nadal
+stroi. Z bliska ślady są ostrzejsze w częstotliwości, ale mniej ostre w czasie, więc pojedyncze kropki się zlewają.
 
 ### Litery na waterfallu
 
@@ -385,7 +393,7 @@ przeglądarka może zabierać Ctrl+cyfra dla swoich kart).
 nadają w tej chwili**, a nie na wygenerowanym tekście: prawdziwy szum, prawdziwe QSB, prawdziwe
 „fisty”. Słuchasz i próbujesz czytać ze słuchu. Dekoder jest kluczem odpowiedzi: jego tekst
 pojawia się dopiero po ustawionym opóźnieniu (domyślnie jedno słowo), więc zawsze wiesz, czy
-przeczytałeś dobrze. Niczego nie wpisujesz i nie są zbierane żadne statystyki. Potrzebne jest
+przeczytałeś dobrze. Niczego nie wpisujesz i Twoje wyniki nie są zapisywane. Potrzebne jest
 wejście na żywo (karta dźwiękowa); pliki nie mają odsłuchu.
 
 <table>
@@ -628,9 +636,10 @@ przefiltrowanego, i niech dekoder odczyta go jeszcze raz.
 
 **Jak użyć**
 
-1. Naciśnij `Z`, kliknij prawym przyciskiem albo przeciągnij po waterfallu. Pojawi się prostokąt:
+1. Naciśnij `Z` albo kliknij waterfall prawym przyciskiem. Pojawi się prostokąt:
    domyślnie ostatnie 6 sekund i około 150 Hz po obu stronach strojenia.
-2. Przesuwaj go strzałkami, zmieniaj rozmiar Shiftem ze strzałkami.
+2. Przeciągnij po waterfallu, żeby zaznaczyć inny fragment, albo przesuwaj prostokąt strzałkami i
+   zmieniaj jego rozmiar Shiftem ze strzałkami.
 3. Enter odczytuje ponownie, Spacja odsłuchuje, `S` zmienia prędkość, Esc zamyka.
 4. Drugi odczyt pojawia się obok oryginału z zaznaczonymi różniącymi się słowami.
 
@@ -1032,6 +1041,9 @@ Skróty nie działają, gdy piszesz w polu tekstowym. Ta sama lista jest w Ustaw
 | End | Na koniec tekstu |
 | Ctrl +/−/0 | Rozmiar tekstu |
 | + / − | Szybkość waterfalla |
+| Ctrl+↑/↓ | Przybliż / oddal waterfall |
+| Ctrl+←/→ | Przesuń przybliżony waterfall |
+| Ctrl+Home | Waterfall w wybranym zakresie |
 | Z | Magiczne zaznaczenie: zaznacz fragment waterfalla, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki zmieniają rozmiar, Enter, Spacja, S, Esc) |
 | [ / ] | Opóźnienie odsłaniania w Nauce |
 | R | Pokaż cały tekst w Nauce |
@@ -1059,6 +1071,8 @@ Skróty nie działają, gdy piszesz w polu tekstowym. Ta sama lista jest w Ustaw
   loggera. Na inny komputer sięga tylko łącze z radiem, gdy sam wpiszesz tam jego adres.
 - Wersja w przeglądarce wczytuje pliki raz; potem działa też bez sieci, z kontekstem i drugą opinią. **Dźwięk i tekst nigdy
   nie opuszczają Twojego komputera**: wszystko jest dekodowane w przeglądarce.
+  Publiczna strona anonimowo liczy wejścia i uruchomienia dekodera (PostHog, serwery w UE, bez ciasteczek);
+  wyłączysz to w Ustawieniach, na karcie Sesja.
 - Nic nie uczy się na Twoich nagraniach. Jeśli chcesz pomóc, wyślij krótkie nagranie ze
   [zgłoszeniem problemu](https://github.com/SP9EPS/modern-cw-decoder/issues).
 - Pliki sesji zostają na Twoim dysku i zawierają znaki innych stacji. Film z [powtórki](#powtórka-z-dx-a) też powstaje na Twoim

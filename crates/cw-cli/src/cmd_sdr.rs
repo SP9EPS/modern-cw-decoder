@@ -2,7 +2,8 @@
 //! A device is a spec: `sim[:noise=0.01,seed=1,tone=600/0.5+1400/0.3/200/200,cw=700/0.3/20/CQ DE DL1ABC K]` (tones at `center + offset` Hz,
 //! amplitude, optionally on/off in ms; stations with their speed in WPM and their text, which holds no comma and no plus), `file:PATH` (a
 //! recording, played as fast as it is read, or in real time with `--realtime`) or
-//! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, e.g. `cw-sdr-sim --realtime` or, later, `cw-sdr-soapy`).
+//! `helper:PROGRAM [ARGS]` (a program speaking CWIQ/1, e.g. `cw-sdr-sim --realtime`); `helper` alone is the `cw-sdr-soapy` of this program,
+//! in the folder `sdr` beside it or next to it.
 //! Lengths (`--secs`) are seconds of the stream, not of the clock.
 
 use anyhow::{anyhow, bail, Result};
@@ -42,14 +43,14 @@ enum SdrCmd {
 
 #[derive(Args)]
 struct ListArgs {
-    /// A helper to ask for its devices: `helper:PROGRAM [ARGS]`.
+    /// A helper to ask for its devices: `helper` (the SDR helper that came with this program) or `helper:PROGRAM [ARGS]`.
     #[arg(long)]
     device: Option<String>,
 }
 
 #[derive(Args, Clone)]
 struct DevArgs {
-    /// `sim[:...]`, `file:PATH` or `helper:PROGRAM [ARGS]`.
+    /// `sim[:...]`, `file:PATH`, `helper` (the SDR helper that came with this program) or `helper:PROGRAM [ARGS]`.
     #[arg(long, default_value = "sim")]
     device: String,
     /// Frames per second (`sim` and `helper`; a file brings its own).
@@ -212,12 +213,12 @@ pub fn run(args: &SdrArgs) -> Result<()> {
 }
 
 fn list(a: &ListArgs) -> Result<()> {
-    println!("kinds: sim[:noise=,seed=,tone=OFFSET/AMP[/ON_MS/OFF_MS][+...],cw=OFFSET/AMP/WPM/TEXT[+...]]  file:PATH  helper:PROGRAM [ARGS]");
+    println!("kinds: sim[:noise=,seed=,tone=OFFSET/AMP[/ON_MS/OFF_MS][+...],cw=OFFSET/AMP/WPM/TEXT[+...]]  file:PATH  helper  helper:PROGRAM [ARGS]");
     if let Some(d) = &a.device {
-        let spec = d
-            .strip_prefix("helper:")
-            .ok_or_else(|| anyhow!("list --device takes helper:PROGRAM [ARGS]"))?;
-        let mut remote = spec::spawn_helper(spec)?;
+        if d != "helper" && !d.starts_with("helper:") {
+            bail!("list --device takes helper or helper:PROGRAM [ARGS]");
+        }
+        let mut remote = spec::spawn_device_helper(d)?;
         println!("helper: {}", remote.helper());
         for e in remote.list().map_err(|e| anyhow!("helper: {e}"))? {
             println!("device: {}  {}", e.label, e.name);

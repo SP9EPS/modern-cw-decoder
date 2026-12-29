@@ -1390,6 +1390,14 @@ export class Transcript {
     if (this.onContent) this.onContent();
   }
 
+  /** Takes a divider away again when no row came after it. */
+  dropIdleDivider(mark) {
+    const i = this.marks.indexOf(mark);
+    if (i < 0 || mark.after !== (this.rows[this.rows.length - 1] || null)) return;
+    this.marks.splice(i, 1);
+    mark.el.remove();
+  }
+
   /** The line of a mark as the copy has it ("... x3" when repeated marks were merged). */
   markLine(m) {
     return m.count > 1 ? `${m.text} \u00d7${m.count}` : m.text;

@@ -12,6 +12,7 @@
 use crate::merge::{call_follows_cq, Reading};
 use cw_core::decoder::DecodedChar;
 use cw_core::token::{decode, SPACE};
+use cw_engine::utc::StreamClock;
 use cw_lang::calltracker::{CallTracker, TrackerConfig};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -75,7 +76,7 @@ struct Chan {
 
 /// Turns characters into callsign readings, one transmission at a time.
 pub struct LiveReadings {
-    start_unix: f64,
+    clock: StreamClock,
     max_channels: usize,
     chans: BTreeMap<u32, Chan>,
     /// The channels with a second opinion.
@@ -83,20 +84,25 @@ pub struct LiveReadings {
 }
 
 impl LiveReadings {
-    /// `start_unix` is the Unix time of stream time 0 (0 for a file without a clock).
-    pub fn new(start_unix: f64) -> Self {
-        Self::with_max_channels(start_unix, MAX_CHANNELS)
+    /// `clock` is the clock of the stream, or the Unix time of stream time 0 (0 for a file without a clock).
+    pub fn new(clock: impl Into<StreamClock>) -> Self {
+        Self::with_max_channels(clock, MAX_CHANNELS)
     }
 
     /// Like [`LiveReadings::new`] for a source with more channels than [`MAX_CHANNELS`] (a skimmer: one channel per decoder).
     /// A limit of 0 is taken as 1.
-    pub fn with_max_channels(start_unix: f64, max_channels: usize) -> Self {
+    pub fn with_max_channels(clock: impl Into<StreamClock>, max_channels: usize) -> Self {
         Self {
-            start_unix,
+            clock: clock.into(),
             max_channels: max_channels.max(1),
             chans: BTreeMap::new(),
             waiting: BTreeMap::new(),
         }
+    }
+
+    /// The clock of the same stream knows more now: the receiver came back after an outage (T44.41). Nothing open is forgotten.
+    pub fn set_clock(&mut self, clock: StreamClock) {
+        self.clock = clock;
     }
 
     /// One decoded character of `channel` (`ch.time_s` is stream time) with the channel's
@@ -297,8 +303,8 @@ impl LiveReadings {
             out.push(Reading {
                 confidence: f64::from(cand.min_conf).clamp(0.0, 1.0),
                 rf_hz,
-                t_first: self.start_unix + cand.t_first,
-                t_last: self.start_unix + cand.t_last,
+                t_first: self.clock.at(cand.t_first),
+                t_last: self.clock.at(cand.t_last),
                 snr_db: c.snr_db.map_or(f64::NAN, f64::from),
                 wpm,
                 cq: call_follows_cq(&text, &cand.text),

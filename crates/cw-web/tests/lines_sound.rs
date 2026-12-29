@@ -418,7 +418,7 @@ fn listen(scene: &Scene, overs: &[Over], audio: &[f32]) -> Run {
         events.clear();
         engine.push_audio(block, &mut events);
         for e in &events {
-            if let EngineEvent::Spectrum { time_s, power } = e {
+            if let EngineEvent::Spectrum { time_s, power, .. } = e {
                 finder.push_row(power);
                 let group = rows * SPEED * 256 / 8000;
                 rows += 1;

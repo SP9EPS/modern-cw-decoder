@@ -12,6 +12,10 @@ use cw_engine::FileControl;
 pub const ERROR_CHARS: usize = 70;
 /// Longest text the bar repeats of what was copied, characters.
 pub const COPIED_CHARS: usize = 60;
+/// The word of the link to the repository (T39.68): a proper name, the same in every language.
+pub const REPO_WORD: &str = "GitHub";
+/// The free space on both sides of the link to the repository, points: that before the time.
+pub const REPO_GAP: f32 = 16.0;
 
 /// The peak (dBFS) above which the level is "too loud": the meter's advice is to keep the peaks below -6 dBFS (T39.46).
 pub const LOUD_DBFS: f32 = -6.0;
@@ -21,6 +25,18 @@ pub const QUIET_DBFS: f32 = -40.0;
 pub const QUIET_AFTER_S: f64 = 5.0;
 /// The peak (dBFS) of a silent input: the meter's floor (T23.5).
 pub const SILENT_DBFS: f32 = -100.0;
+/// The highest peak (dBFS) that is shown while the program holds the level of the sound itself; below [`LOUD_DBFS`] (T44.38).
+pub const HELD_MAX_DBFS: f32 = -7.0;
+
+/// The peak as the meter and the words show it. The level control of a receiver is wide open until it has heard something, so its first samples are
+/// at full scale whatever comes from the antenna: with `held` such a peak is not "too loud". The receiver has its own light for its input.
+pub fn shown_peak(peak_dbfs: f32, held: bool) -> f32 {
+    if held {
+        peak_dbfs.min(HELD_MAX_DBFS)
+    } else {
+        peak_dbfs
+    }
+}
 
 /// The level in words (T39.46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +184,22 @@ pub fn model_label(kind: &DecoderKind) -> String {
     }
 }
 
+/// The left edge of the link to the repository (T39.68), `None` when there is no room for it: `used` is where the last row of the bar
+/// ends, `limit` how far that row may go, `width` that of the word. The link never moves or cuts anything: it takes only what is left over.
+pub fn repo_link_left(used: f32, limit: f32, width: f32) -> Option<f32> {
+    let left = limit - width;
+    (left >= used + REPO_GAP).then_some(left)
+}
+
+/// What the status bar leaves for the window to do after it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatusBarOut {
+    /// "Open as IQ" was clicked (the offer of a two-channel file that plays as audio, T43.2b).
+    pub open_as_iq: bool,
+    /// The place of the link to the repository, `None` without room for it: [`CwApp::repo_link`] draws it there (T39.68).
+    pub repo: Option<egui::Rect>,
+}
+
 impl CwApp {
     /// Name of the current channel mode for the bar and the status bar.
     pub(crate) fn mode_label(&self) -> &'static str {
@@ -227,12 +259,26 @@ impl CwApp {
         }
     }
 
+    /// Whether the program holds the level of the sound itself: a receiver with its level control on.
+    pub(crate) fn level_held(&self) -> bool {
+        self.sdr.as_ref().is_some_and(|run| run.agc)
+    }
+
+    /// The peak of the sound for the meter and the words, dBFS ([`shown_peak`]).
+    pub(crate) fn peak_now(&self) -> f32 {
+        shown_peak(self.state.input_peak_dbfs, self.level_held())
+    }
+
     /// The level in words now (T39.46): `None` without a running input. A file may be silent for as long as it likes: no input is to blame.
+    /// A receiver that brings nothing has no level: the last one is old.
     pub(crate) fn level_word_now(&self) -> Option<LevelWord> {
+        if self.link_lost().is_some() {
+            return None;
+        }
         let running = self.worker.is_some() && self.state.stream_time_s > 0.0;
         level_word(
             running,
-            self.state.input_peak_dbfs,
+            self.peak_now(),
             self.overload_now(),
             &self.level_clock,
             self.ui_time_s,
@@ -257,21 +303,64 @@ impl CwApp {
             .wide
             .as_ref()
             .is_some_and(|w| w.bar.running() || w.bar.playing);
-        let running = self.worker.is_some() || band || iq;
+        // a receiver that is being opened: no sound, and the text in the window is that of an earlier session
+        let connecting = self.connecting();
+        // the same for a file that is being read while nothing else runs
+        let loads = !self.receiving() && self.loading().is_some();
+        let running = self.worker.is_some() || band || iq || connecting || loads;
+        // the same for one that does not respond or was lost: its last text says nothing about now
+        let lost = self.link_lost().is_some();
         RxInputs {
             running,
-            file: running && !band && !self.live_source(),
-            overload: self.overload_now() || (band && self.band_ui.overload),
+            file: running && !band && !connecting && !loads && !self.live_source(),
+            overload: !lost && (self.overload_now() || (band && self.band_ui.overload)),
             // the band scanner decodes in a thread of its own and feeds no stream time to the window: the stream time and the
             // characters in the window are those of an earlier session, so they say nothing about the band
             quiet_s: if band { 0.0 } else { self.state.quiet_for_s() },
-            started: band || self.state.session_begun(),
+            started: !lost && !loads && (band || self.state.session_begun()),
         }
     }
 
-    /// The word of the reception state in the bar: a file that is paused says so, as the page's state does (T55.6).
-    pub(crate) fn rx_word_shown(&self, rx: RxState) -> &'static str {
-        if rx == RxState::File && self.file_ctl.as_ref().is_some_and(FileControl::is_paused) {
+    /// The tooltip of the reception state: what the state means, or which receiver is being opened or was lost.
+    pub(crate) fn rx_tip_shown(&self, rx: RxState) -> String {
+        let Some(link) = self.link_lost() else {
+            return match self.loading() {
+                Some(name) => fill(txt().file_loading_text, &[&name]),
+                None => rx_tip(rx).to_string(),
+            };
+        };
+        let name = match (&self.sdr, &self.band) {
+            (Some(run), _) => run.name.clone(),
+            (None, Some(run)) => run.name.clone(),
+            (None, None) => self.sdr_device_name(),
+        };
+        if name == txt().sdr_src_sdr {
+            // no receiver was chosen: its name comes with it
+            return txt().sdr_opening.to_string();
+        }
+        let rate = (self.extra.sdr.rate / 1000).to_string();
+        let link = crate::sdr_ui::link_text(link);
+        fill(txt().sdr_status, &[&name, &rate, link])
+    }
+
+    /// The word of the reception state in the bar: a file that is paused says so, as the page's state does (T55.6), and a receiver that is being
+    /// opened or brings nothing too (T44.38). A long file that is being read is said in its place, or beside it while something is received (T44.42).
+    pub(crate) fn rx_word_shown(&self, rx: RxState) -> String {
+        let word = self.rx_word_now(rx);
+        match self.loading() {
+            Some(_) if self.receiving() || self.connecting() => {
+                format!("{word} \u{b7} {}", txt().file_loading)
+            }
+            Some(_) => txt().file_loading.to_string(),
+            None => word.to_string(),
+        }
+    }
+
+    fn rx_word_now(&self, rx: RxState) -> &'static str {
+        if let Some(link) = self.link_lost() {
+            crate::sdr_ui::link_text(link)
+        } else if rx == RxState::File && self.file_ctl.as_ref().is_some_and(FileControl::is_paused)
+        {
             txt().file_pause
         } else {
             rx_word(rx)
@@ -351,8 +440,47 @@ impl CwApp {
         }
     }
 
-    /// Draws the status bar. True when "Open as IQ" was clicked (the offer of a two-channel file that plays as audio, T43.2b).
-    pub(crate) fn status_bar(&self, ui: &mut egui::Ui) -> bool {
+    /// The place of the link to the repository (T39.68) at the right end of the last row of the bar, before the time when that is the row of the
+    /// time; `None` when the row has no room for it. `last` is where the last row ends and its middle, `time` the middle of the row of the time and
+    /// its width.
+    fn repo_place(
+        ui: &egui::Ui,
+        bar: egui::Rect,
+        last: (f32, f32),
+        time: (f32, f32),
+    ) -> Option<egui::Rect> {
+        let height = ui.spacing().interact_size.y;
+        let first_row = (last.1 - time.0).abs() < height / 2.0;
+        let limit = match first_row {
+            true => bar.right() - time.1 - REPO_GAP,
+            false => bar.right(),
+        };
+        let width = crate::topbar::body_width(ui, REPO_WORD);
+        let left = repo_link_left(last.0, limit, width)?;
+        Some(egui::Rect::from_center_size(
+            egui::pos2(left + width / 2.0, last.1),
+            egui::vec2(width, height),
+        ))
+    }
+
+    /// Draws the link to the repository at the place that the status bar kept for it. The window calls it after everything else: `Tab` goes in the
+    /// order of the drawing, the bar is drawn before the text and the cards, and the link is to be the last stop.
+    pub(crate) fn repo_link(&self, ui: &mut egui::Ui, place: Option<egui::Rect>) {
+        let Some(place) = place else {
+            return;
+        };
+        let tip = txt().repo_link_tip;
+        let link = egui::Hyperlink::from_label_and_url(REPO_WORD, crate::about::REPO_URL);
+        // (a child of its own: the layout of the window does not move for it)
+        let link = ui
+            .new_child(egui::UiBuilder::new().max_rect(place))
+            .put(place, link)
+            .on_hover_text(tip);
+        link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, tip));
+    }
+
+    /// Draws the status bar, but for the link to the repository: its place is in the answer.
+    pub(crate) fn status_bar(&self, ui: &mut egui::Ui) -> StatusBarOut {
         let mut open_as_iq = false;
         // the time stands at the right edge, as the page's (V4); what is left of it never goes over it: what does not fit in one row goes on
         // in the next one, whole
@@ -367,7 +495,7 @@ impl CwApp {
             ui.spacing().interact_size.y,
         );
         let rows = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
-        ui.allocate_ui_with_layout(left, rows, |ui| {
+        let row = ui.allocate_ui_with_layout(left, rows, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut left_clip = ui.clip_rect();
@@ -383,13 +511,14 @@ impl CwApp {
             let state = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let colour = self.rx_colour(rx);
-                crate::rxstate::symbol_ui(ui, rx, colour, 13.0).on_hover_text(rx_tip(rx));
+                let tip = self.rx_tip_shown(rx);
+                crate::rxstate::symbol_ui(ui, rx, colour, 13.0).on_hover_text(&tip);
                 ui.label(
                     egui::RichText::new(self.rx_word_shown(rx))
                         .color(colour)
                         .size(13.0),
                 )
-                .on_hover_text(rx_tip(rx));
+                .on_hover_text(&tip);
             });
             time_y = state.response.rect.center().y;
             let word = level_word_for_footer(rx, self.level_word_now());
@@ -590,7 +719,11 @@ impl CwApp {
                 ui.colored_label(colour, text);
             }
             // the errors of the start are the banner over the picture (T39.44), not text here
+            let end = ui.cursor();
+            (end.min.x, end.center().y)
         });
+        let (used, row_y) = row.inner;
+        let repo = Self::repo_place(ui, bar, (used, row_y), (time_y, time_w));
         ui.painter().text(
             egui::pos2(bar.right(), time_y),
             egui::Align2::RIGHT_CENTER,
@@ -598,7 +731,7 @@ impl CwApp {
             time_font,
             time_ink,
         );
-        open_as_iq
+        StatusBarOut { open_as_iq, repo }
     }
 }
 
@@ -748,6 +881,18 @@ mod tests {
     }
 
     #[test]
+    fn a_peak_of_the_level_control_is_not_too_loud() {
+        assert!((shown_peak(0.0, false)).abs() < 1e-6);
+        assert!((shown_peak(0.0, true) - HELD_MAX_DBFS).abs() < 1e-6);
+        assert!((shown_peak(-20.0, true) + 20.0).abs() < 1e-6);
+        let clock = LevelClock::default();
+        assert_eq!(
+            level_word(true, shown_peak(0.0, true), false, &clock, 0.1),
+            Some(LevelWord::Good)
+        );
+    }
+
+    #[test]
     fn the_quiet_clock_restarts_when_the_level_comes_up_or_nothing_runs() {
         let mut clock = LevelClock::default();
         clock.tick(1.0, true, -50.0);
@@ -818,5 +963,193 @@ mod tests {
         };
         assert_eq!(model_label(&k), "cw-v1-s-v7");
         assert_eq!(model_label(&DecoderKind::Classic), txt().model_classic);
+    }
+
+    /// The texts of the bar with their places, the address that a click on the link opens, and the names of the links for a screen reader.
+    fn bar_drawn(
+        app: &crate::app::CwApp,
+        width: f32,
+        click: bool,
+    ) -> (Vec<(String, egui::Rect)>, Vec<String>, Vec<String>) {
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        ctx.enable_accesskit();
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        let mut opened = Vec::new();
+        let mut names = Vec::new();
+        for pass in 0..4 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 90.0),
+                )),
+                ..Default::default()
+            };
+            let link = texts
+                .iter()
+                .find(|(t, _)| t == REPO_WORD)
+                .map(|(_, r)| r.center());
+            if let (true, Some(pos)) = (click && pass > 0, link) {
+                input.events.push(egui::Event::PointerMoved(pos));
+                if pass > 1 {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: pass == 2,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let bar = app.status_bar(ui);
+                app.repo_link(ui, bar.repo);
+            });
+            out.textures_delta.clear();
+            opened.extend(out.platform_output.commands.iter().filter_map(|c| match c {
+                egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+                _ => None,
+            }));
+            names = (out.platform_output.accesskit_update.iter())
+                .flat_map(|t| &t.nodes)
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Link)
+                .filter_map(|(_, n)| n.label().map(str::to_string))
+                .collect();
+            texts = (out.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        (texts, opened, names)
+    }
+
+    fn app_with_a_full_bar(name: &str) -> crate::app::CwApp {
+        let mut app = crate::app::CwApp::with_settings(
+            crate::settings::Settings::default(),
+            cw_testkit::temp_dir().join(format!("cw-{name}-{}.json", std::process::id())),
+        );
+        app.source_rate = Some(48_000);
+        app.input_name = "Microphone (USB Audio CODEC)".into();
+        app
+    }
+
+    #[test]
+    fn the_link_to_the_repository_takes_only_room_that_is_left_over() {
+        assert_eq!(repo_link_left(100.0, 200.0, 40.0), Some(160.0));
+        assert_eq!(
+            repo_link_left(144.0, 200.0, 40.0),
+            Some(160.0),
+            "the gap just fits"
+        );
+        assert_eq!(repo_link_left(145.0, 200.0, 40.0), None);
+    }
+
+    /// T39.68: the link stands at the usual size of the window in every language, opens the address of the About tab and has the name of its hover text.
+    #[test]
+    fn the_status_bar_has_the_link_to_the_repository_in_every_language() {
+        let app = app_with_a_full_bar("repo-link");
+        for lang in crate::strings::Lang::ALL {
+            crate::strings::with_lang(lang, || {
+                let (texts, opened, names) = bar_drawn(&app, 1100.0, true);
+                assert!(
+                    texts.iter().any(|(t, _)| t == REPO_WORD),
+                    "{lang:?}: {texts:?}"
+                );
+                assert_eq!(opened, [crate::about::REPO_URL], "{lang:?}");
+                assert_eq!(names, [txt().repo_link_tip], "{lang:?}");
+                assert!(
+                    txt().repo_link_tip.starts_with(REPO_WORD),
+                    "{lang:?}: the name begins with the word that is seen"
+                );
+            });
+        }
+    }
+
+    /// T39.68: whatever the width, the link lies over nothing, begins no row of its own, and every other text stands where it stands without it.
+    #[test]
+    fn the_link_to_the_repository_moves_nothing_and_gives_way() {
+        let app = app_with_a_full_bar("repo-link-widths");
+        let (mut shown, mut left_out) = (0, 0);
+        for width in (300..1400).step_by(7) {
+            let width = width as f32;
+            let (texts, _, _) = bar_drawn(&app, width, false);
+            let Some((_, link)) = texts.iter().find(|(t, _)| t == REPO_WORD) else {
+                left_out += 1;
+                continue;
+            };
+            shown += 1;
+            assert!(link.right() <= width, "{width}: {link:?}");
+            let others: Vec<_> = texts.iter().filter(|(t, _)| t != REPO_WORD).collect();
+            for (t, r) in &others {
+                assert!(
+                    !r.expand2(egui::vec2(4.0, 0.0)).intersects(*link),
+                    "{width}: over {t}"
+                );
+            }
+            assert!(
+                others
+                    .iter()
+                    .any(|(_, r)| (r.center().y - link.center().y).abs() < 4.0),
+                "{width}: a row of its own"
+            );
+            // the time is at the right edge as before
+            let time = app.time_status_text();
+            let right = others
+                .iter()
+                .find(|(t, _)| *t == time)
+                .map(|(_, r)| r.right());
+            assert!(
+                right.is_some_and(|r| r > width - 12.0),
+                "{width}: {right:?}"
+            );
+        }
+        assert!(shown > 50 && left_out > 0, "{shown} {left_out}");
+    }
+
+    /// T39.68: `Tab` comes to the link after everything else of the window, the text and the cards too, though the bar is drawn before them.
+    #[test]
+    fn the_link_to_the_repository_is_the_last_stop_of_the_window() {
+        let mut app = app_with_a_full_bar("repo-link-last");
+        let ctx = egui::Context::default();
+        crate::glyphs::install(&ctx);
+        ctx.enable_accesskit();
+        let mut stops: Vec<String> = Vec::new();
+        for pass in 0..80 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            if pass > 3 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let eff = app.effective_decoder();
+                app.main_layout(ui, eff);
+            });
+            out.textures_delta.clear();
+            let focused = ctx.memory(|m| m.focused()).map(|id| id.accesskit_id());
+            let name = (out.platform_output.accesskit_update.iter())
+                .flat_map(|t| &t.nodes)
+                .find(|(id, _)| Some(*id) == focused)
+                .map(|(_, n)| n.label().unwrap_or_default().to_string());
+            stops.extend(name);
+        }
+        let link = stops.iter().position(|t| t == txt().repo_link_tip);
+        let link = link.unwrap_or_else(|| panic!("no stop at the link: {stops:?}"));
+        assert!(link > 10, "{stops:?}");
+        // the next stops are those of the beginning again
+        assert_eq!(stops[link + 1..link + 5], stops[..4], "{stops:?}");
     }
 }

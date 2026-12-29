@@ -174,6 +174,7 @@ fn memory_context(memory: bool, from_memory: bool) -> Arc<TrackContext> {
     let cfg = ContextConfig {
         lm_path: root().join("models/lm-v1.json"),
         scp_path: Some(root().join("databases/MASTER.SCP")),
+        active_path: None,
         cty_path: None,
         lm_weight: 0.1,
         call_bonus: 4.0,

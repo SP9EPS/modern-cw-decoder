@@ -17,6 +17,8 @@ pub enum Fix {
     AlarmSound,
     /// A missing model or an engine error: the Decoder tab.
     Decoder,
+    /// A fault of the SDR: the tab "SDR".
+    Sdr,
     /// An error with no settings tab to fix it (the TNC port: the other side, N1MM, has to be opened,
     /// and the port goes on by itself): no button.
     None,
@@ -102,6 +104,38 @@ pub fn stream_banner_error(e: cw_audio::StreamError) -> BannerError {
     }
 }
 
+/// The button of an error.
+fn fix_label(fix: Fix) -> Option<&'static str> {
+    match fix {
+        Fix::Input => Some(txt().pick_input_btn),
+        Fix::AlarmSound => Some(txt().audio_settings_btn),
+        Fix::Decoder => Some(txt().decoder_settings_btn),
+        Fix::Sdr => Some(txt().sdr_settings_btn),
+        Fix::None => None,
+    }
+}
+
+/// The text of an error laid out in the room beside its `buttons` in a row of the width `w`: one line, or two when it needs them; what does not
+/// fit then is cut with "…".
+fn error_text(
+    ui: &egui::Ui,
+    text: String,
+    color: egui::Color32,
+    w: f32,
+    buttons: &[&str],
+) -> std::sync::Arc<egui::Galley> {
+    let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+    let taken: f32 = buttons
+        .iter()
+        .map(|b| crate::topbar::body_width(ui, b) + pad)
+        .sum();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let room = (w - taken - 2.0).max(60.0);
+    let mut job = egui::text::LayoutJob::simple(text, font, color, room);
+    job.wrap.max_rows = 2;
+    ui.painter().layout_job(job)
+}
+
 /// The identity of a set of errors: the banner that was closed stays closed while the same errors are there.
 pub fn errors_key(errors: &[BannerError]) -> String {
     errors
@@ -119,11 +153,20 @@ impl CwApp {
         if let Some(e) = &self.ui_error {
             // no system dialog for a file (T62.3): the advice is in the text, the button "Choose the input" has nothing to do with it
             let file_dialog = e == s.no_file_dialog;
+            // a fault of the SDR says what it is about by itself (T44.38)
+            let sdr = self.sdr_ui.fault.as_ref() == Some(e);
             v.push(BannerError {
-                kind: if file_dialog { "" } else { s.interface_error },
+                kind: match file_dialog || sdr {
+                    true => "",
+                    false => s.interface_error,
+                },
                 text: short_input_text(e),
                 raw: e.clone(),
-                fix: if file_dialog { Fix::None } else { Fix::Input },
+                fix: match (file_dialog, sdr) {
+                    (true, _) => Fix::None,
+                    (_, true) => Fix::Sdr,
+                    _ => Fix::Input,
+                },
             });
         }
         // not an interface error and no input to choose: the callsign and the input went back to the defaults (FUNC7.5)
@@ -232,10 +275,19 @@ impl CwApp {
         }
     }
 
+    /// The room the error banner covers: as it was drawn last, at least a row for each error.
+    pub(crate) fn error_banner_height(&self) -> f32 {
+        match self.visible_errors().len() {
+            0 => 0.0,
+            n => (n as f32 * BANNER_HEIGHT).max(self.error_banner_h),
+        }
+    }
+
     /// Draws the error banner over the picture, where the alarm banner is; it takes no room.
     pub(crate) fn error_banner(&mut self, ui: &mut egui::Ui) {
         let errors = self.visible_errors();
         if errors.is_empty() {
+            self.error_banner_h = 0.0;
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -258,14 +310,22 @@ impl CwApp {
                     .show(ui, |ui| {
                         let w = ui.available_width();
                         for (i, e) in errors.iter().enumerate() {
+                            let label = fix_label(e.fix);
+                            let buttons: Vec<&str> = (i == 0)
+                                .then(|| txt().close_error_btn)
+                                .into_iter()
+                                .chain(label)
+                                .collect();
+                            let text = error_text(ui, e.line(), theme.text, w, &buttons);
+                            let row_h = (BANNER_HEIGHT - 8.0).max(text.size().y);
                             // a row of a fixed height: `horizontal_centered` takes all the height there is, and
                             // with two errors the banner covered the window
                             ui.allocate_ui_with_layout(
-                                egui::vec2(w, BANNER_HEIGHT - 8.0),
+                                egui::vec2(w, row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    // the buttons are laid out first from the right; the text takes the rest and is cut
-                                    // with "…" when it does not fit (the hover has the whole line)
+                                    // the buttons are laid out first from the right; the text has the rest (the hover has
+                                    // the whole line)
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -273,12 +333,6 @@ impl CwApp {
                                             {
                                                 close = true;
                                             }
-                                            let label = match e.fix {
-                                                Fix::Input => Some(txt().pick_input_btn),
-                                                Fix::AlarmSound => Some(txt().audio_settings_btn),
-                                                Fix::Decoder => Some(txt().decoder_settings_btn),
-                                                Fix::None => None,
-                                            };
                                             if label.is_some_and(|l| ui.button(l).clicked()) {
                                                 open = Some(e.fix);
                                             }
@@ -286,12 +340,8 @@ impl CwApp {
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
                                                     ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(e.line())
-                                                                .strong()
-                                                                .color(theme.text),
-                                                        )
-                                                        .truncate(),
+                                                        egui::Label::new(text)
+                                                            .show_tooltip_when_elided(false),
                                                     )
                                                     .on_hover_text(e.full_line());
                                                 },
@@ -311,6 +361,7 @@ impl CwApp {
                 );
             });
         self.banner_bottom = Some(shown.response.rect.bottom());
+        self.error_banner_h = shown.response.rect.height();
         if close {
             self.close_error_banner();
         }
@@ -318,6 +369,7 @@ impl CwApp {
             self.settings_tab = match fix {
                 Fix::Input | Fix::AlarmSound => SettingsTab::Audio,
                 Fix::Decoder => SettingsTab::Decoder,
+                Fix::Sdr => SettingsTab::Sdr,
                 Fix::None => return,
             };
             self.settings_open = true;
@@ -479,6 +531,42 @@ mod tests {
         assert_eq!(a.banner_errors()[0].line(), txt().no_file_dialog);
     }
 
+    /// T44.38: a text that has no room in one line has a second one, and the place under the banner knows its height; a longer one is cut.
+    #[test]
+    fn a_long_text_of_the_banner_takes_two_rows() {
+        let mut a = app();
+        let mut heights = Vec::new();
+        for (text, whole) in [
+            ("short".to_string(), true),
+            ("Is it connected? ".repeat(9), true),
+            ("Is it connected? ".repeat(40), false),
+        ] {
+            a.ui_error = Some(text.clone());
+            a.sdr_ui.fault = Some(text.clone());
+            let shown = drawn_text(&mut a, |a, ui| a.error_banner(ui));
+            assert!(shown.contains(txt().sdr_settings_btn), "{shown}");
+            let ctx = egui::Context::default();
+            let mut cut = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let color = egui::Color32::WHITE;
+                let buttons = [txt().close_error_btn, txt().sdr_settings_btn];
+                let g = error_text(ui, text.clone(), color, 976.0, &buttons);
+                assert!(g.rows.len() <= 2 && g.size().x <= 976.0);
+                cut = Some(g.elided);
+            });
+            out.textures_delta.clear();
+            assert_eq!(cut, Some(!whole), "{text}");
+            heights.push(a.error_banner_height());
+        }
+        assert!(heights[0] <= BANNER_HEIGHT + 0.5, "{heights:?}");
+        assert!(heights[1] > BANNER_HEIGHT + 2.0, "{heights:?}");
+        assert!((heights[2] - heights[1]).abs() < 0.5, "{heights:?}");
+        // the button leads to the tab of the receiver, and an error that is not of the SDR keeps its own
+        assert_eq!(a.banner_errors()[0].fix, Fix::Sdr);
+        a.ui_error = Some("no input".into());
+        assert_eq!(a.banner_errors()[0].fix, Fix::Input);
+    }
+
     #[test]
     fn a_tnc_error_has_no_pick_input_button() {
         let mut a = app();
@@ -611,6 +699,7 @@ mod tests {
         std::fs::remove_file(&missing).ok();
         a.wav_path = missing.to_string_lossy().into_owned();
         a.start_file();
+        a.wait_for_engine();
         assert!(
             !a.visible_errors().is_empty(),
             "the first start fails: {:?}",
@@ -619,6 +708,7 @@ mod tests {
         a.close_error_banner();
         assert!(a.visible_errors().is_empty(), "closed");
         a.start_file();
+        a.wait_for_engine();
         assert!(
             a.ui_error
                 .as_deref()

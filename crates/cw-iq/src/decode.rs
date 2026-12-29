@@ -168,6 +168,9 @@ pub struct TxContext {
     /// It read the transmissions in parts (T67.29; `cw_engine::SecondOpinion::in_parts`). Written only when it is on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub second_parts: bool,
+    /// The list of callsigns of ordinary traffic (T67.68), when the profile uses it. Written only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_calls: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -219,6 +222,9 @@ impl TxContext {
             memory: c.memory,
             second_lm: c.second.as_ref().map(|s| s.lm_path.display().to_string()),
             second_parts: c.second.as_ref().is_some_and(|s| s.in_parts),
+            active_calls: (c.active_path.as_ref())
+                .filter(|_| c.scp_path.is_some() && cw_engine::active_calls_apply(&c.profile))
+                .map(|p| p.display().to_string()),
         }
     }
 }
@@ -2454,6 +2460,7 @@ mod tests {
         let c = ContextConfig {
             lm_path: "lm.json".into(),
             scp_path: None,
+            active_path: None,
             cty_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
@@ -2502,6 +2509,7 @@ mod tests {
         let c = ContextConfig {
             lm_path: "lm.json".into(),
             scp_path: None,
+            active_path: None,
             cty_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
@@ -2537,6 +2545,7 @@ mod tests {
         let c = ContextConfig {
             lm_path: "models/lm-v1.json".into(),
             scp_path: Some("databases/MASTER.SCP".into()),
+            active_path: None,
             cty_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
@@ -2690,6 +2699,31 @@ mod memory_chain_tests {
         for c in [&with, &without, &parts] {
             assert_eq!(&serde_json::from_str::<TxContext>(&json(c)).unwrap(), c);
         }
+    }
+
+    #[test]
+    fn a_header_names_the_callsigns_of_ordinary_traffic_when_they_are_used() {
+        let mut c = crate::trackdec::second_tests::context().config().clone();
+        let without = TxContext::from_config(&c);
+        // without a callsign book the list is not used
+        c.active_path = Some("data/active-calls.txt".into());
+        assert_eq!(TxContext::from_config(&c), without);
+        c.scp_path = Some("data/MASTER.SCP".into());
+        let with = TxContext::from_config(&c);
+        assert_eq!(with.active_calls.as_deref(), Some("data/active-calls.txt"));
+        c.profile = ContextProfile::Dx { dx_call: None };
+        assert_eq!(TxContext::from_config(&c).active_calls, None);
+        let json = |c: &TxContext| serde_json::to_string(c).unwrap();
+        // nothing is written without it: the results stay the same bytes
+        assert!(!json(&without).contains("active"));
+        assert_eq!(
+            serde_json::from_str::<TxContext>(&json(&with)).unwrap(),
+            with
+        );
+        assert!(!with.same_setup(&TxContext {
+            active_calls: None,
+            ..with.clone()
+        }));
     }
 
     #[test]

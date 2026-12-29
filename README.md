@@ -45,6 +45,23 @@ See [Learn](#learn-practise-reading-cw-on-the-live-band).
 
 Most titles lead to the description in the manual.
 
+**New in version 0.0.7**
+
+- **[Zoom the waterfall](guide/features.md#zooming-the-waterfall).** Hold Ctrl and turn the wheel over two stations that are
+  close together, or spread two fingers on a phone: each gets a trace of its own, down to a view 100 Hz wide. Drag the
+  picture to move along the band.
+- **[Callsigns of ordinary traffic](guide/how-it-reads.md#on-ordinary-traffic).** Outside contests about half of the stations are
+  not in the list of callsigns that contest programs use. The decoder now knows 11,230 callsigns more, and how often each of them
+  is on the air. On real recordings that it had never seen, the callsign of the station was right in **76.0%** of the places
+  instead of 70.4%.
+- **[Two stations close together](guide/how-it-reads.md#on-simulated-signals).** The second opinion takes the other station out of
+  the sound before it reads. At 8 to 35 Hz from yours a quarter of the wrong characters are left, at 35 to 150 Hz a little
+  more than a third (simulated).
+- **Start, Stop and files no longer hold the window** (Windows). The decoder is made in the background, and a receiver opens there, too.
+- **A receiver that goes away and comes back.** After a break of the cable the reception goes on by itself, now on the page as
+  well, and the hours beside the text stay true.
+- **[New names and a new order in the packages for Windows](#desktop-app-for-windows).** Unpack each version into a folder of its own.
+
 **New in version 0.0.6**
 
 - **[Cleaner cards and notes](guide/features.md#work-areas-ragchew-contest-and-dx).** The exchange card shows a callsign that does
@@ -180,6 +197,24 @@ The weakest signals gain most: 8.3 points, against 2.8 points for medium ones (t
 the run station). The last line of the table is a reminder. On a crowded band the program shows
 everything it believes it heard, and some of it is wrong.
 
+### On ordinary CW traffic
+
+Two weekdays in December 2026, whole bands from the same receiver: 172 recordings of nine and a half minutes, from 160 to
+15 m. The answers come from the [Reverse Beacon Network](https://www.reversebeacon.net): the stations that its receivers in
+Europe heard calling CQ, when there was a signal at our receiver, too. Another 24 recordings, full of interference, are not
+counted yet.
+
+| Real recordings, ordinary traffic | Version 0.0.4, without the second opinion | Version 0.0.6, with it |
+|---|---:|---:|
+| Stations calling CQ, read at least once (2728) | 44.2% | **53.5%** |
+| The same, counted by single transmissions (7591) | 33.2% | **43.5%** |
+| Junk characters, per hour of one signal | 477 | **402** |
+| Callsigns that no list knows, per hour of one signal | 86.9 | 87.0 |
+
+Version 0.0.7 also knows the callsigns of ordinary traffic. On 581 recordings of one station each, 17 hours from two other
+days, the callsign of this station was right in **76.0%** of the places where it stands in the text, whole or damaged. With the
+shorter list of version 0.0.6 it was 70.4%.
+
 ### On simulated signals
 
 One hard test, the same for all three: random contest texts with noise, fading, static crashes, hand
@@ -218,6 +253,8 @@ value before. For mistakes and for time a minus is the gain.
 | **Callsigns heard lately.** A station that was there a minute ago is more likely than a similar one that was not. | calling stations read, of 2902: 2070&nbsp;→&nbsp;**2091** | +1.0% | real recordings |
 | | callsigns from the list that neither the logs nor the Reverse Beacon Network confirm: 330&nbsp;→&nbsp;**196** | −41% | real recordings |
 | **Glued words.** `OK1XYZ5NN14` is split into `OK1XYZ 5NN14`. | calling stations read, of 2890: 2094&nbsp;→&nbsp;**2100** | +0.3% | real recordings |
+| **Callsigns of ordinary traffic.** 11,230 callsigns that contest programs do not know, and how often each of them is on the air. | places with the callsign of the station right: 70.4%&nbsp;→&nbsp;**76.0%** | +5.6&nbsp;points | real recordings |
+| **A station close beside yours** is taken out of the sound before the second opinion reads. | wrong characters where both send at once, 8 to 35 Hz apart: 5921&nbsp;→&nbsp;**1460** | −75% | simulated |
 | **Second opinion in conversations.** It knows how radio amateurs talk, and it also reads what was sent with a straight key or a bug, where the spaces are often wrong. | wrong characters, sent by hand: 8.44%&nbsp;→&nbsp;**2.43%** | −71% | simulated |
 | | wrong characters, sent with a keyer: 2.24%&nbsp;→&nbsp;**0.29%** | −87% | simulated |
 | **Revise as it goes.** A conversation is corrected while the station is still sending. | words exactly right, sent by hand: 53.60%&nbsp;→&nbsp;**62.76%** | +9.2&nbsp;points | simulated, network v6 |
@@ -285,8 +322,9 @@ More about the modes and what each option is for: [Modes and work areas](guide/m
 ## Try it in your browser
 
 The web version is the same decoder (Rust compiled to WebAssembly) with the same
-interface as the desktop app. Nothing is installed and nothing is uploaded: the audio
-stays in your browser. After the first visit it works without the internet, too, with the context and the second opinion.
+interface as the desktop app. Nothing is installed, and the audio and the decoded text
+stay in your browser. The page counts visits and decoder starts anonymously (PostHog, servers in the EU; no cookies); you can switch this off in Settings, Session.
+The Windows program sends no statistics. After the first visit it works without the internet, too, with the context and the second opinion.
 
 <p align="center"><img src="assets/screenshots/web-ragchew-light.png" alt="The web version in the Ragchew area, light theme" width="760"></p>
 
@@ -314,22 +352,24 @@ cable) and can also decode WAV files: drag one onto the window.
 archive contains the app, the command-line tool `cw-cli.exe`, the model and the data
 files. You can also [build it yourself](guide/building.md).
 
-**No SDR? Take `ModernCwDecoder-windows-x64.zip`** and skip the table.
+**No SDR? Take `modern-cw-decoder-<version>-windows-x64.zip`** and skip the table (`<version>` is the number of the release, for example 0.0.7).
 
 | You have an SDR and want | File |
 |---|---|
-| the program, with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `ModernCwDecoder-With-SDR-Support-windows-x64.zip`: the same program with the SDR libraries inside (for an SDRplay you also install the API of its manufacturer) |
-| the program, with another receiver (a HackRF, for example) | `ModernCwDecoder-windows-x64.zip`; you install SoapySDR and the driver yourself |
-| the web version, with one of the receivers of the first line | `ModernCwDecoder-Only-SDR-Bridge-windows-x64.zip`: only the bridge between the SDR and the page |
+| the program, with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `modern-cw-decoder-<version>-windows-x64-sdr.zip`: the same program with the SDR libraries inside (for an SDRplay you also install the API of its manufacturer) |
+| the program, with another receiver (a HackRF, for example) | `modern-cw-decoder-<version>-windows-x64.zip`; you install SoapySDR and the driver yourself |
+| the web version, with one of the receivers of the first line | `modern-cw-decoder-<version>-windows-x64-web-bridge.zip`: only the bridge between the SDR and the page |
 
 The two SDR packages are new. The program has been tried on Windows with an SDRplay RSP1A; the other receivers and the bridge package have not been tried yet. The steps: [Receiving from an SDR](guide/sdr.md).
 
 To update, unzip the new archive and use the whole new folder, not only `cw-app.exe`: a new version may
-come with new model and data files. Your settings are kept separately, in `%APPDATA%\ModernCwDecoder`.
+come with new model and data files. Your settings are kept separately, in `%APPDATA%\ModernCwDecoder`. The names of the ZIP files and the
+folders inside are new since 0.0.7; you can replace the old folder with the new one (with an RX888,
+[move its firmware file first](tools/windows-sdr.md#rx888-and-rx888-mkii)).
 
 ### Quick start
 
-1. [Download](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `ModernCwDecoder-windows-x64.zip`, unzip it and start `cw-app.exe`.
+1. [Download](https://github.com/SP9EPS/modern-cw-decoder/releases/latest) `modern-cw-decoder-<version>-windows-x64.zip`, unzip it and start `cw-app.exe`.
    Windows may warn that it does not know the publisher, because the program is not code-signed:
    [why, and how to check the file](guide/faq.md#why-does-windows-warn-me-when-i-start-it).
 2. The first-start tutorial asks for your callsign (for the alarm; you can skip it) and
@@ -435,7 +475,7 @@ the **phase** of the latest transmission: CQ, exchange, request to repeat (`AGN`
 
 - **Your strategy.** Set your own speed and choose *easy contact*, *fast contact* or *little competition*: the order of
   the stations follows it. It is your preference, **not the chance of a contact**.
-- **[Magic Selection](guide/features.md#magic-selection-and-the-magnifier)** (`Z`, or a drag on the waterfall). Mark a part
+- **[Magic Selection](guide/features.md#magic-selection-and-the-magnifier)** (`Z`). Mark a part
   of the waterfall, listen to it filtered and slower, and have it read again.
 - **[RTTY too](guide/features.md#rtty-contests).** The Radar, the phases and the callsign marks work for RTTY. In
   **CQ WW RTTY** the exchange card also reads the state or province after the zone.
@@ -647,7 +687,8 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md), including how to fix a translation.
   when the program is built and is not part of this repository.
 - **Reverse Beacon Network** ([reversebeacon.net](https://www.reversebeacon.net)): RBN
   data was used in developing the decoder, for evaluating and tuning it on real band
-  recordings.
+  recordings. The list of callsigns of ordinary traffic (`databases/active-calls.txt`) was
+  made from its spots of 15 October to 25 November 2026.
 - **cty.dat** country files by AD1C (licence in `databases/cty-LICENSE.txt`).
 - **SCOWL** English word list (levels up to 60; Kevin Atkinson and the sources named in the licence; modified, see the header) for the word bonus of "Revise as it goes" (licence in `databases/scowl-LICENSE.txt`, shipped next to the list).
 - Built with [Rust](https://www.rust-lang.org), [tract](https://github.com/sonos/tract),

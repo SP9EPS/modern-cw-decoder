@@ -165,6 +165,7 @@ channel_label | =
 click_listen_tip | klik: alleen dit signaal decoderen
 menu_listen | Hier decoderen
 menu_copy_freq | Frequentie kopiëren
+menu_zoom_here | Hier inzoomen
 meter_tip | Stel het niveau zo in dat de pieken onder −6 dBFS blijven
 overload | oversturing
 wf_range_label | Contrast van de waterval
@@ -392,6 +393,9 @@ models_dir | Modellenmap
 context_files | Contextbestanden
 lm_path | Taalmodel
 scp_path | Roeplettersboek (MASTER.SCP)
+active_calls | Roepletters uit het gewone verkeer: {} ({}). Ze helpen in CW buiten de gebieden Contest en DX.
+active_calls_one | Roepletters uit het gewone verkeer: {} ({}). Ze helpen in CW bij ontvangst van één station, buiten de gebieden Contest en DX.
+active_calls_bad | {} is niet bruikbaar: de decoder werkt zonder de roepletters uit het gewone verkeer.
 cty_path | Landen en zones (cty.dat)
 lm_weight | Gewicht van het taalmodel
 call_bonus | Bonus voor bekende roepletters
@@ -467,12 +471,13 @@ about_contact | Contact
 about_license | Licentie
 about_license_link | Apache-2.0 (het bestand LICENSE)
 about_repo | Repository
+repo_link_tip | GitHub: broncode, handleiding en downloads
 about_coffee | Trakteer me op een kop koffie
 about_scp_label | Roepletters-database
 about_scp_release | , versie {}
 about_scp_missing | , niet geladen
 about_data_label | Dankbetuigingen
-about_rbn | Bij de ontwikkeling van de decoder zijn gegevens van Reverse Beacon Network ({}) gebruikt.
+about_rbn | Bij de ontwikkeling van de decoder zijn gegevens van Reverse Beacon Network ({}) gebruikt. De lijst met roepletters uit het gewone verkeer is gemaakt van de spots van 15 oktober tot en met 25 november 2026.
 record_tip | Neem het ingangsgeluid nu op in een WAV-bestand (op verzoek). Het automatische sessiearchief op schijf zet je aan in de instellingen, op het tabblad Sessie.
 card_seen | {}× gehoord
 record_page_tip | Neem het ingangsgeluid nu op in een WAV-bestand (op verzoek).
@@ -615,6 +620,8 @@ iq_status | IQ-bestand: {} ({})
 open_wav_tip | Open een WAV-bestand of IQ-opname (24 bit, samplefrequentie boven 48 kHz of sporen van een recorder). Gewone 16-bit stereo tot 48 kHz opent als geluid, met het aanbod „Openen als IQ”; de opname kan samen met zijn .xattr-bestand worden gekozen.
 card_to | aan {}
 file_divider | — bestand: {} —
+file_loading | bestand laden…
+file_loading_text | Bestand {} wordt geladen. Stop breekt af.
 note_0 | Roepletters
 note_1 | Naam
 note_2 | =
@@ -678,6 +685,8 @@ bar_one | Eén
 bar_many | Alle
 tab_rtty_none | Dit tabblad heeft geen instellingen voor RTTY.
 session_web_help | Het sessiejournaal download je zelf; de pagina schrijft nooit uit zichzelf naar schijf.
+usage_label | Anonieme gebruiksstatistieken versturen
+usage_help | We tellen alleen hoe de pagina wordt gebruikt. De servers staan in de EU (PostHog). We verzamelen geen IP-adressen, audio, gedecodeerde tekst of roepletters.
 status_baud | =
 call_none | Mijn roepl.
 journal_btn | Journaal downloaden
@@ -811,6 +820,7 @@ pick_input_btn | Ingang kiezen
 tut_learn_page_text | Het gebied Leren (Ctrl+4) leert je CW op gehoor lezen met live signalen: de decoder is de antwoordsleutel. Zet Meeluisteren aan, zet een koptelefoon op, luister en lees zelf. De tekst verschijnt met vertraging (tot dan zijn het punten •), R toont alles, « 5 s herhaalt de laatste seconden. Een geluidskaart is nodig; bestanden en de SDR hebben hier geen meeluistergeluid.
 audio_settings_btn | Audio-instellingen
 decoder_settings_btn | Decoder-instellingen
+sdr_settings_btn | SDR-instellingen
 close_error_btn | Sluiten (Esc)
 state_load_failed | Laden mislukt
 no_input_hint | Geen audio-ingang gevonden. Sluit een geluidskaart of de radio-interface aan en druk op „Vernieuwen”.
@@ -854,9 +864,15 @@ stream_busy | bezet, misschien gebruikt een ander programma hem
 stream_permission | geen toestemming; controleer de microfooninstellingen van het systeem
 retry_load | Opnieuw proberen
 sc_wf_speed | + / − snelheid van de waterval
+sc_wf_zoom | Ctrl+↑/↓ waterval in- / uitzoomen
+sc_wf_move | Ctrl+←/→ ingezoomde waterval verschuiven
+sc_wf_back | Ctrl+Home waterval in het gekozen bereik
 wf_speed_label | Snelheid
 wf_speed_unit | rijen/s
 wf_speed_tip | + en − wijzigen de snelheid zolang de waterval zichtbaar is
+wf_seen | zichtbaar: toon {}–{} Hz, breedte {} Hz
+wf_view_tip | Ctrl+wiel: zoomen. Slepen: verplaatsen.
+wf_back_to | Terug naar {} Hz
 card_swap | Wisselen
 card_swap_tip | Wisselt het run-station en het roepende station in deze uitwisseling (toets X)
 card_swapped | handmatig gewisseld (X maakt ongedaan)
@@ -962,9 +978,15 @@ sdr_src_card | Geluidskaart of bestand
 sdr_src_sdr | SDR-ontvanger
 sdr_receiver | Ontvanger
 sdr_searching | ontvangers zoeken…
+sdr_found | gevonden: {}
+sdr_found_pick | kies hem uit de lijst
+sdr_found_source | stel {} in: {}
 sdr_demo | Demo (gesimuleerde ontvanger)
-sdr_no_helper | Het SDR-hulpprogramma staat niet naast het programma. SoapySDR en het hulpprogramma installeer je zoals SDR.md beschrijft.
+sdr_no_helper | Het SDR-hulpprogramma staat niet in de map sdr naast het programma. SoapySDR en het hulpprogramma installeer je zoals sdr\SDR.md beschrijft.
 sdr_no_device | Het hulpprogramma ziet geen SDR-ontvanger. Sluit er een aan en druk op Vernieuwen.
+sdr_not_seen | De ontvanger {} is niet te zien. Is hij aangesloten? Gebruikt een ander programma hem?
+sdr_not_opened | De ontvanger {} kon niet worden geopend. Gebruikt een ander programma hem? ({})
+sdr_helper_failed | Het SDR-hulpprogramma werkt niet. Komt cw-sdr-soapy uit dit pakket? Gebruikt een ander programma de ontvanger? Hulp: sdr\SDR.md ({})
 sdr_dial | Frequentie (kHz)
 sdr_dial_tip | De frequentie van de ontvanger, zoals op een radio: een signaal op frequentie + 700 Hz hoor je als toon van 700 Hz. Typ kHz of voeg een eenheid toe (7,03 MHz).
 sdr_dial_bad | Geen frequentie: typ kHz, bijvoorbeeld 7030.
@@ -989,6 +1011,7 @@ sdr_link_running | ontvangt
 sdr_link_stuck | reageert niet
 sdr_link_reconnecting | apparaat kwijt, opnieuw openen
 sdr_link_ended | beëindigd
+sdr_opening | De SDR-ontvanger wordt geopend. Dat kan een paar seconden duren; Stop breekt af.
 sdr_lost | verloren frames: {}
 sdr_rf | Toon {} Hz = RF {} kHz
 sdr_rec | IQ opnemen
@@ -1013,6 +1036,7 @@ band_click_tip | Klik op het beeld of op een signaal in de tabel om het te belui
 band_volume | Geluidsvolume
 band_empty | Nog geen signalen. Een signaal komt in de lijst zodra er enkele seconden is geseind.
 band_stopped | Gestopt {}: de laatste teksten blijven staan tot de volgende start.
+band_stopped_opening | Gestopt {}: de laatste teksten blijven staan tot de ontvanger open is.
 band_col_freq | Frequentie (kHz)
 band_col_snr | SNR
 band_col_state | Status

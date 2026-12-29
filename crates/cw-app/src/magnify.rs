@@ -142,7 +142,7 @@ pub struct Geo {
     /// Time runs to the right (the newest at the right edge) and the frequency down.
     pub horizontal: bool,
     /// The span of the picture (the name of the preset).
-    pub span: &'static str,
+    pub view: cw_engine::zoom::View,
     /// The stream time of the newest row.
     pub head_s: f64,
     /// The time the whole picture holds.
@@ -164,7 +164,7 @@ impl Geo {
                 (p.x - pic.left()) / pic.width(),
             )
         };
-        let hz = crate::waterfall::hover_freq(crate::waterfall::span_to_image_frac(self.span, f));
+        let hz = self.view.hz_at(f);
         (cw_lang::magnify::time_at(self.head_s, age, self.span_s), hz)
     }
 
@@ -172,7 +172,7 @@ impl Geo {
     pub fn to_pos(self, t_s: f64, hz: f64) -> Pos2 {
         let pic = self.pic;
         let age = cw_lang::magnify::age_frac(self.head_s, t_s, self.span_s) as f32;
-        let f = crate::waterfall::hz_to_span_frac(self.span, hz);
+        let f = self.view.frac_of(hz);
         if self.horizontal {
             Pos2::new(
                 pic.right() - age * pic.width(),
@@ -695,7 +695,7 @@ mod tests {
                     pic,
                     shown: pic,
                     horizontal,
-                    span,
+                    view: cw_engine::zoom::View::span(span),
                     head_s: 123.4,
                     span_s: 25.6,
                 };

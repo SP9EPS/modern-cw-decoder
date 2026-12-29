@@ -4,8 +4,7 @@
 /target
 /data
 /web/dist/
-/ModernCwDecoder/
-/ModernCwDecoder*.zip
+/modern-cw-decoder-*-windows-x64*
 /verify/
 /SELFTEST.txt
 /selfcheck.txt

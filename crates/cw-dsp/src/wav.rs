@@ -181,6 +181,16 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, u32), WavError> {
 
 /// [`read_wav`] with the channel of a file with several channels chosen (T55.1).
 pub fn read_wav_channel(path: &Path, channel: WavChannel) -> Result<(Vec<f32>, u32), WavError> {
+    Ok(read_wav_until(path, channel, &|| false)?.unwrap_or_default())
+}
+
+/// [`read_wav_channel`] that can be given up: `over` is asked before every 65536 frames, and once it says true the rest of the file is not read and
+/// the answer is `None` (T44.42).
+pub fn read_wav_until(
+    path: &Path,
+    channel: WavChannel,
+    over: &dyn Fn() -> bool,
+) -> Result<Option<(Vec<f32>, u32)>, WavError> {
     // one open only: a pipe or FIFO can be read once
     let r = open(path)?;
     check_spec(&r.spec())?;
@@ -191,10 +201,13 @@ pub fn read_wav_channel(path: &Path, channel: WavChannel) -> Result<(Vec<f32>, u
         )));
     }
     let mut out = Vec::new();
+    let mut given_up = false;
     let rate = stream_blocks(r, 0, u64::MAX, 1 << 16, channel, |b| {
         out.extend_from_slice(b);
+        given_up = over();
+        !given_up
     })?;
-    Ok((out, rate))
+    Ok((!given_up).then_some((out, rate)))
 }
 
 /// Sample rate and length in frames (samples per channel) of a WAV file, without reading it.
@@ -233,19 +246,22 @@ pub fn for_each_block_channel(
     count: u64,
     block: usize,
     channel: WavChannel,
-    f: impl FnMut(&[f32]),
+    mut f: impl FnMut(&[f32]),
 ) -> Result<u32, WavError> {
-    stream_blocks(open(path)?, first, count, block, channel, f)
+    stream_blocks(open(path)?, first, count, block, channel, |b| {
+        f(b);
+        true
+    })
 }
 
-/// The body of [`for_each_block_channel`] on a reader just opened (at frame 0).
+/// The body of [`for_each_block_channel`] on a reader just opened (at frame 0); it ends early when `f` says false.
 fn stream_blocks(
     mut r: WavReader<PatchedFile>,
     first: u64,
     count: u64,
     block: usize,
     channel: WavChannel,
-    mut f: impl FnMut(&[f32]),
+    mut f: impl FnMut(&[f32]) -> bool,
 ) -> Result<u32, WavError> {
     let spec = r.spec();
     check_spec(&spec)?;
@@ -288,7 +304,9 @@ fn stream_blocks(
                     sum = 0.0;
                     left -= 1;
                     if buf.len() == block {
-                        f(&buf);
+                        if !f(&buf) {
+                            left = 0;
+                        }
                         buf.clear();
                     }
                 }
@@ -341,6 +359,24 @@ mod tests {
             }
         }
         w.finalize().unwrap();
+    }
+
+    /// T44.42: a file that is given up is not read to its end.
+    #[test]
+    fn reading_ends_when_it_is_given_up() {
+        let p = tmp("until.wav");
+        write(&p, 2, 16, SampleFormat::Int, 5 << 16);
+        let asked = std::cell::Cell::new(0);
+        let over = |at: u32| {
+            asked.set(asked.get() + 1);
+            asked.get() == at
+        };
+        let whole = read_wav_until(&p, WavChannel::Left, &|| over(99)).unwrap();
+        assert_eq!(whole, Some(read_wav(&p).unwrap()));
+        assert_eq!(asked.replace(0), 5);
+        let none = read_wav_until(&p, WavChannel::Left, &|| over(2)).unwrap();
+        assert_eq!((none, asked.get()), (None, 2));
+        std::fs::remove_file(&p).ok();
     }
 
     #[test]

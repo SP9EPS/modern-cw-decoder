@@ -19,6 +19,14 @@ pub(crate) struct Sound {
     speed: f64,
 }
 
+impl Sound {
+    /// `samples` at 8 kHz, `speed` times as fast as real time.
+    pub(crate) fn new(samples: Vec<f32>, speed: f64) -> Sound {
+        let samples = Arc::new(samples);
+        Sound { samples, speed }
+    }
+}
+
 struct Loop {
     sound: Sound,
     started: Option<Instant>,
@@ -48,41 +56,18 @@ impl CwApp {
         let Some(sound) = self.test_sound.clone() else {
             return false;
         };
-        self.input_name = "test".into();
-        let mut cfg = self.current_settings().to_engine_config(RATE);
-        cfg.decoder = self.effective_decoder();
-        cfg.rtty = self.effective_rtty();
-        self.rtty_sent = cfg.rtty.clone();
-        self.afc_sent = cfg.afc;
-        self.keyruns_sent = false;
-        self.pileup_sent = false;
         let source = Loop {
             sound,
             started: None,
             pos: 0,
         };
-        let source = self.tap_source(Box::new(source), RATE);
-        let (worker, events) = Worker::spawn(cfg, source).expect("the engine starts");
-        self.wide_detach();
-        self.state = self.fresh_state();
-        self.forget_session_before();
-        self.replay.new_times();
-        self.configure_alerts();
-        self.utc_anchor = system_unix_s();
-        self.note_sent_mode();
-        self.worker = Some(worker);
-        self.events = Some(events);
-        self.source_rate = Some(RATE);
-        self.start_session(RATE);
-        self.iq_offer = None;
-        self.ui_error = None;
-        self.test_live = true;
+        self.make_engine(None, Box::new(source), RATE, "test".into());
         true
     }
 }
 
 #[derive(Debug)]
-struct Dropped(PathBuf);
+pub(crate) struct Dropped(pub(crate) PathBuf);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {
@@ -177,6 +162,8 @@ struct Operator {
     alive: (Instant, f64),
     /// Files and threads are looked at: a run that is alone in its process.
     alone: bool,
+    /// The folder of a stand-in helper: the run is about the start of a receiver then (T44.38).
+    helper: Option<PathBuf>,
     quiet_n1mm: std::net::UdpSocket,
 }
 
@@ -288,6 +275,28 @@ fn make_files(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// A helper that answers after 0 to 3 s, as one that loads its drivers, and does not start one time in ten; one time in
+/// five its receiver refuses to open, one time in ten it is lost after 6 s. `sim` is the program `cw-sdr-sim`.
+/// Returns the folder it is in.
+fn slow_helper(dir: &Path, sim: &str) -> PathBuf {
+    let dir = dir.join("helper");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "#!/bin/sh\nn=$(od -An -N2 -tu2 /dev/urandom)\nn=$((n % 3000))\n[ $((n % 10)) -eq 0 ] && exit 1\n\
+         sleep $((n / 1000)).$(printf %03d $((n % 1000)))\n\
+         case $((n % 10)) in 1|2) exec '{sim}' --realtime --refuse ;; 3) exec timeout 6 '{sim}' --realtime ;; esac\n\
+         exec '{sim}' --realtime\n"
+    );
+    let path = dir.join("cw-sdr-soapy");
+    // written by another process, as in the tests of the search
+    let done = std::process::Command::new("sh")
+        .args(["-c", r#"printf '%s' "$1" > "$2" && chmod +x "$2""#, "sh"])
+        .args([script.into(), path.into_os_string()])
+        .status();
+    assert!(done.unwrap().success());
+    dir
+}
+
 impl Operator {
     fn new(seed: u64, settings: Option<&str>, alone: bool) -> Operator {
         let dir = cw_testkit::temp_dir().join(format!("random-{seed}"));
@@ -302,6 +311,8 @@ impl Operator {
         if let Some(text) = settings {
             std::fs::write(dir.join("settings.json"), text).unwrap();
         }
+        let sim = std::env::var("CW_RANDOM_HELPER").ok().filter(|_| alone);
+        let helper = sim.map(|sim| slow_helper(&dir, &sim));
         let ctx = egui::Context::default();
         crate::glyphs::install(&ctx);
         ctx.enable_accesskit();
@@ -332,6 +343,7 @@ impl Operator {
             heard_s: 0.0,
             alive: (Instant::now(), 0.0),
             alone,
+            helper,
             quiet_n1mm: std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap(),
         };
         o.open();
@@ -352,6 +364,9 @@ impl Operator {
         app.wide_cache = self.dir.join("wfcache");
         app.replay.dir = Some(self.dir.join("films"));
         app.sound_factory = |_| Err("no sound in the tests".into());
+        if self.helper.is_some() {
+            app.exe_dir.clone_from(&self.helper);
+        }
         self.app = Some(app);
         self.new_sound();
         self.keep_inside();
@@ -582,10 +597,15 @@ impl Operator {
             !running && !app.receiving() && (app.capture.is_some() || app.session.is_some());
         let left = !app.receiving() && (app.monitor.is_some() || app.sdr.is_some());
         let on = app.receiving();
+        // (a file is read while the source before it goes on)
+        let both = on && (app.opening.is_some() || app.making.is_some());
         let second = (app.state.channels.iter()).any(|c| c.revisions.iter().any(|r| r.second));
         let mut states = vec![format!("{} {:?}", app.extra.workspace, app.mode)];
         for (name, here) in [
             ("receiving", on),
+            ("a receiver is being opened", app.opening.is_some()),
+            ("an engine is being made", app.making.is_some()),
+            ("a file is being read", app.reading.is_some()),
             ("RTTY", on && app.extra.rtty_enabled),
             ("receiver", on && app.sdr.is_some()),
             ("a text of the second opinion", second),
@@ -613,6 +633,9 @@ impl Operator {
         if (zoom - 1.0).abs() > 1e-3 {
             self.fault("the whole window is zoomed by a key of egui".into());
             self.ctx.set_zoom_factor(1.0);
+        }
+        if both {
+            self.fault("a receiver is being opened while another source runs".into());
         }
         if stuck || left {
             self.fault("something of the session is left after its end".into());
@@ -731,12 +754,20 @@ impl Operator {
         use egui::{Key, Modifiers, PointerButton as B};
         self.step += 1;
         let before = self.app().state.stream_time_s;
-        let was_running = self.app().receiving();
+        let was_running = self.app().receiving() || self.app().starting();
         // (an operator receives most of the time)
         let start = !was_running && self.rng.bool(0.25);
-        let kind = self.rng.choose_weighted(&[
-            36.0, 5.0, 10.0, 5.0, 14.0, 4.0, 9.0, 4.0, 4.0, 3.0, 5.0, 2.0, 8.0, 1.0, 2.0, 0.7, 1.5,
-        ]);
+        let kind = self.rng.choose_weighted(if self.helper.is_some() {
+            &[
+                20.0, 2.0, 2.0, 1.0, 3.0, 1.0, 3.0, 1.0, 6.0, 1.0, 20.0, 12.0, 14.0, 2.0, 2.0, 4.0,
+                0.5, 8.0,
+            ]
+        } else {
+            &[
+                36.0, 5.0, 10.0, 5.0, 14.0, 4.0, 9.0, 4.0, 4.0, 3.0, 5.0, 2.0, 8.0, 1.0, 2.0, 0.7,
+                1.5, 0.0,
+            ]
+        });
         match if start { 10 } else { kind } {
             0 => {
                 if let Some(w) = self.some_widget(|_| true) {
@@ -932,11 +963,20 @@ impl Operator {
                 );
             }
             11 => {
-                let (on, band) = (self.rng.bool(0.6), self.rng.bool(0.5));
-                self.say(format!("receiver: {on}, whole band: {band}"));
+                let often = if self.helper.is_some() { 0.9 } else { 0.6 };
+                let (on, band) = (self.rng.bool(often), self.rng.bool(0.5));
+                let helper = self.helper.is_some() && self.rng.bool(0.8);
+                self.say(format!(
+                    "receiver: {on}, whole band: {band}, helper: {helper}"
+                ));
                 let sdr = &mut self.app().extra.sdr;
                 sdr.use_sdr = on;
-                sdr.device = crate::sdr::DEMO.into();
+                sdr.device = if helper {
+                    crate::sdr::HELPER
+                } else {
+                    crate::sdr::DEMO
+                }
+                .into();
                 sdr.mode = if band {
                     crate::sdr::MODE_BAND
                 } else {
@@ -965,6 +1005,12 @@ impl Operator {
                 self.app().switch_workspace(w);
             }
             15 => self.restart(),
+            17 => {
+                self.say("the settings of the receiver".into());
+                let app = self.app();
+                app.settings_open = !app.settings_open;
+                app.settings_tab = crate::settings_ui::SettingsTab::Sdr;
+            }
             _ => self.packet(),
         }
         self.frames(2);
@@ -1110,11 +1156,11 @@ impl Operator {
     /// The end of a run: Stop, and nothing of the session is left.
     fn finish(&mut self) {
         self.say("the end".into());
-        if self.app().receiving() {
+        if self.app().receiving() || self.app().starting() {
             self.app().toggle_run();
         }
         self.frames(3);
-        if self.app().receiving() {
+        if self.app().receiving() || self.app().starting() {
             self.fault("Stop does not stop".into());
         }
         if self.alone {
@@ -1197,7 +1243,8 @@ fn threads() -> Vec<String> {
 }
 
 /// The long run: `CW_RANDOM="FIRST_SEED SEEDS STEPS"`; `CW_RANDOM_START` is a settings file to start with (`none`: the first start of all),
-/// `CW_RANDOM_LOG=1` prints every step.
+/// `CW_RANDOM_LOG=1` prints every step, `CW_RANDOM_HELPER=target/debug/cw-sdr-sim` (a whole path) makes the run about the start of a receiver
+/// behind a slow helper.
 #[test]
 #[ignore = "minutes to hours of random use (T67.51): prints what it found, run with --ignored --nocapture"]
 fn a_random_operator_for_long() {

@@ -34,7 +34,7 @@ fn tmp(name: &str) -> PathBuf {
 
 #[test]
 fn list_names_the_kinds_and_info_prints_the_device() {
-    assert!(ok(&["sdr", "list"]).contains("helper:PROGRAM"));
+    assert!(ok(&["sdr", "list"]).contains("  helper  helper:PROGRAM"));
     let v: serde_json::Value = serde_json::from_str(&ok(&[
         "sdr", "info", "--device", "sim", "--rate", "192000", "--center", "14030000",
     ]))
@@ -279,4 +279,177 @@ fn a_helper_path_with_a_folder_is_taken_from_the_current_folder() {
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(String::from_utf8_lossy(&o.stdout).contains("device: sim:1"));
+}
+
+/// T44.40: `helper` alone is the helper of the program: `sdr/` first, then beside the program, wherever the program is started from.
+#[test]
+fn a_bare_helper_is_the_one_of_the_program() {
+    use cw_sdr::spec::{HELPER_DIR, HELPER_FILE};
+    let real = helper();
+    let d = tmp("own-helper");
+    let name = format!("cw-cli{}", std::env::consts::EXE_SUFFIX);
+    let program = d.join(name);
+    std::fs::copy(env!("CARGO_BIN_EXE_cw-cli"), &program).unwrap();
+    let list = |device: &str| {
+        Command::new(&program)
+            .current_dir(cw_testkit::temp_dir())
+            .args(["sdr", "list", "--device", device])
+            .output()
+            .unwrap()
+    };
+    let (new, old) = (d.join(HELPER_DIR).join(HELPER_FILE), d.join(HELPER_FILE));
+    // none: both places are in the message
+    let o = list("helper");
+    let e = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success() && e.contains(HELPER_FILE), "{e}");
+    assert!(e.contains(&*d.join(HELPER_DIR).to_string_lossy()), "{e}");
+    // the old place only
+    std::fs::copy(&real, &old).unwrap();
+    let o = list("helper");
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success() && out.contains("device: sim:1"), "{out}");
+    // both: the new one wins (the old one is no program any more)
+    std::fs::create_dir_all(d.join(HELPER_DIR)).unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    std::fs::write(&old, "not a program").unwrap();
+    let o = list("helper");
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success() && out.contains("device: sim:1"), "{out}");
+    // the new place only, for a command that opens the device
+    std::fs::remove_file(&old).unwrap();
+    let o = Command::new(&program)
+        .args(["sdr", "watch", "--device", "helper", "--secs", "2"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success() && out.contains("lost=0"), "{out}");
+    // what is no helper is said
+    let o = list("sim");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("takes helper or helper:PROGRAM"));
+    std::fs::remove_dir_all(d).ok();
+}
+
+/// One request to the bridge: the status and the body.
+#[cfg(unix)]
+fn http(port: u16, method: &str, path: &str, key: Option<&str>) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let key = key.map_or(String::new(), |k| format!("X-CW-Sdr: {k}\r\n"));
+    let body = if method == "POST" { "{}" } else { "" };
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{key}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut b = Vec::new();
+    s.read_to_end(&mut b).unwrap();
+    let text = String::from_utf8_lossy(&b);
+    let status = text[9..12].parse().unwrap();
+    (status, text.split_once("\r\n\r\n").unwrap().1.to_string())
+}
+
+/// A bridge whose helper is the script `text` in `d`, and its port.
+#[cfg(unix)]
+fn bridge_with(d: &std::path::Path, text: &str) -> (std::process::Child, u16) {
+    use std::io::{BufRead, BufReader};
+    let script = d.join("helper.sh");
+    std::fs::write(&script, text).unwrap();
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_cw-cli"))
+        .args(["bridge", "--port", "0", "--sdr", "--sdr-device"])
+        .arg(format!("helper:sh {}", script.display()))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let port = BufReader::new(bridge.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| {
+            let at = l.split_once("127.0.0.1:")?.1.split_once("/api/rig")?.0;
+            at.parse::<u16>().ok()
+        })
+        .unwrap();
+    (bridge, port)
+}
+
+/// The state of the bridge at `port`, once it is as `is` says.
+#[cfg(unix)]
+fn state_when(port: u16, what: &str, is: &dyn Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let t0 = std::time::Instant::now();
+    loop {
+        let s = http(port, "GET", "/api/sdr/state", None).1;
+        let s = serde_json::from_str::<serde_json::Value>(&s).unwrap();
+        if is(&s) {
+            return s;
+        }
+        assert!(t0.elapsed().as_secs() < 40, "{what}: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// `POST /api/sdr/open` with a key.
+#[cfg(unix)]
+fn ask_to_open(port: u16) -> (u16, String) {
+    let k = http(port, "GET", "/api/sdr/key", None).1;
+    let k: serde_json::Value = serde_json::from_str(&k).unwrap();
+    http(port, "POST", "/api/sdr/open", k["key"].as_str())
+}
+
+/// T44.41: a receiver that another program had when the bridge started is received after the next Start of the page, by a helper of its own that
+/// starts when the first is gone; asked again, the bridge leaves it alone.
+#[cfg(unix)]
+#[test]
+fn the_bridge_opens_a_receiver_that_was_refused_when_it_is_asked_again() {
+    let (sim, d) = (helper(), tmp("bridge-again"));
+    let text = format!(
+        "cd '{}'; echo start >> log; if [ $(grep -c start log) -eq 1 ]; then '{sim}' --refuse; else '{sim}' --realtime; fi; echo end >> log",
+        d.display()
+    );
+    let (mut bridge, port) = bridge_with(&d, &text);
+    let log = || std::fs::read_to_string(d.join("log")).unwrap();
+    let s = state_when(port, "the refusal", &|s| s["error"] != "");
+    assert_eq!(s["audio_end"], 0);
+    let yes = (200, r#"{"opening":true}"#.to_string());
+    assert_eq!(ask_to_open(port), yes);
+    let s = state_when(port, "the sound", &|s| {
+        s["link"] == "running" && s["audio_end"].as_u64() > Some(8000)
+    });
+    assert_eq!(
+        (&s["error"], log().as_str()),
+        (&"".into(), "start\nend\nstart\n")
+    );
+    let end = s["audio_end"].as_u64();
+    assert_eq!(ask_to_open(port), (200, r#"{"opening":false}"#.to_string()));
+    let s = state_when(port, "any", &|_| true);
+    assert!(s["audio_end"].as_u64() >= end);
+    assert_eq!(log(), "start\nend\nstart\n");
+    bridge.kill().ok();
+    bridge.wait().ok();
+    std::fs::remove_dir_all(d).ok();
+}
+
+/// T44.41: a receiver that was received and is lost (its helper ends as with a cable that falls out) comes back without being asked, as in the
+/// program: also after a helper that does not find it yet, one helper at a time, and the sound goes on with its numbers.
+#[cfg(unix)]
+#[test]
+fn the_bridge_opens_a_receiver_that_was_lost_by_itself() {
+    let (sim, d) = (helper(), tmp("bridge-lost"));
+    let text = format!(
+        "cd '{}'; echo start >> log; case $(grep -c start log) in 1) timeout 3 '{sim}' --realtime;; 2) ;; *) '{sim}' --realtime;; esac; echo end >> log",
+        d.display()
+    );
+    let (mut bridge, port) = bridge_with(&d, &text);
+    let log = || std::fs::read_to_string(d.join("log")).unwrap();
+    state_when(port, "the sound", &|s| s["audio_end"].as_u64() > Some(4000));
+    let lost = state_when(port, "the loss", &|s| s["link"] == "reconnecting");
+    // a Start of the page meanwhile leaves it alone
+    assert_eq!(ask_to_open(port), (200, r#"{"opening":false}"#.to_string()));
+    let end = lost["audio_end"].as_u64().unwrap();
+    state_when(port, "the return", &|s| {
+        s["link"] == "running" && s["audio_end"].as_u64() > Some(end + 8000)
+    });
+    assert_eq!(log(), "start\nend\nstart\nend\nstart\n");
+    bridge.kill().ok();
+    bridge.wait().ok();
+    std::fs::remove_dir_all(d).ok();
 }

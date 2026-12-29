@@ -10,10 +10,10 @@ importScripts('./dist/build-id.js');
 
 const CACHE = `cw-${self.CW_BUILD}`;
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'lines.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-looks.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
+  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'lines.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-looks.js', 'waterfall-zoom.js', 'zoom.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
   'decoder-worker.js', 'second-worker.js',
   ...['de', 'es', 'fr', 'it', 'pt-BR', 'pt', 'ru', 'uk', 'cs', 'nl', 'sv', 'ja', 'zh', 'ko'].map((l) => `lang/${l}.js`),
-  ...['ja', 'zh', 'ko'].map((l) => `fonts/NotoSansCJK-names-${l}.woff2`), 'capture-processor.js', 'monitor.js', 'tone-shift.js', 'monitor-processor.js', 'magnify.js', 'magnify-ui.js', 'learn.js', 'keybar.js', 'stations.js', 'radar.js', 'radar-map.js', 'wflabel.js', 'wf-letters.js', 'exchcard.js', 'film.js', 'film-save.js', 'replay-ui.js', 'cqplace.js', 'trace.js', 'autopace.js', 'hand.js', 'wav.js', 'iq-info.js', 'waterfall-wide.js', 'shortcuts.js', 'bar-plan.js', 'about.js', 'levelword.js', 'rxstate.js', 'rig.js', 'settings.js', 'sdr.js', 'sdr-pump.js', 'sdr-worker.js', 'spots.js', 'manifest.webmanifest',
+  ...['ja', 'zh', 'ko'].map((l) => `fonts/NotoSansCJK-names-${l}.woff2`), 'capture-processor.js', 'monitor.js', 'tone-shift.js', 'monitor-processor.js', 'magnify.js', 'magnify-ui.js', 'learn.js', 'keybar.js', 'stations.js', 'radar.js', 'radar-map.js', 'wflabel.js', 'wf-letters.js', 'exchcard.js', 'film.js', 'film-save.js', 'replay-ui.js', 'cqplace.js', 'trace.js', 'autopace.js', 'hand.js', 'wav.js', 'iq-info.js', 'waterfall-wide.js', 'shortcuts.js', 'bar-plan.js', 'about.js', 'levelword.js', 'rxstate.js', 'rig.js', 'settings.js', 'usage.js', 'sdr.js', 'sdr-pump.js', 'sdr-worker.js', 'spots.js', 'manifest.webmanifest',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'dist/build-id.js',
 ];
 const MODEL = [`dist/models/${self.CW_MODEL}/model.json`, `dist/models/${self.CW_MODEL}/model-stream.onnx`];
@@ -44,7 +44,7 @@ async function precacheOptional(cache) {
 
 // The files of the context and of the second opinion. A decoding without the network needs them, so they are stored with the page; one that the browser
 // has from an older build is copied when it is the same: `tools/web/build.sh` writes the SHA-256 of each into build-id.js.
-const CONTEXT = ['dist/models/lm-v1.json', 'dist/models/lm-ragchew-open-v2.json', 'dist/data/scowl-60.txt', 'dist/data/cw-abbrev.txt', 'dist/data/MASTER.SCP'];
+const CONTEXT = ['dist/models/lm-v1.json', 'dist/models/lm-ragchew-open-v2.json', 'dist/data/scowl-60.txt', 'dist/data/cw-abbrev.txt', 'dist/data/MASTER.SCP', 'dist/data/active-calls.txt'];
 
 /** The copy of a file in the cache of an older build, when it has the content of this build, else undefined. */
 async function sameInOlder(url) {

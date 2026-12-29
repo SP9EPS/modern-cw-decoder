@@ -151,9 +151,20 @@ impl CwApp {
 
     /// One engine event: to the TNC port (raw text), then to the window state.
     pub(crate) fn apply_event(&mut self, ev: EngineEvent) {
+        #[cfg(test)]
+        if let (Some(tape), false) = (
+            &mut self.test_tape,
+            matches!(ev, EngineEvent::Status { .. }),
+        ) {
+            tape.push(format!("{ev:?}"));
+        }
+        self.follow_outages();
         self.feed_spots(&ev);
         let e = self.tnc.event(&ev);
         self.tnc_report(e);
+        if let EngineEvent::Status { stream_time_s, .. } = &ev {
+            self.session_passes(*stream_time_s);
+        }
         if let Some(s) = &mut self.session {
             s.event(&ev, system_unix_s().unwrap_or(0.0));
         }
@@ -206,11 +217,9 @@ impl CwApp {
         }
         self.film_tick();
         for p in self.state.alert.take_pending() {
-            if self
-                .state
-                .alert
-                .register(p, self.utc_anchor, self.ui_time_s)
-            {
+            let clock = self.utc_anchor.as_ref();
+            let start = clock.map(|c| c.start_at(p.hit.t_end));
+            if self.state.alert.register(p, start, self.ui_time_s) {
                 if let (Some(s), Some(a)) = (&mut self.session, self.state.alert.latest()) {
                     s.mycall(a.kind.as_str(), &a.heard, a.channel, a.t_start, a.t_end);
                 }
@@ -239,19 +248,35 @@ impl CwApp {
         };
         match crate::session::SessionLog::open(&dir, now, sample_rate, mode, decoder) {
             Ok(s) => {
-                if self.extra.session_audio {
-                    if let Some(day) = s.path().parent() {
-                        self.send(Command::StartSegmentedRecording {
-                            dir: day.to_path_buf(),
-                            prefix: crate::session::AUDIO_PREFIX.into(),
-                            start_unix_s: now,
-                            segment_s: f64::from(self.extra.session_segment_min) * 60.0,
-                        });
-                    }
-                }
                 self.session = Some(s);
+                self.session_audio(now);
             }
             Err(e) => self.ui_error = Some(e),
+        }
+    }
+
+    /// Starts a file of the audio of the session, whose first sample is of the Unix time `start_unix_s`.
+    fn session_audio(&self, start_unix_s: f64) {
+        let day = self.session.as_ref().and_then(|s| s.path().parent());
+        if let Some(day) = day.filter(|_| self.extra.session_audio) {
+            self.send(Command::StartSegmentedRecording {
+                dir: day.to_path_buf(),
+                prefix: crate::session::AUDIO_PREFIX.into(),
+                start_unix_s,
+                segment_s: f64::from(self.extra.session_segment_min) * 60.0,
+            });
+        }
+    }
+
+    /// The stream is at `t` now: an outage of the receiver that it has passed goes to the journal, and the audio of the session goes on in a new file,
+    /// because the hour of a file is that of its beginning (T44.41).
+    fn session_passes(&mut self, t: f64) {
+        let (Some(s), Some(clock)) = (&mut self.session, &self.utc_anchor) else {
+            return;
+        };
+        if s.passes(clock, t) {
+            let now = clock.at(t);
+            self.session_audio(now);
         }
     }
 
@@ -304,6 +329,7 @@ impl CwApp {
             }
             self.events = Some(rx);
         }
+        self.outage_step(self.outage_t0.elapsed().as_secs_f64());
         self.mark_dx_station();
         self.flush_recording_log();
         let max_chars = self.extra.history_chars;

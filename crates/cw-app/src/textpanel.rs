@@ -315,18 +315,36 @@ pub struct IqTable {
     pub listened_rf_hz: Option<f64>,
 }
 
+/// Stands in a row of the table where the receiver was away.
+const GAP_SIGN: &str = "…";
+
 /// The characters that the last `letters` of a row are made of, with at least one before them when the text is longer. A row is made for every
 /// picture, and a channel may have thousands of characters: where the end of the text can be drawn alone ([`end_from`]), only the end is, a longer
 /// one when the revisions took too much of it away; else, and with `whole`, the whole text. The letters are the same.
 fn row_chars(c: &ChannelView, revised: bool, letters: usize, whole: bool) -> Vec<DChar> {
     let draw = |from: usize, from_t: f64| -> Vec<DChar> {
         let (revs, marks) = (&c.revisions, &c.zone_marks);
-        display_chars_from(&c.chars[from..], revs, revised, marks, c.settled_t, from_t)
-            .into_iter()
-            .map(|(_, d)| d)
+        let mut out: Vec<DChar> = Vec::new();
+        let mut before = f64::INFINITY;
+        for (t, d) in
+            display_chars_from(&c.chars[from..], revs, revised, marks, c.settled_t, from_t)
+        {
             // (a cell has one tooltip for all of its text: a sign could not say what is gone there, it would only be a riddle)
-            .filter(|d| d.gone().is_none())
-            .collect()
+            if d.gone().is_some() {
+                continue;
+            }
+            // what was sent while the receiver was away is missing: the text of before does not go on after it (T44.41)
+            if d.text != " " {
+                if c.gaps.iter().any(|g| before < *g && *g <= t) {
+                    let space = (out.last()).is_some_and(|l| l.text != " ").then_some(" ");
+                    let sign = space.into_iter().chain([GAP_SIGN, " "]);
+                    out.extend(sign.map(|s| DChar::plain(s.into(), 1.0)));
+                }
+                before = t;
+            }
+            out.push(d);
+        }
+        out
     };
     for more in [1, 2, 4].into_iter().filter(|_| !whole) {
         let raw = more * (letters + ROW_SPARE);
@@ -345,10 +363,10 @@ fn row_chars(c: &ChannelView, revised: bool, letters: usize, whole: bool) -> Vec
 
 /// Rows sorted by frequency; channels closed more than [`TABLE_KEEP_S`] ago, or at a tone that the radio was tuned away from, are left out, unless `keep_closed` (over an IQ file the
 /// table stays what the playback made: a station is picked from it also after the whole file was played).
-/// A row has its last `letters` characters, at most [`TABLE_CHARS`].
+/// A row has its last `letters` characters, at most [`TABLE_CHARS`]. `age` tells how old a moment of the stream is.
 pub fn table_rows(
     channels: &[ChannelView],
-    now_s: f64,
+    age: &dyn Fn(f64) -> f64,
     policy: &Policy,
     revised: bool,
     keep_closed: bool,
@@ -361,7 +379,7 @@ pub fn table_rows(
             // the radio was tuned away from it: it is not heard, and the cards leave it out as well
             let out = c.tuned_out
                 || c.moved_hz != 0.0 && !TUNE_BAND_HZ.contains(&(c.freq_hz + c.moved_hz));
-            let recent = c.closed_at_s.is_none_or(|t| now_s - t <= TABLE_KEEP_S);
+            let recent = c.closed_at_s.is_none_or(|t| age(t) <= TABLE_KEEP_S);
             keep_closed || !c.closed || recent && !out
         })
         .map(|c| {
@@ -888,7 +906,7 @@ pub(crate) fn tail_cell(
 pub fn show_table(
     ui: &mut egui::Ui,
     channels: &[ChannelView],
-    now_s: f64,
+    age: &dyn Fn(f64) -> f64,
     policy: &Policy,
     revised: bool,
     theme: &Theme,
@@ -903,7 +921,7 @@ pub fn show_table(
     let right = ui.max_rect().right() - ui.spacing().scroll.allocated_width();
     // only the letters that can be in sight, and a word more: they are made and coloured for every row of every picture
     let letters = crate::compact::chars_that_fit(right - ui.max_rect().left(), size) + ROW_SPARE;
-    let rows = table_rows(channels, now_s, policy, revised, iq.is_some(), own, letters);
+    let rows = table_rows(channels, age, policy, revised, iq.is_some(), own, letters);
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -961,8 +979,7 @@ pub fn show_table(
                             let of = channels.iter().find(|c| c.id == r.id);
                             let of = of.map_or(&[][..], std::slice::from_ref);
                             let keep = iq.is_some();
-                            let all =
-                                table_rows(of, now_s, policy, revised, keep, own, TABLE_CHARS);
+                            let all = table_rows(of, age, policy, revised, keep, own, TABLE_CHARS);
                             let spans = all.iter().flat_map(|r| &r.spans);
                             ui.label(spans.map(|s| s.text.as_str()).collect::<String>());
                         })
@@ -997,6 +1014,42 @@ mod tests {
     }
 
     use super::*;
+
+    /// T44.41: in a row the text of after an outage of the receiver does not go on after the text of before; without an outage nothing changes.
+    #[test]
+    fn a_row_has_a_sign_where_the_receiver_was_away() {
+        for (text, before) in [
+            ("CQ DE SP9DX ", 8),
+            ("CQ DE SP9DX ", 5),
+            ("CQ DE", 5),
+            ("CQ DE", 0),
+        ] {
+            let mut c = view(1, 700.0, &[]);
+            let token = |ch: char| match ch {
+                ' ' => cw_core::token::SPACE,
+                ch => cw_core::token::encode(&ch.to_string()).unwrap()[0],
+            };
+            for (i, ch) in text.chars().enumerate() {
+                let t = i as f64 + if i < before { 0.0 } else { 100.0 };
+                c.chars.push(crate::state::tests::ch(token(ch), t));
+            }
+            let row = |c: &ChannelView| -> String {
+                row_chars(c, true, 40, true)
+                    .iter()
+                    .map(|d| d.text.as_str())
+                    .collect()
+            };
+            assert_eq!(row(&c), text);
+            c.gaps = vec![50.0, 60.0];
+            let want = match (text.len(), before) {
+                (12, 8) => "CQ DE SP … 9DX ",
+                (12, 5) => "CQ DE … SP9DX ",
+                _ => text, // nothing before it, or nothing yet after it
+            };
+            // (a space that was sent after the return stands before the sign)
+            assert_eq!(row(&c), want);
+        }
+    }
 
     #[test]
     fn the_table_shows_every_signal_while_none_is_picked() {
@@ -1064,7 +1117,7 @@ mod tests {
                             show_table(
                                 ui,
                                 &channels,
-                                1.0,
+                                &|t| 1.0 - t,
                                 &Policy::default(),
                                 false,
                                 &Theme::dark(),
@@ -1174,6 +1227,9 @@ mod tests {
             for _ in 0..rng.int_range(0, 3) {
                 c.zone_marks.push((rng.range(0.0, t), "x".into()));
             }
+            c.gaps = (0..rng.int_range(0, 2))
+                .map(|_| rng.range(0.0, t))
+                .collect();
             c.settled_t = rng.bool(0.5).then(|| rng.range(0.8 * t, t));
             c.word_open = rng.bool(0.5);
             for revised in [true, false] {
@@ -1188,7 +1244,7 @@ mod tests {
                     let (a, b) = (end(&got), end(&all));
                     assert_eq!(a.len(), b.len(), "{seed} {revised} {letters}");
                     let of = std::slice::from_ref(&c);
-                    let row = table_rows(of, 1.0, &policy, revised, false, "", letters);
+                    let row = table_rows(of, &|t| 1.0 - t, &policy, revised, false, "", letters);
                     let from = all.len().saturating_sub(letters);
                     let inside = from > 0 && all[from - 1].text != " ";
                     let revs = &c.revisions;
@@ -1252,7 +1308,16 @@ mod tests {
                     let t = std::time::Instant::now();
                     let (policy, theme) = (Policy::default(), Theme::dark());
                     show_table(
-                        ui, &channels, 1.0, &policy, true, &theme, size, None, None, "",
+                        ui,
+                        &channels,
+                        &|t| 1.0 - t,
+                        &policy,
+                        true,
+                        &theme,
+                        size,
+                        None,
+                        None,
+                        "",
                     );
                     times.push(t.elapsed().as_secs_f64() * 1000.0);
                 });
@@ -1409,7 +1474,7 @@ mod tests {
         let calls = |c: ChannelView| -> Vec<String> {
             table_rows(
                 &[c],
-                1.0,
+                &|t| 1.0 - t,
                 &Policy::default(),
                 false,
                 false,
@@ -1784,6 +1849,7 @@ mod tests {
     fn view(id: u32, freq: f64, tokens: &[u8]) -> ChannelView {
         ChannelView {
             zone_marks: Vec::new(),
+            gaps: Vec::new(),
             id,
             freq_hz: freq,
             wpm: Some(20.0),
@@ -2169,7 +2235,7 @@ mod tests {
             )
         );
         // the table shows the revised text as well
-        let rows = table_rows(&[c], 10.0, &policy, true, false, "", TABLE_CHARS);
+        let rows = table_rows(&[c], &|t| 10.0 - t, &policy, true, false, "", TABLE_CHARS);
         assert!(rows[0].spans.iter().any(|s| s.changed));
     }
 
@@ -2216,7 +2282,15 @@ mod tests {
         assert_eq!(spans[3], gone);
         let theme = Theme::dark();
         assert_eq!(span_color(&gone, &theme), theme.text_faint);
-        let rows = table_rows(&[c], 10.0, &Policy::default(), true, false, "", TABLE_CHARS);
+        let rows = table_rows(
+            &[c],
+            &|t| 10.0 - t,
+            &Policy::default(),
+            true,
+            false,
+            "",
+            TABLE_CHARS,
+        );
         assert_eq!(rows[0].spans.len(), 3);
         assert!(rows[0].spans.iter().all(|s| !s.gone));
     }
@@ -2254,7 +2328,7 @@ mod tests {
         recent.closed_at_s = Some(95.0);
         let rows = table_rows(
             &[long, old, recent],
-            100.0,
+            &|t| 100.0 - t,
             &Policy::default(),
             false,
             false,
@@ -2271,7 +2345,7 @@ mod tests {
             (gone.closed, gone.closed_at_s, gone.moved_hz) = (true, Some(99.0), moved_hz);
             let rows = table_rows(
                 &[gone.clone()],
-                100.0,
+                &|t| 100.0 - t,
                 &Policy::default(),
                 false,
                 false,
@@ -2281,7 +2355,7 @@ mod tests {
             assert_eq!(rows.first().map(|r| r.freq_hz), shown);
             let kept = table_rows(
                 &[gone],
-                100.0,
+                &|t| 100.0 - t,
                 &Policy::default(),
                 false,
                 true,
@@ -2296,7 +2370,7 @@ mod tests {
         old.closed_at_s = Some(10.0);
         let kept = table_rows(
             &[old],
-            1000.0,
+            &|t| 1000.0 - t,
             &Policy::default(),
             false,
             true,

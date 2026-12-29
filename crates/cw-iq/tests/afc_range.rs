@@ -386,6 +386,7 @@ fn second(in_parts: bool) -> Arc<TrackContext> {
     let config = ContextConfig {
         lm_path: lm_path.clone(),
         scp_path: None,
+        active_path: None,
         cty_path: None,
         lm_weight: 0.1,
         call_bonus: 4.0,

@@ -370,7 +370,7 @@ impl CwApp {
     fn reel(&self, script: &Script) -> Option<Reel> {
         let r = &self.replay;
         let sound = r.sound.as_ref()?.lock().ok()?.cut(script)?;
-        let utc = self.utc_anchor.map(|a| a + script.answer_s);
+        let utc = self.utc_anchor.as_ref().map(|c| c.at(script.answer_s));
         let rig = self.rig_reading().filter(|_| !r.from_file);
         let typed = if self.extra.workspace_kind() == crate::workspace::Workspace::Dx {
             self.extra.dx_call.trim().to_uppercase()
@@ -710,7 +710,7 @@ mod tests {
             a.state.tx.report(TxSource::Radio, x, true);
             a.state.tx.report(TxSource::Radio, y, false);
         }
-        a.utc_anchor = Some(1_766_511_720.0);
+        a.utc_anchor = Some(1_766_511_720.0.into());
         while !worker.is_finished() {
             while let Ok(ev) = events.try_recv() {
                 a.apply_event(ev);
@@ -913,6 +913,7 @@ mod tests {
         cw_sim::wav::write_wav_i16(&wav, audio, 8000).expect("written");
         a.wav_path = wav.display().to_string();
         a.start_file();
+        a.wait_for_engine();
         assert!(a.worker.is_some(), "{:?}", a.ui_error);
         let start = a.state.session_start_s();
         assert!(start >= 40.0);

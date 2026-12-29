@@ -20,8 +20,10 @@ pub struct CallTree {
     token: Vec<u8>,
     /// The node before (always a smaller number).
     up: Vec<u32>,
-    /// The chances when every callsign is equally likely.
+    /// The chances of the list itself: every callsign equally likely, or as its weight says.
     equal: Chances,
+    /// What the callsign that ends at a node weighs, 1 on the average; empty = each of them 1.
+    weight: Vec<f64>,
     len: usize,
 }
 
@@ -57,6 +59,24 @@ impl CallTree {
     /// The tree of a list of callsigns; one with a sign that has no Morse code is left out.
     pub fn new<'a>(calls: impl IntoIterator<Item = &'a str>) -> CallTree {
         let mut tree = CallTree::bare(calls);
+        tree.equal = tree.chances([]);
+        tree
+    }
+
+    /// The tree of callsigns with weights: the chance of each is its weight / the sum of all (T67.68). A weight of 0 counts as 1.
+    pub fn with_weights<'a>(calls: impl IntoIterator<Item = (&'a str, u32)>) -> CallTree {
+        let calls: Vec<(&str, u32)> = calls.into_iter().collect();
+        let mut tree = CallTree::bare(calls.iter().map(|c| c.0));
+        let mut weight = vec![0.0; tree.node.len()];
+        for (call, w) in calls {
+            if let Some(k) = code::tokens(call).and_then(|t| tree.node_of(&t)) {
+                weight[k as usize] = f64::from(w.max(1));
+            }
+        }
+        // a mean of 1 keeps the meaning of what is added for a callsign that was heard
+        let mean = weight.iter().sum::<f64>() / tree.len.max(1) as f64;
+        weight.iter_mut().for_each(|w| *w /= mean);
+        tree.weight = weight;
         tree.equal = tree.chances([]);
         tree
     }
@@ -98,19 +118,23 @@ impl CallTree {
         self.up.push(up);
     }
 
-    /// The tokens of all nodes: they tell one list from another.
-    pub(super) fn tokens(&self) -> &[u8] {
-        &self.token
+    /// The tokens of all nodes and the weights: they tell one list from another.
+    pub(super) fn bytes(&self) -> impl Iterator<Item = u8> + '_ {
+        let weights = self.weight.iter().flat_map(|w| w.to_le_bytes());
+        self.token.iter().copied().chain(weights)
     }
 
-    /// The chances when every callsign is equally likely.
+    /// The chances of the list itself, when no callsign counts as more: all equally likely, or as their weights say.
     pub(super) fn equal(&self) -> &Chances {
         &self.equal
     }
 
     /// The chances when some callsigns count as more than one: the node of a callsign and how many more.
     pub(super) fn chances(&self, more: impl IntoIterator<Item = (u32, f64)>) -> Chances {
-        let mut ends: Vec<f64> = self.node.iter().map(|n| f64::from(u8::from(n.2))).collect();
+        let mut ends: Vec<f64> = match self.weight.is_empty() {
+            true => self.node.iter().map(|n| f64::from(u8::from(n.2))).collect(),
+            false => self.weight.clone(),
+        };
         let more: Vec<(u32, f64)> = more.into_iter().collect();
         for (k, x) in &more {
             if let Some(e) = ends.get_mut(*k as usize) {
@@ -291,6 +315,49 @@ mod tests {
             assert!((chance(&t, &more, c) - n / 7.0).abs() < 1e-6, "{c}");
         }
         assert!(t.node_of(&word("K1AB")).is_none());
+    }
+
+    #[test]
+    fn a_callsign_with_a_weight_is_as_likely_as_its_part_of_all_of_them() {
+        let calls = [
+            ("K1ABC", 6),
+            ("K1ABD", 1),
+            ("K1A", 2),
+            ("DL2XYZ", 0),
+            ("#", 9),
+        ];
+        let t = CallTree::with_weights(calls);
+        for (c, n) in [
+            ("K1ABC", 6.0),
+            ("K1ABD", 1.0),
+            ("K1A", 2.0),
+            ("DL2XYZ", 1.0),
+        ] {
+            assert!((chance(&t, t.equal(), c) - n / 10.0).abs() < 1e-6, "{c}");
+        }
+        // one that was heard counts as so many callsigns of mean weight (2.5) more
+        let heard = t.chances([(t.node_of(&word("K1ABD")).unwrap(), 4.0)]);
+        assert!((chance(&t, &heard, "K1ABD") - 11.0 / 20.0).abs() < 1e-6);
+        // the same weights are no weights
+        let names = ["K1ABC", "K1ABD", "K1A"];
+        let (a, b) = (
+            CallTree::new(names),
+            CallTree::with_weights(names.map(|c| (c, 7))),
+        );
+        for c in names {
+            assert_eq!(
+                chance(&a, a.equal(), c).to_bits(),
+                chance(&b, b.equal(), c).to_bits()
+            );
+        }
+        // a list is told from another one by its weights too
+        let bytes = |t: &CallTree| t.bytes().collect::<Vec<u8>>();
+        assert!(bytes(&a) != bytes(&b) && bytes(&a) == bytes(&CallTree::new(names)));
+        assert_ne!(
+            bytes(&b),
+            bytes(&CallTree::with_weights(names.map(|c| (c, c.len() as u32))))
+        );
+        assert!(CallTree::with_weights([]).is_empty());
     }
 
     #[test]

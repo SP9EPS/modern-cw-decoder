@@ -310,3 +310,99 @@ fn the_conversion_delay_is_far_below_the_limit() {
     let c = SsbConverter::new(RATE, CENTER, CENTER, false, 1.0).unwrap();
     assert!(c.delay_frames() / f64::from(RATE) * 1000.0 < 100.0);
 }
+
+/// The Unix time now, seconds.
+fn unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+/// A receiver that is lost after 0.5 s of its stream and comes back 0.5 s after it was opened first.
+fn lost_and_back() -> DeviceFactory {
+    let (mut opened, mut free) = (0, None);
+    Box::new(move || {
+        opened += 1;
+        let at = *free.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+        if opened > 1 && Instant::now() < at {
+            return Err(cw_sdr::DeviceError::Disconnected);
+        }
+        let faults = SimFaults {
+            disconnect_at: (opened == 1).then_some(48_000),
+            ..SimFaults::default()
+        };
+        Ok(Box::new(SimDevice::new(scene(), faults)))
+    })
+}
+
+/// T44.41: a receiver that was away brings 3 s of silence and the hour of their middle; the sound before it has no point.
+#[test]
+fn a_receiver_that_comes_back_brings_silence_and_its_hour() {
+    let begun = unix();
+    let rx = Receiver::spawn(lost_and_back(), settings(), cfg()).unwrap();
+    let mut src = SdrAudioSource::new(rx, CENTER - 300.0, false).unwrap();
+    let handle = src.handle();
+    let before = read_until(&mut src, 3_000);
+    assert!(before.len() >= 3_000 && handle.clock_after(0).is_empty());
+    let mut all = before;
+    all.extend(read_until(&mut src, 40_000));
+    let points = handle.clock_after(0);
+    assert_eq!(points.len(), 1, "{points:?}");
+    let at = points[0].audio_index as usize;
+    assert!(all[at - 11_900..at + 11_900].iter().all(|x| *x == 0.0));
+    assert!(all[at + 12_100..].iter().any(|x| x.abs() > 1e-3));
+    // the sound dies away into the silence (its last 10 ms played backwards) and comes out of it over 10 ms
+    let (gone, back) = (at - 12_000, at + 12_000);
+    let part = |k: usize| 0.5 + 0.5 * (std::f64::consts::PI * (k as f64 + 0.5) / 80.0).cos() as f32;
+    assert!(all[gone - 80..gone].iter().any(|x| x.abs() > 1e-3));
+    for k in 0..80 {
+        let want = all[gone - 1 - k] * part(k);
+        assert!(
+            (all[gone + k] - want).abs() < 1e-6,
+            "{k}: {} {want}",
+            all[gone + k]
+        );
+    }
+    assert_eq!(all[gone + 80], 0.0);
+    // the same sound without the edge: a receiver that starts there
+    let plain = read_until(&mut source(SimFaults::default()), 200);
+    for k in 0..200 {
+        let want = plain[k] * if k < 80 { part(79 - k) } else { 1.0 };
+        assert!(
+            (all[back + k] - want).abs() < 1e-6,
+            "{k}: {} {want}",
+            all[back + k]
+        );
+    }
+    assert!(points[0].unix_s + 1.5 >= begun + 0.4 && points[0].unix_s + 1.5 <= unix());
+    assert!(handle.clock_after(points[0].audio_index).is_empty());
+}
+
+/// T44.41, the band mode: no silence, the clock of the runner goes on from the hour of the return, and what was before keeps its own.
+#[test]
+fn the_clock_of_the_band_mode_follows_a_receiver_that_comes_back() {
+    let dir = std::path::Path::new("../../models/cw-v1-s-v7");
+    let model = cw_iq::trackdec::load_model(dir).unwrap();
+    let begun = unix();
+    let rx = Receiver::spawn(lost_and_back(), settings(), cfg()).unwrap();
+    let live = cw_iq::live::LiveConfig::new(settings().sample_rate, Some(CENTER));
+    let mut run = cw_sdr::band::BandRunner::new(rx, live, model).unwrap();
+    assert!(run.clock().is_none());
+    run.set_start(begun);
+    let (t0, mut out) = (Instant::now(), Vec::new());
+    while run.clock().unwrap().next_break(0.0).is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20));
+        if run.pump(8192, &mut out) == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let clock = run.clock().unwrap();
+    let back = clock.next_break(0.0).unwrap();
+    assert!((clock.at(0.1) - begun - 0.1).abs() < 1e-6, "{clock:?}");
+    assert!((0.1..=0.6).contains(&back), "{clock:?}");
+    assert!(
+        clock.at(back) >= begun + 0.4 && clock.at(back) <= unix(),
+        "{clock:?}"
+    );
+}

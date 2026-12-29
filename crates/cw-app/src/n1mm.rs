@@ -1167,6 +1167,7 @@ pub(crate) mod tests {
         cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * 4], 8000).unwrap();
         a.wav_path = wav.to_str().unwrap().into();
         a.start_file();
+        a.wait_for_engine();
         assert!(a.worker.is_some());
         a.test_live = true;
         let ctx = egui::Context::default();
@@ -1242,6 +1243,7 @@ pub(crate) mod tests {
         cw_sim::wav::write_wav_i16(&wav, &vec![0.0; 8000 * 4], 8000).unwrap();
         a.wav_path = wav.to_str().unwrap().into();
         a.start_file();
+        a.wait_for_engine();
         assert!(a.worker.is_some());
         a.test_live = true;
         crate::app::TEST_NOW.with(|t| t.set(Some(NOW)));

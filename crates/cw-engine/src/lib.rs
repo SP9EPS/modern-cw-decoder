@@ -27,6 +27,7 @@ pub mod waterfall;
 /// WAV reading (`cw_dsp::wav` since T34.21, given here under its old name).
 pub use cw_dsp::wav;
 pub mod worker;
+pub mod zoom;
 
 pub use copy_guard::{CopyGuard, CopyGuardConfig, MutedChannel, Peer};
 pub use cw_decode::context::{DEFAULT_BEAM, DEFAULT_N_BEST};
@@ -35,10 +36,11 @@ pub use cw_lang::{
     valid_call, CallCandidate, CallStatus, Catalogue, ContextProfile, ExchangeFormat,
 };
 pub use engine::{
-    check_search, check_words, effective_lm_path, load_context_parts, rolling_context,
-    scorer_from_parts, scorer_from_parts_with_words, second_reader, ChannelInfo, ChannelRows,
-    ContextConfig, DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, LmMode, Mode,
-    SecondOpinion, MAX_BEAM, MAX_LENGTH_BONUS, MAX_WORD_BONUS, MAX_WORD_LETTER_BONUS,
+    active_calls_apply, active_calls_wanted, check_search, check_words, effective_lm_path,
+    load_book, load_context_parts, rolling_context, scorer_from_parts,
+    scorer_from_parts_with_words, second_reader, ChannelInfo, ChannelRows, ContextConfig,
+    DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, LmMode, Mode, SecondOpinion,
+    ACTIVE_CALLS_FOR_MANY, MAX_BEAM, MAX_LENGTH_BONUS, MAX_WORD_BONUS, MAX_WORD_LETTER_BONUS,
     ROLLING_ABBREV_FILE, ROLLING_BEAM, ROLLING_CALL_BONUS, ROLLING_HORIZON_S, ROLLING_LENGTH_BONUS,
     ROLLING_LM_FILE, ROLLING_LM_WEIGHT, ROLLING_N_BEST, ROLLING_WORDS_FILE, ROLLING_WORD_BONUS,
     ROLLING_WORD_LETTER_BONUS, SECOND_LM_FILE, SECOND_WAIT_S,

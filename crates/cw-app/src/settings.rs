@@ -1313,6 +1313,25 @@ impl Settings {
         Self::rolling_data_file(cw_engine::ROLLING_WORDS_FILE, exe_dir, cwd)
     }
 
+    /// The callsigns of ordinary traffic (T67.68) for a decoder of one station or, with `many`, of many: the file, when it is there and the
+    /// profile of the settings uses it. The engine leaves out a file that is no such list.
+    pub fn active_calls_file(
+        &self,
+        many: bool,
+        exe_dir: Option<&Path>,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        (self.wants_active_calls(many))
+            .then(|| crate::models::find_active_calls(exe_dir, cwd))
+            .flatten()
+    }
+
+    /// Whether the profile of these settings uses the callsigns of ordinary traffic. Cheap: every frame asks it.
+    pub fn wants_active_calls(&self, many: bool) -> bool {
+        self.profile == ProfileChoice::General
+            && cw_engine::active_calls_wanted(&ContextProfile::General, many)
+    }
+
     /// Which files of the "revise as it goes" configuration are there (the Context tab says what is missing).
     pub fn rolling_setup(&self, exe_dir: Option<&Path>, cwd: &Path) -> RollingSetup {
         if self.rolling_lm_file(exe_dir, cwd).is_none() {
@@ -1342,6 +1361,7 @@ impl Settings {
             cty_path,
             lm_path,
             scp_path: find_book(&self.scp_path, exe_dir, cwd),
+            active_path: self.active_calls_file(true, exe_dir, cwd),
             lm_weight: self.lm_weight,
             call_bonus: self.call_bonus,
             profile: self.context_profile(exe_dir, cwd).0,
@@ -1371,7 +1391,9 @@ impl Settings {
     /// A contest or DX area is as before.
     pub fn context_config(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
         let second = self.second_opinion_for(live_second_readings(), exe_dir, cwd);
+        let many = self.mode_choice() == ModeChoice::Multi;
         let base = ContextConfig {
+            active_path: self.active_calls_file(many, exe_dir, cwd),
             // the live engine, one station or many: the text is read in parts, so that the corrections come soon; not where another station
             // spoils it, which an engine for many ignores
             second: second.map(|s| cw_engine::SecondOpinion {

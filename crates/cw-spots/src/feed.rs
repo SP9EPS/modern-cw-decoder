@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::{LiveReadings, PublishRule, Reading, SpotLine, SpotStream};
 use cw_engine::engine::EngineEvent;
+use cw_engine::utc::StreamClock;
 use cw_rig::{audio_to_rf, Convention, RigState};
 
 /// A spot to publish: what it says and the Unix time of its last reading.
@@ -42,7 +43,7 @@ pub struct SpotsFeed {
     stream: SpotStream,
     known: BTreeMap<u32, Known>,
     node: String,
-    start_unix: f64,
+    clock: StreamClock,
     last_qrg_hz: Option<f64>,
 }
 
@@ -52,22 +53,30 @@ fn base_call(c: &str) -> &str {
 }
 
 impl SpotsFeed {
-    /// A feed for the node `node` (already cleaned, see `cw_spots::clean_node`); `start_unix` is the Unix time of stream time 0.
-    pub fn new(node: &str, start_unix: f64) -> Self {
+    /// A feed for the node `node` (already cleaned, see `cw_spots::clean_node`); `clock` is the clock of the stream, or
+    /// the Unix time of stream time 0.
+    pub fn new(node: &str, clock: impl Into<StreamClock>) -> Self {
+        let clock = clock.into();
         Self {
-            live: LiveReadings::new(start_unix),
+            live: LiveReadings::new(clock.clone()),
             stream: SpotStream::new(PublishRule::provisional()),
             known: BTreeMap::new(),
             node: node.to_string(),
-            start_unix,
+            clock,
             last_qrg_hz: None,
         }
     }
 
-    /// Starts over for a new stream (a new capture: stream time begins at 0 at Unix time `start_unix`, channel numbers begin again):
+    /// Starts over for a new stream (a new capture: stream time begins at 0 of `clock`, channel numbers begin again):
     /// every open transmission and spot is forgotten.
-    pub fn reset(&mut self, start_unix: f64) {
-        *self = Self::new(&self.node.clone(), start_unix);
+    pub fn reset(&mut self, clock: impl Into<StreamClock>) {
+        *self = Self::new(&self.node.clone(), clock);
+    }
+
+    /// The clock of the same stream knows more now: the receiver came back after an outage (T44.41). Nothing open is forgotten.
+    pub fn set_clock(&mut self, clock: StreamClock) {
+        self.live.set_clock(clock.clone());
+        self.clock = clock;
     }
 
     /// Takes one engine event. `rf` is the radio frequency map (`None` = no usable frequency: characters are dropped), `own_tx(t)`
@@ -150,7 +159,7 @@ impl SpotsFeed {
         }
         if let Some(t) = now {
             readings.extend(self.live.tick(t));
-            self.stream.tick(self.start_unix + t);
+            self.stream.tick(self.clock.at(t));
         }
         self.publish(readings)
     }

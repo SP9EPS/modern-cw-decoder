@@ -394,7 +394,7 @@
 -    sddc_err_t ret = dev.open(dev_selector._usb_def, firmware_data, firmware_size);
 +    std::vector<char> firmware;
 +    if (dev_selector._usb_def.need_firmware) {
-+        // cw-sdr-soapy sets its working directory to the directory of the portable package.
++        // cw-sdr-soapy sets its working directory to its own folder, which holds sdr-runtime.
 +        // A firmware file in this port's directory explicitly authorizes uploading to that port.
 +        const auto image_path = "sdr-runtime/rx888/" + dev_selector._usb_def.portId() + "/SDDC_FX3.img";
 +        std::ifstream input(image_path, std::ios::binary);

@@ -87,6 +87,15 @@ fn neural() -> DecoderKind {
     }
 }
 
+/// The text of an event as it was when the fingerprints were taken: without the sound of a row of the spectrum, which came later (FUNC8.2).
+fn text(mut e: EngineEvent) -> String {
+    if let EngineEvent::Spectrum { sound, .. } = &mut e {
+        sound.clear();
+        return format!("{e:?}").replace(", sound: []", "");
+    }
+    format!("{e:?}")
+}
+
 /// Runs the clip in blocks of 0.1 s; `at` gives the block before which the mode changes. Returns the fingerprint of everything
 /// the engine reports, the number of characters and the number of channels opened.
 fn run(cfg: EngineConfig, audio: &[f32], changes: &[(usize, Mode)]) -> (u64, usize, usize) {
@@ -104,13 +113,13 @@ fn run(cfg: EngineConfig, audio: &[f32], changes: &[(usize, Mode)]) -> (u64, usi
         for x in ev.drain(..) {
             chars += usize::from(matches!(x, EngineEvent::Char { .. }));
             opened += usize::from(matches!(x, EngineEvent::ChannelOpened { .. }));
-            fnv(&mut h, &format!("{x:?}"));
+            fnv(&mut h, &text(x));
         }
     }
     e.finish(&mut ev);
     for x in ev.drain(..) {
         chars += usize::from(matches!(x, EngineEvent::Char { .. }));
-        fnv(&mut h, &format!("{x:?}"));
+        fnv(&mut h, &text(x));
     }
     (h, chars, opened)
 }

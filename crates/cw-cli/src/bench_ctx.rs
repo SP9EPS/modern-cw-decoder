@@ -7,10 +7,12 @@ use crate::corpus::{corpus, mode_corpus, parse_scp};
 use anyhow::{anyhow, bail, Context, Result};
 use cw_core::decoder::{chars_to_string, DecodedChar};
 use cw_core::score::{callsign_hits, CerAccum};
+use cw_core::token::encode_lossy;
 use cw_engine::{
     effective_lm_path, load_context_parts, ContextConfig, ContextProfile, DecoderKind, Engine,
     EngineConfig, EngineError, EngineEvent, EngineParts, LmMode, Mode,
 };
+use cw_lang::qsonotes::{NoteField, QsoNotes};
 use cw_sim::bench::{
     oov_scenario, profile_scenario, seeded_scenario, BenchCond, BENCH_SEED, BENCH_SNRS, BENCH_WPMS,
     OOV_SEED, PROFILE_SEED, VAL_SEED,
@@ -19,8 +21,8 @@ use cw_sim::fist::{fist_cells, fist_scenario};
 use cw_sim::profile_text::{Traffic, DX_CALL};
 use cw_sim::ragchew_long::{long_scenario, LONG_SEED_MACHINE, LONG_SNR_IDX, LONG_SUITE, LONG_WPMS};
 use cw_sim::ragchew_open::{
-    open_lead_in_s, open_scenario, open_scenario_v1, own_scenario, OPEN_LEAD_IN_BASE_S,
-    OPEN_SEED_MACHINE, OPEN_SUITE, OPEN_SUITE_V1, OPEN_WPMS,
+    open_lead_in_s, open_scenario, open_scenario_v1, own_scenario, Place, PlaceKind,
+    OPEN_LEAD_IN_BASE_S, OPEN_SEED_MACHINE, OPEN_SUITE, OPEN_SUITE_V1, OPEN_WPMS,
 };
 use cw_sim::render::render;
 use cw_sim::scenario::Scenario;
@@ -198,6 +200,8 @@ pub(crate) struct Clip {
     /// Whether `--dump-clips` writes the keying of the clip (`ragchew-open-v1-draft` and
     /// `ragchew-long-v1-draft` only).
     note_fist: bool,
+    /// Where the callsigns, names and towns of its text stand, for `--dump-clips` (`ragchew-open` only).
+    places: Option<Vec<Place>>,
 }
 
 /// Raw and revised result of one clip.
@@ -233,6 +237,8 @@ pub(crate) struct ClipRes {
     /// The keying of a `ragchew-open-v1-draft` clip for `--dump-clips` (`None` for the other
     /// suites, whose dumps are unchanged; no measure reads it).
     fist: Option<FistNote>,
+    /// The places of a `ragchew-open` clip for `--dump-clips` ([`Clip::places`]; no measure of the benchmark reads them).
+    places: Option<Vec<Place>>,
     /// The record of `--timeline-out` for the clip (`None` without the flag; no measure reads it).
     timeline: Option<serde_json::Value>,
     /// With `--rolling` (and the general profile): the revisions the engine dropped as late in the
@@ -494,9 +500,9 @@ fn apply_open_texts(
         let wpm_idx = OPEN_WPMS.iter().position(is_speed).unwrap_or(0);
         let hand = c.sc.primary.fist.kind != cw_sim::keying::FistKind::Machine;
         let is_known = |w: &str| known.contains(w);
-        c.sc = own_scenario(&texts, hand, c.snr_idx, wpm_idx, c.clip, &is_known)
-            .ok_or_else(|| anyhow!("no text for a clip in {}", file.display()))?
-            .0;
+        let (sc, text) = own_scenario(&texts, hand, c.snr_idx, wpm_idx, c.clip, &is_known)
+            .ok_or_else(|| anyhow!("no text for a clip in {}", file.display()))?;
+        (c.sc, c.places) = (sc, Some(text.places));
         if let Err(e) = cw_core::token::encode(&c.sc.primary.text) {
             bail!("{}: {:?}: {e}", file.display(), c.sc.primary.text);
         }
@@ -530,20 +536,21 @@ fn clips_for(
                         _ => BENCH_WPMS[wi],
                     };
                     let mut traffic = None;
+                    let mut places = None;
                     let sc = match family {
-                        Family::RagchewOpen => {
-                            open_scenario(cond == BenchCond::Hand, si, wi, clip, &|c| {
-                                known.contains(c)
-                            })
-                            .ok_or_else(|| anyhow!("no unknown callsign found for a profile clip"))?
-                            .0
-                        }
-                        Family::RagchewOpenV1 => {
-                            open_scenario_v1(cond == BenchCond::Hand, si, wi, clip, &|c| {
-                                known.contains(c)
-                            })
-                            .ok_or_else(|| anyhow!("no unknown callsign found for a profile clip"))?
-                            .0
+                        Family::RagchewOpen | Family::RagchewOpenV1 => {
+                            let scenario = match family {
+                                Family::RagchewOpen => open_scenario,
+                                _ => open_scenario_v1,
+                            };
+                            let is_known = |c: &str| known.contains(c);
+                            let (sc, text) =
+                                scenario(cond == BenchCond::Hand, si, wi, clip, &is_known)
+                                    .ok_or_else(|| {
+                                        anyhow!("no unknown callsign found for a profile clip")
+                                    })?;
+                            places = Some(text.places);
+                            sc
                         }
                         Family::RagchewLong => {
                             long_scenario(cond == BenchCond::Hand, si, wi, clip, &|c| {
@@ -579,6 +586,7 @@ fn clips_for(
                             family,
                             Family::RagchewOpen | Family::RagchewOpenV1 | Family::RagchewLong
                         ),
+                        places,
                     });
                 }
             }
@@ -935,6 +943,7 @@ fn decode_clip(
             char_gap: sc.primary.fist.char_gap,
             word_gap: sc.primary.fist.word_gap,
         }),
+        places: clip.places.clone(),
         timeline: timeline_rec,
         rolling: rolling_count,
         second: context.and_then(|c| c.second.as_ref()).map(|_| again),
@@ -973,6 +982,7 @@ pub(crate) fn context_config(a: &BenchArgs) -> Result<ContextConfig> {
         cty_path: None,
         lm_path,
         scp_path: a.scp.clone(),
+        active_path: a.active_list()?,
         lm_weight: a.lm_weight,
         call_bonus: a.call_bonus,
         profile,
@@ -1078,7 +1088,9 @@ fn clips_json(res: &[ClipRes]) -> serde_json::Value {
 /// SNR and speed. `decoded` is the text revised with context (what the program shows) and
 /// `errors` its edit count; `decoded_raw` and `errors_raw` are the raw text's. `--dump-cell`
 /// keeps the cells whose name contains the text. Same clips and order as `--clips-out`. For
-/// `ragchew-open-v1-draft` a record also has `fist`, `char_gap` and `word_gap` (the keying).
+/// `ragchew-open-v1-draft` a record also has `fist`, `char_gap` and `word_gap` (the keying), `places` (the callsigns, names and towns that
+/// the generator put into the text: `kind`, `start` = the first character, `len`, `value`), and what the QSO notes take from the text sent
+/// and from the decoded one ([`notes_json`]).
 fn dump_json(res: &[ClipRes], cell_filter: Option<&str>) -> serde_json::Value {
     let recs: Vec<serde_json::Value> = res
         .iter()
@@ -1100,6 +1112,11 @@ fn dump_json(res: &[ClipRes], cell_filter: Option<&str>) -> serde_json::Value {
                 o.insert("char_gap".to_string(), json!(f.char_gap));
                 o.insert("word_gap".to_string(), json!(f.word_gap));
             }
+            if let (Some(p), Some(o)) = (&r.places, v.as_object_mut()) {
+                o.insert("places".to_string(), places_json(p));
+                o.insert("notes_sent".to_string(), notes_json(&r.reference));
+                o.insert("notes_read".to_string(), notes_json(&r.revised));
+            }
             if let (Some(n), Some(o)) = (r.foreign, v.as_object_mut()) {
                 o.insert("foreign".to_string(), json!(n));
             }
@@ -1107,6 +1124,33 @@ fn dump_json(res: &[ClipRes], cell_filter: Option<&str>) -> serde_json::Value {
         })
         .collect();
     serde_json::Value::Array(recs)
+}
+
+/// The places of a text for `--dump-clips`.
+fn places_json(places: &[Place]) -> serde_json::Value {
+    let one = |p: &Place| {
+        let kind = match p.kind {
+            PlaceKind::Call => "call",
+            PlaceKind::Name => "name",
+            PlaceKind::Town => "town",
+        };
+        json!({"kind": kind, "start": p.start, "len": p.value.chars().count(), "value": p.value})
+    };
+    places.iter().map(one).collect()
+}
+
+/// The callsign, the name and the town that the QSO notes take from a text, with nothing but its letters: as if one station had sent it
+/// evenly (0.1 s a character).
+fn notes_json(text: &str) -> serde_json::Value {
+    let mut notes = QsoNotes::new(None);
+    for (i, token) in encode_lossy(&format!("{text} ")).into_iter().enumerate() {
+        notes.push(0, &DecodedChar::new(token, 1.0 + 0.1 * i as f64, 0.99));
+    }
+    notes.end_channel(0);
+    let view = notes.view();
+    json!({
+        "call": view.text(NoteField::TheirCall), "name": view.text(NoteField::Name), "town": view.text(NoteField::Qth),
+    })
 }
 
 /// The file of `--timeline-out`: one JSON line per clip in the order of `--dump-clips` (the same
@@ -1312,10 +1356,12 @@ pub(crate) fn run(
                 None => None,
             },
         };
+        let active_path = a.active_list()?;
         let mut cfg = lm_path.map(|lm_path| ContextConfig {
             cty_path: None,
             lm_path,
             scp_path,
+            active_path,
             lm_weight: a.lm_weight,
             call_bonus: a.call_bonus,
             profile: profile.clone(),
@@ -1500,6 +1546,7 @@ fn tune(
                 cty_path: None,
                 lm_path: lm_path.to_path_buf(),
                 scp_path,
+                active_path: a.active_calls.clone(),
                 lm_weight: w,
                 call_bonus: b,
                 profile: profile.clone(),
@@ -1707,6 +1754,7 @@ mod tests {
             cty_path: None,
             lm_path: root.join("models/lm-v1.json"),
             scp_path: None,
+            active_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
             profile: ContextProfile::General,
@@ -1757,6 +1805,7 @@ mod tests {
             cty_path: None,
             lm_path: root.join("models/lm-v1.json"),
             scp_path: None,
+            active_path: None,
             lm_weight: 0.1,
             call_bonus: 4.0,
             profile: ContextProfile::General,
@@ -1921,6 +1970,45 @@ mod tests {
         )
         .unwrap();
         assert!(other.iter().all(|c| !c.note_fist));
+    }
+
+    /// T74.6: a place leads to its value in the text sent, for the corpus and for the texts of a file.
+    #[test]
+    fn the_open_suite_dump_gives_the_places_and_what_the_notes_take() {
+        let known = HashSet::new();
+        let clips = |file: Option<&Path>| {
+            let (f, cond) = (Family::RagchewOpen, [BenchCond::Awgn]);
+            let mut c = clips_for(f, OPEN_SEED_MACHINE, &cond, &[8], &[0], 0..30, &known).unwrap();
+            apply_open_texts(&mut c, f, file, &known).unwrap();
+            c
+        };
+        let file = std::env::temp_dir().join(format!("cw-bench-places-{}.txt", std::process::id()));
+        std::fs::write(&file, "{call} DE {mycall} = NAME {myname} = QTH {myqth}\n").unwrap();
+        for file in [None, Some(file.as_path())] {
+            let mut found = 0;
+            for c in clips(file) {
+                let sent = cw_core::token::decode(&encode_lossy(&c.sc.primary.text));
+                let res = ClipRes {
+                    reference: sent.clone(),
+                    revised: "NAME TIM = QTH YORK".to_string(),
+                    places: c.places,
+                    ..ClipRes::default()
+                };
+                let v = dump_json(&[res], None);
+                assert_eq!(v[0]["notes_read"]["name"], "TIM");
+                assert_eq!(v[0]["notes_read"]["town"], "YORK");
+                for p in v[0]["places"].as_array().unwrap() {
+                    let at = |k: &str| p[k].as_u64().unwrap() as usize;
+                    let end = at("start") + at("len");
+                    assert_eq!(p["value"], sent[at("start")..end], "{sent}");
+                    found += 1;
+                }
+            }
+            assert!(found > 5, "{found}");
+        }
+        std::fs::remove_file(file).unwrap();
+        let none = dump_json(&[ClipRes::default()], None);
+        assert!(none[0].get("places").is_none() && none[0].get("notes_read").is_none());
     }
 
     #[test]

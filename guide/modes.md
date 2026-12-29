@@ -111,7 +111,7 @@ not rated. The **End forecast** (an experiment,
 off by default, CW only) adds a rough "closing ends in about A to B s" for a station that repeated the same cycle
 at least three times in this session; with weak evidence there is no forecast.
 
-**Magic Selection and Magnifier** (key `Z`, right click or drag on the waterfall): mark a rectangle of time and
+**Magic Selection and Magnifier** (key `Z` or right click on the waterfall): mark a rectangle of time and
 frequency, listen to it filtered (optionally in your own tone and slower) and read it again. The second reading is
 shown next to the original and never goes into the main text. It needs the live sound of a sound card or, in the desktop app, of an SDR in
 Receiver mode (the last 5 minutes are kept).

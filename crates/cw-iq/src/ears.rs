@@ -4,6 +4,7 @@
 
 use crate::live::{CloseReason, LiveBand, LiveEvent};
 use crate::rttyband::RTTY_ID_BASE;
+use cw_engine::utc::Ages;
 use cw_engine::EngineEvent;
 use cw_lang::chase::Station;
 use cw_lang::exchange::ExchangeFormat;
@@ -44,6 +45,8 @@ pub struct BandEars {
     sent: bool,
     /// When the operator transmitted, in the time of the stream: the receiver has the own signal then.
     tx: TxGate,
+    /// How old what was heard is, by the clock.
+    ages: Ages,
 }
 
 impl Default for BandEars {
@@ -66,6 +69,7 @@ impl Default for BandEars {
             looked_s: None,
             sent: false,
             tx: TxGate::new(),
+            ages: Ages::default(),
         }
     }
 }
@@ -77,6 +81,11 @@ impl BandEars {
             center_hz,
             ..BandEars::default()
         }
+    }
+
+    /// The ages by the clock of the stream, for a receiver that was away.
+    pub fn set_ages(&mut self, ages: Ages) {
+        self.ages = ages;
     }
 
     /// The format of the exchange and the own callsign, as for the Radar.
@@ -245,10 +254,11 @@ impl BandEars {
         let Some(center) = self.center_hz else {
             return Vec::new();
         };
+        let more = |t: f64, now: f64| self.ages.more(t, now);
         self.cw
-            .rows(now_s, true)
+            .rows_aged(now_s, true, &more)
             .into_iter()
-            .chain(self.rtty.rows(now_s, true))
+            .chain(self.rtty.rows_aged(now_s, true, &more))
             .map(|row| HeardRow {
                 freq_khz: (center + row.freq_hz) / 1000.0,
                 row,

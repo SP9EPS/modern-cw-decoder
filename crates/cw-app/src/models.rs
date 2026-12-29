@@ -145,6 +145,14 @@ pub fn find_book(configured: &str, exe_dir: Option<&Path>, cwd: &Path) -> Option
     })
 }
 
+/// Finds the callsigns of ordinary traffic (T67.68): `data/active-calls.txt` of the package, else `databases/active-calls.txt` of the
+/// repository, both looked up as `find_file` does.
+pub fn find_active_calls(exe_dir: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+    let name = cw_lang::active::ACTIVE_CALLS_FILE;
+    let mut places = ["data", "databases"].iter();
+    places.find_map(|d| find_file(&format!("{d}/{name}"), exe_dir, cwd))
+}
+
 /// Directory of the running executable, if known.
 pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()

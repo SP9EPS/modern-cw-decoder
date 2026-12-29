@@ -1,11 +1,10 @@
 # Plain English words for the `plain` text of the `stress-v1` suite (T11.1).
 # One word per line, upper case, first-occurrence order of the source list, duplicates removed.
-# Source: the list pasted by the repository owner on 2026-11-20, taken from the page
-# https://on6zq.be/w/index.php/CW/500MostCommonEnglishWords (the page itself could not be fetched
-# from the development environment). The pasted text had 481 words, 474 unique, not 500; no word
-# was added. Author and licence of the list are NOT verified: the owner should check them before
-# the file is distributed (owner decision of 2026-11-20, T11.1).
-# FROZEN: changing this file changes `stress-v1` and invalidates its baseline.
+# Source: the 500 most common English words from "The Art & Skill of Radiotelegraphy" by
+# William G. Pierpont, N0HFF (chapter 22), as copied on 2026-11-20 from the page
+# https://on6zq.be/w/index.php/CW/500MostCommonEnglishWords, which names the book as its source.
+# The copied text had 481 words, 474 unique, not 500; no word was added.
+# FROZEN: changing a word changes `stress-v1` and invalidates its baseline.
 AN
 THE
 THIS

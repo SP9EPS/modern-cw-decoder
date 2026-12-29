@@ -1,5 +1,6 @@
 //! Known callsigns (Super Check Partial) and a scorer that rewards them (T8.3).
 
+use crate::active::ActiveCalls;
 use crate::beam::Scorer;
 use crate::error::LangError;
 use cw_core::token::{token_str, SPACE};
@@ -15,6 +16,8 @@ pub const MAX_CALL_LEN: usize = 64;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallBook {
     calls: Vec<String>,
+    /// How much each of them weighs ([`CallBook::joined`]); empty in a book without weights.
+    weights: Vec<u32>,
 }
 
 impl CallBook {
@@ -55,16 +58,51 @@ impl CallBook {
             .collect();
         v.sort();
         v.dedup();
-        CallBook { calls: v }
+        CallBook {
+            calls: v,
+            weights: Vec::new(),
+        }
+    }
+
+    /// The callsigns of this book and those of `list`, with the weights of the list; a callsign that only the book has gets
+    /// [`ActiveCalls::rest`]. The weights are for the second opinion ([`CallBook::weights`]): the lookups do not know them.
+    pub fn joined(&self, list: &ActiveCalls) -> CallBook {
+        let mut out = CallBook::default();
+        let room = self.len() + list.len();
+        (out.calls, out.weights) = (Vec::with_capacity(room), Vec::with_capacity(room));
+        let mut put = |call: &str, weight: u32| {
+            out.calls.push(call.to_string());
+            out.weights.push(weight);
+        };
+        let mut own = self.calls.iter().map(String::as_str).peekable();
+        for (call, weight) in list.iter() {
+            while let Some(c) = own.next_if(|c| *c < call) {
+                put(c, list.rest());
+            }
+            own.next_if_eq(&call);
+            put(call, weight);
+        }
+        own.for_each(|c| put(c, list.rest()));
+        out
+    }
+
+    /// The weights of the callsigns, in the order of [`CallBook::iter`]; `None` for a book without weights.
+    pub fn weights(&self) -> Option<&[u32]> {
+        (!self.weights.is_empty()).then_some(&self.weights)
     }
 
     /// A copy of the book without `call` (case-insensitive). The DX profile uses it so that the
     /// expedition's callsign gets its own bonus only, not that bonus plus the book's.
     pub fn without(&self, call: &str) -> CallBook {
         let call = call.trim().to_ascii_uppercase();
-        CallBook {
-            calls: self.calls.iter().filter(|c| **c != call).cloned().collect(),
+        let mut book = self.clone();
+        if let Ok(i) = book.calls.binary_search(&call) {
+            book.calls.remove(i);
+            if !book.weights.is_empty() {
+                book.weights.remove(i);
+            }
         }
+        book
     }
 
     /// Whether the callsign is in the book (case-insensitive).
@@ -418,6 +456,34 @@ mod tests {
     fn iter_lists_the_callsigns_in_alphabetical_order() {
         let b = book(&["SP9ABC", "DL1XYZ"]);
         assert_eq!(b.iter().collect::<Vec<_>>(), vec!["DL1XYZ", "SP9ABC"]);
+    }
+
+    #[test]
+    fn a_book_joined_with_a_list_knows_both_and_has_weights() {
+        let own = book(&["DL1XYZ", "K1ABC", "W1AW"]);
+        let list = b"* 20\n9A1AA 5\nK1ABC 300\nK1ABD 7\nZZ1Z 9\n";
+        let b = own.joined(&ActiveCalls::from_bytes(list).unwrap());
+        let all: Vec<_> = b.iter().zip(b.weights().unwrap().iter().copied()).collect();
+        let want = [
+            ("9A1AA", 5),
+            ("DL1XYZ", 20),
+            ("K1ABC", 300),
+            ("K1ABD", 7),
+            ("W1AW", 20),
+            ("ZZ1Z", 9),
+        ];
+        assert_eq!(all, want);
+        assert!(b.contains("k1abd") && b.contains("W1AW") && !b.contains("K1ABE"));
+        assert_eq!(b.matches("K1AB?", 5), ["K1ABC", "K1ABD"]);
+        assert!(own.weights().is_none() && !own.contains("K1ABD"));
+        // a callsign goes with its weight
+        let less = b.without("dl1xyz");
+        assert_eq!(
+            (less.len(), less.weights().unwrap()),
+            (5, &[5, 300, 7, 20, 9][..])
+        );
+        assert_eq!(own.without("K1ABC"), book(&["DL1XYZ", "W1AW"]));
+        assert_eq!(own.without("K9ZZ"), own);
     }
 
     #[test]

@@ -8,6 +8,14 @@ export const QUIET_DBFS = -40;
 export const QUIET_AFTER_S = 5;
 /** The peak of a silent input: the meter's floor. */
 export const SILENT_DBFS = -100;
+/** The highest peak that is shown while the level of the sound is held by the level control of a receiver; below `LOUD_DBFS` (T44.38). */
+export const HELD_MAX_DBFS = -7;
+
+/**
+ * The peak as the meter and the words show it. The level control of a receiver is wide open until it has heard something, so its first samples are at
+ * full scale whatever comes from the antenna: with `held` such a peak is not "too loud" (`shown_peak` of the program). The receiver has its own light.
+ */
+export const shownPeak = (peak, held) => (held ? Math.min(peak, HELD_MAX_DBFS) : peak);
 
 /** Keeps when the peak was last above the quiet and the silent limits (seconds of the page's clock); nothing running restarts both. */
 export class LevelClock {

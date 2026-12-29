@@ -755,21 +755,14 @@ impl crate::app::CwApp {
         }
     }
 
-    /// The label of an axis tick: the radio's kHz when the setting asks for it and the QRG is fresh, else the audio label.
-    pub(crate) fn rig_axis_label(&self, audio_hz: f64, audio_label: String) -> String {
+    /// The radio's frequency at a tick of the axis, when the setting asks for it and the QRG is fresh; else the axis has its audio labels.
+    pub(crate) fn rig_axis_hz(&self, audio_hz: f64) -> Option<f64> {
         // while a tuning waits for the radio the axis stays in audio: never an old RF axis with the new frequency
         if !self.extra.rig_axis_rf || self.rig_pending.is_some() {
-            return audio_label;
+            return None;
         }
-        match self.rig_reading() {
-            Some(r) if !r.stale() => {
-                match cw_rig::audio_to_rf(&r.state, audio_hz, &self.rig_convention()) {
-                    Ok(f) => khz_text(f),
-                    Err(_) => audio_label,
-                }
-            }
-            _ => audio_label,
-        }
+        let r = self.rig_reading().filter(|r| !r.stale())?;
+        cw_rig::audio_to_rf(&r.state, audio_hz, &self.rig_convention()).ok()
     }
 
     /// "Tune radio here" (T40.6): only the operator's action gets here (the menu of the waterfall). The rules of [`plan_tune`] decide; a
@@ -1239,10 +1232,7 @@ impl crate::app::CwApp {
         }
         let queue = self.state.sap.queue().view();
         let channel = queue.next_station().ok_or(TuneRefusal::NoTarget)?;
-        let rows = self
-            .state
-            .radar
-            .rows(self.state.stream_time_s, self.worker.is_some());
+        let rows = self.radar_rows();
         let far = self.ears_rows(&rows);
         rows.into_iter()
             .chain(far)
