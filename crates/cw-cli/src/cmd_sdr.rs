@@ -403,6 +403,9 @@ fn decode_receiver(a: &DecodeArgs) -> Result<()> {
         && t0.elapsed() < Duration::from_secs_f64(a.secs * 4.0 + 30.0)
     {
         let k = src.read(&mut buf);
+        if let Some(filled_s) = src.take_hole() {
+            eng.sound_hole(filled_s);
+        }
         if k == 0 {
             std::thread::sleep(Duration::from_millis(2));
             continue;

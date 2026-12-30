@@ -393,8 +393,8 @@ models_dir | 模型文件夹
 context_files | 上下文文件
 lm_path | 语言模型
 scp_path | 呼号库（MASTER.SCP）
-active_calls | 日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区帮助CW解码。
-active_calls_one | 日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区，接收单个电台时帮助CW解码。
+active_calls | 解码器还认识日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区用于CW解码。
+active_calls_one | 解码器还认识日常通联的呼号：{} 个（{}）。在Contest和DX以外的工作区，接收单个电台时用于CW解码。
 active_calls_bad | 无法使用 {}：解码器在没有日常通联呼号的情况下工作。
 cty_path | 国家与分区（cty.dat）
 lm_weight | 语言模型权重
@@ -866,7 +866,8 @@ retry_load | 重试
 sc_wf_speed | + / − 瀑布图速度
 sc_wf_zoom | Ctrl+↑/↓ 放大 / 缩小瀑布图
 sc_wf_move | Ctrl+←/→ 移动放大的瀑布图
-sc_wf_back | Ctrl+Home 瀑布图恢复所选范围
+app:sc_wf_back | Ctrl+Home 瀑布图恢复所选范围，“频段”模式下恢复整个波段
+web:sc_wf_back | Ctrl+Home 瀑布图恢复所选范围
 wf_speed_label | 速度
 wf_speed_unit | 行/秒
 wf_speed_tip | 瀑布图显示时，+ 和 − 更改速度
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | 170 Hz 的双音信号（mark 为较高的音，不自动反转�
 band_centre | 中心（kHz）
 band_centre_tip | 接收机覆盖的数据流中心。在 96 kS/s 下，可看到两侧约 45 kHz 以内的信号。
 band_status | 找到 {} 个 · 解码 {} 个
+band_seen | 显示 {}–{} kHz，宽 {} kHz
+band_back_to | 返回 {} kHz
 band_listening | 正在收听：{} kHz
 band_listen_stop | 停止
 band_click_tip | 点击图像或表中的信号即可收听。

@@ -10,7 +10,7 @@
 //! [`ContextBuf::in_parts`] it reads a transmission in short parts while that goes on, so that its text comes soon (T67.29).
 
 use crate::jobs::{AfterJobs, Step, MAX_PENDING};
-use crate::second::{dots, End, HeardCalls, Job, SecondReader, Sound, Trust};
+use crate::second::{dots, Border, End, HeardCalls, Job, SecondReader, Sound, Trust};
 use cw_core::consts::VOCAB;
 use cw_core::decoder::{ChannelMemory, Revision, Transmission};
 use cw_core::score::callsign_shaped;
@@ -88,6 +88,8 @@ pub const ROLLING_HORIZON_S: f64 = 12.0;
 const HORIZON_MARGIN_S: f64 = 0.25;
 /// Transmissions whose rows are kept for the caller (oldest dropped beyond this).
 pub const MAX_KEPT_ROWS: usize = 8;
+/// Ends of transmissions kept in [`Ends::joined`]; each is asked for soon after.
+const MAX_JOINED: usize = 8;
 /// Default beam width (prefixes kept per frame) of the revision search; see
 /// [`ContextBuf::search_width`].
 pub const DEFAULT_BEAM: usize = 16;
@@ -170,7 +172,9 @@ pub struct ContextBuf {
     out_seq: u64,
     /// Results that came back before an earlier one did, by number: the revision of a segment if any, and the channel time at
     /// which the transmission or segment ends.
-    finished: BTreeMap<u64, (Option<Revision>, f64)>,
+    finished: BTreeMap<u64, (Option<Revision>, f64, Border)>,
+    /// What is known about the words at the ends of the transmissions (see [`ContextBuf::word_end`]).
+    ends: Ends,
     /// End (channel time) of the last one released: everything before it is searched and handed out.
     settled_s: Option<f64>,
     /// The part of `settled_s` that [`ContextBuf::take`] has handed out with its revisions.
@@ -198,6 +202,43 @@ pub struct ContextBuf {
     earlier_from: u64,
 }
 
+/// Whether the word before the end of a transmission is over there ([`ContextBuf::word_end`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WordEnd {
+    Over,
+    /// The next text goes on with it.
+    GoesOn,
+    /// The next text will tell.
+    Waits,
+}
+
+/// The ends of transmissions whose last word may be the first piece of a callsign of a slow hand (T67.74).
+#[derive(Default)]
+struct Ends {
+    /// The time of the last row that came.
+    now_s: f64,
+    /// When the stretches begin that are searched and not released, in their order.
+    begins: VecDeque<f64>,
+    /// The end that waits for the next text, and until when that one has to begin (channel time).
+    waits: Option<(f64, f64)>,
+    /// The ends over which a word goes on, until somebody has asked for them; the oldest first.
+    joined: VecDeque<f64>,
+}
+
+impl Ends {
+    /// The next text in the order, which ends at `t_end`, has told `border`.
+    fn release(&mut self, t_end: f64, border: Border) {
+        self.begins.pop_front();
+        if let Some((end, _)) = self.waits.take().filter(|_| border.joined) {
+            self.joined.push_back(end);
+            if self.joined.len() > MAX_JOINED {
+                self.joined.pop_front();
+            }
+        }
+        self.waits = border.open_s.map(|until_s| (t_end, until_s));
+    }
+}
+
 /// What is searched, a transmission or one of its segments, and what the ordered release of the results needs to know about it.
 #[derive(Clone, Copy)]
 struct Tag {
@@ -220,8 +261,8 @@ struct Group {
     total: Option<usize>,
 }
 
-/// What the search of one transmission gives: its final text, and the revision if any.
-type Outcome = (Transmission, Option<Revision>);
+/// What the search of one transmission gives: its final text, the revision if any, and what the text tells about the words at its borders.
+type Outcome = (Transmission, Option<Revision>, Border);
 
 /// `log_softmax` of one frame of logits, appended to `out`.
 fn push_log_softmax(logits: &[f32], out: &mut Vec<f32>) {
@@ -265,6 +306,7 @@ impl ContextBuf {
             next_seq: 0,
             out_seq: 0,
             finished: BTreeMap::new(),
+            ends: Ends::default(),
             settled_s: None,
             handed_s: None,
             reported_s: None,
@@ -537,7 +579,8 @@ impl ContextBuf {
     /// Chooses where the beam search of a finished transmission runs: `true` on the calling
     /// thread (the revision is ready at once, no thread is spawned), `false` on its own thread.
     /// The default is `true` on `wasm` targets, where threads are not available, and `false`
-    /// elsewhere. The revisions and their order are the same either way.
+    /// elsewhere. The revisions are the same either way; with [`ContextBuf::rolling`] or
+    /// [`ContextBuf::in_parts`] their order is, too; whole transmissions come out as their searches end.
     pub fn inline(mut self, inline: bool) -> Self {
         self.jobs.set_inline(inline);
         self
@@ -546,6 +589,7 @@ impl ContextBuf {
     /// Feeds one output frame. `blank_run` is the number of blank frames up to and including this
     /// one (0 when the frame's best token is not blank).
     pub fn frame(&mut self, index: u64, logits: &[f32], blank_run: u64) {
+        self.ends.now_s = out_time(index);
         if self.rolling || self.parts {
             self.frame_rolling(index, logits, blank_run);
             return;
@@ -595,7 +639,7 @@ impl ContextBuf {
             });
         }
         let width = (beam, n_best);
-        let tag = self.tag(None, last);
+        let tag = self.tag(None, [start, last]);
         let done = self.jobs.submit_steps(tag, move || {
             let own = 0..rows.len() / VOCAB;
             search(&rows, own, scorer.as_ref(), [start, last], width, again)
@@ -603,8 +647,9 @@ impl ContextBuf {
         self.collect(done);
     }
 
-    /// The tag of the next search, of the rows up to `last`.
-    fn tag(&mut self, part: Option<(u64, usize)>, last: u64) -> Tag {
+    /// The tag of the next search, of the rows from `start` to `last`.
+    fn tag(&mut self, part: Option<(u64, usize)>, [start, last]: [u64; 2]) -> Tag {
+        self.ends.begins.push_back(out_time(start));
         let seq = self.next_seq;
         self.next_seq += 1;
         Tag {
@@ -645,6 +690,7 @@ impl ContextBuf {
             self.end_transmission(End::Stream);
         }
         self.wait();
+        self.ends.waits = None;
     }
 
     /// Waits for the searches that are still running.
@@ -694,19 +740,39 @@ impl ContextBuf {
         self.handed_s
     }
 
+    /// Whether the word before the end of a transmission at `t_end`, a time that [`ContextBuf::take_judged`] has told, is over there; it tells each word that goes on once.
+    /// It waits as long as the next text may begin in time or has done so and is not judged (T67.74).
+    pub(crate) fn word_end(&mut self, t_end: f64) -> WordEnd {
+        if let Some(i) = self.ends.joined.iter().position(|t| *t == t_end) {
+            self.ends.joined.remove(i);
+            return WordEnd::GoesOn;
+        }
+        let Some((_, until_s)) = self.ends.waits.filter(|w| w.0 == t_end) else {
+            return WordEnd::Over;
+        };
+        let open_s = || self.is_open().then(|| out_time(self.first()));
+        let next_s = self.ends.begins.front().copied().or_else(open_s);
+        if next_s.unwrap_or(self.ends.now_s) <= until_s {
+            return WordEnd::Waits;
+        }
+        self.ends.waits = None;
+        WordEnd::Over
+    }
+
     /// Puts the result of a transmission or segment in its place in the order and releases the results that are
     /// next: their revisions become ready for [`ContextBuf::take`], and `settled_s` moves to the
     /// end of the last of them.
-    fn release(&mut self, tag: Tag, rev: Option<Revision>) {
-        self.finished.insert(tag.seq, (rev, tag.t_end));
-        while let Some((rev, t_end)) = self.finished.remove(&self.out_seq) {
+    fn release(&mut self, tag: Tag, rev: Option<Revision>, border: Border) {
+        self.finished.insert(tag.seq, (rev, tag.t_end, border));
+        while let Some((rev, t_end, border)) = self.finished.remove(&self.out_seq) {
             self.out_seq += 1;
+            self.ends.release(t_end, border);
             self.revisions.extend(rev);
             self.settled_s = Some(self.settled_s.map_or(t_end, |s| s.max(t_end)));
         }
     }
 
-    fn keep(&mut self, tag: Tag, (t, rev): Outcome) {
+    fn keep(&mut self, tag: Tag, (t, rev, border): Outcome) {
         let Some((group, seg)) = tag.part else {
             if self.memory_on {
                 self.remember(&t);
@@ -714,12 +780,12 @@ impl ContextBuf {
             self.transmissions.push(t);
             // the revision of a whole transmission is out at once
             self.revisions.extend(rev);
-            self.release(tag, None);
+            self.release(tag, None, border);
             return;
         };
         // a segment: its revision is out when the earlier segments are, the transmission when all
         // segments are in
-        self.release(tag, rev);
+        self.release(tag, rev, border);
         self.group_mut(group).parts.push((seg, t));
         self.try_compose(group);
     }
@@ -727,7 +793,7 @@ impl ContextBuf {
     /// A search that panicked: no outcome for its transmission or segment.
     fn lose(&mut self, tag: Tag) {
         // no revision, but the later ones do not wait for it for ever
-        self.release(tag, None);
+        self.release(tag, None, Border::default());
         if let Some((group, _)) = tag.part {
             self.group_mut(group).lost += 1;
             self.try_compose(group);
@@ -999,7 +1065,7 @@ impl ContextBuf {
             sound.is_early(early);
         }
         let seg = self.seg_no;
-        let tag = self.tag(Some((self.group, seg)), last);
+        let tag = self.tag(Some((self.group, seg)), [start, last]);
         self.seg_no += 1;
         let mut later: Vec<f32> = Vec::new();
         if self.parts {
@@ -1154,9 +1220,9 @@ fn search(
             job.set_heard(all, [own.start > 0, own.end < rows.len() / VOCAB]);
             second_text(raw.clone(), start, last, rev, job)
         }
-        None => Step::Done(rev),
+        None => Step::Done((rev, Border::default())),
     };
-    rev.map(move |rev| {
+    rev.map(move |(rev, border)| {
         let text = match &rev {
             Some(r) => r.ctx.clone(),
             None => decode(&raw),
@@ -1166,24 +1232,25 @@ fn search(
             t_end: out_time(last),
             text,
         };
-        (t, rev)
+        (t, rev, border)
     })
 }
 
 /// The revision with the text of the second reading in place of the one of the context (`rev`), which becomes the first
-/// alternative; also when it is the greedy text, which is then confirmed. When there is no second text, `rev` stays, or gets only spaces.
+/// alternative; also when it is the greedy text, which is then confirmed. When there is no second text, `rev` stays, or gets only spaces. With what the text tells
+/// about the words at its borders.
 fn second_text(
     raw_tokens: Vec<u8>,
     start: u64,
     last: u64,
     rev: Option<Revision>,
     job: Job,
-) -> Step<Option<Revision>> {
+) -> Step<(Option<Revision>, Border)> {
     let now = (rev.as_ref()).map_or_else(|| raw_tokens.clone(), |r| r.ctx_tokens.clone());
     let first = decode(&now);
-    job.begin(now).map(move |read| {
-        let Some(read) = read else {
-            return rev;
+    job.start(now).map(move |told| {
+        let Some(read) = told.text else {
+            return (rev, told.border);
         };
         let (raw, ctx) = (decode(&raw_tokens), decode(&read.tokens));
         let mut alternatives: Vec<String> = Vec::new();
@@ -1195,7 +1262,7 @@ fn second_text(
                 alternatives.push(t);
             }
         }
-        Some(Revision {
+        let rev = Revision {
             t_start: out_time(start),
             t_end: out_time(last),
             raw,
@@ -1206,7 +1273,8 @@ fn second_text(
             ctx_times: read.times,
             second: read.second,
             apart: read.apart,
-        })
+        };
+        (Some(rev), told.border)
     })
 }
 
@@ -2686,6 +2754,63 @@ mod rolling_tests {
         }
     }
 
+    /// Whether a word is over at the end of a transmission is told when the next text has come, or could not come in time any more.
+    #[test]
+    fn the_end_of_a_word_that_may_go_on_waits_for_the_next_text() {
+        let open = |until_s: f64| Border {
+            open_s: Some(until_s),
+            joined: false,
+        };
+        let joined = Border {
+            open_s: None,
+            joined: true,
+        };
+        let begin = |buf: &mut ContextBuf, s: f64| buf.ends.begins.push_back(s);
+        // the first text ends at 10 s, and its last word may go on until 10.4 s
+        let first = |border: Border| {
+            let mut buf = rolling_buf();
+            begin(&mut buf, 5.0);
+            buf.release(fake_tag(0, 10.0), None, border);
+            buf.ends.now_s = 10.1;
+            buf
+        };
+        assert_eq!(first(Border::default()).word_end(10.0), WordEnd::Over);
+        let mut buf = first(open(10.4));
+        assert_eq!(buf.word_end(10.0), WordEnd::Waits);
+        assert_eq!(buf.word_end(8.0), WordEnd::Over, "another end");
+        // nothing has come
+        buf.ends.now_s = 10.5;
+        assert_eq!(buf.word_end(10.0), WordEnd::Over);
+        assert_eq!(buf.word_end(10.0), WordEnd::Over);
+        // the next text began in time and is not judged yet
+        for (border, want) in [(joined, WordEnd::GoesOn), (open(16.0), WordEnd::Over)] {
+            let mut buf = first(open(10.4));
+            begin(&mut buf, 10.3);
+            buf.ends.now_s = 15.0;
+            assert_eq!(buf.word_end(10.0), WordEnd::Waits);
+            buf.release(fake_tag(1, 15.0), None, border);
+            assert_eq!(buf.word_end(10.0), want);
+            let later = border.open_s.map_or(WordEnd::Over, |_| WordEnd::Waits);
+            assert_eq!(buf.word_end(15.0), later);
+        }
+        // it began too late
+        let mut buf = first(open(10.4));
+        begin(&mut buf, 10.5);
+        buf.ends.now_s = 12.0;
+        assert_eq!(buf.word_end(10.0), WordEnd::Over);
+        // the channel ends
+        let mut buf = first(open(10.4));
+        buf.finish();
+        assert_eq!(buf.word_end(10.0), WordEnd::Over);
+        // what nobody asks for does not grow
+        let mut ends = Ends::default();
+        for k in 0..100 {
+            ends.release(f64::from(k), joined);
+            ends.waits = Some((f64::from(k), 1e9));
+        }
+        assert_eq!(ends.joined.len(), MAX_JOINED);
+    }
+
     #[test]
     fn the_results_of_segments_are_released_in_segment_order_across_calls_of_take() {
         let mut buf = rolling_buf();
@@ -2693,20 +2818,31 @@ mod rolling_tests {
         // segment 1 comes back first: it waits for segment 0
         buf.keep(
             fake_tag(1, 20.0),
-            (fake_tx(10.0, 20.0), Some(fake_rev(10.0, 20.0))),
+            (
+                fake_tx(10.0, 20.0),
+                Some(fake_rev(10.0, 20.0)),
+                Border::default(),
+            ),
         );
         let mut out = Vec::new();
         buf.take(&mut out);
         assert!(out.is_empty());
         assert_eq!(buf.take_settled(), None);
         // segment 2 has no revision, still waits
-        buf.keep(fake_tag(2, 30.0), (fake_tx(20.0, 30.0), None));
+        buf.keep(
+            fake_tag(2, 30.0),
+            (fake_tx(20.0, 30.0), None, Border::default()),
+        );
         buf.take(&mut out);
         assert!(out.is_empty() && buf.take_settled().is_none());
         // segment 0 releases all three, in order
         buf.keep(
             fake_tag(0, 10.0),
-            (fake_tx(0.0, 10.0), Some(fake_rev(0.0, 10.0))),
+            (
+                fake_tx(0.0, 10.0),
+                Some(fake_rev(0.0, 10.0)),
+                Border::default(),
+            ),
         );
         buf.take(&mut out);
         let starts: Vec<f64> = out.iter().map(|r| r.t_start).collect();
@@ -2734,12 +2870,16 @@ mod rolling_tests {
         // the revision of the second one is out at once, but the text before it is not judged yet
         buf.keep(
             whole(1, 20.0),
-            (fake_tx(10.0, 20.0), Some(fake_rev(10.0, 20.0))),
+            (
+                fake_tx(10.0, 20.0),
+                Some(fake_rev(10.0, 20.0)),
+                Border::default(),
+            ),
         );
         buf.take(&mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(buf.take_judged(), None);
-        buf.keep(whole(0, 5.0), (fake_tx(0.0, 5.0), None));
+        buf.keep(whole(0, 5.0), (fake_tx(0.0, 5.0), None, Border::default()));
         assert_eq!(
             buf.take_judged(),
             None,
@@ -2752,7 +2892,10 @@ mod rolling_tests {
         assert!(is_at(buf.take_judged(), 20.0));
         assert_eq!(buf.take_judged(), None, "reported once");
         // a search that failed holds the later ones back no longer
-        buf.keep(whole(3, 40.0), (fake_tx(30.0, 40.0), None));
+        buf.keep(
+            whole(3, 40.0),
+            (fake_tx(30.0, 40.0), None, Border::default()),
+        );
         buf.lose(whole(2, 30.0));
         buf.take(&mut out);
         assert!(is_at(buf.take_judged(), 40.0));
@@ -2796,7 +2939,11 @@ mod rolling_tests {
         let mut buf = rolling_buf();
         buf.keep(
             fake_tag(1, 20.0),
-            (fake_tx(10.0, 20.0), Some(fake_rev(10.0, 20.0))),
+            (
+                fake_tx(10.0, 20.0),
+                Some(fake_rev(10.0, 20.0)),
+                Border::default(),
+            ),
         );
         buf.lose(fake_tag(0, 10.0));
         let mut out = Vec::new();
@@ -3597,12 +3744,20 @@ mod second_tests {
         let there = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
         for (rolling, parts) in [(false, false), (true, false), (false, true), (true, true)] {
             let how = |buf: ContextBuf| buf.rolling(rolling).in_parts(parts);
-            let want = channel(how(with_reader()), &sound, &chars, None);
+            let is_cut = rolling || parts;
+            // whole transmissions come out as their searches end, so their revisions are compared in the order of their beginnings; segments
+            // and parts keep the order of the sound, and that order is part of the test
+            let in_order = |mut got: (Vec<Revision>, Vec<Transmission>)| {
+                if !is_cut {
+                    got.0.sort_by(|a, b| a.t_start.total_cmp(&b.t_start));
+                }
+                got
+            };
+            let want = in_order(channel(how(with_reader()), &sound, &chars, None));
             assert!(want.0.len() >= 6 && want.0.iter().all(|r| r.second));
             assert_eq!(want.1.len(), 6);
             // an answer comes when so many blocks of 32 ms have passed; at 250 one is still open at the end, and it is made there. That long only
             // whole transmissions wait: the text of a segment or a part would come too late (`a_reading_that_comes_too_late_is_left_out_...`)
-            let is_cut = rolling || parts;
             for late in [1, 40, 250]
                 .into_iter()
                 .filter(|late| !is_cut || *late < 250)
@@ -3618,6 +3773,7 @@ mod second_tests {
                     }
                 });
                 assert!(made >= 3, "{made}");
+                let got = in_order(got);
                 assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling} {late}");
             }
             // nobody answers, and the desk is closed in the middle: no text is lost, and all that is not late then is read
@@ -3630,6 +3786,7 @@ mod second_tests {
                 }
             });
             assert!(!taken.is_empty());
+            let got = in_order(got);
             if !is_cut {
                 assert_eq!(format!("{got:?}"), format!("{want:?}"), "{rolling}");
                 continue;

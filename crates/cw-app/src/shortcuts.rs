@@ -864,19 +864,34 @@ mod tests {
     #[test]
     fn the_list_is_the_same_as_the_one_the_page_shows() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
-        for (name, strings) in [
-            ("shortcuts-pl.txt", &crate::strings::PL),
-            ("shortcuts-en.txt", &crate::strings::EN),
+        for (name, strings, band) in [
+            (
+                "shortcuts-pl.txt",
+                &crate::strings::PL,
+                ", w trybie „Pasmo” całe pasmo",
+            ),
+            (
+                "shortcuts-en.txt",
+                &crate::strings::EN,
+                ", in Band mode to the whole band",
+            ),
         ] {
             let want = std::fs::read_to_string(dir.join(name)).unwrap();
             // the page has the program-only lines out (the full window on top is a window of the system; the keys that tune the radio
-            // come to the page with FUNC2.11)
+            // come to the page with FUNC2.11), and its Ctrl+Home says nothing of the Band mode, which it has not
             let ours: String = list_text_in(strings, 10.0)
                 .lines()
                 .filter(|l| {
                     !["Ctrl+T ", "Ctrl+Enter ", "Ctrl+R "]
                         .iter()
                         .any(|k| l.starts_with(k))
+                })
+                .map(|l| {
+                    if l == strings.sc_wf_back {
+                        l.strip_suffix(band).unwrap()
+                    } else {
+                        l
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

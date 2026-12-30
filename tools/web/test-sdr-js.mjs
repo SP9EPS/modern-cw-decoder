@@ -1,5 +1,5 @@
 // T44.12: web/sdr.js, the dial typed, the audio body and the link against stand-ins. usage: node tools/web/test-sdr-js.mjs
-import { parseDial, dialText, dialForClick, parseAudio, parseClock, unixAt, awayBetween, Outage, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
+import { parseDial, dialText, dialForClick, parseAudio, parseClock, parseHoles, unixAt, awayBetween, Outage, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -115,6 +115,8 @@ check('and one or two between them', awayBetween(1000, pts, 5, 12) === 40 && awa
 const o = new Outage();
 const looks = [[false, 4.5, 5], [true, 4.5, 6], [true, 4.5, 40.5], [false, 5, 44.6], [false, 7.5, 44.8], [false, 8, 45.3]].map(([lost, at, wall]) => o.look(lost, at, wall, wall > 44.7 ? [{ t: 6, unix: 5043 }] : []));
 check('while it is away the clock of the computer counts, until the hours know it', looks.map((x) => x.toFixed(1)).join() === '0.0,1.0,35.5,39.1,0.0,0.0', looks.join());
+check('the header of the holes is read', JSON.stringify(parseHoles('12000:3.000 20000:0.100')) === '[{"sample":12000,"filled":3},{"sample":20000,"filled":0.1}]', JSON.stringify(parseHoles('12000:3.000 20000:0.100')));
+check('and nothing else is', [null, undefined, '', '5', 'a:b', '-1:2', '1:x'].every((x) => parseHoles(x).length === 0));
 const h = new SdrQueue(1000, 48000);
 const block = new Float32Array(2048);
 const clocked = (start, n, sample, unix) => ({ ...part(start, n), clock: { sample, unix } });

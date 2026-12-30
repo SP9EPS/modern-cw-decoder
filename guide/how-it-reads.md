@@ -37,7 +37,7 @@ transmission once more in your head before you answer. The program works in the 
 
 You never wait for the text: the first reading is on the screen at once, and the other two correct
 it in place. Changed letters and digits are underlined, and what stood there first is one hover away.
-Only a space that was moved has no mark.
+Only a space that was added, removed or moved has no mark.
 
 ## The second opinion
 
@@ -92,7 +92,8 @@ default in the Ragchew area) the text is corrected while the station is still se
 
 - **a model of how radio amateurs talk**: greetings, reports, names, rigs, weather, and a list of
   ordinary words and abbreviations;
-- **callsigns heard in the same conversation**;
+- **callsigns given in the same conversation**: one that comes again is more likely. A copy that is one letter wrong, or one dot or
+  dash, becomes the callsign that was given. When a slow hand leaves long pauses in a callsign (`SP 9XYZ`), it is written as one word;
 - **the second opinion**, which knows how radio amateurs talk, too, and also reads what was sent with a
   straight key or a bug. There the letters are often right and the spaces wrong. The second decoder fits
   itself to the hand it hears, and the language tells it where one word ends and the next begins.
@@ -129,6 +130,9 @@ Wrong characters per 100 in simulated conversations, about 27,000 characters in 
 
 The ordinary words gain. Names, towns and callsigns do not: of 2851 such words 358 were wrong before and 372 after. English conversations
 read as before: the text of all 1440 simulated ones was the same, letter for letter.
+
+Version 0.0.7 reads these names, towns and callsigns a little better: in other simulated conversations 1518 of 10,861 were wrong instead
+of 1597 (14.0 and 14.7 in 100).
 
 ## What each idea gave
 
@@ -170,9 +174,15 @@ from the Reverse Beacon Network, whose receivers all over Europe write down who 
 | **Callsigns of ordinary traffic.** The list of callsigns that contest programs use has only about half of the stations that one hears on an ordinary day. The decoder now knows 11,230 callsigns more. It also knows how often each callsign is on the air: when two of them sound almost alike, the busier one is more likely. | places in the text with the callsign of the station, right ones (1954 and 1973 places) | **70.4% → 76.0%** |
 | | the same, only stations that the contest list does not have | 47.9% → **69.6%** |
 | | recordings with the callsign of the station in the text, of 581 | 346 → **368** |
+| **Callsigns given in the conversation.** A callsign that was given before is more likely when it comes again. | places in the text with the callsign of the station, right ones (seven days, 7585 and 7728 places) | 76.5% → **77.9%** |
+| **A bad copy of a callsign that was given.** One letter wrong, or one dot or dash, and it becomes the callsign that was given. | the same (7728 and 7723 places) | 77.9% → **78.8%** |
+| **A callsign cut by a slow hand.** `SP 9XYZ` becomes `SP9XYZ`. | the same (7728 places) | 77.9% → **78.5%** |
+| **A general call sent in one go.** `CQCQDE` becomes `CQ CQ DE`. | glued calls left in the text | 208 → **11** |
+| **All of this together** (version 0.0.7 against 0.0.6) | places in the text with the callsign of the station, right ones (seven days, 7468 and 7713 places) | 67.4% → **79.5%** |
+| | the same, only stations that the contest list does not have | 51.0% → **72.0%** |
 
-The longer list works in CW while you listen to one station, outside the areas Contest and DX. A list helps only the stations that are
-on it: the others are read as before.
+The longer list works in CW, outside the areas Contest and DX (on the page not in IQ files). The callsigns given in the conversation and the slow hand work while you
+listen to one station; general calls are divided in **All**, too. A list helps only the stations that are on it: the others are read as before.
 
 ### On simulated signals
 
@@ -197,6 +207,8 @@ on it: the others are read as before.
 | **A second station within 50 Hz.** The second opinion takes less from the wrong station. | wrong characters where two stations send at once | 43.9% → **38.7%** |
 | **A station close beside yours, sending at the same time.** The second opinion takes it out of the sound before it reads. | wrong characters where both send, 8 to 35 Hz apart | 5921 → **1460** |
 | | the same, 35 to 150 Hz apart | 3476 → **1292** |
+| **Each channel stays with its station, in All** | wrong characters, a second station 15 to 60 Hz away | 5794 → **3702** |
+| | wrong characters, a caller within 50 Hz | 616 → **485** |
 | **QSO notes of one station** | values of the other station on the card | 1699 → **68** |
 | | right values on the card | 3549 → **5599** |
 | **Wait longer, correct better** (off by default) | wrong characters, conversations with one station | 1.61% → **1.53%** |
@@ -299,7 +311,8 @@ wrong. The second opinion moves it down by about 2 to 3 dB (signal to noise in 2
   do not expect. A new callsign, a special event station or a rare prefix is worth a second listen.
 - **In a conversation it sometimes spoils what was right.** A single letter may vanish (`DE DL1ABC K` becomes
   `DE DL1ABC`), two short words may grow together (`KIT ES` becomes `KITES`), and now and then a letter of
-  a callsign changes even on a strong signal.
+  a callsign changes even on a strong signal. When the two stations have callsigns that differ by one dot or dash, one of them may
+  take the place of the other. A callsign that is not in the list may be cut into one that is and a rest (`HI3R GY`).
 - **For contest exchanges the knowledge of conversations is no help.** With **Revise as it goes** on, one simulated
   test with serial numbers had a few more wrong characters than before (131 instead of 122, of 8529) and one five
   times larger a few fewer (589 instead of 603, of 41,705). That switch is meant for conversations.
@@ -328,11 +341,12 @@ The lines about the first letter, the callsigns heard lately, the glued words, t
 come from a quarter of the signals of two other half-hours of the same Saturday. The line about the newer network
 comes from the Sunday, compared with spots of the Reverse Beacon Network.
 
-**Ordinary traffic.** Whole bands from 160 to 15 m, recorded by the same receiver on four ordinary days in December 2026. For the second
+**Ordinary traffic.** Whole bands from 160 to 15 m, recorded by the same receiver on nine ordinary days in December 2026. For the second
 opinion: 172 recordings of nine and a half minutes from two of the days, every signal in them read by both versions of the program;
 another 24 recordings, full of interference, are not counted yet. For the list of callsigns: 581 recordings of up to two minutes from
-the other two days, without contests, each with one station that at least three receivers of the Reverse Beacon Network had heard there. The list itself
-was made from other days (15 October to 25 November 2026). A place counts when the callsign of the station stands in the text, right
+two other days, without contests, each with one station that at least three receivers of the Reverse Beacon Network had heard there. The list itself
+was made from other days (15 October to 25 November 2026). For the callsigns given in the conversation, the slow hand, the general calls and version 0.0.7 as a whole: 1967 such
+recordings (59 hours) from seven days, those two among them; each idea was tried on other recordings first and read these once. A place counts when the callsign of the station stands in the text, right
 or with a wrong letter or a wrong space.
 
 **Simulated signals.** Our simulator keys texts with a keyer, a paddle, a bug or a straight key at 8 to

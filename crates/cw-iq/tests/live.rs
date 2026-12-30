@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! T44.6: mode "Band" (`cw_iq::live`) against the file path, on synthetic scenes.
 
+use cw_engine::EngineEvent;
 use cw_iq::decode::{decode_tracks, mark_gaps, DecodeOptions, TxLine};
 use cw_iq::iqfile::{IqHeader, IqReader, IqWriter, SampleFormat};
 use cw_iq::live::{CloseReason, LiveBand, LiveConfig, LiveEvent};
@@ -288,6 +289,12 @@ fn a_gap_and_a_retune_end_the_tracks_and_the_band_goes_on() {
     for b in frames[cut..cut + 6 * 96_000].chunks(8192) {
         band.push(b, &mut out).unwrap();
     }
+    // T44.43: a word that was open at the gap is cut at its end, and the first one of a new track that begins in the middle of a transmission has no beginning
+    let cuts = |start: bool| {
+        let cut = |e: &&LiveEvent| matches!(e, LiveEvent::Engine(t) if matches!(t.event, EngineEvent::WordCut { start: s, .. } if s == start));
+        out.iter().filter(cut).count()
+    };
+    assert!(cuts(false) >= 1 && cuts(true) >= 1);
     band.retune(7_050_000.0, &mut out).unwrap();
     assert!(out.iter().any(|e| matches!(
         e,

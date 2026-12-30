@@ -48,6 +48,14 @@ impl cw_engine::AudioSource for Loop {
     fn is_finished(&self) -> bool {
         false
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 impl CwApp {

@@ -8,6 +8,9 @@ use std::collections::VecDeque;
 /// Not in the list.
 pub(super) const OUT: u32 = u32::MAX;
 
+/// A callsign with fewer signs is not put together from words: chance makes such ones.
+pub(super) const LEAST_CUT: usize = 5;
+
 /// The tokens of the digits.
 pub(super) const DIGITS: std::ops::Range<u8> = 28..38;
 
@@ -24,7 +27,18 @@ pub struct CallTree {
     equal: Chances,
     /// What the callsign that ends at a node weighs, 1 on the average; empty = each of them 1.
     weight: Vec<f64>,
+    /// Which nodes are, or lead to, callsigns that are on the air these weeks ([`CallTree::with_active`]); empty = nobody knows.
+    active: Vec<Active>,
     len: usize,
+}
+
+/// What a node is for the callsigns that are on the air these weeks.
+#[derive(Clone, Copy, Debug, Default)]
+struct Active {
+    /// One of them ends here.
+    is_one: bool,
+    /// One of them that has enough signs goes on from here.
+    leads: bool,
 }
 
 /// The chances of the steps through a [`CallTree`].
@@ -79,6 +93,38 @@ impl CallTree {
         tree.weight = weight;
         tree.equal = tree.chances([]);
         tree
+    }
+
+    /// The tree with a mark on the callsigns that are on the air these weeks ([`cw_lang::CallBook::active`]); the chances stay. Those that are not in it are left out.
+    pub fn with_active<'a>(mut self, calls: impl IntoIterator<Item = &'a str>) -> CallTree {
+        self.active = vec![Active::default(); self.node.len()];
+        for word in calls.into_iter().filter_map(code::tokens) {
+            let Some(node) = self.node_of(&word) else {
+                continue;
+            };
+            self.active[node as usize].is_one = true;
+            let mut k = node;
+            while k != 0 && word.len() >= LEAST_CUT {
+                k = self.up[k as usize];
+                self.active[k as usize].leads = true;
+            }
+        }
+        self
+    }
+
+    /// Whether the callsign (as tokens) is on the air these weeks.
+    pub(super) fn is_active(&self, word: &[u8]) -> bool {
+        let node = self.node_of(word).and_then(|k| self.active.get(k as usize));
+        node.is_some_and(|a| a.is_one)
+    }
+
+    /// Whether a callsign that is on the air these weeks, with [`LEAST_CUT`] signs or more, begins with the word (as tokens) and is longer.
+    pub(super) fn leads_to_active(&self, word: &[u8]) -> bool {
+        let step = |k: u32, t: &u8| Some(self.step(k, *t)).filter(|k| *k != OUT);
+        let node = (!self.active.is_empty() && !self.is_empty())
+            .then(|| word.iter().try_fold(0, step))
+            .flatten();
+        node.is_some_and(|k| self.active[k as usize].leads)
     }
 
     /// The same without the chances when all are equally likely, for a list of other words.
@@ -213,6 +259,16 @@ impl CallTree {
         self.node[k as usize].2.then_some(k)
     }
 
+    /// The word (tokens) that ends at a node.
+    pub(super) fn word_of(&self, node: u32) -> Vec<u8> {
+        let up = |k: &u32| Some(self.up[*k as usize]).filter(|k| *k != 0);
+        let mut out: Vec<u8> = std::iter::successors(Some(node).filter(|k| *k != 0), up)
+            .map(|k| self.token[k as usize])
+            .collect();
+        out.reverse();
+        out
+    }
+
     /// Whether the list has the callsign (as tokens).
     pub fn contains(&self, word: &[u8]) -> bool {
         self.node_of(word).is_some()
@@ -268,6 +324,30 @@ mod tests {
             p *= c.step(k);
         }
         p * c.ends(k)
+    }
+
+    #[test]
+    fn the_tree_knows_which_callsigns_are_on_the_air() {
+        let calls = ["SP9XYZ", "SP9X", "K1ABC", "K1AB", "OK1VWX"];
+        let t = CallTree::new(calls).with_active(["SP9X", "K1ABC", "G4JKL", "k1ab"]);
+        for (call, active) in calls.into_iter().zip([false, true, true, true, false]) {
+            assert_eq!(t.is_active(&word(call)), active, "{call}");
+        }
+        assert!(!t.is_active(&word("G4JKL")) && !t.is_active(&word("K1A")));
+        // the start of one with five signs at least, not the whole of it
+        for (start, leads) in [
+            ("K", true),
+            ("K1AB", true),
+            ("K1ABC", false),
+            ("SP9", false),
+        ] {
+            assert_eq!(t.leads_to_active(&word(start)), leads, "{start}");
+        }
+        assert!(!t.leads_to_active(&word("OK1")) && !t.leads_to_active(&word("K1Q")));
+        // without the list nobody knows
+        let t = CallTree::new(calls);
+        assert!(!t.is_active(&word("K1ABC")) && !t.leads_to_active(&word("K1")));
+        assert!(!CallTree::default().leads_to_active(&word("K1")));
     }
 
     #[test]

@@ -1138,3 +1138,165 @@ fn a_word_that_the_program_cuts_is_no_callsign_and_its_text_stays() {
         "the test must hear cut callsigns: {wrong_before}"
     );
 }
+
+/// The callsigns that `ev` names, raw and final.
+fn named(ev: &[EngineEvent]) -> Vec<String> {
+    let of = |e: &EngineEvent| match e {
+        EngineEvent::CallCandidate(c) => vec![c.text.clone()],
+        EngineEvent::FinalText { calls, .. } => calls.iter().map(|c| c.text.clone()).collect(),
+        _ => vec![],
+    };
+    ev.iter().flat_map(of).collect()
+}
+
+/// How many letters the first word has whose beginning the program did not hear (0: it is whole).
+fn letters_without_a_beginning(ev: &[EngineEvent]) -> usize {
+    let start = |e: &&EngineEvent| matches!(e, EngineEvent::WordCut { start: true, .. });
+    ev.iter().filter(start).count().saturating_sub(1)
+}
+
+/// T67.69: `SP9ABC` whose first letter was sent before the Start or before the sound of a channel of "Wiele" stood on the list as `P9ABC`.
+#[test]
+fn a_first_word_without_its_beginning_is_no_callsign_and_its_text_stays() {
+    for wpm in [18.0, 25.0, 35.0] {
+        let dot = 1.2 / wpm;
+        let (audio, marks) = clip(Fist::machine(wpm), "SP9ABC TEST DE DL1XYZ TEST", 25.0, 3);
+        let from = |t: f64| &audio[(t * 8000.0) as usize..];
+        for second in [None, opinion(4)] {
+            let mut cfg = config("models/cw-v1-s-v7", second);
+            // the letter S is three dots: cut in it, and in the space after it
+            for at in [marks[1].t_on + 0.5 * dot, marks[2].t_off + 1.5 * dot] {
+                let ev = read_until(&cfg, from(at), Ends::Sound);
+                let tokens: Vec<u8> = chars(&ev).iter().map(|c| c.token).collect();
+                let text = cw_core::token::decode(&tokens);
+                assert!(text.contains("P9ABC"), "the text stays: {text}");
+                assert!(letters_without_a_beginning(&ev) >= 5, "{wpm} WPM: {text}");
+                let calls = named(&ev);
+                assert!(calls.contains(&"DL1XYZ".to_string()), "{calls:?}");
+                assert!(calls.iter().all(|c| c == "DL1XYZ"), "{wpm} WPM: {calls:?}");
+            }
+            // a clear gap before it: the word is whole, though it is the first
+            let ev = read_until(&cfg, from(marks[0].t_on - 9.0 * dot), Ends::Sound);
+            assert_eq!(letters_without_a_beginning(&ev), 0, "{wpm} WPM");
+            assert!(named(&ev).contains(&"SP9ABC".to_string()));
+            // both ends of the same word are missing
+            let end = (marks[19].t_off * 8000.0) as usize; // in the letter C
+            let first = ((marks[1].t_on + 0.5 * dot) * 8000.0) as usize;
+            let ev = read_until(&cfg, &audio[first..end], Ends::Mode);
+            assert_eq!(named(&ev), Vec::<String>::new(), "{wpm} WPM");
+            // "Jeden" to "Wiele" two seconds after the middle of the first letter
+            cfg.mode = Mode::Multi { max_channels: 4 };
+            let mut e = Engine::new(EngineConfig {
+                mode: Mode::Fixed { freq_hz: 900.0 },
+                ..cfg.clone()
+            })
+            .unwrap();
+            let mut ev = Vec::new();
+            let change = ((marks[1].t_on + 0.5 * dot + 2.0) * 8000.0) as usize;
+            for b in blocks(&audio[..change]) {
+                e.push_audio(b, &mut ev);
+            }
+            ev.clear();
+            e.end_here();
+            e.set_mode(cfg.mode.clone(), &mut ev);
+            for b in blocks(&audio[change..]) {
+                e.push_audio(b, &mut ev);
+            }
+            e.finish(&mut ev);
+            let calls = named(&ev);
+            assert!(calls.contains(&"DL1XYZ".to_string()), "{calls:?}");
+            assert!(calls.iter().all(|c| c == "DL1XYZ"), "{wpm} WPM: {calls:?}");
+        }
+    }
+}
+
+/// A slow hand waits inside its callsign: the text, the final text and the callsigns have it whole and once, also when the pause has ended a transmission (the last of the three). Without the list of
+/// the stations on the air nothing is put together.
+#[test]
+fn a_callsign_that_a_slow_hand_cuts_is_one_in_the_text_and_in_the_final_text() {
+    let list = b"# Test, 1 May to 2 June 2026.\n* 1\nK1ABC 40\nK9XYZ 40\n";
+    for (pause_s, snr_db) in [(1.0, 12.0), (1.15, 12.0), (1.15, -3.0)] {
+        let hand = |text: &str| {
+            let (audio, marks) = clip(
+                sample_fist(FistKind::Paddle, 18.0, &mut Rng::from_seed(5)),
+                text,
+                snr_db,
+                5,
+            );
+            let at = |s: f64| (s * 8000.0) as usize;
+            let on_air = at(marks[0].t_on)..at(marks[marks.len() - 1].t_off + pause_s);
+            (audio, on_air)
+        };
+        let (first, of_first) = hand("DE K9");
+        let (second, of_second) = hand("XYZ K9XYZ =");
+        let audio = [&first[..of_first.end], &second[of_second.start..]].concat();
+        let read = |cfg: EngineConfig| {
+            let ev = run_in_parts(cfg, &audio);
+            let (chars, calls) = final_text(&ev);
+            let text = words(&cw_core::decoder::chars_to_string(&chars));
+            let calls: Vec<String> = calls.into_iter().map(|c| c.0).collect();
+            (words(&shown(&ev)), text, calls)
+        };
+        let cfg = talk(in_parts());
+        let (on_screen, text, calls) = read(with_list(&cfg, "slow", list));
+        let want = "DE K9XYZ K9XYZ =";
+        assert_eq!(
+            (on_screen.as_str(), text.as_str()),
+            (want, want),
+            "{pause_s} {snr_db}"
+        );
+        assert!(
+            calls.iter().all(|c| c == "K9XYZ") && !calls.is_empty(),
+            "{calls:?}"
+        );
+        // on the screen a silence without a space is no gap today
+        let (_, text, _) = read(cfg);
+        assert_eq!(text, "DE K9 XYZ K9XYZ =");
+    }
+}
+
+/// Where the rules of T67.73b and T67.74 meet: a slow hand cuts a callsign that was given before, and one letter of the rest is read wrong. The text
+/// before it is long enough to be cut into segments. Nothing is lost and the text comes once, whether the program repairs the callsign or leaves it.
+#[test]
+fn a_given_callsign_that_is_cut_and_has_a_wrong_letter_loses_nothing() {
+    const BEFORE: &str = "K1ABC DE K9XYZ K9XYZ = MY NAME IS JOHN AND THE RIG HERE IS A SMALL KIT =";
+    let list = b"# Test, 1 May to 2 June 2026.\n* 1\nK1ABC 40\nK9XYZ 40\n";
+    let hand = |text: &str, pause_s: f64| {
+        let fist = sample_fist(FistKind::Paddle, 18.0, &mut Rng::from_seed(5));
+        let (audio, marks) = clip(fist, text, 12.0, 5);
+        let at = |s: f64| (s * 8000.0) as usize;
+        let on_air = at(marks[0].t_on)..at(marks[marks.len() - 1].t_off + pause_s);
+        (audio, on_air)
+    };
+    // the hand sends `head`, waits, and goes on with `rest`: the text on the screen and the final one, after BEFORE
+    let read = |head: &str, rest: &str, pause_s: f64| {
+        let (first, of_first) = hand(BEFORE, pause_s);
+        let (second, of_second) = hand(head, pause_s);
+        let (third, of_third) = hand(&format!("{rest} K9XYZ = K"), pause_s);
+        let audio = [
+            &first[..of_first.end],
+            &second[of_second],
+            &third[of_third.start..],
+        ]
+        .concat();
+        let ev = run_in_parts(with_list(&talk(in_parts()), "rules5", list), &audio);
+        let (chars, _) = final_text(&ev);
+        let text = words(&cw_core::decoder::chars_to_string(&chars));
+        let after = |t: &str| t.strip_prefix(BEFORE).map(str::trim).map(String::from);
+        (after(&words(&shown(&ev))), after(&text))
+    };
+    let both = |t: &str| (Some(t.to_string()), Some(t.to_string()));
+    // K9XYZ with G in place of Z, a dot more: after a short wait the callsign is put together and put right,
+    assert_eq!(read("DE K9X", "YG", 0.6), both("DE K9XYZ K9XYZ = K"));
+    // after a longer one it stays as it was heard
+    assert_eq!(read("DE K9X", "YG", 1.0), both("DE K9X YG K9XYZ = K"));
+    // The wrong letter alone after the wait. Today T67.73 completes `K9XY` and the G stays beside it, `K9XYZ G`: a fault, one letter that was
+    // sent shows twice. Without that rule the text is as heard. Either way no word is lost.
+    let (screen, text) = read("DE K9XY", "G", 1.0);
+    assert_eq!(screen, text);
+    let text = text.unwrap_or_default();
+    assert!(
+        ["DE K9XY G K9XYZ = K", "DE K9XYZ G K9XYZ = K"].contains(&text.as_str()),
+        "{text}"
+    );
+}

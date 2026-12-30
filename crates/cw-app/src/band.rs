@@ -17,7 +17,7 @@ use cw_iq::trackdec::TrackContext;
 use cw_sdr::band::BandRunner;
 use cw_sdr::rx::{OVERLOAD_HOLD, OVERLOAD_PEAK};
 use cw_sdr::{Command, CountersSnapshot, LinkState, Receiver, Settings};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver as CmdRx, Sender};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ pub const ROW_HZ: f64 = 10.0;
 pub const KEEP_ROWS: usize = 600;
 /// Rows that wait for the window at most (the window is not drawing, e.g. minimised): the oldest go.
 const PENDING_ROWS: usize = 1200;
+/// Of the rows that wait only so many, the newest, keep every bin of the spectrum: 2.6 MB at 384 kHz. A window that is drawn takes them long before.
+const PENDING_BINS: usize = 40;
 /// Tracks the table keeps: the ended ones go first when there are more.
 pub const KEEP_TRACKS: usize = 64;
 /// The longest text kept of a track, characters: all its overs together, the oldest characters go first (SPEC, the table of signals).
@@ -76,6 +78,47 @@ pub struct TrackEntry {
     pub t_text: f64,
     /// Its last word is still being sent ([`cw_lang::wordfeed::WordEnds`], the rule of the transcript: a space or a silence ends it).
     pub word_open: bool,
+    /// The words of `text` that the program could not hear whole (`EngineEvent::WordCut`, T67.69), as byte ranges: without a beginning the first one of a
+    /// decoder, without an end the last one of a decoder that was taken away inside it (a stronger station, a gap, the end of a segment). Both may stand
+    /// in the middle of the text, as a track goes on in a new decoder. They are never callsigns.
+    pub cut: Vec<std::ops::Range<usize>>,
+}
+
+/// One character of the end of the text of a track.
+struct TailChar {
+    /// The time by which a revision finds it, seconds of the stream.
+    t: f64,
+    /// When it was sent as far as is known: the time of the second opinion when it gave one, else `t`.
+    sent: f64,
+    text: String,
+    /// Its word has no end: the decoder was taken away while the station was sending it.
+    no_end: bool,
+    /// The space between the words of two decoders of a track: no revision takes it away or goes past it.
+    border: bool,
+}
+
+impl TailChar {
+    fn new(t: f64, text: String) -> Self {
+        Self {
+            t,
+            sent: t,
+            text,
+            no_end: false,
+            border: false,
+        }
+    }
+
+    fn is_space(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// The first word of a decoder that began without its beginning: the times of its first and of its last letter so far.
+struct CutWord {
+    from: f64,
+    to: f64,
+    /// The decoder is still the one of the word, so another event of it moves `to`.
+    open: bool,
 }
 
 /// The table of signals, built from the events of the decoder.
@@ -84,7 +127,11 @@ pub struct TrackTable {
     entries: BTreeMap<u32, TrackEntry>,
     /// The end of the text of each track, character by character with its time: what a revision or the finished text of a transmission
     /// replaces. The text of the entry ends with it.
-    tails: BTreeMap<u32, Vec<(f64, String)>>,
+    tails: BTreeMap<u32, Vec<TailChar>>,
+    /// The cut first words of the decoders of each track.
+    cuts: BTreeMap<u32, Vec<CutWord>>,
+    /// The tracks that another decoder took and that gave no letter since.
+    fresh: BTreeSet<u32>,
     /// Whether the last word of each track is still being sent.
     ends: cw_lang::wordfeed::WordEnds,
     /// The first error of a decoder that stopped (FUNC7.8): every track has its own engine, one message is enough for all of them.
@@ -117,21 +164,14 @@ impl TrackTable {
                     text: String::new(),
                     t_text: 0.0,
                     word_open: false,
+                    cut: Vec::new(),
                 });
-                // a track that went on after a segment (or was skipped before) is decoded now
+                // a track that was skipped or ended before is decoded now
                 e.state = TrackState::Decoding;
-                self.ends.end_word(*track);
                 e.bb_hz = *bb_hz;
                 e.rf_hz = *rf_hz;
                 e.snr_db = *snr_db;
-                // a new decoder knows nothing of the text before it: a space keeps its first word off the last one
-                if !e.text.is_empty() && !e.text.ends_with(' ') {
-                    let tail = self.tails.entry(*track).or_default();
-                    let at = tail.last().map_or(*t_first, |(t, _)| *t);
-                    tail.push((at, " ".to_string()));
-                    e.text.push(' ');
-                    cut_front(&mut e.text, KEEP_TEXT);
-                }
+                self.next_decoder(*track);
             }
             LiveEvent::Moved {
                 track,
@@ -150,13 +190,24 @@ impl TrackTable {
                         if let Some(e) = self.entries.get_mut(&t.track) {
                             let text = chars_to_string(std::slice::from_ref(ch));
                             self.ends.push(t.track, ch);
-                            e.text.push_str(&text);
+                            let tail = self.tails.entry(t.track).or_default();
                             if !text.trim().is_empty() {
                                 e.t_text = t.time_s;
+                                // the decoder knows nothing of the text before it: a space keeps its first word off the last one there
+                                if self.fresh.remove(&t.track) && !e.text.is_empty() {
+                                    if !e.text.ends_with(' ') {
+                                        let at = tail.last().map_or(e.t_first, |c| c.t);
+                                        tail.push(TailChar::new(at, " ".to_string()));
+                                        e.text.push(' ');
+                                    }
+                                    if let Some(space) = tail.last_mut() {
+                                        space.border = true;
+                                    }
+                                }
                             }
+                            e.text.push_str(&text);
                             cut_front(&mut e.text, KEEP_TEXT);
-                            let tail = self.tails.entry(t.track).or_default();
-                            tail.push((ch.time_s, text));
+                            tail.push(TailChar::new(ch.time_s, text));
                             if tail.len() > KEEP_TEXT {
                                 tail.drain(..tail.len() - KEEP_TEXT);
                             }
@@ -168,6 +219,7 @@ impl TrackTable {
                         t_end,
                         raw_tokens,
                         ctx_tokens,
+                        ctx_times,
                         ..
                     } => {
                         if let Some(e) = self.entries.get_mut(&t.track) {
@@ -176,7 +228,34 @@ impl TrackTable {
                             let new = ctx_tokens
                                 .iter()
                                 .map(|&k| cw_core::token::token_str(k).unwrap_or("?").to_string());
-                            revise_tail(e, tail, (*t_start, *t_end), spaced, new);
+                            revise_tail(e, tail, (*t_start, *t_end), spaced, new, ctx_times);
+                        }
+                    }
+                    // the decoder is taken away inside its last word
+                    EngineEvent::WordCut { start: false, .. } => {
+                        if let Some(tail) = self.tails.get_mut(&t.track) {
+                            end_is_missing(tail);
+                        }
+                    }
+                    // said before the first letter of the word and after every one
+                    EngineEvent::WordCut {
+                        time_s,
+                        start: true,
+                        ..
+                    } => {
+                        let cuts = self.cuts.entry(t.track).or_default();
+                        match cuts.last_mut().filter(|c| c.open) {
+                            Some(c) => c.to = c.to.max(*time_s),
+                            None => {
+                                // what left the text is not looked for any more
+                                let kept = self.tails.get(&t.track).and_then(|v| v.first());
+                                cuts.retain(|c| kept.is_some_and(|k| c.to + EPS_S >= k.sent));
+                                cuts.push(CutWord {
+                                    from: *time_s,
+                                    to: *time_s,
+                                    open: true,
+                                });
+                            }
                         }
                     }
                     EngineEvent::DecoderStopped(e) => {
@@ -201,9 +280,15 @@ impl TrackTable {
                         if !text.is_empty() {
                             let tail = self.tails.entry(*track).or_default();
                             let new = text.chars().map(String::from);
-                            revise_tail(e, tail, (last.t_start, last.t_end), false, new);
+                            // nothing of this decoder comes after it: its last letters may be later than the time it says it ended
+                            let span = (last.t_start, f64::INFINITY);
+                            revise_tail(e, tail, span, false, new, &[]);
                         }
                     }
+                }
+                // the same track goes on in a new decoder, which is not said to be opened
+                if *reason == CloseReason::Segment {
+                    self.next_decoder(*track);
                 }
             }
             LiveEvent::Skipped {
@@ -221,6 +306,7 @@ impl TrackTable {
                     text: String::new(),
                     t_text: 0.0,
                     word_open: false,
+                    cut: Vec::new(),
                 });
                 if e.state != TrackState::Decoding {
                     e.state = TrackState::Skipped;
@@ -229,6 +315,15 @@ impl TrackTable {
             LiveEvent::Gap { .. } | LiveEvent::Retune { .. } | LiveEvent::RttyInfo { .. } => {}
         }
         self.trim();
+    }
+
+    /// Another decoder takes `track`: the word that stands there is over, and its first letter begins another one.
+    fn next_decoder(&mut self, track: u32) {
+        self.ends.end_word(track);
+        if let Some(c) = self.cuts.get_mut(&track).and_then(|v| v.last_mut()) {
+            c.open = false;
+        }
+        self.fresh.insert(track);
     }
 
     /// Keeps [`KEEP_TRACKS`] entries: the ended ones, oldest first, go before the running ones.
@@ -244,6 +339,8 @@ impl TrackTable {
                 Some(id) => {
                     self.entries.remove(&id);
                     self.tails.remove(&id);
+                    self.cuts.remove(&id);
+                    self.fresh.remove(&id);
                     self.ends.forget(id);
                 }
                 None => break,
@@ -261,6 +358,14 @@ impl TrackTable {
         let mut v: Vec<TrackEntry> = self.entries.values().cloned().collect();
         for e in &mut v {
             e.word_open = e.state == TrackState::Decoding && self.ends.is_open(e.id);
+            let Some(tail) = self.tails.get(&e.id) else {
+                continue;
+            };
+            let starts = self.cuts.get(&e.id).into_iter().flatten();
+            e.cut = starts
+                .filter_map(|c| cut_range(&e.text, tail, c))
+                .chain(endless(&e.text, tail))
+                .collect();
         }
         v.sort_by(|a, b| {
             (a.state != TrackState::Decoding)
@@ -292,40 +397,128 @@ impl TrackTable {
     }
 }
 
+/// Two times that are nearer than this are the same.
+const EPS_S: f64 = 1e-6;
+
+/// The characters of `tail` of the decoder that wrote at time `t`: the last one whose first letter is not later. The times of two decoders of a
+/// track may overlap (the finished text of a segment begins before the last letter of the segment before it), so a time alone does not say
+/// which characters it means. The spaces between the decoders belong to none.
+fn decoder_of(tail: &[TailChar], t: f64) -> std::ops::Range<usize> {
+    let mut end = tail.len();
+    for (i, space) in tail.iter().enumerate().rev().filter(|(_, c)| c.border) {
+        // (a decoder whose letters a revision took away began right after the space)
+        let began = tail[i + 1..end]
+            .iter()
+            .find(|c| !c.is_space())
+            .map_or(space.t + 2.0 * EPS_S, |c| c.t);
+        if began <= t + EPS_S {
+            return i + 1..end;
+        }
+        end = i;
+    }
+    0..end
+}
+
+/// Where the cut word `c` stands in `text`, which ends with `tail`: the first word from its first letter on, when it begins within the time of the cut
+/// one. A revision that wrote another word there, or took it away, leaves nothing to mark.
+fn cut_range(text: &str, tail: &[TailChar], c: &CutWord) -> Option<std::ops::Range<usize>> {
+    let from = decoder_of(tail, c.from).start;
+    let first = from
+        + tail[from..]
+            .iter()
+            .position(|x| x.t >= c.from - EPS_S && !x.is_space())?;
+    if tail[first].sent > c.to + EPS_S {
+        return None;
+    }
+    let after: usize = tail[first..].iter().map(|x| x.text.len()).sum();
+    // (the text can be cut inside the word: then its rest is the first word)
+    let at = text.len().saturating_sub(after);
+    let start = text.get(..at)?.rfind(' ').map_or(0, |i| i + 1);
+    let end = text[at..].find(' ').map_or(text.len(), |i| at + i);
+    (start < end).then_some(start..end)
+}
+
+/// The last word of `tail` has no end.
+fn end_is_missing(tail: &mut [TailChar]) {
+    let last = tail.iter_mut().rev().skip_while(|c| c.is_space());
+    last.take_while(|c| !c.is_space())
+        .for_each(|c| c.no_end = true);
+}
+
+/// The words of `text`, which ends with `tail`, that have no end.
+fn endless(text: &str, tail: &[TailChar]) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut after: usize = tail.iter().map(|x| x.text.len()).sum();
+    for x in tail {
+        let from = text.len().checked_sub(after);
+        after -= x.text.len();
+        // (the tail may be longer than the text: then its first characters stand nowhere)
+        let Some(from) = from.filter(|_| x.no_end) else {
+            continue;
+        };
+        let to = text.len() - after;
+        match out.last_mut() {
+            Some(word) if word.end == from => word.end = to,
+            _ => out.push(from..to),
+        }
+    }
+    out
+}
+
 /// The text of a revision in the end of the text of a track: the characters of `tail` from `t_start` to `t_end` are replaced by
 /// `new`, each with the time of the character it replaces (the last one's when the text got longer, `t_start` when nothing stood
-/// there); the characters before and after keep theirs. A space in front that is no part of the revised text (`spaced` is false) stays: it is the
+/// there); the characters before and after keep theirs. Only the characters of one decoder are replaced ([`decoder_of`] with `t_end`). A space in front that is no part of the revised text (`spaced` is false) stays: it is the
 /// one of the long pause before, with the time of the first letter. An empty text takes the characters away. The text of `e` is what stood before
-/// the tail and the new tail. Nothing happens when the text of `e` and the tail do not end the same.
+/// the tail and the new tail. `sent` are the times of the characters of `new` where the revision knows them. When the last word there had no end, the last
+/// one of `new` has none. Nothing happens when the text of `e` and the tail do not end the same.
 fn revise_tail(
     e: &mut TrackEntry,
-    tail: &mut Vec<(f64, String)>,
+    tail: &mut Vec<TailChar>,
     (t_start, t_end): (f64, f64),
     spaced: bool,
     new: impl Iterator<Item = String>,
+    sent: &[f64],
 ) {
-    const EPS: f64 = 1e-6;
-    let old: String = tail.iter().map(|(_, c)| c.as_str()).collect();
+    let old: String = tail.iter().map(|c| c.text.as_str()).collect();
     // the text is cut from the front at [`KEEP_TEXT`] characters and the tail may be longer than that: then nothing stands before it
     let head = match e.text.strip_suffix(old.as_str()) {
         Some(head) => head,
         None if old.ends_with(e.text.as_str()) => "",
         None => return,
     };
-    let mut first = tail.partition_point(|(t, _)| *t < t_start - EPS);
-    let last = tail.partition_point(|(t, _)| *t <= t_end + EPS);
-    if !spaced && first < last && tail[first].1 == " " {
+    let own = decoder_of(tail, t_end);
+    let mut first = own.start + tail[own.clone()].partition_point(|c| c.t < t_start - EPS_S);
+    let last = own.start + tail[own].partition_point(|c| c.t <= t_end + EPS_S);
+    if !spaced && first < last && tail[first].text == " " {
         first += 1;
     }
-    let times: Vec<f64> = tail[first..last].iter().map(|(t, _)| *t).collect();
+    let new: Vec<String> = new.collect();
+    let old = &tail[first..last];
+    // the finished text of a transmission is mostly the text that stands there: nothing new is known of its characters
+    if old.iter().map(|c| &c.text).eq(new.iter()) && sent.is_empty() {
+        return;
+    }
+    let times: Vec<f64> = old.iter().map(|c| c.t).collect();
     let fallback = times.last().copied().unwrap_or(t_start);
-    let new: Vec<(f64, String)> = new
+    let no_end = old.iter().any(|c| c.no_end);
+    let mut new: Vec<TailChar> = new
+        .into_iter()
         .enumerate()
-        .map(|(i, text)| (times.get(i).copied().unwrap_or(fallback), text))
+        .map(|(i, text)| {
+            let t = times.get(i).copied().unwrap_or(fallback);
+            let sent = sent.get(i).copied().unwrap_or(t);
+            TailChar {
+                sent,
+                ..TailChar::new(t, text)
+            }
+        })
         .collect();
+    if no_end {
+        end_is_missing(&mut new);
+    }
     tail.splice(first..last, new);
     let mut text = head.to_string();
-    text.extend(tail.iter().map(|(_, c)| c.as_str()));
+    text.extend(tail.iter().map(|c| c.text.as_str()));
     e.text = text;
     cut_front(&mut e.text, KEEP_TEXT);
 }
@@ -422,6 +615,7 @@ impl BandRun {
         let mut cfg = LiveConfig::new(settings.sample_rate, Some(settings.center_hz));
         cfg.max_tracks = max_tracks.clamp(1, 32);
         cfg.row_hz = ROW_HZ;
+        cfg.row_bins = true;
         cfg.mean_s = cw_lang::cqplace::ROW_S;
         cfg.rtty = rtty;
         let source = match context {
@@ -730,6 +924,7 @@ fn run(
                 while v.rows.len() > PENDING_ROWS {
                     v.rows.pop_front();
                 }
+                drop_old_bins(&mut v.rows);
                 v.geometry = geometry;
                 v.readings.append(&mut pending);
                 if v.readings.len() > PENDING_READINGS {
@@ -767,6 +962,17 @@ fn run(
     }
     let mut last = Vec::new();
     let _ = runner.finish(&mut last);
+}
+
+/// Takes the bins from the rows that wait too long for the window ([`PENDING_BINS`]).
+fn drop_old_bins(rows: &mut VecDeque<WaterRow>) {
+    let old = rows.len().saturating_sub(PENDING_BINS);
+    // (the ones before were done when they grew old)
+    for r in rows.iter_mut().take(old).rev() {
+        if r.bins.take().is_none() {
+            break;
+        }
+    }
 }
 
 /// Takes one event of the decoder into the readings: a character of a track goes to its transmission with the track's radio frequency
@@ -1113,6 +1319,29 @@ mod tests {
         assert_eq!(t.list()[0].state, TrackState::Broken);
     }
 
+    /// T67.69d: nobody says that the next segment of a track is opened; the words of the two decoders are two words all the same.
+    #[test]
+    fn a_new_segment_begins_a_new_word() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        typed(1, "CQ DE SP9ABC", 10.0)
+            .iter()
+            .for_each(|e| t.apply(e));
+        assert!(t.list()[0].word_open);
+        let last = finished(1, 9.8, 13.4, "CQ DE SP9ABC");
+        t.apply(&closed(1, CloseReason::Segment, vec![last]));
+        assert!(!t.list()[0].word_open);
+        assert_eq!(t.list()[0].text, "CQ DE SP9ABC");
+        // the new decoder begins inside the next callsign: that is another word, and it has no beginning
+        typed_cut(1, "9ABC SP9ABC", 14.0)
+            .iter()
+            .for_each(|e| t.apply(e));
+        let last = finished(1, 13.8, 17.4, "9ABC SP9ABC");
+        t.apply(&closed(1, CloseReason::Ended, vec![last]));
+        let text = "CQ DE SP9ABC 9ABC SP9ABC";
+        assert_eq!(cut_words(&t), (text.into(), vec!["9ABC".to_string()]));
+    }
+
     #[test]
     fn a_long_text_keeps_its_end_whole_characters() {
         let mut s = "ąęć".repeat(200);
@@ -1384,6 +1613,434 @@ mod tests {
         b.finish(&mut out).unwrap();
         out.drain(..).for_each(|e| table.apply(&e));
         table.list()
+    }
+
+    fn word_cut(track: u32, time_s: f64, start: bool) -> LiveEvent {
+        LiveEvent::Engine(TrackEvent {
+            track,
+            time_s,
+            event: EngineEvent::WordCut {
+                channel: track,
+                time_s,
+                start,
+            },
+        })
+    }
+
+    /// [`typed`] of a decoder that began inside its first word: the engine says so before the first letter of the word and after every one.
+    fn typed_cut(track: u32, text: &str, from_s: f64) -> Vec<LiveEvent> {
+        let word = text.find(' ').unwrap_or(text.len());
+        let mut out = vec![word_cut(track, from_s, true)];
+        for (i, e) in typed(track, text, from_s).into_iter().enumerate() {
+            out.push(e);
+            if i < word {
+                out.push(word_cut(track, from_s + 0.3 * i as f64, true));
+            }
+        }
+        out
+    }
+
+    /// The text of the row of track 1 and the words of it that are cut.
+    fn cut_words(t: &TrackTable) -> (String, Vec<String>) {
+        let e = t.list().remove(0);
+        let words = e.cut.iter().map(|c| e.text[c.clone()].to_string());
+        (e.text.clone(), words.collect())
+    }
+
+    /// T67.69c: the row knows the first word of a decoder that has no beginning, at the start and after a segment; the text is the same as without it.
+    #[test]
+    fn a_row_knows_its_words_without_a_beginning() {
+        let mut t = TrackTable::default();
+        let mut plain = TrackTable::default();
+        let mut feed = |t: &mut TrackTable, e: Vec<LiveEvent>| {
+            for e in e {
+                if !matches!(&e, LiveEvent::Engine(x) if matches!(x.event, EngineEvent::WordCut { .. }))
+                {
+                    plain.apply(&e);
+                }
+                t.apply(&e);
+            }
+            assert_eq!(t.list()[0].text, plain.list()[0].text);
+        };
+        feed(&mut t, vec![opened(1, 1_000.0, 20.0)]);
+        feed(&mut t, typed_cut(1, "1ABC TEST K1ABC ", 10.0));
+        let row = |text: &str, cut: &[&str]| {
+            let cut: Vec<String> = cut.iter().map(|c| c.to_string()).collect();
+            (text.to_string(), cut)
+        };
+        assert_eq!(cut_words(&t), row("1ABC TEST K1ABC ", &["1ABC"]));
+        // the finished text of the segment, then a new decoder that begins inside a word
+        let last = finished(1, 9.8, 14.6, "1ABC TEST K1ABC");
+        feed(&mut t, vec![closed(1, CloseReason::Segment, vec![last])]);
+        feed(&mut t, typed_cut(1, "9XYZ SP9XYZ", 30.0));
+        let text = "1ABC TEST K1ABC 9XYZ SP9XYZ";
+        assert_eq!(cut_words(&t), row(text, &["1ABC", "9XYZ"]));
+        // a new decoder that begins between two words has no such word
+        feed(&mut t, vec![opened(1, 1_000.0, 20.0)]);
+        feed(&mut t, typed(1, "DL1ABC K", 50.0));
+        assert_eq!(cut_words(&t).1, ["1ABC", "9XYZ"]);
+        // what left the text is not marked any more
+        feed(&mut t, typed(1, &" TEST".repeat(60), 60.0));
+        assert_eq!(cut_words(&t).1, Vec::<String>::new());
+    }
+
+    /// T67.69d: the row knows the last word of a decoder that was taken away inside it, also after the finished text and when the track goes on.
+    #[test]
+    fn a_row_knows_its_words_without_an_end() {
+        let table = |raw: &str, is_cut: bool, reason: CloseReason, last: &str| {
+            let mut t = TrackTable::default();
+            t.apply(&opened(1, 1_000.0, 20.0));
+            typed(1, raw, 10.0).iter().for_each(|e| t.apply(e));
+            let end = 10.0 + 0.3 * raw.len() as f64;
+            if is_cut {
+                t.apply(&word_cut(1, end, false));
+            }
+            t.apply(&closed(1, reason, vec![finished(1, 9.8, end, last)]));
+            t
+        };
+        let shed = CloseReason::Shed;
+        let row = |t: &TrackTable, text: &str, cut: &[&str]| {
+            let (was, words) = cut_words(t);
+            assert_eq!(was.trim(), text);
+            assert_eq!(words, cut, "{text}");
+        };
+        // the finished text is the one that stands there, a corrected one, a longer and a shorter one
+        let raw = "TEST K1ABC K1A";
+        row(&table(raw, true, shed, raw), raw, &["K1A"]);
+        for last in ["TEST K1ABC K1AB", "E TEST K1ABC K1A", "TST K1ABC K1A"] {
+            let word = last.rsplit(' ').next().unwrap();
+            row(&table(raw, true, shed, last), last, &[word]);
+        }
+        // a space that the decoder read after the word
+        row(
+            &table("TEST K1A ", true, shed, "TEST K1A"),
+            "TEST K1A",
+            &["K1A"],
+        );
+        // a word that was over is whole
+        row(
+            &table("TEST K1ABC", false, shed, "TEST K1ABC"),
+            "TEST K1ABC",
+            &[],
+        );
+        // the track goes on in a new decoder, which begins inside the rest of the word
+        let mut t = table(raw, true, CloseReason::Segment, raw);
+        typed_cut(1, "BC K1ABC", 15.0)
+            .iter()
+            .for_each(|e| t.apply(e));
+        row(&t, "TEST K1ABC K1A BC K1ABC", &["BC", "K1A"]);
+        // what left the text is not marked any more
+        let more = " TEST".repeat(KEEP_TEXT / 5);
+        for e in typed(1, &more, 20.0) {
+            t.apply(&e);
+            let e = t.list().remove(0);
+            let words = e.cut.iter().map(|c| &e.text[c.clone()]);
+            assert!(words.into_iter().all(|w| "K1A BC".contains(w)), "{e:?}");
+        }
+        row(&t, more[1..].trim(), &[]);
+    }
+
+    /// T67.69d: the finished text of a segment begins before the last letter of the segment before it and ends before its own last one (the
+    /// real decoder pads the one and flushes after the other). It takes the place of the characters of its own decoder, the space stays.
+    #[test]
+    fn the_finished_text_of_a_segment_leaves_the_words_of_the_segment_before_it() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        typed(1, "SP9ABC", 10.0).iter().for_each(|e| t.apply(e));
+        let first = finished(1, 9.8, 11.5, "SP9ABC");
+        t.apply(&closed(1, CloseReason::Segment, vec![first]));
+        typed(1, "SP9ABT", 12.0).iter().for_each(|e| t.apply(e));
+        // 11.0 is before the C (11.5) of the first segment, 13.3 before the T (13.5) of this one
+        let second = finished(1, 11.0, 13.3, "SP9ABT");
+        t.apply(&closed(1, CloseReason::Segment, vec![second]));
+        assert_eq!(t.list()[0].text, "SP9ABC SP9ABT");
+        // the same for a revision that reaches back, and for one of the older decoder that comes now
+        typed(1, "K", 15.0).iter().for_each(|e| t.apply(e));
+        t.apply(&revision(1, 11.0, 15.0, "R", true));
+        assert_eq!(t.list()[0].text, "SP9ABC SP9ABT R");
+        t.apply(&revision(1, 10.0, 11.5, "DL1ABC", true));
+        assert_eq!(t.list()[0].text, "DL1ABC SP9ABT R");
+        t.apply(&revision(1, 12.0, 13.5, "SP9ABC", true));
+        assert_eq!(t.list()[0].text, "DL1ABC SP9ABC R");
+        // a decoder whose letters a revision took away: its finished text stays behind the space
+        t.apply(&revision(1, 15.0, 15.0, "", true));
+        let third = finished(1, 14.0, 15.2, "TU");
+        t.apply(&closed(1, CloseReason::Ended, vec![third]));
+        assert_eq!(t.list()[0].text, "DL1ABC SP9ABC TU");
+    }
+
+    /// T67.69d: a space that the decoder wrote before it was taken away is the space between the two; no second one is added.
+    #[test]
+    fn a_space_at_the_end_of_a_segment_is_not_doubled() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        typed(1, "CQ ", 10.0).iter().for_each(|e| t.apply(e));
+        t.apply(&closed(1, CloseReason::Segment, Vec::new()));
+        typed(1, "DE", 12.0).iter().for_each(|e| t.apply(e));
+        assert_eq!(t.list()[0].text, "CQ DE");
+    }
+
+    /// T67.69d: segments that end in silence or without any letter add nothing; the next letter is one word apart.
+    #[test]
+    fn segments_without_letters_add_no_space() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        t.apply(&closed(1, CloseReason::Segment, Vec::new()));
+        typed(1, "CQ", 10.0).iter().for_each(|e| t.apply(e));
+        t.tick(30.0);
+        for _ in 0..3 {
+            t.apply(&closed(1, CloseReason::Segment, Vec::new()));
+            assert_eq!(t.list()[0].text, "CQ");
+        }
+        typed(1, "DE", 900.0).iter().for_each(|e| t.apply(e));
+        assert_eq!(t.list()[0].text, "CQ DE");
+    }
+
+    /// T67.69d: a track that lost its decoder and gets another one; both words without an end are marked and stay two words.
+    #[test]
+    fn a_track_that_lost_its_decoder_goes_on_with_a_new_word() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        typed(1, "CQ K1A", 10.0).iter().for_each(|e| t.apply(e));
+        t.apply(&word_cut(1, 11.5, false));
+        t.apply(&closed(1, CloseReason::Shed, Vec::new()));
+        t.apply(&opened(1, 1_000.0, 20.0));
+        // the second word is cut at both ends
+        typed_cut(1, "BC", 20.0).iter().for_each(|e| t.apply(e));
+        t.apply(&word_cut(1, 20.3, false));
+        t.apply(&closed(1, CloseReason::Gap, Vec::new()));
+        let (text, mut words) = cut_words(&t);
+        assert_eq!(text, "CQ K1A BC");
+        words.sort();
+        words.dedup();
+        assert_eq!(words, ["BC", "K1A"]);
+    }
+
+    /// T67.69d: a track that was dropped from the full table and whose number comes again begins with an empty row and no leftovers.
+    #[test]
+    fn a_number_that_comes_again_after_its_row_was_dropped_begins_empty() {
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 0.0, 20.0));
+        typed_cut(1, "1AB", 10.0).iter().for_each(|e| t.apply(e));
+        t.apply(&closed(1, CloseReason::Ended, Vec::new()));
+        for id in 2..=1 + KEEP_TRACKS as u32 {
+            t.apply(&opened(id, f64::from(id), 20.0));
+            t.apply(&closed(id, CloseReason::Ended, Vec::new()));
+        }
+        assert!(t.list().iter().all(|e| e.id != 1));
+        t.apply(&opened(1, 0.0, 20.0));
+        typed(1, "CQ", 30.0).iter().for_each(|e| t.apply(e));
+        let row = t.list().into_iter().find(|e| e.id == 1).unwrap();
+        assert_eq!((row.text.as_str(), row.cut.len()), ("CQ", 0));
+    }
+
+    /// Whether the word of the row that ends at byte `end` of its text is marked.
+    fn is_marked(e: &TrackEntry, end: usize) -> bool {
+        let start = e.text[..end].rfind(' ').map_or(0, |i| i + 1);
+        e.cut.iter().any(|c| c.start < end && start < c.end)
+    }
+
+    /// T67.69d, the real decoder: a station that sends its callsign all the time, in segments of 7 s. At every border of two segments a space
+    /// stands between the words of the two decoders; the word before it is marked if and only if the decoder said it has no end, the word
+    /// after it if and only if the decoder said it has no beginning. What the network reads inside a segment is not looked at.
+    #[test]
+    fn the_segments_of_a_station_leave_no_glued_and_no_unmarked_pieces() {
+        use cw_sim::iq::{render_iq, IqScene, IqStation};
+        let model = cw_iq::trackdec::load_model(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cw-v1-s-v7"),
+        )
+        .unwrap();
+        let rate = 48_000u32;
+        let x = render_iq(&IqScene {
+            seed: 3,
+            sample_rate: rate,
+            duration_s: 45.0,
+            noise_dbfs: -45.0,
+            stations: vec![IqStation {
+                text: ["SP9ABC"; 22].join(" "),
+                wpm: 26.0,
+                offset_hz: 3_000.0,
+                snr_db: 25.0,
+                start_s: 1.0,
+                repeat_gap_s: None,
+                carrier: false,
+            }],
+        });
+        let cfg = LiveConfig {
+            segment_s: 7.0,
+            ..LiveConfig::new(rate, Some(7_000_000.0))
+        };
+        let mut b = cw_iq::live::LiveBand::new(cfg, model).unwrap();
+        let (mut table, mut out) = (TrackTable::default(), Vec::new());
+        // what the decoder of this segment said, and the length of the row when the segment before it ended
+        let (mut no_start, mut no_end, mut border) = (false, false, None::<usize>);
+        let (mut borders, mut cut_ends, mut cut_starts) = (0, 0, 0);
+        // the row up to the last border: no later event may change it
+        let mut kept = String::new();
+        for x in x.chunks(rate as usize / 10) {
+            b.push(x, &mut out).unwrap();
+            for e in out.drain(..) {
+                table.apply(&e);
+                let Some(r) = table.list().into_iter().next() else {
+                    continue;
+                };
+                // (the text is shorter than what a row keeps, so a place in it stays)
+                assert!(r.text.chars().count() < KEEP_TEXT);
+                assert!(r.text.starts_with(&kept), "{kept:?}: {r:?}");
+                match &e {
+                    LiveEvent::Engine(t) => match &t.event {
+                        EngineEvent::WordCut { start: true, .. } => no_start = true,
+                        EngineEvent::WordCut { start: false, .. } => no_end = true,
+                        EngineEvent::Char { ch, .. } if ch.token != SPACE => {
+                            if let Some(end) = border.take() {
+                                assert_eq!(r.text.as_bytes()[end], b' ', "{r:?}");
+                                assert_eq!(is_marked(&r, r.text.len()), no_start, "{r:?}");
+                                borders += 1;
+                                kept = r.text[..=end].to_string();
+                                cut_starts += usize::from(no_start);
+                            }
+                        }
+                        _ => {}
+                    },
+                    LiveEvent::Closed {
+                        reason: CloseReason::Segment,
+                        ..
+                    } => {
+                        let end = r.text.trim_end().len();
+                        assert_eq!(is_marked(&r, end), no_end, "{r:?}");
+                        cut_ends += usize::from(no_end);
+                        (no_start, no_end, border) = (false, false, Some(end));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        b.finish(&mut out).unwrap();
+        out.drain(..).for_each(|e| table.apply(&e));
+        let r = table.list().remove(0);
+        assert!(r.text.starts_with(&kept), "{kept:?}: {r:?}");
+        assert!(borders >= 4, "{borders}");
+        assert!(cut_ends >= 4 && cut_starts >= 4, "{cut_ends} {cut_starts}");
+    }
+
+    /// T67.69c: after a revision the word that stands in the place of the cut one is marked; when the cut word went away, the next one is not.
+    #[test]
+    fn a_revision_of_a_word_without_its_beginning_marks_no_other_word() {
+        let table = |raw: &str, new: &str, sent: &[f64], last: Option<&str>| {
+            let mut t = TrackTable::default();
+            t.apply(&opened(1, 1_000.0, 20.0));
+            typed_cut(1, raw, 10.0).iter().for_each(|e| t.apply(e));
+            let end = 10.0 + 0.3 * raw.len() as f64;
+            let mut e = revision(1, 10.0, end, new, !sent.is_empty());
+            if let LiveEvent::Engine(TrackEvent {
+                event: EngineEvent::Revision { ctx_times, .. },
+                ..
+            }) = &mut e
+            {
+                *ctx_times = sent.to_vec();
+            }
+            t.apply(&e);
+            if let Some(x) = last {
+                let tx = vec![finished(1, 9.8, end, x)];
+                t.apply(&closed(1, CloseReason::Ended, tx));
+            }
+            assert_eq!(cut_words(&t).0, last.unwrap_or(new));
+            cut_words(&t).1
+        };
+        // without times (the context) and with them (the second opinion)
+        assert_eq!(table("1ABE TEST", "1ABC TEST", &[], None), ["1ABC"]);
+        let times: Vec<f64> = (0..9).map(|i| 9.9 + 0.3 * f64::from(i)).collect();
+        assert_eq!(table("1ABE TEST", "1ABC TEST", &times, None), ["1ABC"]);
+        // the cut word is gone: the times say that the callsign is another word, also after the finished text
+        let times = [10.6, 10.9, 11.2, 11.5, 11.8];
+        for last in [None, Some("K1ABC")] {
+            assert!(table("E K1ABC", "K1ABC", &times, last).is_empty());
+        }
+        // all of the stretch is gone
+        assert!(table("1ABE", "", &[], None).is_empty());
+    }
+
+    /// T67.69c, the measurement of `docs/results/t6769-uciety-poczatek.md`: Starts in the middle of the traffic of ten simulated stations. A word of the
+    /// table that looks like a callsign and that nobody sent is wrong. Run it with `-- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, about a minute"]
+    fn starts_in_the_middle_of_the_traffic() {
+        use crate::band_ui::called_words;
+        use cw_sim::iq::{render_iq, IqScene, IqStation};
+        let model = cw_iq::trackdec::load_model(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cw-v1-s-v7"),
+        )
+        .unwrap();
+        let rate = 48_000u32;
+        let calls = [
+            "DL1ABC", "SP9XYZ", "K1ABC", "OK2XYZ", "HA1ABC", "LZ1XYZ", "OM3XYZ", "S51ABC", "F5XYZ",
+            "PA3ABC",
+        ];
+        let stations = calls.iter().enumerate().map(|(i, c)| IqStation {
+            text: format!("{c} {c} TEST {c} 5NN {} TU {c}", 14 + i),
+            wpm: 22.0 + 1.5 * i as f64,
+            offset_hz: -18_000.0 + 4_000.0 * i as f64,
+            snr_db: 22.0,
+            start_s: 0.3 * i as f64,
+            repeat_gap_s: Some(1.5),
+            carrier: false,
+        });
+        let x = render_iq(&IqScene {
+            seed: 6769,
+            sample_rate: rate,
+            duration_s: 140.0,
+            noise_dbfs: -45.0,
+            stations: stations.collect(),
+        });
+        let (mut rows, mut marked, mut before, mut after) = (0, 0, 0, 0);
+        let (mut whole_marked, mut whole_lost, mut whole_seen) = (Vec::new(), 0, 0);
+        for start in 0..16 {
+            let from = ((20.0 + 5.37 * f64::from(start)) * f64::from(rate)) as usize;
+            let cfg = LiveConfig::new(rate, Some(7_000_000.0));
+            let mut b = cw_iq::live::LiveBand::new(cfg, model.clone()).unwrap();
+            let (mut table, mut out) = (TrackTable::default(), Vec::new());
+            for x in x[from..from + 25 * rate as usize].chunks(rate as usize / 10) {
+                b.push(x, &mut out).unwrap();
+                out.drain(..).for_each(|e| table.apply(&e));
+            }
+            // as the window sees it: the last word is still being sent
+            table.tick(b.time_s());
+            for e in table.list() {
+                rows += 1;
+                marked += e.cut.len();
+                let old = TrackEntry {
+                    cut: Vec::new(),
+                    ..e.clone()
+                };
+                let (was, is) = (called_words(&old), called_words(&e));
+                let wrong = |v: &[(usize, String)]| {
+                    v.iter().filter(|w| !calls.contains(&w.1.as_str())).count()
+                };
+                before += wrong(&was);
+                after += wrong(&is);
+                for w in was.iter().filter(|w| calls.contains(&w.1.as_str())) {
+                    whole_seen += 1;
+                    if is.contains(w) {
+                        continue;
+                    }
+                    if e.cut.iter().any(|c| c.start == w.0) {
+                        whole_marked.push(format!("start {start}: {}", e.text));
+                    } else {
+                        whole_lost += 1;
+                    }
+                }
+                for w in was.iter().filter(|w| !is.contains(w)) {
+                    println!("start {start} plain now: {:?} in {}", w.1, e.text);
+                }
+                for w in is.iter().filter(|w| !calls.contains(&w.1.as_str())) {
+                    println!("start {start} still coloured: {:?} in {}", w.1, e.text);
+                }
+            }
+        }
+        println!("rows {rows}, cut words {marked}");
+        println!("coloured words nobody sent: before {before}, after {after}");
+        println!("whole callsigns {whole_seen}, taken for cut {whole_marked:?}, lost otherwise {whole_lost}");
+        assert_eq!(whole_lost, 0);
     }
 
     fn all_three_overs_are_in_one_row(rows: &[TrackEntry]) {

@@ -151,6 +151,11 @@ trace of its own; the closest view is 100 Hz wide. Drag the picture to move alon
 Ctrl+↑ / Ctrl+↓ and Ctrl+← / Ctrl+→ do the same, and **Zoom in here** in the right-click menu goes straight to 200 Hz.
 The arrow at the edge brings back the station you are listening to, without tuning; Ctrl+Home or a span button ends the zoom. A click still
 tunes. Up close the traces are sharper across the band but softer in time, so single dots run together.
+The picture of the whole band (an SDR in Band mode, desktop app) zooms the same way, down to 1 kHz; Ctrl+Home shows the whole band there.
+
+<p align="center"><img src="../assets/screenshots/web-zoom-light.png" alt="The same moment twice: in the whole band two stations 50 Hz apart make one bundle, at 200 Hz wide each has a trace of its own with its words beside it" width="760"></p>
+
+<p align="center">Two stations 50 Hz apart: in the whole band (above) and after <b>Zoom in here</b> (below).</p>
 
 ### Letters on the waterfall
 
@@ -216,7 +221,7 @@ of the logged contacts instead of 58.7%. How it works, and what each part of it 
 
 | On the screen | What it means |
 |---|---|
-| **Orange underline** in the text | This letter or digit was changed or added after the first reading. Hover over it: the hint says **second opinion** and shows the words that stood there before; on a phone, tap it. A space that was only moved has no mark. |
+| **Orange underline** in the text | This letter or digit was changed or added after the first reading. Hover over it: the hint says **second opinion** and shows what stood there before (for a word that came in two pieces, only the piece that changed); on a phone, tap it. A space that was added, removed or moved has no mark. |
 | The small word **noise**, or **…** inside a line | The second opinion found that nobody was sending there, and took the text away. Hover over it to see what stood there. It is not copied with the text. |
 | **1st reading** beside the title of the exchange card or the DX card | Something on the card still waits for the second opinion. |
 | **✓ G4XYA ≠ G4XYZ?** in place of that title, the second callsign in orange | Desktop app with [data from N1MM](#data-from-n1mm-logger): you logged G4XYA, and the second opinion reads G4XYZ. Check the entry in your log. |
@@ -253,7 +258,9 @@ Only the callsign goes to the clipboard.
 **Good to know**
 
 - **In a conversation** it knows how radio amateurs talk. While **Revise as it goes** is on, the second decoder also
-  rereads text from straight keys and bugs of which the first one was sure, because the spaces in it are often wrong.
+  rereads text from straight keys and bugs of which the first one was sure, because the spaces in it are often wrong. It also
+  remembers the callsigns given in the conversation: a garbled copy may become one of them, a callsign cut by a slow hand is
+  written as one word, and `CQCQDE` is divided.
 - **Wait longer, correct better** (Settings, **Context**; off by default) makes the program wait for 2 more seconds of
   sound in a conversation with one station: fewer errors in the simulator (1.53 instead of 1.61 per 100 characters), but
   each correction comes about 1 second later. It works in the Ragchew area with **One** chosen on the bar, while
@@ -262,7 +269,8 @@ Only the callsign goes to the clipboard.
   seconds, sooner where the text is very uncertain. That goes for **All**, too: in simulated bands a callsign is corrected there after about 3 seconds. When the whole band is decoded at once (the **Band**
   mode, an IQ file), it reads after the end of a transmission: a station that sends without a pause is read about once a
   minute there.
-- **It prefers callsigns that it knows.** A callsign that is not in the database may turn into a similar one that is.
+- **It prefers callsigns that it knows.** A callsign that is not in the database may turn into a similar one that is. In a
+  conversation a callsign may also turn into a similar one that was given before, and a callsign may be split or joined.
   Look at the first reading before you log a callsign that you do not expect.
 - **It costs processor time:** about 0.12 s of one core for a transmission of 10 seconds, and in **All** that much for each station. The desktop app gives it at
   most half of the processor; a piece whose turn does not come within half a second (3 seconds in **All**) keeps its first reading,
@@ -811,7 +819,7 @@ cluster.
 
 <table>
   <tr>
-    <td width="50%"><img src="../assets/screenshots/app-settings-radio-light.png" alt="Settings, Radio tab of the desktop app: the source of the radio's frequency, tuning, the SDR in the background and the spots"></td>
+    <td width="50%"><img src="../assets/screenshots/app-settings-radio-light.png" alt="Settings, Radio tab of the desktop app: the source of the radio's frequency, tuning and the SDR in the background"></td>
     <td width="50%"><img src="../assets/screenshots/web-settings-radio-light.png" alt="Settings, Radio tab of the web version: where the radio frequency comes from, and the spots for the logger"></td>
   </tr>
   <tr>
@@ -1048,7 +1056,7 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
 | + / − | Waterfall speed |
 | Ctrl+↑/↓ | Zoom the waterfall in / out |
 | Ctrl+←/→ | Move the zoomed waterfall |
-| Ctrl+Home | Waterfall back to the chosen span |
+| Ctrl+Home | Waterfall back to the chosen span (desktop app, Band mode: the whole band) |
 | Z | Magic Selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc) |
 | [ / ] | Reveal delay in Learn |
 | R | Show all text in Learn |

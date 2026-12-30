@@ -224,6 +224,14 @@ fn another_tone_makes_the_worker_say_that_the_old_offsets_are_gone() {
         fn is_finished(&self) -> bool {
             false
         }
+
+        fn take_discontinuity(&mut self) -> bool {
+            false
+        }
+
+        fn take_hole(&mut self) -> Option<f64> {
+            None
+        }
     }
     let (w, rx) = Worker::spawn(cfg(Mode::Fixed { freq_hz: 600.0 }), Box::new(Silence)).unwrap();
     w.send(Command::SetPileup(true));

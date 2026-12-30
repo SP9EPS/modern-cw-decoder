@@ -62,6 +62,8 @@ pub struct Session {
     second: Option<Arc<SecondReader>>,
     decoder: WebDecoder,
     sink: AsciiLineSink,
+    /// The holes in the block of sound that comes next ([`Session::sound_hole`]).
+    holes: Vec<(usize, f64)>,
     tnc_requested: bool,
     tnc_enabled: bool,
     tnc: Vec<u8>,
@@ -494,6 +496,7 @@ impl Session {
             second,
             decoder: config.decoder,
             sink: AsciiLineSink::new(),
+            holes: Vec::new(),
             tnc_requested: false,
             tnc_enabled: false,
             tnc: Vec::new(),
@@ -635,11 +638,20 @@ impl Session {
         );
         self.replay.audio(audio);
         self.events.clear();
-        self.engine.push_audio(audio, &mut self.events);
+        let mut from = 0;
+        for (at, filled_s) in std::mem::take(&mut self.holes) {
+            let at = at.clamp(from, audio.len());
+            self.hear(&audio[from..at]);
+            from = at;
+            self.engine.sound_hole(filled_s);
+            if let Some(p) = &mut self.pileup {
+                p.sound_hole(filled_s);
+            }
+        }
+        self.hear(&audio[from..]);
         self.offsets.shift(&mut self.events);
         // after the DX station, which never waits for its callers, and before the ticks that read them (as the program's worker)
-        if let Some(p) = &mut self.pileup {
-            p.push_audio(audio, &self.engine, &mut self.pile_words);
+        if self.pileup.is_some() {
             for w in self.pile_words.drain(..) {
                 if !self.tx.covers(w.word.t_end) {
                     self.cards.on_pileup_word(&w);
@@ -648,6 +660,26 @@ impl Session {
         }
         self.feed_sink(false);
         self.events_json()
+    }
+
+    /// The sound that comes next goes through the engine, and after it through the one of the callers.
+    fn hear(&mut self, audio: &[f32]) {
+        self.engine.push_audio(audio, &mut self.events);
+        if let Some(p) = &mut self.pileup {
+            p.push_audio(audio, &self.engine, &mut self.pile_words);
+        }
+    }
+
+    /// Sound is missing before the sample `offset` of the block that [`Session::push_audio`] gets next; `filled_s` seconds of silence stand in its place from
+    /// there on ([`Engine::sound_hole`], T44.43). Holes are told in their order.
+    pub fn sound_hole(&mut self, offset: usize, filled_s: f64) {
+        self.holes.push((offset, filled_s));
+    }
+
+    /// The sound is that of a receiver, which can go away in the middle of a word: what goes to the logger goes there word by word
+    /// ([`AsciiLineSink::hold_words`]).
+    pub fn set_receiver(&mut self, on: bool) {
+        self.sink.hold_words(on);
     }
 
     /// Ends the stream: flushes the decoders, closes the channels and ends the text line.
@@ -910,9 +942,17 @@ impl Session {
                 let now = self.stream_time_s();
                 self.drain_alerts(&mut out, now);
             }
-            // the program ended the reading in the middle of a word: the text keeps the letters, nobody else reads them as a word
-            if let EngineEvent::WordCut { channel, time_s } = e {
+            // the program began or ended the reading in the middle of a word: the text keeps the letters, nobody else reads them as a word
+            if let EngineEvent::WordCut {
+                channel,
+                time_s,
+                start,
+            } = e
+            {
                 // (not `announce`: it names no sender either)
+                if *start {
+                    self.words.cut_start(*channel, *time_s);
+                }
                 out.extend(words_json(self.words.cut_word(*channel).as_slice()));
                 let cut = DecodedChar::word_cut(*time_s);
                 let waits = self.judged.awaits(*channel);
@@ -2110,6 +2150,8 @@ impl Session {
         } else {
             // a line also ends after a pause in the text
             let now = self.stream_time_s();
+            let channels = self.engine.channels_shown();
+            self.sink.set_speed(channels.iter().find_map(|c| c.wpm));
             let _ = write_tick(&mut self.sink, now, &mut self.tnc);
         }
     }

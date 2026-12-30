@@ -18,6 +18,8 @@ pub struct CallBook {
     calls: Vec<String>,
     /// How much each of them weighs ([`CallBook::joined`]); empty in a book without weights.
     weights: Vec<u32>,
+    /// Whether each of them stands in the list of the weights itself; empty without weights.
+    active: Vec<bool>,
 }
 
 impl CallBook {
@@ -61,6 +63,7 @@ impl CallBook {
         CallBook {
             calls: v,
             weights: Vec::new(),
+            active: Vec::new(),
         }
     }
 
@@ -70,25 +73,33 @@ impl CallBook {
         let mut out = CallBook::default();
         let room = self.len() + list.len();
         (out.calls, out.weights) = (Vec::with_capacity(room), Vec::with_capacity(room));
-        let mut put = |call: &str, weight: u32| {
+        let mut put = |call: &str, weight: u32, is_active: bool| {
             out.calls.push(call.to_string());
             out.weights.push(weight);
+            out.active.push(is_active);
         };
         let mut own = self.calls.iter().map(String::as_str).peekable();
         for (call, weight) in list.iter() {
             while let Some(c) = own.next_if(|c| *c < call) {
-                put(c, list.rest());
+                put(c, list.rest(), false);
             }
             own.next_if_eq(&call);
-            put(call, weight);
+            put(call, weight, weight > 0);
         }
-        own.for_each(|c| put(c, list.rest()));
+        own.for_each(|c| put(c, list.rest(), false));
         out
     }
 
     /// The weights of the callsigns, in the order of [`CallBook::iter`]; `None` for a book without weights.
     pub fn weights(&self) -> Option<&[u32]> {
         (!self.weights.is_empty()).then_some(&self.weights)
+    }
+
+    /// The callsigns that have a weight of their own in the list of [`CallBook::joined`], in alphabetical order: they were on the air in these weeks. None for a
+    /// book without weights.
+    pub fn active(&self) -> impl Iterator<Item = &str> {
+        let marked = self.iter().zip(&self.active);
+        marked.filter(|x| *x.1).map(|x| x.0)
     }
 
     /// A copy of the book without `call` (case-insensitive). The DX profile uses it so that the
@@ -100,6 +111,7 @@ impl CallBook {
             book.calls.remove(i);
             if !book.weights.is_empty() {
                 book.weights.remove(i);
+                book.active.remove(i);
             }
         }
         book
@@ -476,12 +488,16 @@ mod tests {
         assert!(b.contains("k1abd") && b.contains("W1AW") && !b.contains("K1ABE"));
         assert_eq!(b.matches("K1AB?", 5), ["K1ABC", "K1ABD"]);
         assert!(own.weights().is_none() && !own.contains("K1ABD"));
+        // on the air were those of the list alone
+        assert!(b.active().eq(["9A1AA", "K1ABC", "K1ABD", "ZZ1Z"]));
+        assert_eq!(own.active().count(), 0);
         // a callsign goes with its weight
         let less = b.without("dl1xyz");
         assert_eq!(
             (less.len(), less.weights().unwrap()),
             (5, &[5, 300, 7, 20, 9][..])
         );
+        assert!(b.without("K1ABC").active().eq(["9A1AA", "K1ABD", "ZZ1Z"]));
         assert_eq!(own.without("K1ABC"), book(&["DL1XYZ", "W1AW"]));
         assert_eq!(own.without("K9ZZ"), own);
     }

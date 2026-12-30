@@ -58,6 +58,8 @@ struct Block {
 struct State {
     blocks: VecDeque<Block>,
     end: u64,
+    /// The holes in the sound of the blocks: the first sample after each, and the seconds of silence that it begins with.
+    holes: VecDeque<(u64, f64)>,
     status: Option<SdrStatus>,
     ended: bool,
 }
@@ -251,6 +253,11 @@ impl SdrPlace {
         }
     }
 
+    /// What the header `X-CW-Holes` of an answer with the samples `start` to `end` says ([`SdrBridge::holes_in`]).
+    pub fn holes_in(&self, start: u64, end: u64) -> Option<String> {
+        self.receiver().ok()?.holes_in(start, end)
+    }
+
     /// What the header `X-CW-Clock` of an answer that ends at sample `end` says ([`SdrBridge::clock_before`]).
     pub fn clock_before(&self, end: u64) -> Option<String> {
         self.receiver().ok()?.clock_before(end)
@@ -398,6 +405,7 @@ impl SdrBridge {
         let shared = Arc::new(Mutex::new(State {
             blocks: VecDeque::new(),
             end: 0,
+            holes: VecDeque::new(),
             status: None,
             ended: false,
         }));
@@ -468,6 +476,15 @@ impl SdrBridge {
             "ended": st.ended,
             "error": error,
         })
+    }
+
+    /// The holes in the sound between the samples `start` and `end` (T44.43): `"<sample>:<seconds>"` for each, with spaces between: the first sample after
+    /// the hole, and how many seconds of silence it begins with in the place of what is missing. `None`: no hole there.
+    pub fn holes_in(&self, start: u64, end: u64) -> Option<String> {
+        let st = self.shared.lock().ok()?;
+        let here = st.holes.iter().filter(|h| (start..end).contains(&h.0));
+        let said: Vec<String> = here.map(|(at, s)| format!("{at}:{s:.3}")).collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// The last time the receiver came back after an outage, before sample `end` of the audio: `"<sample> <Unix seconds>"`, the hour of that sample.
@@ -602,6 +619,15 @@ fn pump(
     let mut first_fault = String::new();
     while !quit.load(Ordering::Relaxed) {
         let n = src.read(&mut buf);
+        if let (Some(filled_s), Ok(mut s)) = (src.take_hole(), shared.lock()) {
+            // the receiver goes away (nothing is known yet) and comes back: two at one place are one
+            match s.holes.back_mut().filter(|h| h.0 == total) {
+                Some(last) => last.1 = last.1.max(filled_s),
+                None => s.holes.push_back((total, filled_s)),
+            }
+            let gone = s.blocks.front().map_or(0, |b| b.start);
+            s.holes.retain(|h| h.0 >= gone);
+        }
         let now = Instant::now();
         if now.duration_since(last) >= STATUS_EVERY {
             last = now;
@@ -728,6 +754,14 @@ mod tests {
         assert!((now - 1.5 - unix).abs() < 0.5, "{unix} {now}");
         assert_eq!(b.clock_before(sample), None);
         assert_eq!(b.clock_before(sample + 1), Some(clock));
+        // T44.43: the hole begins 1.5 s before that hour, with its 3 s of silence, and goes with the answer that holds this sample
+        let at = sample - 12_000;
+        assert_eq!(b.holes_in(0, u64::MAX), Some(format!("{at}:3.000")));
+        assert_eq!(b.holes_in(at, at + 1), Some(format!("{at}:3.000")));
+        assert_eq!(
+            (b.holes_in(0, at), b.holes_in(at + 1, u64::MAX)),
+            (None, None)
+        );
     }
 
     /// T44.41: the bridge is started before the receiver is plugged in: it stays, and a Start on the page finds the receiver that came meanwhile. A

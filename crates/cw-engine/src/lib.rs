@@ -3,6 +3,7 @@
 
 pub mod annotation;
 pub mod copy_guard;
+mod cut_start;
 pub mod engine;
 pub mod envelope;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod eventlog;
 pub mod file_source;
 pub mod final_text;
 pub mod foreign;
+pub mod hole;
 pub mod keyed;
 pub mod lookback;
 pub mod paragraph;

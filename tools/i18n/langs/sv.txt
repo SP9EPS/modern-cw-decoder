@@ -393,8 +393,8 @@ models_dir | Modellmapp
 context_files | Kontextfiler
 lm_path | Språkmodell
 scp_path | Anropssignaldatabas (MASTER.SCP)
-active_calls | Anropssignaler från vanlig trafik: {} ({}). De hjälper i CW utanför områdena Contest och DX.
-active_calls_one | Anropssignaler från vanlig trafik: {} ({}). De hjälper i CW vid mottagning av en station, utanför områdena Contest och DX.
+active_calls | Avkodaren känner också till anropssignaler från vanlig trafik: {} ({}). Den använder dem i CW utanför områdena Contest och DX.
+active_calls_one | Avkodaren känner också till anropssignaler från vanlig trafik: {} ({}). Den använder dem i CW med en enda station, utanför områdena Contest och DX.
 active_calls_bad | {} går inte att använda: avkodaren arbetar utan anropssignalerna från vanlig trafik.
 cty_path | Länder och zoner (cty.dat)
 lm_weight | Språkmodellens vikt
@@ -866,7 +866,8 @@ retry_load | Försök igen
 sc_wf_speed | + / − vattenfallets hastighet
 sc_wf_zoom | Ctrl+↑/↓ zooma vattenfallet in / ut
 sc_wf_move | Ctrl+←/→ flytta det inzoomade vattenfallet
-sc_wf_back | Ctrl+Home vattenfallet i valt område
+app:sc_wf_back | Ctrl+Home vattenfallet i valt område, i läget ”Band” hela bandet
+web:sc_wf_back | Ctrl+Home vattenfallet i valt område
 wf_speed_label | Hastighet
 wf_speed_unit | rader/s
 wf_speed_tip | + och − ändrar hastigheten medan vattenfallet syns
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Tonpar med 170 Hz avstånd (mark = den högre tonen, ingen automa
 band_centre | Mittfrekvens (kHz)
 band_centre_tip | Mitten av strömmen som mottagaren täcker. Vid 96 kS/s syns signaler upp till cirka 45 kHz på var sida.
 band_status | hittade: {} · avkodas: {}
+band_seen | visar {}–{} kHz, bredd {} kHz
+band_back_to | Tillbaka till {} kHz
 band_listening | Lyssnar: {} kHz
 band_listen_stop | Stopp
 band_click_tip | Klicka på bilden eller på en signal i tabellen för att lyssna.

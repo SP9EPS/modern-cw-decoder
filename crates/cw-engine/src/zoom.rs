@@ -24,12 +24,185 @@ pub const PAN_PART: f64 = 0.2;
 pub const HERE_HZ: f64 = 200.0;
 /// A tone that is tuned to stays this part of the width away from the edges of a zoomed view.
 pub const FOLLOW_PART: f64 = 0.1;
+/// So long after the last movement of the pointer over a picture its view does not go with a station that drifts, s.
+pub const REST_S: f64 = 1.0;
 /// The step of a click in the picture, Hz: the tone that is heard after it may stand so far from it.
 const CLICK_STEP_HZ: f64 = 5.0;
 /// An RTTY tone stays this far from the edges of a view, Hz (as in `span_for_tones`).
 pub const TONE_MARGIN_HZ: f64 = 30.0;
 /// The edges of the picture of the whole band, Hz.
 pub const BAND_HZ: (f64, f64) = (199.21875, 3996.09375);
+
+/// How far a view may go: the edges of a picture and the narrowest view of it, Hz. The arithmetic of every zoomed picture is here once: the ordinary
+/// waterfall has the limits [`AUDIO`], the picture of the band mode those of its stream.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// The lower edge of the picture, Hz.
+    pub lo: f64,
+    /// The upper edge of the picture, Hz.
+    pub hi: f64,
+    /// The narrowest view, Hz.
+    pub least: f64,
+}
+
+/// The limits of the ordinary waterfall.
+pub const AUDIO: Limits = Limits {
+    lo: BAND_HZ.0,
+    hi: BAND_HZ.1,
+    least: MIN_SPAN_HZ,
+};
+
+impl Limits {
+    /// The view of the whole picture.
+    pub fn whole(self) -> View {
+        View {
+            lo: self.lo,
+            hi: self.hi,
+        }
+    }
+
+    /// The width a view can have that was asked to be `width` wide, Hz: a picture narrower than the narrowest view is seen whole.
+    fn width(self, width: f64) -> f64 {
+        let whole = self.hi - self.lo;
+        width.clamp(self.least.min(whole), whole)
+    }
+
+    /// The view between two frequencies, kept inside and at least `least` wide (about its middle).
+    pub fn view(self, lo: f64, hi: f64) -> View {
+        if !(lo.is_finite() && hi.is_finite()) {
+            return self.whole();
+        }
+        let (b0, b1) = (self.lo, self.hi);
+        let w = self.width(hi - lo);
+        let lo = if w == hi - lo {
+            lo
+        } else {
+            (lo + hi - w) / 2.0
+        };
+        if lo <= b0 {
+            View { lo: b0, hi: b0 + w }
+        } else if lo + w >= b1 {
+            View { lo: b1 - w, hi: b1 }
+        } else {
+            View { lo, hi: lo + w }
+        }
+    }
+
+    /// `view` `times` as wide (below 1: closer), with the frequency `about_hz` at the place where it was, as far as the limits allow.
+    pub fn zoom(self, view: View, about_hz: f64, times: f64) -> View {
+        let was = view.width();
+        let w = self.width(was * times);
+        let lo = about_hz - (about_hz - view.lo) / was * w;
+        self.view(lo, lo + w)
+    }
+
+    /// `view` moved by `by_hz` (up: positive); it stops at the edge and keeps its width.
+    pub fn pan(self, view: View, by_hz: f64) -> View {
+        self.view(view.lo + by_hz, view.hi + by_hz)
+    }
+
+    /// A view `width` Hz wide with `hz` in the middle, as far as the limits allow.
+    pub fn around(self, hz: f64, width: f64) -> View {
+        self.view(hz - width / 2.0, hz + width / 2.0)
+    }
+
+    /// `view` moved just so far that `hz` is [`FOLLOW_PART`] of the width away from the edge.
+    pub fn follow(self, view: View, hz: f64) -> View {
+        let m = FOLLOW_PART * view.width();
+        if hz < view.lo + m {
+            self.pan(view, hz - m - view.lo)
+        } else if hz > view.hi - m {
+            self.pan(view, hz + m - view.hi)
+        } else {
+            view
+        }
+    }
+
+    /// What [`View::drift`] says, within these limits.
+    pub fn drift(self, view: View, was: f64, now: f64, clicked: Option<f64>) -> View {
+        let near = FOLLOW_PART * view.width();
+        // the place where `follow` puts the tone is not in the last part, whatever the rounding
+        let from_edge = |hz: f64| (hz - view.lo).min(view.hi - hz) + 1e-6;
+        let at_edge = clicked.is_some_and(|hz| from_edge(hz) < near + CLICK_STEP_HZ);
+        let from = if at_edge { 0.0 } else { near };
+        let enters = |d: f64| from_edge(was) >= d && from_edge(now) < d;
+        if enters(from) || enters(0.0) {
+            self.follow(view, now)
+        } else {
+            view
+        }
+    }
+}
+
+/// How a zoomed view goes with the station that is heard when that drifts ([`Limits::drift`]) without taking the picture away from under the pointer: it
+/// waits while a button or a finger is held on the picture and [`REST_S`] after the last movement of the pointer over it. A station that leaves the
+/// picture during that second is followed at once, one that left it during the hold at its end. The page has the same in `Follower` of `web/zoom.js`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Follower {
+    /// The channel of the station and its tone when the view went with it last, Hz: it does not change while the view waits.
+    station: Option<(u32, f64)>,
+    held: bool,
+    /// The last movement, s.
+    moved_s: Option<f64>,
+}
+
+impl Follower {
+    /// What the pointer does on the picture at `now_s`: a button or a finger is `held` there, it `moved` or turned the wheel.
+    pub fn pointer(&mut self, now_s: f64, held: bool, moved: bool) {
+        self.held = held;
+        if moved {
+            self.moved_s = Some(now_s);
+        }
+    }
+
+    /// The picture is not on the screen any more, so nothing is held on it.
+    pub fn let_go(&mut self) {
+        self.held = false;
+    }
+
+    fn rests(&self, now_s: f64) -> bool {
+        self.moved_s
+            .is_none_or(|t| !(0.0..REST_S).contains(&(now_s - t)))
+    }
+
+    /// The station that is `heard` (channel, Hz) when the view does not go with it: no picture is zoomed, or a step of the tuning moves the view. A view
+    /// that waits keeps the place from which it will go on.
+    pub fn see(&mut self, zoomed: bool, now_s: f64, heard: Option<(u32, f64)>) {
+        let same = self.station.map(|s| s.0) == heard.map(|h| h.0);
+        let waits = self.held || !self.rests(now_s);
+        if !(zoomed && same && waits) {
+            self.station = heard;
+        }
+    }
+
+    /// The view after the station that is `heard` was looked at; `clicked` as in [`View::drift`].
+    pub fn go(
+        &mut self,
+        limits: Limits,
+        view: View,
+        now_s: f64,
+        heard: Option<(u32, f64)>,
+        clicked: Option<f64>,
+    ) -> View {
+        let (Some((a, was)), Some((b, now))) = (self.station, heard) else {
+            self.station = heard;
+            return view;
+        };
+        if a != b {
+            self.station = heard;
+            return view;
+        }
+        let rests = self.rests(now_s);
+        if self.held || (!rests && (view.lo..=view.hi).contains(&now)) {
+            return view;
+        }
+        let next = limits.drift(view, was, now, clicked);
+        if rests || next != view {
+            self.station = heard;
+        }
+        next
+    }
+}
 
 /// The piece of the band that is seen: two frequencies, Hz. The three spans of the setting are views too, and give the numbers they always gave.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,23 +216,7 @@ pub struct View {
 impl View {
     /// The view between two frequencies, kept in the band and at least [`MIN_SPAN_HZ`] wide (about its middle).
     pub fn new(lo: f64, hi: f64) -> View {
-        if !(lo.is_finite() && hi.is_finite()) {
-            return View::span("full");
-        }
-        let (b0, b1) = BAND_HZ;
-        let w = (hi - lo).clamp(MIN_SPAN_HZ, b1 - b0);
-        let lo = if w == hi - lo {
-            lo
-        } else {
-            (lo + hi - w) / 2.0
-        };
-        if lo <= b0 {
-            View { lo: b0, hi: b0 + w }
-        } else if lo + w >= b1 {
-            View { lo: b1 - w, hi: b1 }
-        } else {
-            View { lo, hi: lo + w }
-        }
+        AUDIO.view(lo, hi)
     }
 
     /// The view of a span of the setting ([`SPAN_NAMES`]); an unknown name gives the whole band.
@@ -112,32 +269,22 @@ impl View {
 
     /// The view `times` as wide (below 1: closer), with the frequency `about_hz` at the place where it was, as far as the band allows.
     pub fn zoom(self, about_hz: f64, times: f64) -> View {
-        let was = self.width();
-        let w = (was * times).clamp(MIN_SPAN_HZ, BAND_HZ.1 - BAND_HZ.0);
-        let lo = about_hz - (about_hz - self.lo) / was * w;
-        View::new(lo, lo + w)
+        AUDIO.zoom(self, about_hz, times)
     }
 
     /// The view moved by `by_hz` (up: positive); it stops at the edge of the band and keeps its width.
     pub fn pan(self, by_hz: f64) -> View {
-        View::new(self.lo + by_hz, self.hi + by_hz)
+        AUDIO.pan(self, by_hz)
     }
 
     /// A view `width` Hz wide with `hz` in the middle, as far as the band allows.
     pub fn around(hz: f64, width: f64) -> View {
-        View::new(hz - width / 2.0, hz + width / 2.0)
+        AUDIO.around(hz, width)
     }
 
     /// The view after the operator has tuned to `hz`: moved just so far that the tone is [`FOLLOW_PART`] of the width away from the edge.
     pub fn follow(self, hz: f64) -> View {
-        let m = FOLLOW_PART * self.width();
-        if hz < self.lo + m {
-            self.pan(hz - m - self.lo)
-        } else if hz > self.hi - m {
-            self.pan(hz + m - self.hi)
-        } else {
-            self
-        }
+        AUDIO.follow(self, hz)
     }
 
     /// [`View::follow`] for a tone that went from `from` to `hz`: a step away from the edge moves nothing, however near the edge the tone still is.
@@ -159,17 +306,7 @@ impl View {
     /// width. A tone that is there already, because the operator put it there, takes the view along only when it leaves it; `clicked` is the tuning of
     /// a click that still holds: near a click at the edge nothing else moves the view either.
     pub fn drift(self, was: f64, now: f64, clicked: Option<f64>) -> View {
-        let near = FOLLOW_PART * self.width();
-        // the place where `follow` puts the tone is not in the last part, whatever the rounding
-        let from_edge = |hz: f64| (hz - self.lo).min(self.hi - hz) + 1e-6;
-        let at_edge = clicked.is_some_and(|hz| from_edge(hz) < near + CLICK_STEP_HZ);
-        let from = if at_edge { 0.0 } else { near };
-        let enters = |d: f64| from_edge(was) >= d && from_edge(now) < d;
-        if enters(from) || enters(0.0) {
-            self.follow(now)
-        } else {
-            self
-        }
+        AUDIO.drift(self, was, now, clicked)
     }
 
     /// The view that is drawn when RTTY listens to two tones: it holds both with [`TONE_MARGIN_HZ`] to spare. A span of the setting gives way to the next
@@ -681,6 +818,47 @@ mod tests {
         assert_eq!((v.lo, v.width()), (BAND_HZ.0, HERE_HZ));
     }
 
+    /// FUNC8.4: the same arithmetic with the limits of a stream of an SDR: Z4.
+    #[test]
+    fn other_limits_hold_a_view_as_those_of_the_sound_do() {
+        let l = Limits {
+            lo: -184_323.0,
+            hi: 184_317.0,
+            least: 1000.0,
+        };
+        assert_eq!(l.view(-1e9, 1e9), l.whole());
+        assert_eq!(l.view(f64::NAN, 0.0), l.whole());
+        assert_eq!(l.view(-10.0, 10.0), l.around(0.0, 5.0));
+        assert_eq!(l.around(0.0, 5.0).width(), 1000.0);
+        let mut rng = Rng::from_seed(84);
+        for _ in 0..2000 {
+            let v = l.around(
+                l.lo + rng.f64() * (l.hi - l.lo),
+                1000.0 * 368f64.powf(rng.f64()),
+            );
+            assert!(v.lo >= l.lo && v.hi <= l.hi && v.width() > 999.999);
+            let moved = l.pan(v, 1e5 * (rng.f64() - 0.5));
+            assert!((moved.width() - v.width()).abs() < 1e-6);
+            let hz = v.lo + rng.f64() * v.width();
+            let z = l.zoom(v, hz, 0.4 + 2.0 * rng.f64());
+            assert!(z.lo >= l.lo && z.hi <= l.hi && z.width() > 999.999);
+            if z.lo > l.lo && z.hi < l.hi {
+                let place = |v: View| (hz - v.lo) / v.width() * 3840.0;
+                assert!((place(v) - place(z)).abs() < 1e-3);
+            }
+            let to = l.lo + rng.f64() * (l.hi - l.lo);
+            let f = l.follow(v, to);
+            assert!((f.lo..=f.hi).contains(&to) && (f.width() - v.width()).abs() < 1e-6);
+            assert_eq!(l.follow(f, f.lo + 0.5 * f.width()), f);
+        }
+        // a picture narrower than the narrowest view is seen whole
+        let small = Limits {
+            hi: l.lo + 500.0,
+            ..l
+        };
+        assert_eq!(small.around(0.0, 1.0), small.whole());
+    }
+
     #[test]
     fn the_three_spans_give_the_numbers_they_always_gave() {
         for n in SPAN_NAMES {
@@ -743,6 +921,106 @@ mod tests {
         assert_eq!(v.drift(700.0, 779.0, Some(782.0)), v);
         assert_eq!(v.drift(782.0, 779.0, Some(782.0)), v);
         assert_eq!(v.drift(799.0, 801.0, Some(795.0)), v.follow(801.0));
+    }
+
+    /// The rule of [`Follower`]: a held button, a rest, and what the station and the operator do meanwhile.
+    #[test]
+    fn a_view_waits_for_the_pointer_before_it_goes_with_a_station() {
+        let v = View::new(600.0, 800.0);
+        let at = |f: &mut Follower, t: f64, view: View, hz: f64| {
+            f.go(AUDIO, view, t, Some((1, hz)), None)
+        };
+        let new = |hz: f64| {
+            let mut f = Follower::default();
+            f.see(false, 0.0, Some((1, hz)));
+            f
+        };
+        // held: nothing moves, however long; at the release the view catches up, also with a station that has left it
+        for (end, want) in [(790.0, v.follow(790.0)), (850.0, v.follow(850.0))] {
+            let mut f = new(770.0);
+            f.pointer(1.0, true, true);
+            assert_eq!(at(&mut f, 1.5, v, 785.0), v);
+            assert_eq!(at(&mut f, 30.0, v, end), v);
+            f.pointer(30.0, false, false);
+            assert_eq!(at(&mut f, 30.0, v, end), want);
+            assert_eq!(at(&mut f, 40.0, want, end), want);
+        }
+        // the rest: into the last tenth after a second, out of the picture at once
+        let mut f = new(770.0);
+        f.pointer(1.0, false, true);
+        assert_eq!(at(&mut f, 1.1, v, 785.0), v);
+        assert_eq!(at(&mut f, 1.99, v, 790.0), v);
+        assert_eq!(at(&mut f, 2.0, v, 790.0), v.follow(790.0));
+        let mut f = new(770.0);
+        f.pointer(1.0, false, true);
+        assert_eq!(at(&mut f, 1.1, v, 801.0), v.follow(801.0));
+        // moved away during the hold: it stays away
+        let mut f = new(770.0);
+        f.pointer(1.0, true, true);
+        let away = View::new(1000.0, 1200.0);
+        assert_eq!(at(&mut f, 1.5, away, 790.0), away);
+        f.pointer(2.0, false, false);
+        for t in [2.0, 2.5, 5.0, 6.0] {
+            assert_eq!(at(&mut f, t, away, 790.0 + t), away);
+        }
+        // another station after the wait, or none between
+        for heard in [Some((2, 850.0)), None] {
+            let mut f = new(770.0);
+            f.pointer(1.0, true, true);
+            f.pointer(1.0, false, false);
+            assert_eq!(f.go(AUDIO, v, 5.0, heard, None), v);
+            assert_eq!(f.go(AUDIO, v, 5.1, Some((2, 850.0)), None), v);
+        }
+        // a step of the tuning during the hold keeps the place; a picture that is gone holds nothing
+        let mut f = new(770.0);
+        f.pointer(1.0, true, true);
+        f.see(true, 2.0, Some((1, 795.0)));
+        f.let_go();
+        assert_eq!(at(&mut f, 3.0, v, 795.0), v.follow(795.0));
+    }
+
+    /// Random histories of the pointer and of a station with the view after each step, for the page: `[t, held, moved, view or null, channel or null, Hz,
+    /// clicked or null, view after it]`.
+    fn follower_vectors() -> Vec<Value> {
+        let mut rng = Rng::from_seed(841);
+        (0..12)
+            .map(|_| {
+                let (mut f, mut view, mut hz) =
+                    (Follower::default(), View::new(600.0, 800.0), 700.0);
+                let (mut t, mut held, mut channel) = (0.0, false, 1);
+                let steps: Vec<Value> = (0..80)
+                    .map(|_| {
+                        t += rng.range(0.05, 0.6);
+                        hz += rng.range(-3.0, 9.0);
+                        if rng.range(0.0, 1.0) < 0.15 {
+                            held = !held;
+                        }
+                        let moved = rng.range(0.0, 1.0) < 0.2;
+                        let set = (rng.range(0.0, 1.0) < 0.06)
+                            .then(|| View::around(hz + rng.range(-160.0, 160.0), 200.0));
+                        if rng.range(0.0, 1.0) < 0.03 {
+                            channel += 1;
+                        }
+                        let heard = (rng.range(0.0, 1.0) > 0.02).then_some((channel, hz));
+                        let clicked = (rng.range(0.0, 1.0) < 0.1).then_some(hz);
+                        view = set.unwrap_or(view);
+                        f.pointer(t, held, moved);
+                        view = f.go(AUDIO, view, t, heard, clicked);
+                        json!([
+                            t,
+                            held,
+                            moved,
+                            set.map(|v| [v.lo, v.hi]),
+                            heard.map(|h| h.0),
+                            hz,
+                            clicked,
+                            [view.lo, view.hi]
+                        ])
+                    })
+                    .collect();
+                json!(steps)
+            })
+            .collect()
     }
 
     #[test]
@@ -1240,13 +1518,14 @@ mod tests {
         .collect();
         let new = json!({
             "about": "FUNC8 (SPEC 36): the arithmetic of the zoomed waterfall, the same in the program and on the page. Made by crates/cw-engine/src/zoom.rs; read also by tools/web/test-zoom.mjs and crates/cw-app",
-            "numbers": {"min": MIN_SPAN_HZ, "fine_max": FINE_MAX_HZ, "step": ZOOM_STEP, "pan": PAN_PART, "here": HERE_HZ, "follow": FOLLOW_PART, "band": [BAND_HZ.0, BAND_HZ.1]},
+            "numbers": {"min": MIN_SPAN_HZ, "fine_max": FINE_MAX_HZ, "step": ZOOM_STEP, "pan": PAN_PART, "here": HERE_HZ, "follow": FOLLOW_PART, "rest_s": REST_S, "band": [BAND_HZ.0, BAND_HZ.1]},
             "wheel": wheel,
             "khz": khz,
             "cases": cases,
             "tracks": tracks,
             "capture_hz": 100.0,
             "clicks": clicks,
+            "follower": follower_vectors(),
         });
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/ui/zoom-vectors.json");

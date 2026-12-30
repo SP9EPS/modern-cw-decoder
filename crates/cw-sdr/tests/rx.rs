@@ -365,8 +365,21 @@ fn a_receiver_that_comes_back_brings_silence_and_its_hour() {
         );
     }
     assert_eq!(all[gone + 80], 0.0);
-    // the same sound without the edge: a receiver that starts there
-    let plain = read_until(&mut source(SimFaults::default()), 200);
+    // the same sound without the edge: the converter that heard the 48 000 frames before, restarted, as the reopened receiver goes on (T44.46b)
+    let mut conv = SsbConverter::new(RATE, CENTER, CENTER - 300.0, false, 1.0).unwrap();
+    let heard = |n: usize| {
+        let mut device = SimDevice::new(scene(), SimFaults::default());
+        device.start(&settings()).unwrap();
+        let mut frames = vec![(0.0, 0.0); n];
+        let mut got = 0;
+        while got < n {
+            got += device.read(&mut frames[got..]).unwrap();
+        }
+        frames
+    };
+    convert(&mut conv, &heard(48_000));
+    conv.restart();
+    let plain = convert(&mut conv, &heard(12_000));
     for k in 0..200 {
         let want = plain[k] * if k < 80 { part(79 - k) } else { 1.0 };
         assert!(
@@ -405,4 +418,504 @@ fn the_clock_of_the_band_mode_follows_a_receiver_that_comes_back() {
         clock.at(back) >= begun + 0.4 && clock.at(back) <= unix(),
         "{clock:?}"
     );
+}
+
+/// Reads until `n` samples or 20 s; the holes with the index of the first sample after each (T44.43). A loss and the return after it can come in two
+/// reads: two at one place are one, as the engine takes them.
+fn read_with_holes(src: &mut SdrAudioSource, n: usize) -> (Vec<f32>, Vec<(usize, f64)>) {
+    let (mut all, mut holes, mut buf) = (Vec::new(), Vec::new(), vec![0.0f32; 1024]);
+    let t0 = Instant::now();
+    while all.len() < n && t0.elapsed() < Duration::from_secs(20) {
+        let got = src.read(&mut buf);
+        if let Some(filled_s) = src.take_hole() {
+            assert_eq!(src.take_hole(), None, "it is given out once");
+            match holes.last_mut() {
+                Some((at, f)) if *at == all.len() => *f = filled_s.max(*f),
+                _ => holes.push((all.len(), filled_s)),
+            }
+        }
+        if got == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        all.extend_from_slice(&buf[..got]);
+    }
+    (all, holes)
+}
+
+/// T44.43: the receiver that goes away and comes back is one hole, at the sample at which its silence begins.
+#[test]
+fn a_receiver_that_comes_back_tells_where_the_sound_has_its_hole() {
+    let rx = Receiver::spawn(lost_and_back(), settings(), cfg()).unwrap();
+    let mut src = SdrAudioSource::new(rx, CENTER - 300.0, false).unwrap();
+    let (all, holes) = read_with_holes(&mut src, 40_000);
+    let point = src.handle().clock_after(0)[0];
+    assert_eq!(holes.len(), 1, "{holes:?}");
+    let (at, filled_s) = holes[0];
+    assert_eq!(filled_s, cw_sdr::rx::BACK_SILENCE_S);
+    assert_eq!(at as u64 + 12_000, point.audio_index);
+    assert!(all[at - 80..at].iter().any(|x| x.abs() > 1e-3));
+    assert!(all[at + 80..at + 23_900].iter().all(|x| *x == 0.0));
+}
+
+/// T44.43: a loss of a known length is a hole of that length when it is longer than a dot; a stream without one has none.
+#[test]
+fn a_known_loss_is_a_hole_unless_it_is_as_short_as_a_dot() {
+    for (lost, want) in [(None, None), (Some(2_400), None), (Some(9_600), Some(0.1))] {
+        let faults = SimFaults {
+            overflow_every: lost.map(|n| (48_000, n)),
+            ..SimFaults::default()
+        };
+        let (_, holes) = read_with_holes(&mut source(faults), 6_000);
+        let filled: Vec<f64> = holes.iter().map(|h| h.1).collect();
+        assert_eq!(
+            filled.len(),
+            usize::from(want.is_some()),
+            "{lost:?} {holes:?}"
+        );
+        if let Some(s) = want {
+            assert!((filled[0] - s).abs() < 0.002, "{holes:?}");
+            // 0.5 s, less what is still in the filters of the converter
+            assert!((3_800..=4_000).contains(&holes[0].0), "{holes:?}");
+        }
+    }
+}
+
+/// What a scripted receiver does next.
+#[derive(Clone, Copy)]
+enum Step {
+    /// A tone for so many frames.
+    Tone(usize),
+    /// It says that frames are lost, how many if it knows.
+    Lost(Option<u64>),
+    /// It says nothing for so long that it counts as not responding; what comes next is a return.
+    Stall,
+}
+
+struct Scripted {
+    steps: std::collections::VecDeque<Step>,
+    at: usize,
+    silent: u32,
+}
+
+impl IqDevice for Scripted {
+    fn describe(&self) -> cw_sdr::DeviceInfo {
+        cw_sdr::DeviceInfo {
+            name: "a script".into(),
+            sample_rates: vec![RATE],
+            center_range_hz: (0.0, 30e6),
+        }
+    }
+    fn start(&mut self, settings: &Settings) -> Result<Settings, cw_sdr::DeviceError> {
+        Ok(settings.clone())
+    }
+    fn read(&mut self, out: &mut [Frame]) -> Result<usize, cw_sdr::DeviceError> {
+        if self.silent > 0 {
+            self.silent -= 1;
+            return Err(cw_sdr::DeviceError::Timeout);
+        }
+        match self.steps.pop_front() {
+            Some(Step::Tone(left)) => {
+                let n = out.len().min(left);
+                let x = tone(RATE, 400.0, self.at + n, 0.3);
+                out[..n].copy_from_slice(&x[self.at..]);
+                self.at += n;
+                if left > n {
+                    self.steps.push_front(Step::Tone(left - n));
+                }
+                Ok(n)
+            }
+            Some(Step::Lost(lost)) => Err(cw_sdr::DeviceError::Overflow { lost }),
+            Some(Step::Stall) => {
+                self.silent = cw_sdr::TIMEOUT_LIMIT + 5;
+                Ok(0)
+            }
+            None => Err(cw_sdr::DeviceError::EndOfStream),
+        }
+    }
+    fn apply(&mut self, _: &cw_sdr::Command) -> Result<Settings, cw_sdr::DeviceError> {
+        Err(cw_sdr::DeviceError::Refused("a script".into()))
+    }
+    fn stop(&mut self) {}
+}
+
+/// The holes of the audio of a script, the points of its clock, and its longest stretch of exact zeros (start, length).
+type Played = (
+    Vec<(usize, f64)>,
+    Vec<cw_sdr::rx::ClockPoint>,
+    (usize, usize),
+);
+
+fn play(steps: &[Step]) -> Played {
+    let steps = steps.to_vec();
+    let factory: DeviceFactory = Box::new(move || {
+        Ok(Box::new(Scripted {
+            steps: steps.iter().copied().collect(),
+            at: 0,
+            silent: 0,
+        }))
+    });
+    let cfg = ReceiverConfig {
+        lossless: true,
+        ..cfg()
+    };
+    let rx = Receiver::spawn(factory, settings(), cfg).unwrap();
+    let mut src = SdrAudioSource::new(rx, CENTER - 300.0, false).unwrap();
+    let (mut all, mut holes, mut buf) = (Vec::new(), Vec::new(), vec![0.0f32; 1024]);
+    let t0 = Instant::now();
+    while !src.is_finished() && t0.elapsed() < Duration::from_secs(20) {
+        let got = src.read(&mut buf);
+        holes.extend(src.take_hole().map(|s| (all.len(), s)));
+        if got == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        all.extend_from_slice(&buf[..got]);
+    }
+    let (mut best, mut from) = ((0, 0), 0);
+    for (k, x) in all.iter().enumerate() {
+        if *x != 0.0 {
+            from = k + 1;
+        } else if k + 1 - from > best.1 {
+            best = (from, k + 1 - from);
+        }
+    }
+    (holes, src.handle().clock_after(0), best)
+}
+
+/// T44.43c: lost frames and the return right after them are one silence of [`cw_sdr::rx::BACK_SILENCE_S`], not the sum; the hour stands in its middle.
+#[test]
+fn lost_frames_right_before_a_return_count_into_its_silence() {
+    let second = RATE as usize;
+    for (lost, filled) in [(Some(3 * RATE), 3.0), (Some(RATE / 2), 0.5), (None, 0.0)] {
+        let begun = unix();
+        let lost = lost.map(u64::from);
+        let (holes, points, zeros) = play(&[
+            Step::Tone(second),
+            Step::Lost(lost),
+            Step::Stall,
+            Step::Tone(second),
+        ]);
+        // two pieces at one place, or two that touch, are one hole for the engine
+        let mut holes = holes;
+        holes.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 = a.1.max(b.1);
+            }
+            same
+        });
+        let first = holes[0].0;
+        let mut end = first;
+        for (at, s) in &holes {
+            assert_eq!(*at, end, "{lost:?}: {holes:?}");
+            end += (s * f64::from(AUDIO_RATE)) as usize;
+        }
+        assert_eq!(end - first, 24_000, "{lost:?}: {holes:?}");
+        assert!(
+            (holes[0].1 - if filled > 0.0 { filled } else { 3.0 }).abs() < 1e-9,
+            "{lost:?}: {holes:?}"
+        );
+        assert!((23_900..24_100).contains(&zeros.1), "{lost:?}: {zeros:?}");
+        assert_eq!(points.len(), 1, "{lost:?}: {points:?}");
+        assert_eq!(points[0].audio_index, first as u64 + 12_000, "{lost:?}");
+        let at_return = points[0].unix_s + 1.5;
+        assert!(at_return >= begun && at_return <= unix(), "{at_return}");
+    }
+}
+
+/// T44.43c: the return keeps its own 3 s when nothing was filled right before it: alone, or with sound after the lost frames.
+#[test]
+fn a_return_with_no_lost_frames_right_before_it_brings_its_whole_silence() {
+    let second = RATE as usize;
+    let (holes, points, zeros) = play(&[Step::Tone(second), Step::Stall, Step::Tone(second)]);
+    assert_eq!(holes.len(), 1, "{holes:?}");
+    assert_eq!(holes[0].1, cw_sdr::rx::BACK_SILENCE_S);
+    assert_eq!(points[0].audio_index, holes[0].0 as u64 + 12_000);
+    assert!((23_900..24_100).contains(&zeros.1), "{zeros:?}");
+
+    let lost = Step::Lost(Some(u64::from(RATE / 2)));
+    let steps = [Step::Tone(second), lost, Step::Tone(second), Step::Stall];
+    let (holes, points, zeros) = play(&[&steps[..], &[Step::Tone(second)]].concat());
+    let filled: Vec<f64> = holes.iter().map(|h| h.1).collect();
+    assert_eq!(filled, [0.5, cw_sdr::rx::BACK_SILENCE_S], "{holes:?}");
+    assert_eq!(points[0].audio_index, holes[1].0 as u64 + 12_000);
+    assert!((23_900..24_100).contains(&zeros.1), "{zeros:?}");
+}
+
+/// What a receiver that may be lost and opened again hears, in seconds.
+#[derive(Clone, Copy)]
+enum Part {
+    /// Noise alone.
+    Noise(f64),
+    /// Noise and a station that is keyed (60 ms down, 60 ms up).
+    Station(f64),
+}
+
+/// One opening of the receiver: its rate, how many times the level of the first one it hears everything, and what.
+#[derive(Clone, Copy)]
+struct Opening {
+    rate: u32,
+    level: f64,
+    parts: &'static [Part],
+}
+
+/// The frames of an opening: white noise of 0.001 in 96 kHz (the same power for each hertz at another rate) and the station 40 dB over it.
+fn frames(o: Opening, seed: u64) -> Vec<Frame> {
+    let mut rng = cw_core::rng::Rng::from_seed(seed);
+    let sigma = 0.001 * o.level * (f64::from(o.rate) / f64::from(RATE)).sqrt();
+    let mut out = Vec::new();
+    for part in o.parts {
+        let (s, keyed) = match *part {
+            Part::Noise(s) => (s, false),
+            Part::Station(s) => (s, true),
+        };
+        for k in 0..(s * f64::from(o.rate)) as usize {
+            let t = k as f64 / f64::from(o.rate);
+            let a = if keyed && ((t / 0.06) as u64).is_multiple_of(2) {
+                0.1 * o.level
+            } else {
+                0.0
+            };
+            let ph = TAU * ((400.0 * t).fract());
+            out.push((
+                (a * ph.cos() + sigma * rng.normal()) as f32,
+                (a * ph.sin() + sigma * rng.normal()) as f32,
+            ));
+        }
+    }
+    out
+}
+
+struct Opened {
+    rate: u32,
+    frames: Vec<Frame>,
+    next: usize,
+    /// Whether it is lost at its end, or the sound is over.
+    lost: bool,
+}
+
+impl IqDevice for Opened {
+    fn describe(&self) -> cw_sdr::DeviceInfo {
+        cw_sdr::DeviceInfo {
+            name: "a script".into(),
+            sample_rates: vec![self.rate],
+            center_range_hz: (0.0, 30e6),
+        }
+    }
+    fn start(&mut self, settings: &Settings) -> Result<Settings, cw_sdr::DeviceError> {
+        Ok(Settings {
+            sample_rate: self.rate,
+            ..settings.clone()
+        })
+    }
+    fn read(&mut self, out: &mut [Frame]) -> Result<usize, cw_sdr::DeviceError> {
+        let n = out.len().min(self.frames.len() - self.next);
+        if n == 0 {
+            return Err(match self.lost {
+                true => cw_sdr::DeviceError::Disconnected,
+                false => cw_sdr::DeviceError::EndOfStream,
+            });
+        }
+        out[..n].copy_from_slice(&self.frames[self.next..self.next + n]);
+        self.next += n;
+        Ok(n)
+    }
+    fn apply(&mut self, _: &cw_sdr::Command) -> Result<Settings, cw_sdr::DeviceError> {
+        Err(cw_sdr::DeviceError::Refused("a script".into()))
+    }
+    fn stop(&mut self) {}
+}
+
+/// The audio with the automatic gain of a receiver that is opened as `openings` say, its holes and the points of its clock.
+fn openings(all: &[Opening]) -> (Vec<f32>, Vec<(usize, f64)>, Vec<u64>) {
+    let script: Vec<(u32, Vec<Frame>)> = (all.iter().enumerate())
+        .map(|(k, o)| (o.rate, frames(*o, 7 + k as u64)))
+        .collect();
+    let mut opened = 0;
+    let factory: DeviceFactory = Box::new(move || {
+        let (rate, frames) = script[opened.min(script.len() - 1)].clone();
+        opened += 1;
+        Ok(Box::new(Opened {
+            rate,
+            frames,
+            next: 0,
+            lost: opened < script.len(),
+        }))
+    });
+    let cfg = ReceiverConfig {
+        reconnect_min: Duration::from_millis(1),
+        reconnect_max: Duration::from_millis(1),
+        lossless: true,
+        ..cfg()
+    };
+    let rx = Receiver::spawn(factory, settings(), cfg).unwrap();
+    let mut src = SdrAudioSource::new(rx, CENTER - 300.0, true).unwrap();
+    let (mut audio, mut holes, mut buf) = (Vec::new(), Vec::new(), vec![0.0f32; 1024]);
+    let t0 = Instant::now();
+    while !src.is_finished() && t0.elapsed() < Duration::from_secs(20) {
+        let got = src.read(&mut buf);
+        holes.extend(src.take_hole().map(|s| (audio.len(), s)));
+        if got == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        audio.extend_from_slice(&buf[..got]);
+    }
+    // two holes at one place are one for the engine; a read may give them as one or as two
+    holes.dedup_by(|b, a| {
+        let same = a.0 == b.0;
+        if same {
+            a.1 = a.1.max(b.1);
+        }
+        same
+    });
+    let clock = src.handle().clock_after(0);
+    (audio, holes, clock.iter().map(|c| c.audio_index).collect())
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// The audio index of `s` seconds.
+fn secs(s: f64) -> usize {
+    (s * f64::from(AUDIO_RATE)) as usize
+}
+
+const BEFORE: &[Part] = &[Part::Noise(2.0), Part::Station(3.0), Part::Noise(1.0)];
+
+/// How much louder the noise after the return is than before the outage, dB, and the loudest sample of its first 0.25 s over the loudest one
+/// before. The receiver is lost 1 s after the station stops and opened again with `rate`.
+fn after_a_reopening(rate: u32) -> (f64, f64) {
+    let back = Opening {
+        rate,
+        level: 1.0,
+        parts: &[Part::Noise(2.0)],
+    };
+    let first = Opening {
+        rate: RATE,
+        level: 1.0,
+        parts: BEFORE,
+    };
+    let (audio, holes, clock) = openings(&[first, back]);
+    // the holes and the clock are those of the return: 3 s of silence after all that was heard, the hour in its middle
+    let (at, filled) = holes[0];
+    assert!(at.abs_diff(secs(6.0)) < 200 && filled > 2.9, "{holes:?}");
+    assert_eq!(clock.last(), Some(&((at + secs(1.5)) as u64)), "{clock:?}");
+    let after = at + secs(3.0);
+    let before = &audio[at - secs(1.0)..at - 100];
+    let noise_db = 20.0 * (rms(&audio[after + secs(0.1)..after + secs(1.0)]) / rms(before)).log10();
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let burst = f64::from(peak(&audio[after..after + secs(0.25)]) / peak(before));
+    (noise_db, burst)
+}
+
+/// T44.46b: a reopened receiver goes on with its gain: the noise is as loud as before, and no burst.
+#[test]
+fn the_gain_goes_on_over_a_reopened_receiver() {
+    let (noise_db, burst) = after_a_reopening(RATE);
+    assert!(noise_db.abs() < 3.0, "{noise_db} dB");
+    assert!(burst < 3.0, "{burst}");
+}
+
+#[test]
+fn the_gain_goes_on_over_a_change_of_the_rate() {
+    let (noise_db, burst) = after_a_reopening(2 * RATE);
+    assert!(noise_db.abs() < 3.0, "{noise_db} dB");
+    assert!(burst < 3.0, "{burst}");
+}
+
+/// T44.46b: a much louder or weaker band after the return: after 3 s the level is that of a new gain control.
+#[test]
+fn a_kept_gain_comes_to_another_level_as_a_new_one_does() {
+    for level in [31.6, 1.0 / 31.6] {
+        let back = Opening {
+            rate: RATE,
+            level,
+            parts: &[Part::Noise(2.0), Part::Station(2.0), Part::Noise(1.0)],
+        };
+        let first = Opening {
+            rate: RATE,
+            level: 1.0,
+            parts: BEFORE,
+        };
+        let (audio, holes, _) = openings(&[first, back]);
+        let after = holes[0].0 + secs(3.0);
+        let mut new = SsbConverter::new(RATE, CENTER, CENTER - 300.0, true, 1.0).unwrap();
+        let fresh = convert(&mut new, &frames(back, 8));
+        // the station and the noise after it, from 3 s on
+        for (from, to) in [(3.0, 4.0), (4.0, 4.9)] {
+            let kept = rms(&audio[after + secs(from)..after + secs(to)]);
+            let db = 20.0 * (kept / rms(&fresh[secs(from)..secs(to)])).log10();
+            assert!(db.abs() < 3.0, "level {level}, {from}..{to} s: {db} dB");
+        }
+    }
+}
+
+/// T44.46d: everything stronger or weaker after a reopening, also with another rate: from the end of the soft edge on the audio is that of
+/// the same level, and the holes and the clock stay where they were.
+#[test]
+fn another_level_after_a_reopening_sounds_as_the_same_one() {
+    let first = Opening {
+        rate: RATE,
+        level: 1.0,
+        parts: BEFORE,
+    };
+    for rate in [RATE, 2 * RATE] {
+        let back = |level: f64| Opening {
+            rate,
+            level,
+            parts: &[Part::Noise(1.0), Part::Station(3.0), Part::Noise(1.0)],
+        };
+        let same = openings(&[first, back(1.0)]);
+        for level in [10.0, 3.16, 0.1] {
+            let other = openings(&[first, back(level)]);
+            assert_eq!(
+                (&other.1, &other.2, other.0.len()),
+                (&same.1, &same.2, same.0.len())
+            );
+            let from = same.1[0].0 + secs(3.0) + 80;
+            let windows = same.0[from..].chunks_exact(secs(0.02));
+            for (k, (a, b)) in windows
+                .zip(other.0[from..].chunks_exact(secs(0.02)))
+                .enumerate()
+            {
+                let db = 20.0 * (rms(b) / rms(a)).log10();
+                assert!(
+                    db.abs() < 1.0,
+                    "rate {rate}, level {level}, window {k}: {db} dB"
+                );
+            }
+        }
+    }
+}
+
+/// T44.46d: lost frames and a change of the frequency are not a return: the gain goes on as before, so a louder sound stays too loud for 3 s.
+#[test]
+fn lost_frames_and_a_change_of_the_frequency_are_no_return() {
+    let quiet = frames(
+        Opening {
+            rate: RATE,
+            level: 1.0,
+            parts: &[Part::Noise(6.0)],
+        },
+        7,
+    );
+    let loud = Opening {
+        rate: RATE,
+        level: 10.0,
+        parts: &[Part::Noise(3.0)],
+    };
+    let mut new = SsbConverter::new(RATE, CENTER, CENTER - 300.0, true, 1.0).unwrap();
+    let fresh = convert(&mut new, &frames(loud, 8));
+    for retune in [false, true] {
+        let mut c = SsbConverter::new(RATE, CENTER, CENTER - 300.0, true, 1.0).unwrap();
+        convert(&mut c, &quiet);
+        match retune {
+            true => c.set_center(CENTER + 100.0).unwrap(),
+            false => c.restart(),
+        }
+        let kept = convert(&mut c, &frames(loud, 8));
+        let db =
+            20.0 * (rms(&kept[secs(1.1)..secs(2.5)]) / rms(&fresh[secs(1.1)..secs(2.5)])).log10();
+        assert!(db > 10.0, "retune {retune}: {db} dB");
+    }
 }

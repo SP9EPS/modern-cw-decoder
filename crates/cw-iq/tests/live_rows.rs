@@ -148,3 +148,60 @@ fn a_mean_row_has_the_average_power_at_its_frequency_and_changes_nothing_else() 
         .sum();
     assert!((sum / (0.01 * 1.5 * 0.5) - 1.0).abs() < 0.15, "{sum}");
 }
+
+/// FUNC8.4, Z1: with every bin in the rows the picture and all that is reported are the same bit for bit; the bins are those the columns were pooled from.
+#[test]
+fn the_bins_of_a_row_change_nothing_and_are_what_the_columns_were_made_of() {
+    for rate in [96_000u32, 192_000, 384_000] {
+        let fs = f64::from(rate);
+        let keyed = cw_sim::iq::render_iq(&cw_sim::iq::IqScene {
+            seed: 84,
+            sample_rate: rate,
+            duration_s: 12.0,
+            noise_dbfs: -50.0,
+            stations: vec![cw_sim::iq::IqStation {
+                text: "CQ CQ DE SP5XYZ K".into(),
+                wpm: 25.0,
+                offset_hz: 0.125 * fs,
+                snr_db: 25.0,
+                start_s: 0.5,
+                repeat_gap_s: Some(1.0),
+                carrier: false,
+            }],
+        });
+        let run = |bins: bool, chunk: usize| {
+            let model = load_model(&root().join(DEFAULT_MODEL_DIR)).unwrap();
+            let mut cfg = LiveConfig::new(rate, Some(7_000_000.0));
+            cfg.row_hz = 10.0;
+            cfg.row_bins = bins;
+            let mut b = LiveBand::new(cfg, model).unwrap();
+            let (mut out, mut rows) = (Vec::new(), Vec::new());
+            for c in keyed.chunks(chunk) {
+                b.push(c, &mut out).unwrap();
+                rows.extend(b.take_rows());
+            }
+            b.retune(7_010_000.0, &mut out).unwrap();
+            b.push(&keyed[..rate as usize], &mut out).unwrap();
+            rows.extend(b.take_rows());
+            (format!("{out:?}"), rows)
+        };
+        let (events, rows) = run(true, 7_001);
+        assert_eq!(rows, run(true, 96_000).1, "however the input is cut");
+        let without = run(false, 7_001);
+        assert_eq!(events, without.0, "the decoding is the same");
+        assert!(events.contains("Opened") && events.contains("SP5XYZ"));
+        assert!(rows.len() > 40 && rows.len() == without.1.len());
+        for (r, w) in rows.iter().zip(&without.1) {
+            assert!(w.bins.is_none());
+            let bits = |r: &WaterRow| r.db.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(r), bits(w));
+            let b = r.bins.as_ref().unwrap();
+            assert_eq!(b.levels.len(), rate as usize * 16384 / 96_000);
+            let pool = b.levels.len() / r.db.len();
+            for (of, &db) in b.levels.chunks(pool).zip(&r.db) {
+                let most = of.iter().copied().max().unwrap();
+                assert!((b.db(most) - db).abs() <= 0.26, "{} {db}", b.db(most));
+            }
+        }
+    }
+}

@@ -1089,6 +1089,13 @@ impl CwApp {
             app.extra.sdr.dial_hz = 7_048_000.0;
             app.start_band();
             app.wait_for_start();
+            // a zoomed view of the band is given in the radio's Hz
+            let dial = app.extra.sdr.dial_hz;
+            app.band_ui.wf.zoom = args.wf_view.map(|(lo, hi)| cw_engine::zoom::View {
+                lo: lo - dial,
+                hi: hi - dial,
+            });
+            app.band_ui.view_center = Some(dial);
             return match app.ui_error.take() {
                 Some(e) => Err(e),
                 None => Ok(app),
@@ -1522,7 +1529,8 @@ impl CwApp {
     pub(crate) fn clear_text(&mut self) {
         // the table of a stopped band mode is the text on the screen (T67.50a)
         if self.band_shown() && self.band_ui.stopped {
-            self.band_cleared = Some(std::mem::take(&mut self.band_ui));
+            let next = self.band_ui.next();
+            self.band_cleared = Some(std::mem::replace(&mut self.band_ui, next));
             self.clear_undo = Some((self.state.snapshot_text(), Instant::now()));
             return;
         }
@@ -1550,8 +1558,12 @@ impl CwApp {
         }
     }
 
-    /// Forgets a Clear that cannot be taken back any more: the playback began anew since.
+    /// Forgets a Clear that cannot be taken back any more: the playback began anew since, or the time of the picture of the band is over, which is large.
     pub(crate) fn drop_old_undo(&mut self) {
+        let over = |c: &(_, Instant)| c.1.elapsed().as_secs_f32() > CLEAR_UNDO_S;
+        if self.clear_undo.as_ref().is_none_or(over) {
+            self.band_cleared = None;
+        }
         let state = &self.state;
         self.clear_undo
             .take_if(|(snap, _)| !state.can_restore(snap));
@@ -1719,6 +1731,16 @@ impl CwApp {
             && crate::run::radar_area(self.extra.workspace_kind());
         // (the band mode and an open IQ file have a picture of their own: the keys must not change a view that nobody sees)
         let wf_drawn = std::mem::take(&mut self.wf_view.on_screen) && self.wf_speed_key_applies();
+        let band_drawn =
+            std::mem::take(&mut self.band_ui.wf.on_screen) && self.wf_speed_key_applies();
+        for (drawn, wf) in [
+            (wf_drawn, &mut self.wf_view),
+            (band_drawn, &mut self.band_ui.wf),
+        ] {
+            if !drawn {
+                wf.follower.let_go();
+            }
+        }
         // the button of the card is the key, not a second way to the radio (FUNC2.9)
         let tune_due = self.take_tune_click();
         if tune_due && !pressed.contains(&TUNE_NEXT_KEY) {
@@ -1963,6 +1985,9 @@ impl CwApp {
                     self.step_wf_speed(d, now);
                 }
                 // the zoomed view of the waterfall (FUNC8)
+                Some(Action::WfZoom(d)) if band_drawn => self.band_ui.band_zoom_step(d),
+                Some(Action::WfMove(d)) if band_drawn => self.band_ui.band_move_step(d),
+                Some(Action::WfBack) if band_drawn => self.band_ui.wf.zoom = None,
                 Some(Action::WfZoom(d)) if wf_drawn => self.zoom_step(d),
                 Some(Action::WfMove(d)) if wf_drawn => self.move_step(d),
                 Some(Action::WfBack) if wf_drawn => self.wf_view.zoom = None,
@@ -2643,7 +2668,18 @@ impl CwApp {
         self.tone_sent = None; // the new monitor is told the tone on the next frame
         self.farns_sent = None; // and Farnsworth
         self.learn_follow = true;
-        let source = Box::new(crate::monitor::TapSource::new(source, producer));
+        self.wrap_live(source, producer, rate)
+    }
+
+    /// The wrappers that the sound of a live input goes through on its way to the engine: the copy to the monitor (`tap`) and the sound of the films. Apart from
+    /// [`CwApp::tap_source`] so that the tests read through the same wrappers as the program, without its monitor thread.
+    pub(crate) fn wrap_live(
+        &mut self,
+        source: Box<dyn cw_engine::AudioSource>,
+        tap: rtrb::Producer<f32>,
+        rate: u32,
+    ) -> Box<dyn cw_engine::AudioSource> {
+        let source = Box::new(crate::monitor::TapSource::new(source, tap));
         self.film_source(source, rate, false)
     }
 
@@ -3711,6 +3747,8 @@ pub(crate) fn pressed_keys(ctx: &egui::Context) -> Vec<(egui::Key, egui::Modifie
 }
 
 #[cfg(test)]
+mod cut_start_tests;
+#[cfg(test)]
 mod random_tests;
 #[cfg(test)]
 mod soak_tests;
@@ -3718,3 +3756,6 @@ mod soak_tests;
 mod start_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod outage_tests;

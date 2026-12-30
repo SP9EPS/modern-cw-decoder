@@ -209,6 +209,8 @@ struct Told<'a> {
     word: LineWord,
     /// The stamps of its first and its last letter.
     span: (f64, f64),
+    /// The stamps of all of its letters.
+    stamps: Box<[f64]>,
     /// The middle of its signal.
     at_s: f64,
     /// What was known when it ended.
@@ -221,6 +223,8 @@ struct Put {
     word: LineWord,
     /// The stamps of its first and its last letter.
     span: (f64, f64),
+    /// The stamps of all of its letters.
+    stamps: Box<[f64]>,
 }
 
 /// A line on the [`Board`].
@@ -349,7 +353,12 @@ impl Board {
                 .take_while(|o| o.0 == w.channel && o.2.span.0 <= end);
             let line = was.clone().find_map(|o| o.1);
             let same = was.clone().any(|o| o.2.word.reads_as(&w.word));
-            let put = |word: LineWord| Put { word, span: w.span };
+            let stamps = w.stamps.clone();
+            let put = |word: LineWord| Put {
+                word,
+                span: w.span,
+                stamps,
+            };
             match line {
                 Some(i) => self.rows[i].words.push(put(w.word)),
                 None if same => self.out.push((w.channel, put(w.word))),
@@ -376,6 +385,7 @@ impl Board {
         let put = Put {
             word: w.word,
             span: w.span,
+            stamps: w.stamps,
         };
         let width = put.word.letters() as f64 * view.letter_w;
         let room = view.room(put.word.hz, &w.ended.heard_hz);
@@ -480,15 +490,25 @@ impl Board {
             .max_by(|a, b| a.1.column.total_cmp(&b.1.column))
     }
 
-    /// The lines that are not older than `oldest`, a column.
-    fn lines(&self, letter_w: f64, speed: &SpeedMap, oldest: f64) -> Vec<PictureLine> {
+    /// The lines that are not older than `oldest`, a column. `look`: what a word of a channel, with the stamps of its letters, is drawn as.
+    fn lines(
+        &self,
+        letter_w: f64,
+        speed: &SpeedMap,
+        oldest: f64,
+        look: impl Fn(u32, &[f64], LetterKind) -> LetterKind,
+    ) -> Vec<PictureLine> {
+        let word = |channel: u32, p: &Put| LineWord {
+            kind: look(channel, &p.stamps, p.word.kind),
+            ..p.word.clone()
+        };
         let rows = self.rows.iter().filter(|r| r.column >= oldest);
         rows.map(|r| PictureLine {
             channel: r.channel,
             x: r.across(letter_w).0,
             at_s: r.at_s,
             ahead: r.column - speed.column(r.at_s),
-            words: r.words.iter().map(|p| p.word.clone()).collect(),
+            words: r.words.iter().map(|p| word(r.channel, p)).collect(),
         })
         .collect()
     }
@@ -524,7 +544,8 @@ impl LetterLog {
                 self.board.place(view, w, own, now);
             }
         }
-        self.board.lines(view.letter_w, &self.speed, oldest)
+        let look = |channel, stamps: &[f64], kind| self.look(channel, stamps.iter().copied(), kind);
+        (self.board).lines(view.letter_w, &self.speed, oldest, look)
     }
 }
 
@@ -576,6 +597,7 @@ impl Station {
                         letters: w.letters.iter().map(letter).collect(),
                     },
                     span: (first.time_s, last.time_s),
+                    stamps: w.letters.iter().map(|l| l.time_s).collect(),
                     at_s: (first.at_s + then.at_s) / 2.0,
                     ended,
                 })

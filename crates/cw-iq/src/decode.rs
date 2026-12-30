@@ -1475,7 +1475,9 @@ fn file_event(ev: cw_engine::EngineEvent, shift: f64, track: u32) -> Option<Trac
         E::ChannelOpened {
             channel, time_s, ..
         }
-        | E::WordCut { channel, time_s }
+        | E::WordCut {
+            channel, time_s, ..
+        }
         | E::ChannelClosed { channel, time_s } => {
             *channel = track;
             *time_s += shift;

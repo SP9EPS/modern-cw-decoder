@@ -92,6 +92,14 @@ fn the_worker_retunes_by_closing_the_old_channel_and_opening_a_new_one() {
         fn is_finished(&self) -> bool {
             self.0 == 0
         }
+
+        fn take_discontinuity(&mut self) -> bool {
+            false
+        }
+
+        fn take_hole(&mut self) -> Option<f64> {
+            None
+        }
     }
     let (worker, events) =
         Worker::spawn(rtty_cfg(RttyConfig::default()), Box::new(Silence(80_000))).unwrap();

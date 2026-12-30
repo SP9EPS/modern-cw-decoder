@@ -40,6 +40,7 @@ bar (dial, band buttons, plus and minus 1 kHz, the RF of the tone, state, overlo
 Band mode choose **Mode**, **Band (all signals)** in the same place, then **Start**; the frequency field and the band buttons set the centre of the
 stream (about 45 kHz either side at 96 kS/s), and the demo has six stations there. The callsigns of the demo are never sent to your logger as
 spots. From the command line: `cw-app --sdr` (Receiver) or `cw-app --band` (Band).
+The picture of the band [zooms like the waterfall](features.md#zooming-the-waterfall), down to 1 kHz: Ctrl and the mouse wheel; Ctrl+Home shows the whole band again.
 
 ```
 cw-cli sdr list

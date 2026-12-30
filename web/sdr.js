@@ -53,6 +53,12 @@ export function parseAudio(buffer) {
   return { start, dial: Number.isFinite(dial) ? dial : null, samples };
 }
 
+/** `[{sample, filled}]` of the header `X-CW-Holes` ("<sample>:<seconds> …", T44.43): sound is missing before the sample, and so many seconds of silence stand in its place from it on. */
+export function parseHoles(text) {
+  const all = (text ?? '').split(' ').map((h) => /^(\d{1,15}):(\d{1,2}(?:\.\d{1,6})?)$/.exec(h));
+  return all.every(Boolean) ? all.map((m) => ({ sample: Number(m[1]), filled: Number(m[2]) })) : [];
+}
+
 /** `{sample, unix}` of the header `X-CW-Clock` ("<sample> <Unix seconds>"): the hour of a sample since the receiver came back after an outage; else null. */
 export function parseClock(text) {
   const m = /^(\d{1,15}) (\d{1,11}(?:\.\d{1,6})?)$/.exec(text ?? '');
@@ -103,6 +109,8 @@ const SOFT_EDGE = 80;
 const edgeGain = (k) => 0.5 + 0.5 * Math.cos((Math.PI * (k + 0.5)) / SOFT_EDGE);
 
 /** The silence that stands for the time a bridge was away (its samples), as the receiver's own after an outage. */
+/** A loss of sound up to this long (s) is no hole for the decoder (`SHORT_HOLE_S` of the engine). */
+const SHORT_HOLE_S = 0.05;
 const AWAY = 3 * AUDIO_RATE;
 
 /**
@@ -120,19 +128,24 @@ export class SdrQueue {
     this.gone = 0; // samples that have left it, to the decoder or lost here
     this.last = new Float32Array(0); // the end of the sound that came last
     this.rising = 0; // the samples of the edge after a silence that are still to come
+    this.holes = []; // {at, filled}: sound is missing before the sample number `at`, counted as `gone`; `filled` seconds of silence stand in its place from there on
     this.points = []; // {at, unix}: the hour of the sample number `at`, counted as `gone`
     this.told = since ?? 0; // the last sample of the bridge whose hour was taken; the hours before the start are in the session's own clock
   }
 
   /**
-   * Takes an answer `{start, samples, clock}`. A `start` before `since` is a bridge that was started again and counts from zero: the page follows it,
+   * Takes an answer `{start, samples, clock, holes}`. A `start` before `since` is a bridge that was started again and counts from zero: the page follows it,
    * with a silence and the hour `now` (Unix seconds) between the two.
    */
   take(got, now = Date.now() / 1000) {
-    if (got.start > this.since) this.lost += got.start - this.since;
+    if (got.start > this.since) {
+      this.lost += got.start - this.since;
+      if (got.start - this.since > SHORT_HOLE_S * AUDIO_RATE) this.holes.push({ at: this.gone + this.waiting, filled: 0 });
+    }
     if (got.start < this.since) {
       const silence = this.waiting + AWAY <= this.limit ? AWAY : 0; // no sound is given up for it
       this.points.push({ at: this.gone + this.waiting + silence / 2, unix: now - (got.samples.length + silence / 2) / AUDIO_RATE });
+      this.holes.push({ at: this.gone + this.waiting, filled: silence / AUDIO_RATE });
       const quiet = new Float32Array(silence);
       if (silence > 0) {
         for (let k = 0; k < this.last.length; k++) quiet[k] = this.last[this.last.length - 1 - k] * edgeGain(k);
@@ -146,6 +159,9 @@ export class SdrQueue {
       this.points.push({ at: this.gone + this.waiting + got.clock.sample + late - got.start, unix: got.clock.unix + late / AUDIO_RATE });
       this.told = got.clock.sample;
     }
+    for (const { sample, filled } of got.holes ?? []) {
+      if (sample >= got.start && sample < got.start + got.samples.length) this.holes.push({ at: this.gone + this.waiting + sample - got.start, filled });
+    }
     this.since = got.start + got.samples.length;
     for (let i = 0; i < got.samples.length && this.rising > 0; i++) got.samples[i] *= edgeGain(--this.rising);
     if (got.samples.length > 0) this.last = got.samples.slice(-SOFT_EDGE);
@@ -156,12 +172,25 @@ export class SdrQueue {
     if (samples.length === 0) return;
     this.parts.push(samples);
     this.waiting += samples.length;
+    if (this.waiting <= this.limit) return;
     while (this.waiting > this.limit) {
       const n = this.parts.shift().length;
       this.waiting -= n;
       this.gone += n;
       this.lost += n;
     }
+    this.holes.unshift({ at: this.gone, filled: 0 });
+  }
+
+  /** The holes in the next `n` samples, taken out: `{offset, filled}`, the offset in samples from the next one, the first one first. */
+  takeHoles(n) {
+    const due = this.holes.filter((h) => h.at < this.gone + n);
+    this.holes = this.holes.filter((h) => h.at >= this.gone + n);
+    const all = due.map((h) => {
+      const late = Math.max(0, this.gone - h.at); // (what was lost of the silence)
+      return { offset: h.at + late - this.gone, filled: Math.max(0, h.filled - late / AUDIO_RATE) };
+    });
+    return all.sort((a, b) => a.offset - b.offset);
   }
 
   /** The hours of the next `n` samples, taken out: `{offset, unix}`, the offset in samples from the next one. One whose sample was lost is that of the next. */
@@ -252,7 +281,7 @@ export class SdrLink {
     clearTimeout(this.timer);
   }
 
-  /** The audio from sample `since` on (`null`: the oldest kept): `{start, dial, samples, clock}`. */
+  /** The audio from sample `since` on (`null`: the oldest kept): `{start, dial, samples, clock, holes}`. */
   async audio(since) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), RETRY_MS);
@@ -263,6 +292,7 @@ export class SdrLink {
       const body = parseAudio(await r.arrayBuffer());
       if (!body) throw new Error('bad answer');
       body.clock = parseClock(r.headers?.get('X-CW-Clock'));
+      body.holes = parseHoles(r.headers?.get('X-CW-Holes'));
       return body;
     } finally {
       clearTimeout(timer);

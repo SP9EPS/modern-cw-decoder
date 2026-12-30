@@ -68,6 +68,18 @@ impl Agc {
         }
     }
 
+    /// Multiplies all that is remembered of the sound by a ratio of amplitudes: when the input changes its level by it, the output goes on
+    /// as if nothing had changed.
+    pub fn scale(&mut self, ratio: f64) {
+        self.env *= ratio;
+        // (below zero: no sample yet)
+        if self.smooth >= 0.0 {
+            self.smooth *= ratio;
+        }
+        self.block_min *= ratio;
+        self.mins.iter_mut().for_each(|m| *m *= ratio);
+    }
+
     /// Applies the gain to `x` in place, sample by sample (the result does not depend on how the audio is cut into blocks).
     pub fn process(&mut self, x: &mut [f32]) {
         for s in x {

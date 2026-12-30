@@ -2094,6 +2094,10 @@ pub struct Strings {
     pub band_centre: &'static str,
     pub band_centre_tip: &'static str,
     pub band_status: &'static str,
+    /// What a zoomed picture of the band shows: two radio frequencies and the width, kHz.
+    pub band_seen: &'static str,
+    /// Over the sign of the station that is heard at the edge of the picture of the band: what a click does (its radio frequency, kHz).
+    pub band_back_to: &'static str,
     pub band_listening: &'static str,
     pub band_listen_stop: &'static str,
     pub band_click_tip: &'static str,
@@ -3396,6 +3400,8 @@ impl Strings {
             ("band_centre".to_string(), self.band_centre),
             ("band_centre_tip".to_string(), self.band_centre_tip),
             ("band_status".to_string(), self.band_status),
+            ("band_seen".to_string(), self.band_seen),
+            ("band_back_to".to_string(), self.band_back_to),
             ("band_listening".to_string(), self.band_listening),
             ("band_listen_stop".to_string(), self.band_listen_stop),
             ("band_click_tip".to_string(), self.band_click_tip),
@@ -4289,7 +4295,7 @@ mod parity_tests {
     }
 
     /// Keys shared by the program and the page whose texts differ on purpose, with the reason (T23.16, T39.56). Each one is a
-    /// difference of the window and the page (the platform), not wording that is simply older in one of them. Nine at most.
+    /// difference of the window and the page (the platform), not wording that is simply older in one of them.
     const EXCEPTIONS: &[(&str, &str)] = &[
         ("tut_where", "the tutorial's map names the parts of each edition: the program's window and the page's"),
         ("drop_hint", "the program takes a WAV file dropped on the window, the page one dropped on the page"),
@@ -4300,6 +4306,7 @@ mod parity_tests {
         ("second_opinion_hint", "on a phone the page shows the first reading of a letter on a tap; the program has only the mouse"),
         ("tut_marks_orange", "the same: a tap on the page"),
         ("tut_marks_noise", "the same: a tap on the page"),
+        ("sc_wf_back", "only the program has the Band mode, where Ctrl+Home shows the whole band (FUNC8.4)"),
         ("tnc_connect", "the page's button asks the browser for a port (its picker); the program connects to the port in its field"),
     ];
 

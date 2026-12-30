@@ -74,6 +74,14 @@ impl AudioSource for VecSource {
     fn is_finished(&self) -> bool {
         self.pos >= self.data.len()
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 /// Hands out `hold_at` samples, then nothing (not finished) until `release` is set,
@@ -99,6 +107,14 @@ impl AudioSource for GatedSource {
     }
     fn is_finished(&self) -> bool {
         self.pos >= self.data.len()
+    }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
     }
 }
 
@@ -145,6 +161,14 @@ impl AudioSource for Silent {
     }
     fn is_finished(&self) -> bool {
         false
+    }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
     }
 }
 
@@ -478,6 +502,14 @@ impl AudioSource for CountingSource {
     fn is_finished(&self) -> bool {
         false
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 #[test]
@@ -602,6 +634,14 @@ impl AudioSource for LimitedSource {
     }
     fn is_finished(&self) -> bool {
         false
+    }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
     }
 }
 

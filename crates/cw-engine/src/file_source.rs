@@ -182,6 +182,10 @@ impl AudioSource for FileSource {
     fn take_discontinuity(&mut self) -> bool {
         std::mem::take(&mut self.jumped)
     }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 #[cfg(test)]

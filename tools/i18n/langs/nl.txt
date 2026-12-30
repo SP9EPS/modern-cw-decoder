@@ -393,8 +393,8 @@ models_dir | Modellenmap
 context_files | Contextbestanden
 lm_path | Taalmodel
 scp_path | Roeplettersboek (MASTER.SCP)
-active_calls | Roepletters uit het gewone verkeer: {} ({}). Ze helpen in CW buiten de gebieden Contest en DX.
-active_calls_one | Roepletters uit het gewone verkeer: {} ({}). Ze helpen in CW bij ontvangst van één station, buiten de gebieden Contest en DX.
+active_calls | De decoder kent ook roepletters uit het gewone verkeer: {} ({}). Hij gebruikt ze in CW buiten de gebieden Contest en DX.
+active_calls_one | De decoder kent ook roepletters uit het gewone verkeer: {} ({}). Hij gebruikt ze in CW bij één station, buiten de gebieden Contest en DX.
 active_calls_bad | {} is niet bruikbaar: de decoder werkt zonder de roepletters uit het gewone verkeer.
 cty_path | Landen en zones (cty.dat)
 lm_weight | Gewicht van het taalmodel
@@ -866,7 +866,8 @@ retry_load | Opnieuw proberen
 sc_wf_speed | + / − snelheid van de waterval
 sc_wf_zoom | Ctrl+↑/↓ waterval in- / uitzoomen
 sc_wf_move | Ctrl+←/→ ingezoomde waterval verschuiven
-sc_wf_back | Ctrl+Home waterval in het gekozen bereik
+app:sc_wf_back | Ctrl+Home waterval in het gekozen bereik, in de modus ‘Band’ de hele band
+web:sc_wf_back | Ctrl+Home waterval in het gekozen bereik
 wf_speed_label | Snelheid
 wf_speed_unit | rijen/s
 wf_speed_tip | + en − wijzigen de snelheid zolang de waterval zichtbaar is
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Toonparen op 170 Hz afstand (mark = de hoge toon, geen automatisc
 band_centre | Midden (kHz)
 band_centre_tip | Het midden van de stroom die de ontvanger dekt. Bij 96 kS/s zijn signalen tot ongeveer 45 kHz aan weerszijden te zien.
 band_status | {} gevonden · {} gedecodeerd
+band_seen | zichtbaar: {}–{} kHz, breedte {} kHz
+band_back_to | Terug naar {} kHz
 band_listening | Luisteren: {} kHz
 band_listen_stop | Stoppen
 band_click_tip | Klik op het beeld of op een signaal in de tabel om het te beluisteren.

@@ -12,13 +12,16 @@ use std::sync::Arc;
 pub(super) struct Talk {
     pub table: Arc<CharTable>,
     pub words: Arc<WordTree>,
+    /// Only in a reader for foreign conversations: the character model of the English ones.
+    pub english: Option<Arc<CharTable>>,
 }
 
-/// The end of a text as the two character models look at it.
+/// The end of a text as the character models look at it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Past {
     own: History,
     said: History,
+    english: History,
 }
 
 impl Past {
@@ -46,10 +49,64 @@ pub(super) struct Word {
     /// By the model of all traffic, and by that of the conversations.
     own: f32,
     said: f32,
+    /// By that of the English conversations in a foreign one.
+    english: f32,
+    /// What may be the word before once more.
+    twice: Twice,
     /// The chance that the text is a conversation, as the words before this one tell it.
     talk: f32,
     /// How much of a report it is so far; always `Report::No` without [`SecondConfig::number_after_report`].
     report: Report,
+}
+
+/// How many letters a word has that may be sent twice; six bits a letter fill a number of 64.
+const SHORTEST: usize = 3;
+const LONGEST: usize = 10;
+
+/// Whether a word is the one before it once more. All 0 without [`SecondConfig::p_twice`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Twice {
+    /// The letters of the word before that are still to come, the next one lowest, and those of this word so far, the first one lowest.
+    left: u64,
+    now: u64,
+    /// How many letters this word has so far, at most one more than [`LONGEST`].
+    len: u8,
+    /// The chance that it is the same word.
+    p: f32,
+}
+
+impl Twice {
+    /// The part of the chance when `token` comes, and the state after it inside the word.
+    #[inline]
+    fn next(self, token: u8, is_on: bool) -> (f32, Twice) {
+        if !is_on {
+            return (0.0, self);
+        }
+        let next = (self.left & 63) as u8;
+        // the word before is over: a space has to come
+        let is_next = self.p > 0.0 && (next == token || next == 0 && token == SPACE);
+        let p = if is_next { self.p } else { 0.0 };
+        let is_short = usize::from(self.len) < LONGEST;
+        let after = Twice {
+            left: if is_next { self.left >> 6 } else { 0 },
+            now: match is_short {
+                true => self.now | u64::from(token) << (6 * self.len),
+                false => 0,
+            },
+            len: self.len + u8::from(usize::from(self.len) <= LONGEST),
+            p,
+        };
+        (p, after)
+    }
+
+    /// The word that may come once more after this one, 0 = none: it is not too short or too long, and has not come twice.
+    #[inline]
+    fn word(self, was_twice: bool) -> u64 {
+        match (SHORTEST..=LONGEST).contains(&usize::from(self.len)) && !was_twice {
+            true => self.now,
+            false => 0,
+        }
+    }
 }
 
 /// How much of a report (`5NN`, `599`, `ENN`) a word is.
@@ -78,6 +135,8 @@ impl Word {
     #[inline]
     pub fn same(&self, x: &Word) -> bool {
         (self.at, self.last, self.usual_at, self.report) == (x.at, x.last, x.usual_at, x.report)
+            && (self.twice.left, self.twice.now) == (x.twice.left, x.twice.now)
+            && (self.twice.p > 0.0) == (x.twice.p > 0.0)
     }
 }
 
@@ -93,6 +152,9 @@ pub(super) struct Language<'a> {
     p_rep: [f32; 2],
     /// Those of an ordinary word in a conversation, of a conversation, and of a new start with it at a word.
     p_word: f32,
+    /// In a foreign conversation: the share of the English model, and the chance of the word before once more.
+    p_english: f32,
+    p_twice: f32,
     p_talk: f32,
     p_turn: f32,
     /// The tokens `5`, `E`, `N`, `9` when the word after a report is a number.
@@ -116,6 +178,10 @@ impl<'a> Language<'a> {
         cfg: &SecondConfig,
     ) -> Language<'a> {
         let listed = [cfg.p_list, cfg.talk_list].map(|p| p as f32);
+        let foreign = |p: f64| match talk {
+            Some(t) if t.english.is_some() => p as f32,
+            _ => 0.0,
+        };
         Language {
             table,
             calls,
@@ -127,6 +193,8 @@ impl<'a> Language<'a> {
                 Some(t) if !t.words.is_empty() => cfg.p_word as f32,
                 _ => 0.0,
             },
+            p_english: foreign(cfg.p_english),
+            p_twice: foreign(cfg.p_twice),
             p_talk: talk.map_or(0.0, |_| cfg.p_talk as f32),
             p_turn: cfg.p_turn as f32,
             report: (cfg.number_after_report)
@@ -160,7 +228,15 @@ impl<'a> Language<'a> {
         Past {
             own: self.table.start(),
             said: self.talk.map_or(History::default(), |t| t.table.start()),
+            english: (self.english()).map_or(History::default(), CharTable::start),
         }
+    }
+
+    /// The model of English conversations, where a word may come from it.
+    #[inline]
+    fn english(&self) -> Option<&'a CharTable> {
+        let table = self.talk?.english.as_deref();
+        table.filter(|_| self.p_english > 0.0)
     }
 
     /// `ln P(token | history)` of the character models alone, each with its share in the word `x`.
@@ -170,7 +246,14 @@ impl<'a> Language<'a> {
         match self.talk {
             Some(t) if x.own + x.said > 0.0 => {
                 let said = t.table.ln_p(history.said, token);
-                ((x.own * own.exp() + x.said * said.exp()) / (x.own + x.said)).ln()
+                let sum = x.own * own.exp() + x.said * said.exp();
+                match self.english() {
+                    Some(english) => {
+                        let english = x.english * english.ln_p(history.english, token).exp();
+                        ((sum + english) / (x.own + x.said + x.english)).ln()
+                    }
+                    None => (sum / (x.own + x.said)).ln(),
+                }
             }
             _ => own,
         }
@@ -194,9 +277,12 @@ impl<'a> Language<'a> {
             return own;
         };
         let rest = x.talk * (1.0 - self.p_list[1] - self.p_word);
-        let said = by(rest, &talk.table, history.said);
+        let said = by(rest * (1.0 - self.p_english), &talk.table, history.said);
+        let english = self.english().map_or(f32::NEG_INFINITY, |t| {
+            by(rest * self.p_english, t, history.english)
+        });
         let usual = (x.talk * self.p_word).ln() + talk.words.ln_p(word);
-        [said, usual]
+        [said, english, usual]
             .into_iter()
             .filter(|s| *s > f32::NEG_INFINITY)
             .fold(own, log_add)
@@ -240,13 +326,13 @@ impl<'a> Language<'a> {
     #[inline]
     pub fn start(&self) -> Word {
         let begins = self.report_after(Report::No, SPACE);
-        self.word_after(0, self.p_talk, begins)
+        self.word_after(0, self.p_talk, begins, 0)
     }
 
     /// The start of a word after the callsign `last` (0 = none) in a text that is a conversation with the chance `talk`.
-    /// A number after a `report` is neither that callsign nor one of the list.
+    /// A number after a `report` is neither that callsign nor one of the list. `before` = the word before when it may come once more ([`Twice::word`]).
     #[inline]
-    fn word_after(&self, last: u32, talk: f32, report: Report) -> Word {
+    fn word_after(&self, last: u32, talk: f32, report: Report, before: u64) -> Word {
         let is_number = report == Report::After;
         let p_list = if is_number { [0.0; 2] } else { self.p_list };
         let p_rep = match last {
@@ -254,9 +340,10 @@ impl<'a> Language<'a> {
             _ if is_number => [0.0; 2],
             _ => self.p_rep,
         };
+        let p_twice = if before > 0 { self.p_twice } else { 0.0 };
         let rest = [
             1.0 - p_list[0] - p_rep[0],
-            1.0 - p_list[1] - p_rep[1] - self.p_word,
+            1.0 - p_list[1] - p_rep[1] - self.p_word - p_twice,
         ];
         Word {
             at: 0,
@@ -266,7 +353,13 @@ impl<'a> Language<'a> {
             usual_at: if self.p_word > 0.0 { 0 } else { OUT },
             usual: talk * self.p_word,
             own: (1.0 - talk) * rest[0],
-            said: talk * rest[1],
+            said: talk * rest[1] * (1.0 - self.p_english),
+            english: talk * rest[1] * self.p_english,
+            twice: Twice {
+                left: before,
+                p: talk * p_twice,
+                ..Twice::default()
+            },
             talk,
             report,
         }
@@ -298,7 +391,8 @@ impl<'a> Language<'a> {
         let own = x.own * letter;
         let mut p = listed + again + own;
         let (mut usual_at, mut usual, mut said) = (OUT, 0.0, 0.0);
-        let mut said_history = history.said;
+        let (mut said_history, mut english_history) = (history.said, history.english);
+        let mut english = 0.0;
         if let Some(talk) = self.talk {
             if x.usual_at != OUT {
                 let (to, chance) = talk.words.next(x.usual_at, token);
@@ -307,16 +401,25 @@ impl<'a> Language<'a> {
             let (letter, h) = talk.table.step(history.said, token);
             (said, said_history) = (x.said * letter, h);
             p += usual + said;
+            if let Some(table) = self.english() {
+                let (letter, h) = table.step(history.english, token);
+                (english, english_history) = (x.english * letter, h);
+                p += english;
+            }
         }
+        let (again_word, twice) = x.twice.next(token, self.p_twice > 0.0);
+        p += again_word;
         let p = p.max(f32::MIN_POSITIVE);
         let report = self.report_after(x.report, token);
         let after = if end {
             let last = if chance > 0.0 { x.at } else { x.last };
             let talk = match self.talk {
-                Some(_) => self.is_talk(&x, [listed, again, usual + said], p),
+                Some(_) => {
+                    self.is_talk(&x, [listed, again, usual + said + english + again_word], p)
+                }
                 None => 0.0,
             };
-            self.word_after(last, talk, report)
+            self.word_after(last, talk, report, x.twice.word(again_word > 0.0))
         } else {
             Word {
                 at: to,
@@ -327,6 +430,11 @@ impl<'a> Language<'a> {
                 usual: usual / p,
                 own: own / p,
                 said: said / p,
+                english: english / p,
+                twice: Twice {
+                    p: twice.p / p,
+                    ..twice
+                },
                 talk: x.talk,
                 report,
             }
@@ -334,6 +442,7 @@ impl<'a> Language<'a> {
         let history = Past {
             own: own_history,
             said: said_history,
+            english: english_history,
         };
         (p.ln(), after, history)
     }
@@ -474,6 +583,7 @@ mod tests {
         Talk {
             table: Arc::new(table),
             words: Arc::new(words),
+            english: None,
         }
     }
 
@@ -487,6 +597,7 @@ mod tests {
         let every = |words: &[&str]| Talk {
             table: Arc::new(CharTable::every_letter()),
             words: Arc::new(WordTree::new(words.iter().copied(), &table, 0.5)),
+            english: None,
         };
         let (some, none) = (every(&["ANTENNA", "RIG", "K1ABC"]), every(&[]));
         let l = Language::new(&table, &calls, None, Some(&some), &cfg);
@@ -623,5 +734,141 @@ mod tests {
                 assert!((sum - 1.0).abs() < 1e-4, "{text}: {sum}");
             }
         }
+    }
+
+    /// A reader of a foreign conversation (Polish, a little of it) with these settings.
+    fn abroad(cfg: SecondConfig) -> impl Fn(&str) -> (f32, Word, Past) {
+        let calls = CallTree::new(["K1ABC", "DL2XYZ"]);
+        let table = model(&["CQ TEST K1ABC", "5NN 14", "TU QRZ"]);
+        let mut talk = talk(&["IMIE MOJE JEST", "POGODA DZISIAJ"], &["RIG", "WX"]);
+        talk.english = Some(Arc::new(model(&["NAME IS JOHN", "QTH LONDON"])));
+        move |text| {
+            let l = Language::new(&table, &calls, None, Some(&talk), &cfg);
+            let (sum, x) = read(&l, text);
+            let mut h = l.begin();
+            let mut w = l.start();
+            for t in row_of(text) {
+                (_, w, h) = l.next(h, w, t);
+            }
+            assert_eq!(w, x);
+            let all: f32 = (1..=47).map(|t| l.next(h, x, t).0.exp()).sum();
+            assert!((all - 1.0).abs() < 1e-4, "{text}: {all}");
+            // a whole word has the chance of its letters; what is left for the word before once more is not looked at there
+            if x.at == 0 && x.usual_at == 0 {
+                let word = tokens("JOHNS").unwrap();
+                let own = l.own(h, &x, &word);
+                let whole = read(&l, &format!("{text}JOHNS ")).0 - sum;
+                assert!(
+                    (-0.001..0.08).contains(&(own - whole)),
+                    "{text}: {own} {whole}"
+                );
+            }
+            (sum, x, h)
+        }
+    }
+
+    /// The tokens of a text with the space at its end.
+    fn row_of(text: &str) -> Vec<u8> {
+        let mut row = cw_core::token::encode(text).unwrap();
+        row.extend(text.ends_with(' ').then_some(SPACE));
+        row
+    }
+
+    #[test]
+    fn a_word_of_a_foreign_conversation_may_be_an_english_one() {
+        let of = |p_english: f64| {
+            abroad(SecondConfig {
+                p_english,
+                ..SecondConfig::default()
+            })
+        };
+        let (off, on) = (of(0.0), of(0.2));
+        let gain = |s: &str| on(s).0 - off(s).0;
+        assert!(gain("JOHN ") > 2.0, "{}", gain("JOHN "));
+        assert!(gain("IMIE JOHN LONDON ") > 4.0);
+        // a word of the language itself costs the share of the English model, no more
+        let cost = gain("POGODA ");
+        assert!((0.79f32.ln()..=0.0).contains(&cost), "{cost}");
+        for text in [
+            "",
+            "J",
+            "JOH",
+            "IMIE ",
+            "K1AB",
+            "K1ABC ",
+            "NAME IS JOHN LON",
+        ] {
+            on(text);
+        }
+    }
+
+    #[test]
+    fn a_word_of_a_foreign_conversation_may_come_twice_and_no_more() {
+        let of = |p_twice: f64| {
+            abroad(SecondConfig {
+                p_twice,
+                ..SecondConfig::default()
+            })
+        };
+        let (off, on) = (of(0.0), of(0.03));
+        let more = |before: &str, word: &str| {
+            let of = |read: &dyn Fn(&str) -> (f32, Word, Past)| {
+                read(&format!("{before}{word}")).0 - read(before).0
+            };
+            of(&on) - of(&off)
+        };
+        assert!(more("ZENEK ", "ZENEK ") > 5.0);
+        assert!(more("IMIE ZENEK ", "ZENEK ") > 5.0);
+        // (what comes twice is of a conversation: its model counts more from there on)
+        assert!(
+            (-1.0..0.0).contains(&more("ZENEK ZENEK ", "ZENEK ")),
+            "not a third time"
+        );
+        // not at first, not a longer or another one, and not a short or a very long one
+        for (before, word) in [
+            ("", "ZENEK "),
+            ("ZENEK ", "ZENEKA "),
+            ("ZENEK ", "ZEN "),
+            ("ZENEK JEST ", "ZENEK "),
+            ("UL ", "UL "),
+            ("KRZYZANOWICE ", "KRZYZANOWICE "),
+        ] {
+            let more = more(before, word);
+            assert!((-0.1..=0.01).contains(&more), "{before}{word}: {more}");
+        }
+        assert!(more("ABCDEFGHIJ ", "ABCDEFGHIJ ") > 5.0);
+        for text in [
+            "ZENEK ZEN",
+            "ZENEK ZENEK",
+            "ZENEK X",
+            "ABCDEFGHIJ ABCDEFGHIJ",
+        ] {
+            on(text);
+        }
+    }
+
+    /// In a conversation in English nothing changes to the last bit, whatever the settings are, and in a foreign one nothing while they are 0.
+    #[test]
+    fn an_english_conversation_does_not_know_the_rules_of_the_foreign_ones() {
+        let calls = CallTree::new(["K1ABC", "DL2XYZ"]);
+        let table = model(&["CQ TEST K1ABC", "5NN 14"]);
+        let english = talk(&["NAME IS JOHN", "QTH LONDON"], &["RIG", "WX"]);
+        let mut foreign = talk(&["NAME IS JOHN", "QTH LONDON"], &["RIG", "WX"]);
+        foreign.english = Some(Arc::new(model(&["TNX FER CALL"])));
+        let off = SecondConfig::default();
+        let on = SecondConfig {
+            p_english: 0.2,
+            p_twice: 0.03,
+            ..off.clone()
+        };
+        let text = "NAME JOHN JOHN DE K1ABC K1ABC WX LONDON ";
+        let bits = |cfg, talk| {
+            let l = Language::new(&table, &calls, None, Some(talk), cfg);
+            read(&l, text).0.to_bits()
+        };
+        let today = bits(&off, &english);
+        assert_eq!(bits(&on, &english), today);
+        assert_eq!(bits(&off, &foreign), today);
+        assert_ne!(bits(&on, &foreign), today);
     }
 }

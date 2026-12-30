@@ -50,6 +50,11 @@ impl WordTree {
         self.tree.contains(word)
     }
 
+    /// Whether a word of the list begins with these tokens, or is them.
+    pub(super) fn has_start(&self, word: &[u8]) -> bool {
+        self.tree.has_start(word)
+    }
+
     /// The node after one more token (that of the start of a word after a space) and the chance of it; [`OUT`] and 0 without one.
     #[inline]
     pub(super) fn next(&self, k: u32, token: u8) -> (u32, f32) {

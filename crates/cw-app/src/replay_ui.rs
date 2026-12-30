@@ -48,6 +48,10 @@ impl AudioSource for FilmTap {
     fn take_discontinuity(&mut self) -> bool {
         self.inner.take_discontinuity()
     }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        self.inner.take_hole()
+    }
 }
 
 /// What goes with a film: its sound and what the program knew of the contact when it ended.
@@ -660,6 +664,14 @@ mod tests {
         }
         fn is_finished(&self) -> bool {
             self.1 == self.0.len()
+        }
+
+        fn take_discontinuity(&mut self) -> bool {
+            false
+        }
+
+        fn take_hole(&mut self) -> Option<f64> {
+            None
         }
     }
 

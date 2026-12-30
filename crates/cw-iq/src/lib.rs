@@ -4,6 +4,7 @@
 //! tracks into transmissions. Tools of the laboratory (`iq check`, KiwiSDR, noise windows, result files, the test-day
 //! guard) stay in `cw-wide`, which re-exports these modules under their old paths.
 
+pub mod band_level;
 pub mod bandpool;
 pub mod ddc;
 pub mod decode;

@@ -26,6 +26,7 @@ mod calls;
 mod code;
 mod coherent;
 mod config;
+mod copies;
 mod desk;
 mod evidence;
 mod fist;
@@ -40,6 +41,7 @@ mod net;
 mod pace;
 mod receiver;
 mod signal;
+mod slow;
 mod spectra;
 mod starts;
 mod tidy;
@@ -54,6 +56,7 @@ pub use desk::Desk;
 pub use heard::HeardCalls;
 pub use live::MANY_WAIT;
 pub(crate) use live::{End, Job, Sound, Trust};
+pub(crate) use slow::Border;
 pub use words::WordTree;
 
 use crate::error::DecodeError;
@@ -297,7 +300,11 @@ impl SecondReader {
     /// The reader knows conversations as well (SPEC §35, "Rozmowy"): a text is one with the chance `p_talk`, until its words tell more. `table` =
     /// the character model of conversations, `words` = their ordinary words ([`WordTree::default`] = no list).
     pub fn with_talk(mut self, table: Arc<CharTable>, words: Arc<WordTree>) -> SecondReader {
-        self.talk = Some(Talk { table, words });
+        self.talk = Some(Talk {
+            table,
+            words,
+            english: None,
+        });
         self.mark = OnceLock::new();
         self
     }
@@ -525,6 +532,13 @@ impl SecondReader {
         tidy::drop_unkeyed(&b, &v, cfg.evm, &mut chars);
         tidy::drop_unheard(&work.net, cfg, &mut chars);
         tidy::drop_ghosts(&mut chars, cfg.ghost);
+        // `A` and `I` are words of a conversation, and so is the `M` of `20 M`
+        let talk = self.talk.as_ref().filter(|_| cfg.by_hand);
+        let is_word = |letter: u8, after_number: bool| {
+            let is_unit = after_number && cw_core::token::decode(&[letter]) == "M";
+            talk.is_some_and(|t| is_unit || t.words.contains(&[letter]))
+        };
+        tidy::drop_stray(&work.net, cfg.stray, is_word, ends, &mut chars);
         if let Noise::Behind(noise) = &clip.noise {
             tidy::drop_pauses(&mut chars, noise);
         }
@@ -619,9 +633,49 @@ impl SecondReader {
     }
 
     /// Whether `before` and `after`, written as one word, are divided right between them (SPEC §35, "Słowa sklejone"). A `=` ends a word.
-    fn divides(&self, before: &[u8], after: &[u8]) -> bool {
+    /// `is_over` = whether that word ends with `after`, `is_foreign` as in [`SecondReader::call_spaces`].
+    fn divides(&self, before: &[u8], after: &[u8], is_over: bool, is_foreign: bool) -> bool {
+        let is_over = is_over || after.contains(&breaks::BREAK);
         let (before, after) = (breaks::after_last(before), breaks::before_first(after));
-        self.cfg.divide && glued::is_border(&self.calls, before, after)
+        let is_border = |talk: glued::Talk| talk.is_border(before, after, is_over);
+        self.cfg.divide
+            && (glued::is_border(&self.calls, before, after)
+                || self.call_spaces(is_foreign).is_some_and(is_border))
+    }
+
+    /// What a conversation knows about the spaces of a callsign (SPEC §35, "Odstępy przy znaku w rozmowie"); `None` = its rules are off, or it is none.
+    /// `is_foreign` = it is in another language.
+    fn call_spaces(&self, is_foreign: bool) -> Option<glued::Talk<'_>> {
+        let cfg = &self.cfg;
+        let is_on = cfg.call_spaces || cfg.general_calls;
+        let talk = (self.talk.as_ref()).filter(|_| cfg.divide && cfg.by_hand && is_on)?;
+        Some(glued::Talk {
+            calls: &self.calls,
+            words: &talk.words,
+            is_foreign,
+            call_spaces: cfg.call_spaces,
+            general_calls: cfg.general_calls,
+        })
+    }
+
+    /// What tells a wrong copy of a callsign from another word (SPEC §35, "Zła kopia znaku w rozmowie"); `None` = the rule is off, or it is no conversation.
+    fn copies(&self) -> Option<copies::Copies<'_>> {
+        let cfg = &self.cfg;
+        let talk = (self.talk.as_ref()).filter(|_| cfg.given_copies && cfg.by_hand)?;
+        Some(copies::Copies {
+            calls: &self.calls,
+            words: &talk.words,
+        })
+    }
+
+    /// What puts a callsign together that a slow hand has cut (SPEC §35, "Znak rozcięty przez wolną stację"); `None` = the rule is off, or it is no conversation.
+    fn slow_calls(&self) -> Option<slow::Slow<'_>> {
+        let cfg = &self.cfg;
+        let talk = (self.talk.as_ref()).filter(|_| cfg.slow_calls && cfg.by_hand)?;
+        Some(slow::Slow {
+            calls: &self.calls,
+            words: &talk.words,
+        })
     }
 
     /// Whether a callsign of the list lies in `before` and `after` together, or may: when `after` is not `whole`, it goes on
@@ -1082,6 +1136,65 @@ pub(crate) mod tests {
         // and a weight does not outvote a clear sound
         let clear = sound(&keyed("CQ TEST K1ABS", 25).0, 0.02, 0);
         assert_eq!(read(&h, &clear).text, "CQ TEST K1ABS");
+    }
+
+    #[test]
+    fn a_reading_has_no_stray_letter_that_the_network_does_not_hear() {
+        let (text, audio) = ("K1ABC E DL2XYZ", audio("K1ABC E DL2XYZ", 0.1));
+        let (_, marks) = keyed(text, 25);
+        let mut ends = marks.iter().map(|m| m.1 as f64 / 500.0);
+        // the network writes every letter three dots after its end, but not the "E"
+        let mut rows = vec![vec![-30.0f32; VOCAB]; audio.len() / 128];
+        for r in &mut rows {
+            r[usize::from(token::BLANK)] = -1e-6;
+        }
+        let mut heard = rows.clone();
+        for t in token::encode(text).unwrap() {
+            let n = morse::pattern(t).map_or(0, str::len);
+            let Some(end) = ends.by_ref().take(n).last() else {
+                continue;
+            };
+            for (rows, is_there) in [(&mut rows, t != 6), (&mut heard, true)] {
+                if is_there {
+                    let r = &mut rows[((end + 0.15 - 0.199) / 0.016).ceil() as usize];
+                    (r[usize::from(token::BLANK)], r[usize::from(t)]) = (-3.0, -0.05);
+                }
+            }
+        }
+        let read = |stray: f64, rows: &[Vec<f32>]| {
+            let cfg = SecondConfig {
+                stray,
+                ..SecondConfig::default()
+            };
+            let r = reader(cfg, &["K1ABC", "DL2XYZ"]);
+            let clip = r.prepare(&audio, 600.0).unwrap();
+            r.read(&clip, &rows.concat(), "", None).unwrap()
+        };
+        let off = read(0.0, &rows);
+        assert_eq!(off.text, text);
+        // the rule is off in the program
+        assert_eq!(SecondConfig::default().stray, 0.0);
+        assert_eq!(SecondConfig::talk().stray, 0.0);
+        assert_eq!(read(60.0, &rows).text, "K1ABC DL2XYZ");
+        assert_eq!(read(60.0, &heard).text, text);
+        // in a conversation it stays when it is an ordinary word
+        let read_talk = |word: &str, is_foreign: bool| {
+            let table = Arc::new(cw_lang::CharTable::every_letter());
+            let words = Arc::new(WordTree::new([word, "THE"], &table, 0.5));
+            let cfg = SecondConfig {
+                stray: 1e3,
+                ..SecondConfig::talk()
+            };
+            let r = reader(cfg, &["K1ABC", "DL2XYZ"]).with_talk(Arc::clone(&table), words);
+            assert!(r.learn_foreign(table).unwrap());
+            let r = r.speaking(is_foreign);
+            let clip = r.prepare(&audio, 600.0).unwrap();
+            r.read(&clip, &rows.concat(), "", None).unwrap().text
+        };
+        let english = [read_talk("E", false), read_talk("A", false)];
+        assert_eq!(english, [text, "K1ABC DL2XYZ"]);
+        // and in another language always: nobody knows its words
+        assert_eq!(read_talk("A", true), text);
     }
 
     #[test]

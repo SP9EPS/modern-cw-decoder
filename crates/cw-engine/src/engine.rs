@@ -1,9 +1,11 @@
 //! The engine (T3.3).
 
 use crate::copy_guard::{CopyGuard, CopyGuardConfig, MutedChannel, Peer};
+use crate::cut_start::{morse_dots, FirstWord, CUT_GAP_DOTS};
 use crate::error::EngineError;
 use crate::final_text::{FinalTexts, Revised};
 use crate::foreign::learn_foreign;
+use crate::hole::{self, ChannelHoles, Hole};
 use crate::lookback::{Lookback, LOOKBACK_S};
 use crate::qrn_guard::{QrnDecision, QrnGuard, QrnGuardConfig, QrnMuted, QrnTrack};
 use crate::rtty_context::RttyAfter;
@@ -53,15 +55,18 @@ const END_PAD_BAND_HZ: (f64, f64) = (300.0, 2700.0);
 /// least `END_MARK_LEVEL` (*tuned*; about 15 dB over the noise reference, which single noise
 /// peaks of one 32 ms window do not hold for 3 frames).
 const END_MARK_LEVEL: f32 = 3.5;
+/// The step of the feature frames, seconds (`cw_core::timing::frame_time`).
+const FRAME_S: f64 = 0.004;
 /// See [`END_MARK_LEVEL`].
 const END_MARK_FRAMES: u32 = 3;
 /// An element after so long without one is told at once ([`EngineEvent::KeyDown`]), seconds: longer than the space between two letters at 15 WPM.
 const KEY_REST_S: f64 = 0.3;
-/// A word is over after this silence, in dots (the space between two words): one that the program ends sooner is cut ([`EngineEvent::WordCut`]).
-const CUT_GAP_DOTS: f64 = 7.0;
 /// The speed for it while the decoder knows none, and the silence that ends a word of RTTY (two characters).
 const CUT_WPM: f32 = 20.0;
 const CUT_RTTY_S: f64 = 0.4;
+/// How long a hole in the sound is remembered, seconds: a channel that is opened after it hears the sound of a moment ago, and the text of the letters
+/// comes late.
+const HOLES_KEPT_S: f64 = 30.0;
 /// The neural decoder gives a letter only when it has heard what follows. A channel that closes sooner after its last element, seconds, without that
 /// letter ends in the middle of a word too (a change of the mode puts no noise after the sound): `SP9AB` of a whole `SP9ABC`.
 const CUT_UNREAD_S: f64 = 0.8;
@@ -102,6 +107,17 @@ fn unit_noise_band_power() -> f64 {
         median_band_power(&x).unwrap_or(1.0)
     })
 }
+/// The standard deviation of white noise that has the band power of `audio` (8 kHz); `None` with too little sound or silence.
+fn noise_sigma(audio: &[f32]) -> Option<f64> {
+    let p = median_band_power(audio)?;
+    let unit = unit_noise_band_power();
+    (p.is_finite() && p > 0.0 && unit > 0.0).then(|| (p / unit).sqrt())
+}
+
+/// The least sound before a hole that gives the level of its noise, samples (T44.46).
+const FILL_HEARD: usize = 4000;
+/// A hole that begins at most so many samples after the last one ended is the same place.
+const FILL_TOUCH: u64 = 80;
 /// T37.6, SPEC §14: keying puts weak detector tracks at odd multiples of the dot rate
 /// (`WPM / 2.4` Hz) from a fast station. `Single` does not move its channel to such a track of its
 /// own station: from this speed of the channel (WPM; below it the side tracks were not seen) …
@@ -140,6 +156,9 @@ const MULTI_MAX_TRACKS: usize = 32;
 /// channel by at most this fraction of their distance (T29.2, SPEC §14, "AFC: sąsiednie stacje"),
 /// so a channel stays closer to its own signal than to the neighbour's.
 const NEIGHBOUR_KEEP_FRACTION: f64 = 0.4;
+/// In `Multi` a channel stays this near the tone of its own track (T67.66, SPEC §14, "AFC: kanał na tonie swojego toru w trybie `multi`"): the
+/// detector knows that tone within half a hertz, and goes on knowing it while a neighbour is louder.
+const TRACK_KEEP_HZ: f64 = 2.0;
 /// A channel reads a detector track when the track is within this distance (Hz) of its frequency
 /// (the copy guard's tie-break by track level, T26.3).
 const GUARD_TRACK_TOL_HZ: f64 = 6.0;
@@ -322,7 +341,7 @@ fn push_channel_revisions(c: &mut Chan, events: &mut Vec<EngineEvent>) {
         push_revisions(c.decoder.as_mut(), c.id, c.start_time_s, runs, events);
     }
     if c.second {
-        if let Some(to) = c.decoder.take_judged() {
+        while let Some(to) = c.decoder.take_judged() {
             events.push(judged_event(c.id, c.start_time_s, to));
         }
     }
@@ -454,9 +473,9 @@ pub fn active_calls_apply(profile: &ContextProfile) -> bool {
 }
 
 /// Whether the program and the page give that list to a decoder of many stations at the same time (the mode "All", the whole band, IQ
-/// files). The one place that decides it, the line in the settings included: `false` leaves the list to the decoder of one station, until the
-/// whole band is measured with it (T67.68, threshold S6).
-pub const ACTIVE_CALLS_FOR_MANY: bool = false;
+/// files). The one place that decides it, the line in the settings included: `true` since the whole band was measured with it (T67.71,
+/// threshold S6); `false` would leave the list to the decoder of one station.
+pub const ACTIVE_CALLS_FOR_MANY: bool = true;
 
 /// Whether the program and the page give the list of ordinary traffic to a decoder of one station or, with `many`, of many of them.
 pub fn active_calls_wanted(profile: &ContextProfile, many: bool) -> bool {
@@ -586,7 +605,7 @@ pub fn second_reader(
     let power = cfg.word_power;
     let table = CharTable::witten_bell(lm, SECOND_MIX).map_err(wrong)?;
     let calls = book.map_or_else(CallTree::default, |b| match b.weights() {
-        Some(w) => CallTree::with_weights(b.iter().zip(w.iter().copied())),
+        Some(w) => CallTree::with_weights(b.iter().zip(w.iter().copied())).with_active(b.active()),
         None => CallTree::new(b.iter()),
     });
     let mut reader =
@@ -1187,6 +1206,10 @@ pub enum EngineEvent {
         channel: u32,
         /// Stream time of the last character.
         time_s: f64,
+        /// The **beginning** of the word is missing (T67.69): the first word of a channel that was opened while its station was sending (another mode,
+        /// Start, other settings, a jump in a file), of `HL1ABC` only `L1ABC`. It comes before the first letter of that word and after each of them, as the
+        /// end of a word may be known from the silence of the key before its space comes.
+        start: bool,
     },
     /// Zones of a finished transmission that do not fit the sender's country (T10.4; only in the
     /// contest profile with a CQ zone and a country file). The text is not changed.
@@ -1321,6 +1344,10 @@ struct Chan {
     /// Where the channel was in the last seconds, `(s, Hz)`, oldest first: the AFC follows a fast turn of the dial a part of the way before its first
     /// reading tells of it ([`Chan::turn_fast`]).
     was: VecDeque<(f64, f64)>,
+    /// Whether its first word is whole (T67.69), or the first one after a hole in the sound.
+    first: FirstWord,
+    /// The holes in its sound (T44.43).
+    holes: ChannelHoles,
 }
 
 /// The places of a channel kept in `Chan::was`, and how far apart they are, s.
@@ -1328,6 +1355,11 @@ const WAS_KEPT: usize = 8;
 const WAS_EVERY_S: f64 = 0.25;
 
 impl Chan {
+    /// The key-downs of the mask are needed: somebody has asked for them, or a word has to be judged by them.
+    fn wants_key_runs(&self) -> bool {
+        self.tell_key_down || !self.first.is_over() || self.holes.waits()
+    }
+
     /// Notes where the channel is at `now_s`.
     fn note_place(&mut self, now_s: f64) {
         if self.was.back().is_none_or(|w| now_s - w.0 >= WAS_EVERY_S) {
@@ -1409,17 +1441,68 @@ fn emit_chars(c: &mut Chan, chars: &mut Vec<DecodedChar>, events: &mut Vec<Engin
     // classic one with its start, so there the end is the moment it is reported (the channel's
     // next feature frame)
     let reported_s = c.start_time_s + cw_core::timing::frame_time(c.frame_index).max(0.0);
-    for ch in c.kept.drain(..) {
+    let dot_s = 1.2 / f64::from(c.decoder.wpm().unwrap_or(CUT_WPM).max(5.0));
+    let mut kept = std::mem::take(&mut c.kept);
+    for ch in kept.drain(..) {
         let time_s = c.start_time_s + ch.time_s;
-        c.word_over = ch.token == SPACE;
-        if !c.word_over {
-            let end = if c.stamps_start { reported_s } else { time_s };
-            c.last_char_s = c.last_char_s.max(end);
-            c.chars_out = c.chars_out.saturating_add(1);
+        if let Some(first) = c.holes.passed(time_s) {
+            c.first = first;
         }
+        c.word_over = ch.token == SPACE;
+        let first = c.first.is_fresh();
+        let cut = if c.word_over {
+            c.first.space();
+            if !c.wants_key_runs() {
+                c.decoder.set_key_runs(false);
+            }
+            None
+        } else {
+            let pattern = cw_core::morse::pattern(ch.token).unwrap_or("");
+            let long_s = morse_dots(pattern) * dot_s;
+            let (from_s, to_s) = match c.stamps_start {
+                true => (time_s, time_s + long_s),
+                false => (time_s - long_s, time_s),
+            };
+            let cut = c.first.letter(pattern, from_s, to_s, dot_s);
+            cut.then_some(EngineEvent::WordCut {
+                channel: c.id,
+                time_s,
+                start: true,
+            })
+        };
+        let mut end = None;
+        if !c.word_over {
+            let end_s = if c.stamps_start { reported_s } else { time_s };
+            c.last_char_s = c.last_char_s.max(end_s);
+            c.chars_out = c.chars_out.saturating_add(1);
+            let cut = c.holes.cuts(end_s, dot_s);
+            end = cut.then_some(EngineEvent::WordCut {
+                channel: c.id,
+                time_s,
+                start: false,
+            });
+        }
+        events.extend(cut.clone().filter(|_| first));
         events.push(EngineEvent::Char {
             channel: c.id,
             ch: DecodedChar { time_s, ..ch },
+        });
+        events.extend(cut);
+        events.extend(end);
+    }
+    c.kept = kept;
+}
+
+/// The sound of `c` comes to a hole (T44.43): an [`EngineEvent::WordCut`] when a word is open there. Its last letters come later, each with one of its own.
+fn come_to_hole(c: &mut Chan, events: &mut Vec<EngineEvent>) {
+    // (the first word after the hole is judged by them)
+    c.decoder.set_key_runs(true);
+    let dot_s = 1.2 / f64::from(c.decoder.wpm().unwrap_or(CUT_WPM).max(5.0));
+    if !c.word_over && c.holes.cuts(c.last_char_s, dot_s) {
+        events.push(EngineEvent::WordCut {
+            channel: c.id,
+            time_s: c.last_char_s,
+            start: false,
         });
     }
 }
@@ -1457,20 +1540,27 @@ fn cut_word(c: &Chan, now_s: f64, from: usize, events: &mut Vec<EngineEvent>) {
     let cut = EngineEvent::WordCut {
         channel: c.id,
         time_s: c.last_char_s,
+        start: false,
     };
     events.insert(at, cut);
 }
 
-/// Reports the key-down stretches a decoder collected as events (T49.6; none unless [`Engine::set_key_runs`] is on).
+/// Reports the key-down stretches a decoder collected as events (T49.6; none unless [`Engine::set_key_runs`] is on). The first word of the channel is judged
+/// by them too.
 fn emit_key_runs(c: &mut Chan, events: &mut Vec<EngineEvent>) {
     let mut runs: Vec<KeyRun> = Vec::new();
     c.decoder.take_key_runs(&mut runs);
     for r in runs {
-        events.push(EngineEvent::KeyRun {
-            channel: c.id,
-            t_start: c.start_time_s + r.t_start,
-            t_end: c.start_time_s + r.t_end,
-        });
+        let (t_start, t_end) = (c.start_time_s + r.t_start, c.start_time_s + r.t_end);
+        c.first.key(t_start, t_end);
+        c.holes.key(t_start, t_end);
+        if c.tell_key_down {
+            events.push(EngineEvent::KeyRun {
+                channel: c.id,
+                t_start,
+                t_end,
+            });
+        }
     }
 }
 
@@ -1497,16 +1587,22 @@ fn feed_channel(
         });
     }
     for f in frames.iter() {
+        let t = c.start_time_s + cw_core::timing::frame_time(c.frame_index);
+        if c.holes.reached(t) {
+            come_to_hole(c, events);
+        }
         // T37.4: the end of the last element, for the noise tail at the end of the stream
         if 4.0 * f[1] >= END_MARK_LEVEL {
             c.mark_run += 1;
             if c.mark_run >= END_MARK_FRAMES {
-                let t = c.start_time_s + cw_core::timing::frame_time(c.frame_index);
                 // (the first one may be the swing of the filter as the channel opens)
                 let rested = c.last_mark_s.is_finite() && t - c.last_mark_s >= KEY_REST_S;
                 if c.tell_key_down && rested {
                     events.push(EngineEvent::KeyDown { channel: c.id, t });
                 }
+                let run_s = f64::from(c.mark_run - 1) * FRAME_S;
+                c.first.level(t - run_s, t);
+                c.holes.level(t - run_s, t);
                 c.last_mark_s = t;
             }
         } else {
@@ -1547,6 +1643,14 @@ struct RttyChannel {
     last_s: f64,
     /// A word is open: the last character was no space.
     in_word: bool,
+    /// The word that is open is the first one, or the first one after a hole in the sound, and its beginning is missing.
+    first_cut: bool,
+    /// Where the sound begins, or where it goes on after the last hole; `None` when a letter has come since.
+    begins_s: Option<f64>,
+    /// The hole that the sound has reached or comes to (T44.43).
+    hole: Option<Hole>,
+    /// Whether the word that was open there was told as cut.
+    hole_told: bool,
 }
 
 impl RttyChannel {
@@ -1554,10 +1658,24 @@ impl RttyChannel {
     fn closed(&self, now_s: f64, ends_here: bool, events: &mut Vec<EngineEvent>) {
         let (channel, time_s) = (self.id, now_s);
         if ends_here && self.in_word && now_s - self.last_s < CUT_RTTY_S {
-            let time_s = self.last_s;
-            events.push(EngineEvent::WordCut { channel, time_s });
+            events.push(EngineEvent::WordCut {
+                channel,
+                time_s: self.last_s,
+                start: false,
+            });
         }
         events.push(EngineEvent::ChannelClosed { channel, time_s });
+    }
+
+    /// The word of the newest letter is open where the sound ends: the end of it is missing.
+    fn cut_by_hole(&self) -> Option<EngineEvent> {
+        let hole = self.hole?;
+        let open = self.in_word && hole.from_s - self.last_s < CUT_RTTY_S;
+        open.then_some(EngineEvent::WordCut {
+            channel: self.id,
+            time_s: self.last_s,
+            start: false,
+        })
     }
 
     /// Reports the characters the decoder has given, then the revisions that are ready.
@@ -1569,16 +1687,39 @@ impl RttyChannel {
                 None => after.finish(),
             }
         }
-        for mut ch in self.chars.drain(..).filter_map(|c| c.decoded()) {
+        if !std::mem::replace(&mut self.hole_told, true) {
+            events.extend(self.cut_by_hole());
+        }
+        for mut ch in std::mem::take(&mut self.chars)
+            .into_iter()
+            .filter_map(|c| c.decoded())
+        {
             ch.time_s += self.start_s;
+            if let Some(hole) = self.hole.take_if(|h| ch.time_s > h.border_s()) {
+                self.begins_s = Some(hole.to_s);
+            }
             self.in_word = ch.token != SPACE;
             if self.in_word {
                 self.last_s = ch.time_s;
             }
+            // the first word that began before the sound did
+            let begins_s = self.begins_s.take_if(|_| self.in_word);
+            let first = begins_s.is_some();
+            self.first_cut = self.in_word
+                && (self.first_cut || begins_s.is_some_and(|s| ch.time_s - s < CUT_RTTY_S));
+            let end = self.cut_by_hole();
+            let cut = self.first_cut.then_some(EngineEvent::WordCut {
+                channel: self.id,
+                time_s: ch.time_s,
+                start: true,
+            });
+            events.extend(cut.clone().filter(|_| first));
             events.push(EngineEvent::Char {
                 channel: self.id,
                 ch,
             });
+            events.extend(cut);
+            events.extend(end);
         }
         for r in self.after.iter_mut().flat_map(RttyAfter::take) {
             // the characters of RTTY go out as they are, so the texts of a revision do too (no `run_filter`)
@@ -1654,7 +1795,7 @@ pub struct Engine {
     detector: Detector,
     channels: Vec<Chan>,
     next_id: u32,
-    /// AFC capture mode override; `None` = by mode (on for `Single` and `Multi`, off for `Fixed`).
+    /// AFC capture mode override; `None` = by mode (on for `Single`, off for `Multi` and `Fixed`).
     afc_capture: Option<bool>,
     /// See [`Engine::set_afc_range`].
     afc_range: Option<f64>,
@@ -1695,6 +1836,10 @@ pub struct Engine {
     /// The last `LOOKBACK_S` of 8 kHz audio, fed to channels opened in `Multi` (T14.2) and to
     /// channels reopened on another track in `Single` (T37.1).
     lookback: Lookback,
+    /// The noise of the holes that the sound has not passed yet (T44.46).
+    fills: VecDeque<hole::Fill>,
+    /// Scratch copy of a chunk with that noise (capacity kept).
+    filled: Vec<f32>,
     /// Scratch copy of `lookback` when a channel opens (capacity kept).
     history: Vec<f32>,
     /// Scratch for [`Engine::update_afc_bounds`] (capacity kept).
@@ -1703,6 +1848,12 @@ pub struct Engine {
     tracker: CallTracker,
     /// The final text of the channels and its callsigns ([`EngineEvent::FinalText`]); `None` without a second opinion.
     finals: Option<FinalTexts>,
+    /// The holes in the sound of the last [`HOLES_KEPT_S`] and those that the channels have not reached yet, the oldest first (T44.43).
+    holes: VecDeque<Hole>,
+    /// Every hole that was told of, also those that are left out as dense ones (T44.43c).
+    told_holes: hole::Told,
+    /// The channels whose last word was cut because the program closed them, until their final texts are made.
+    closing_cuts: Vec<u32>,
     /// Last known tuning frequency of each channel, for the tracker.
     call_freqs: Vec<(u32, f64)>,
     /// The detector skips the spectrum rows before this index: they still hold audio from before a shift of the spectrum
@@ -1873,10 +2024,15 @@ impl Engine {
             decoder_error_told: false,
             queued: Vec::new(),
             lookback: Lookback::new(LOOKBACK_S, 8000),
+            fills: VecDeque::new(),
+            filled: Vec::new(),
             history: Vec::new(),
             bounds: Vec::new(),
             tracker,
             finals,
+            holes: VecDeque::new(),
+            told_holes: hole::Told::default(),
+            closing_cuts: Vec::new(),
             call_freqs: Vec::new(),
             blind_until_row: 0,
             afc_waits_s: None,
@@ -2072,6 +2228,10 @@ impl Engine {
             start_s,
             last_s: f64::NEG_INFINITY,
             in_word: false,
+            first_cut: false,
+            begins_s: Some(start_s),
+            hole: None,
+            hole_told: true,
         });
     }
 
@@ -2136,7 +2296,9 @@ impl Engine {
                         .map_or(0.0, |x| x.1);
                     updates.extend(self.tracker.push(*channel, f, ch));
                 }
-                EngineEvent::WordCut { channel, time_s } => {
+                EngineEvent::WordCut {
+                    channel, time_s, ..
+                } => {
                     let _ = self
                         .tracker
                         .push(*channel, 0.0, &DecodedChar::word_cut(*time_s));
@@ -2166,10 +2328,8 @@ impl Engine {
             return;
         };
         // the text of a channel that closes comes in parts: each of them has to know that the last word is cut
-        for e in &events[from..] {
-            if let EngineEvent::WordCut { channel, .. } = e {
-                finals.cut(*channel);
-            }
+        for channel in &self.closing_cuts {
+            finals.cut(*channel);
         }
         // the tones of the channels that are opened here
         let mut opened: Vec<(u32, f64)> = Vec::new();
@@ -2184,6 +2344,18 @@ impl Engine {
                     channel, freq_hz, ..
                 } => opened.push((*channel, *freq_hz)),
                 EngineEvent::Char { channel, ch } => finals.raw(*channel, ch),
+                EngineEvent::WordCut {
+                    channel,
+                    time_s,
+                    start,
+                } => {
+                    let by_hole = self.holes.iter().any(|h| *time_s > h.from_s);
+                    match (*start, by_hole) {
+                        (true, false) => finals.cut_start(*channel, *time_s),
+                        (false, _) if self.closing_cuts.contains(channel) => {}
+                        _ => finals.cut_here(*channel, *time_s, *start),
+                    }
+                }
                 EngineEvent::Revision {
                     channel,
                     t_start,
@@ -2220,6 +2392,7 @@ impl Engine {
                 _ => {}
             }
         }
+        self.closing_cuts.clear();
     }
 
     fn set_call_freq(&mut self, channel: u32, freq_hz: f64) {
@@ -2328,6 +2501,7 @@ impl Engine {
             + self.channels.capacity() * size_of::<Chan>()
             + self.lookback.debug_buffer_bytes()
             + self.history.capacity() * size_of::<f32>()
+            + self.filled.capacity() * size_of::<f32>()
             + self.bounds.capacity() * size_of::<Option<(f64, f64)>>()
             + self.finals.as_ref().map_or(0, FinalTexts::buffer_bytes)
             + self
@@ -2407,6 +2581,61 @@ impl Engine {
     pub fn cut_sound(&mut self) {
         for c in &mut self.channels {
             c.decoder.sound_cut();
+        }
+    }
+
+    /// The sound that was given so far ends in a hole (T44.43): samples are missing here, or it is not known how many. The next `filled_s` seconds of the
+    /// sound are the silence that was put in their place; 0 when nothing was put there. A second call without sound in between makes the hole longer. The
+    /// word that is open at the hole is cut at its end, and the first word after it is judged like the first word of a channel
+    /// ([`EngineEvent::WordCut`]); the letters stay as they are. A silence of up to [`hole::SHORT_HOLE_S`] is no hole. Without this call nothing is
+    /// different. Short holes that come very often are left out in the same way (T44.43c): one that is at most [`hole::DENSE_HOLE_S`] long, as are the three
+    /// before it, and all four within [`hole::DENSE_WITHIN_S`]. Returns whether the hole is one that cuts.
+    pub fn sound_hole(&mut self, filled_s: f64) -> bool {
+        if filled_s > 0.0 && filled_s <= hole::SHORT_HOLE_S {
+            return false;
+        }
+        // (also a hole that cuts nothing, being one of a dense row: the level of the noise goes on through it)
+        if filled_s > 0.0 {
+            self.fill_hole(filled_s);
+        }
+        let from_s = (self.consumed + self.pending.len() as u64) as f64 / 8000.0;
+        if self.told_holes.dense(from_s, filled_s.max(0.0)) {
+            return false;
+        }
+        let hole = Hole {
+            from_s,
+            to_s: from_s + filled_s.max(0.0),
+        };
+        self.holes.retain(|h| from_s - h.to_s < HOLES_KEPT_S);
+        hole::note(&mut self.holes, hole);
+        for c in &mut self.channels {
+            c.holes.add(hole);
+        }
+        if let Some(r) = &mut self.rtty {
+            r.hole = self.holes.back().copied();
+            r.hole_told = false;
+        }
+        true
+    }
+
+    /// Notes the noise for the `filled_s` seconds of silence that come next (T44.46, [`hole::Fill`]): as loud as the sound of the last moments.
+    /// Silence that follows other such silence goes on with its noise. With less than half a second of sound, or with silence, before it, nothing.
+    fn fill_hole(&mut self, filled_s: f64) {
+        let from = self.consumed + self.pending.len() as u64;
+        let to = from.saturating_add((filled_s * 8000.0).round() as u64);
+        if let Some(last) = self.fills.back_mut() {
+            if from.abs_diff(last.to) <= FILL_TOUCH {
+                last.to = to;
+                return;
+            }
+        }
+        self.lookback.copy_to(&mut self.history);
+        self.history.extend_from_slice(&self.pending);
+        if self.history.len() < FILL_HEARD {
+            return;
+        }
+        if let Some(sigma) = noise_sigma(&self.history) {
+            self.fills.push_back(hole::Fill::new(from, to, sigma));
         }
     }
 
@@ -2522,8 +2751,8 @@ impl Engine {
     }
 
     /// Overrides AFC capture mode (the first correction of a channel takes the whole measured
-    /// error). Default without a call: on in `Single` and `Multi`, off in `Fixed` (decision
-    /// 2026-11-21). Applies to open and future channels.
+    /// error). Default without a call: on in `Single`, off in `Fixed` and in
+    /// `Multi`, whose channels open at the tone of their track (T67.66). Applies to open and future channels.
     pub fn set_afc_capture(&mut self, on: bool) {
         self.afc_capture = Some(on);
         for c in &mut self.channels {
@@ -2576,8 +2805,8 @@ impl Engine {
     pub fn set_key_runs(&mut self, on: bool) {
         self.key_runs = on;
         for c in &mut self.channels {
-            c.decoder.set_key_runs(on);
             c.tell_key_down = on && !c.stamps_start;
+            c.decoder.set_key_runs(on || c.wants_key_runs());
         }
     }
 
@@ -2659,7 +2888,7 @@ impl Engine {
     /// Whether channels use AFC capture mode (the override or the mode's default).
     pub fn afc_capture(&self) -> bool {
         self.afc_capture
-            .unwrap_or(!matches!(self.cfg.mode, Mode::Fixed { .. }))
+            .unwrap_or(matches!(self.cfg.mode, Mode::Single { .. }))
     }
 
     /// The peak of the input since the last call, in dBFS ([`peak_dbfs`]), and resets it.
@@ -2781,9 +3010,8 @@ impl Engine {
         if self.keep_rows {
             decoder.set_keep_rows(true);
         }
-        if self.key_runs {
-            decoder.set_key_runs(true);
-        }
+        // (without [`Engine::set_key_runs`] until its first word is over, T67.69)
+        decoder.set_key_runs(true);
         // the memory of the engine's stream time goes to this channel's own time base
         if let Some(m) = self.memory_in.take() {
             decoder.set_memory(m.shifted(-start));
@@ -2826,6 +3054,12 @@ impl Engine {
             late: LateCount::default(),
             dialled: None,
             was: VecDeque::new(),
+            // (what `skip` leaves out was heard)
+            first: match skip {
+                1.. if with_history => FirstWord::heard_before(start),
+                _ => FirstWord::new(start),
+            },
+            holes: ChannelHoles::after(start, &self.holes),
         });
         events.push(EngineEvent::ChannelOpened {
             channel: id,
@@ -2881,7 +3115,11 @@ impl Engine {
         let rows = channel_rows(c.id, c.start_time_s, c.rows.drain(..));
         self.rows_closed.extend(rows);
         if self.ends_here {
+            let before = events.len();
             cut_word(&c, self.stream_time_s(), self.closing_from, events);
+            if events.len() > before {
+                self.closing_cuts.push(c.id);
+            }
         }
         if c.second {
             // nothing comes any more: the rest of the text
@@ -2910,14 +3148,9 @@ impl Engine {
             return;
         }
         self.lookback.copy_to(&mut self.history);
-        let Some(p) = median_band_power(&self.history) else {
+        let Some(sigma) = noise_sigma(&self.history) else {
             return;
         };
-        let unit = unit_noise_band_power();
-        if !(p.is_finite() && p > 0.0 && unit > 0.0) {
-            return;
-        }
-        let sigma = (p / unit).sqrt();
         let mut rng = cw_core::rng::Rng::from_seed(END_PAD_SEED);
         let n = (END_PAD_S * 8000.0).round() as usize;
         let pad: Vec<f32> = (0..n).map(|_| (sigma * rng.normal()) as f32).collect();
@@ -3120,17 +3353,31 @@ impl Engine {
         let now_s = self.stream_time_s();
         if self.afc_waits_s.is_some_and(|t| now_s >= t) {
             self.afc_waits_s = None;
-            // capture: the first correction takes the whole error
             self.set_afc(self.cfg.afc);
         }
         if self.afc_waits_s.is_none() && matches!(self.cfg.mode, Mode::Multi { .. }) {
             self.channels.iter_mut().for_each(|c| c.note_place(now_s));
         }
+        // in a hole the channels and the look-back hear noise in the place of the zeros (T44.46); the detector and the spectrum got the zeros
+        while (self.fills.front()).is_some_and(|f| f.to.saturating_add(FILL_TOUCH) < self.consumed)
+        {
+            self.fills.pop_front();
+        }
+        let (at, end) = (self.consumed, self.consumed + chunk.len() as u64);
+        let mut filled = std::mem::take(&mut self.filled);
+        filled.clear();
+        let heard = if self.fills.iter().any(|f| f.from < end && f.to > at) {
+            filled.extend_from_slice(chunk);
+            self.fills.iter_mut().for_each(|f| f.add(at, &mut filled));
+            &filled[..]
+        } else {
+            chunk
+        };
         let qrn_cfg = self.qrn_guard.as_ref().map(QrnGuard::config);
         for c in &mut self.channels {
             feed_channel(
                 c,
-                chunk,
+                heard,
                 self.cfg.capture_features,
                 qrn_cfg,
                 &mut self.frames,
@@ -3148,11 +3395,12 @@ impl Engine {
                 events.push(EngineEvent::DecoderStopped(e));
             }
         }
-        self.lookback.push(chunk);
+        self.lookback.push(heard);
         self.consumed += chunk.len() as u64;
+        self.filled = filled;
     }
 
-    /// The AFC interval of a channel on track `track_id` (T29.2): see [`afc_bounds`]. The
+    /// The AFC interval of a channel on track `track_id`: see [`afc_bounds`] (T29.2), and at most [`TRACK_KEEP_HZ`] from the track (T67.66). The
     /// neighbours are the other confirmed tracks and the open channels except the one at index
     /// `skip`. `None` when the track is not known.
     fn bounds_for(&self, track_id: Option<u32>, skip: Option<usize>) -> Option<(f64, f64)> {
@@ -3165,11 +3413,14 @@ impl Engine {
             .enumerate()
             .filter(|(j, _)| Some(*j) != skip)
             .map(|(_, o)| o.channel.freq_hz());
-        Some(afc_bounds(own.freq_hz, from_tracks.chain(from_channels)))
+        let (lo, hi) = afc_bounds(own.freq_hz, from_tracks.chain(from_channels));
+        // both intervals have the tone of the track in them
+        let near = (own.freq_hz - TRACK_KEEP_HZ, own.freq_hz + TRACK_KEEP_HZ);
+        Some((lo.max(near.0), hi.min(near.1)))
     }
 
-    /// In `Multi`: limits how far AFC may move each channel towards another confirmed track or
-    /// another open channel (T29.2). Other modes never set bounds.
+    /// In `Multi`: keeps each channel at the tone of its track (T67.66) and off the others (T29.2), see [`Engine::bounds_for`]. A channel that the track
+    /// left behind comes after it at once, but not with the AFC off, nor while the dial is turned fast. Other modes never set bounds.
     fn update_afc_bounds(&mut self) {
         if !matches!(self.cfg.mode, Mode::Multi { .. }) {
             return;
@@ -3180,6 +3431,10 @@ impl Engine {
             self.bounds.push(b);
         }
         for (c, b) in self.channels.iter_mut().zip(&self.bounds) {
+            if let (Some((lo, hi)), true) = (*b, c.channel.afc_on()) {
+                let hz = c.channel.freq_hz();
+                c.channel.shift_freq(hz.clamp(lo, hi) - hz);
+            }
             c.channel.set_afc_bounds(*b);
         }
     }
@@ -3533,12 +3788,19 @@ mod tests {
             capture_hz: 100.0,
         };
         assert!(engine_with(single).afc_capture());
-        assert!(engine_with(Mode::Multi { max_channels: 4 }).afc_capture());
+        // its channels open at the tone of a track (T67.66)
+        assert!(!engine_with(Mode::Multi { max_channels: 4 }).afc_capture());
         // an explicit override wins in both directions
         let mut e = engine_with(Mode::Fixed { freq_hz: 600.0 });
         e.set_afc_capture(true);
         assert!(e.afc_capture());
         let mut e = engine_with(Mode::Multi { max_channels: 4 });
+        e.set_afc_capture(true);
+        assert!(e.afc_capture());
+        let mut e = engine_with(Mode::Single {
+            target_hz: 600.0,
+            capture_hz: 100.0,
+        });
         e.set_afc_capture(false);
         assert!(!e.afc_capture());
     }

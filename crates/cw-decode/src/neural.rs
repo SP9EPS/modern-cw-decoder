@@ -1,6 +1,6 @@
 //! The neural channel decoder (T5.3).
 
-use crate::context::{ContextBuf, DEFAULT_BEAM, DEFAULT_N_BEST, END_BLANK_FRAMES};
+use crate::context::{ContextBuf, WordEnd, DEFAULT_BEAM, DEFAULT_N_BEST, END_BLANK_FRAMES};
 use crate::error::DecodeError;
 use crate::greedy::GreedyCtc;
 use crate::model::Model;
@@ -241,6 +241,8 @@ pub struct NeuralDecoder {
     word_gap: WordGap,
     /// The ends of transmissions that end a word; only with a second reader.
     overs: Option<WordOvers>,
+    /// An end of a transmission that is told later whether it ends a word ([`WordEnd::Waits`]).
+    held_end_s: Option<f64>,
     /// The time up to which the text is judged, when it was not given out yet.
     judged_s: Option<f64>,
     /// Copy of every output frame of the model, only after [`NeuralDecoder::with_trace`].
@@ -269,6 +271,7 @@ impl NeuralDecoder {
             frame_s: 0.0,
             word_gap: WordGap::new(),
             overs: None,
+            held_end_s: None,
             judged_s: None,
             trace: None,
             key_runs: KeyRunTracker::default(),
@@ -533,14 +536,36 @@ impl ChannelDecoder for NeuralDecoder {
     }
 
     fn take_judged(&mut self) -> Option<JudgedTo> {
+        if let (Some(t), Some(c)) = (self.held_end_s, &mut self.context) {
+            let end = c.word_end(t);
+            if end != WordEnd::Waits {
+                self.held_end_s = None;
+            }
+            if end == WordEnd::Over {
+                // told by itself: the words behind it are judged later
+                return Some(JudgedTo {
+                    upto_s: t,
+                    over_s: vec![t],
+                });
+            }
+        }
         if let Some(t) = self.context.as_mut().and_then(ContextBuf::take_judged) {
             self.judged_s = Some(t);
         }
         let upto_s = self.judged_s?;
-        let over_s = match &mut self.overs {
+        let mut over_s = match &mut self.overs {
             Some(w) => w.take(upto_s)?,
             None => Vec::new(),
         };
+        if let Some(c) = &mut self.context {
+            over_s.retain(|t| {
+                let end = c.word_end(*t);
+                if end == WordEnd::Waits {
+                    self.held_end_s = Some(*t);
+                }
+                end == WordEnd::Over
+            });
+        }
         self.judged_s = None;
         Some(JudgedTo { upto_s, over_s })
     }

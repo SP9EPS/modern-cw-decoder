@@ -39,6 +39,14 @@ impl cw_engine::AudioSource for Scene {
     fn is_finished(&self) -> bool {
         self.at == self.piece.len() && self.left_s <= 0.0
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 /// Whether a word looks like a callsign, not like a report or a number.

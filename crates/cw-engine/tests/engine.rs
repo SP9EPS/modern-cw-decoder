@@ -329,6 +329,68 @@ fn multi_keeps_a_weak_channel_off_the_strong_neighbour() {
 }
 
 #[test]
+fn a_channel_of_multi_stays_on_tune_and_the_others_keep_their_capture_step() {
+    // T67.66: weak stations that keep their tone. The channels open at the tone of a track, within 1 Hz of the station; the capture step, which
+    // went on until a noisy window said more than 1 Hz, took them up to several Hz away
+    let farthest = |mode: &Mode, capture: Option<bool>| {
+        let far = |seed: u64| {
+            let mut sc = scenario(&long_text("CQ TEST SP9ABC K", 8), 24.0, 700.0, -5.0);
+            sc.seed = seed;
+            let (audio, _) = render(&sc);
+            let mut e = Engine::new(cfg(8000, mode.clone())).unwrap();
+            if let Some(on) = capture {
+                e.set_afc_capture(on);
+            }
+            let (mut ev, mut far) = (Vec::new(), 0.0f64);
+            for b in audio.chunks(1024) {
+                e.push_audio(b, &mut ev);
+                let own = e.channels();
+                let own = own.iter().filter(|c| (c.freq_hz - 700.0).abs() < 60.0);
+                far = own.fold(far, |far, c| far.max((c.freq_hz - 700.0).abs()));
+            }
+            assert!(!chars_of(&ev, 0).is_empty(), "seed {seed}: nothing read");
+            far
+        };
+        (1..=6).map(far).fold(0.0, f64::max)
+    };
+    let multi = Mode::Multi { max_channels: 4 };
+    let now = farthest(&multi, None);
+    assert!(now < 1.5, "{now}");
+    let single = Mode::Single {
+        target_hz: 700.0,
+        capture_hz: 100.0,
+    };
+    assert_eq!(farthest(&single, None), farthest(&single, Some(true)));
+    let fixed = Mode::Fixed { freq_hz: 700.0 };
+    assert_eq!(farthest(&fixed, None), farthest(&fixed, Some(false)));
+}
+
+#[test]
+fn a_channel_of_multi_stays_at_its_track_beside_a_neighbour_that_sends_as_well() {
+    // T67.66: 50 Hz apart, the other one 3 dB weaker. The AFC took the two channels 10 and 15 Hz towards each other, and the text was lost
+    let text = long_text("CQ CQ DE SP9ABC SP9ABC TEST K", 5);
+    let mut sc = scenario(&text, 22.0, 600.0, 25.0);
+    sc.qrm.push(QrmStation {
+        station: station(&text, 22.0, 650.0),
+        rel_db: -3.0,
+        start_s: 0.1,
+    });
+    let (audio, _) = render(&sc);
+    let mut e = Engine::new(cfg(8000, Mode::Multi { max_channels: 4 })).unwrap();
+    let mut ev = Vec::new();
+    for b in audio.chunks(1024) {
+        e.push_audio(b, &mut ev);
+        for (c, hz) in e.channels().iter().zip([600.0, 650.0]) {
+            assert!((c.freq_hz - hz).abs() < 4.0, "{hz}: {}", c.freq_hz);
+        }
+    }
+    assert_eq!(e.channels().len(), 2);
+    e.finish(&mut ev);
+    let read = chars_to_string(&chars_of(&ev, 0));
+    assert!(read.matches("SP9ABC SP9ABC TEST K").count() >= 4, "{read}");
+}
+
+#[test]
 fn multi_afc_bounds_do_not_touch_fixed_and_single() {
     // a lone station 20 Hz off the fixed tuning is still captured by AFC in Fixed and Single
     // (no bounds there): the channel ends within a few Hz of the station
@@ -687,7 +749,7 @@ fn prosign_rule_removes_prosigns_only_and_is_off_by_default() {
     assert_eq!(go(Some(lax)), off);
 }
 
-/// T26.3: two stations 40 Hz apart that send the same text are a pair for the copy guard: with it
+/// T26.3: two stations that send the same text are a pair for the copy guard: with it
 /// one of the two channels stops emitting (and is marked), the other keeps its text unchanged;
 /// without it (the default) nothing is touched.
 #[test]
@@ -696,7 +758,9 @@ fn copy_guard_silences_one_channel_of_a_pair_with_equal_text_and_is_off_by_defau
     let text = long_text("CQ CQ DE SP9ABC SP9ABC TEST K", 5);
     let mut sc = scenario(&text, 22.0, 600.0, 25.0);
     sc.qrm.push(QrmStation {
-        station: station(&text, 22.0, 640.0),
+        // 80 Hz apart, where the classic decoder reads both. The pair was 40 Hz apart until T67.66; there it writes mostly `?` in both channels, before
+        // that change as well as after it, and whether two texts of more than 40 characters came out was chance
+        station: station(&text, 22.0, 680.0),
         rel_db: -3.0,
         start_s: 0.1,
     });

@@ -18,11 +18,20 @@ const near = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b
 const all = (name, wrong) => check(name, V.cases.length >= 40 && V.cases.every((c) => !wrong(c)), JSON.stringify(V.cases.find(wrong)));
 
 const N = V.numbers;
-check('the constants are those of the program', near([Z.MIN_SPAN_HZ, Z.FINE_MAX_HZ, Z.ZOOM_STEP, Z.PAN_PART, Z.HERE_HZ, Z.FOLLOW_PART, ...Z.BAND_HZ], [N.min, N.fine_max, N.step, N.pan, N.here, N.follow, ...N.band]));
+check('the constants are those of the program', near([Z.MIN_SPAN_HZ, Z.FINE_MAX_HZ, Z.ZOOM_STEP, Z.PAN_PART, Z.HERE_HZ, Z.FOLLOW_PART, Z.REST_S, ...Z.BAND_HZ], [N.min, N.fine_max, N.step, N.pan, N.here, N.follow, N.rest_s, ...N.band]));
 all('names of the three spans, and which views are finer', (c) => Z.viewName(c.view) !== c.name || Z.isFine(c.view) !== c.fine);
 all('zoom about a frequency', (c) => !near(Z.zoomView(c.view, c.at, c.times), c.zoom));
 all('move', (c) => !near(Z.panView(c.view, c.by), c.pan));
 all('a tone that drifts', (c) => !near(Z.followDrift(c.view, c.from, c.near), c.drift) || !near(Z.followDrift(c.view, c.from, c.near, c.near), c.clicked));
+check('a view that goes with a station waits for the pointer', V.follower.length === 12 && V.follower.every((steps) => {
+  const f = new Z.Follower();
+  let view = [600, 800];
+  return steps.length === 80 && steps.every(([t, held, moved, set, channel, hz, clicked, after]) => {
+    f.pointer(t, held, moved);
+    view = f.go(set ?? view, t, channel === null ? null : { channel, hz }, clicked);
+    return near(view, after);
+  });
+}));
 all('follow the tone', (c) => !near(Z.followFrom(c.view, c.from, c.near), c.follow_from) || !near(Z.followTone(c.view, c.tone), c.follow) || !near(Z.viewAround(c.tone, c.view[1] - c.view[0]), c.around));
 all('RTTY keeps both tones in sight', (c) => !near(Z.holdTones(c.view, c.tones), c.holding) || Z.holdTones(c.view, null) !== c.view || Math.abs(Z.narrowestSpan(c.tones) - c.narrowest) > 1e-6 || Z.narrowestSpan(null) !== N.min);
 all('the piece of the finer spectrum', (c) => {

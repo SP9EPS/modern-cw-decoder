@@ -737,7 +737,8 @@ fn a_word_of_a_fast_turn_has_not_the_colour_of_a_callsign() {
     }
     for (c, (text, trace, other)) in c.iter().zip(&rows) {
         assert!(text.is_empty() && trace.is_empty(), "{c:?}");
-        assert_eq!(*other, 33, "{c:?}: the callsigns away from the turns");
+        // (33 before T67.69: with a `TF6QTH` that nobody sent, the end of a `TEST` and `F6QTH`)
+        assert_eq!(*other, 32, "{c:?}: the callsigns away from the turns");
     }
 }
 

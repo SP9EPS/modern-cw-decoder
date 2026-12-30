@@ -58,7 +58,8 @@ pub(crate) const OPENING: &str = "OPENING";
 pub(crate) const EXCHANGE: &str = "EXCHANGE";
 pub(crate) const CLOSING: &str = "CLOSING";
 
-/// Slots a template may contain, each as a whole word.
+/// Slots a template may contain, each as a whole word. A callsign may have a suffix after it that begins with a stroke (`{mycall}/P`, `{call}/QRP`): the word is the
+/// filled slot and the suffix, and all of it is the place. The corpus has none, only sentences of one's own ([`gen_own_text`]).
 pub const SLOTS: [&str; 11] = [
     "{call}", "{mycall}", "{name}", "{myname}", "{qth}", "{myqth}", "{rst}", "{pwr}", "{temp}",
     "{age}", "{years}",
@@ -174,26 +175,52 @@ pub(crate) fn draw_slots(rng: &Rng) -> Option<SlotValues> {
     })
 }
 
+/// The slot of a callsign and the suffix after it (`{mycall}/P`); any other word whole.
+fn split_suffix(w: &str) -> (&str, &str) {
+    let at = w.find('}').map_or(w.len(), |i| i + 1);
+    match w.split_at(at) {
+        (slot @ ("{call}" | "{mycall}"), suffix) if suffix.len() > 1 && suffix.starts_with('/') => {
+            (slot, suffix)
+        }
+        _ => (w, ""),
+    }
+}
+
+/// Whether `w` is the callsign `call` with a suffix (`SP9XYZ/P`).
+fn has_suffix(w: &str, call: &str) -> bool {
+    w.strip_prefix(call)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// A template with its slots filled.
 pub(crate) fn fill(template: &str, v: &SlotValues) -> String {
     template
         .split(' ')
-        .map(|w| match w {
-            "{call}" => v.call.clone(),
-            "{mycall}" => v.mycall.clone(),
-            "{name}" => v.name.to_string(),
-            "{myname}" => v.myname.to_string(),
-            "{qth}" => v.qth.to_string(),
-            "{myqth}" => v.myqth.to_string(),
-            "{rst}" => v.rst.to_string(),
-            "{pwr}" => v.pwr.to_string(),
-            "{temp}" => v.temp.to_string(),
-            "{age}" => v.age.to_string(),
-            "{years}" => v.years.to_string(),
-            other => other.to_string(),
+        .map(|w| match split_suffix(w) {
+            ("{call}", suffix) if !suffix.is_empty() => format!("{}{suffix}", v.call),
+            ("{mycall}", suffix) if !suffix.is_empty() => format!("{}{suffix}", v.mycall),
+            (w, _) => fill_word(w, v),
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A word of a template: the value of a slot, or the word itself.
+fn fill_word(w: &str, v: &SlotValues) -> String {
+    match w {
+        "{call}" => v.call.clone(),
+        "{mycall}" => v.mycall.clone(),
+        "{name}" => v.name.to_string(),
+        "{myname}" => v.myname.to_string(),
+        "{qth}" => v.qth.to_string(),
+        "{myqth}" => v.myqth.to_string(),
+        "{rst}" => v.rst.to_string(),
+        "{pwr}" => v.pwr.to_string(),
+        "{temp}" => v.temp.to_string(),
+        "{age}" => v.age.to_string(),
+        "{years}" => v.years.to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// What the generator writes at a place ([`Place`]).
@@ -220,12 +247,14 @@ pub struct Place {
 
 /// What each word of a template is once its slots are filled; a filled slot is one word.
 fn kinds(template: &str) -> impl Iterator<Item = Option<PlaceKind>> + '_ {
-    template.split_whitespace().map(|w| match w {
-        "{call}" | "{mycall}" => Some(PlaceKind::Call),
-        "{name}" | "{myname}" => Some(PlaceKind::Name),
-        "{qth}" | "{myqth}" => Some(PlaceKind::Town),
-        _ => None,
-    })
+    template
+        .split_whitespace()
+        .map(|w| match split_suffix(w).0 {
+            "{call}" | "{mycall}" => Some(PlaceKind::Call),
+            "{name}" | "{myname}" => Some(PlaceKind::Name),
+            "{qth}" | "{myqth}" => Some(PlaceKind::Town),
+            _ => None,
+        })
 }
 
 /// The places in a text whose words, one space apart, are of these `kinds`.
@@ -399,11 +428,15 @@ pub(crate) fn finish_text(
             .split(' ')
             .map(|w| {
                 if w == slots.call {
-                    call.as_str()
+                    call.clone()
                 } else if w == slots.mycall {
-                    mycall.as_str()
+                    mycall.clone()
+                } else if has_suffix(w, &slots.call) {
+                    w.replacen(&slots.call, &call, 1)
+                } else if has_suffix(w, &slots.mycall) {
+                    w.replacen(&slots.mycall, &mycall, 1)
                 } else {
-                    w
+                    w.to_string()
                 }
             })
             .collect::<Vec<_>>()
@@ -412,11 +445,19 @@ pub(crate) fn finish_text(
         slots.mycall = mycall;
     }
     let words: Vec<&str> = text.split(' ').collect();
-    let callsigns: Vec<String> = [&slots.call, &slots.mycall]
-        .into_iter()
-        .filter(|s| words.contains(&s.as_str()))
-        .cloned()
-        .collect();
+    let mut callsigns: Vec<String> = Vec::new();
+    for call in [&slots.call, &slots.mycall] {
+        if words.contains(&call.as_str()) {
+            callsigns.push(call.clone());
+        }
+    }
+    // as they were sent with a suffix
+    for w in &words {
+        let is_new = !callsigns.iter().any(|c| c == w);
+        if is_new && (has_suffix(w, &slots.call) || has_suffix(w, &slots.mycall)) {
+            callsigns.push(w.to_string());
+        }
+    }
     Some(TrafficText {
         places: places(&text, kinds),
         text,
@@ -678,6 +719,45 @@ mod tests {
                 assert!(w.contains(&c.as_str()), "{c} in {}", t.text);
             }
         }
+    }
+
+    #[test]
+    fn a_callsign_slot_may_have_a_suffix() {
+        let texts = ["{call}/QRP DE {mycall}/P = NAME {myname} = UR {rst}"].map(String::from);
+        for clip in 0..20 {
+            let (_, plain) = own_scenario(&texts, true, 4, 1, clip, &none).unwrap();
+            // the callsigns with their suffix are replaced as well when the book knows them
+            let known: BTreeSet<String> = plain.callsigns.iter().map(|c| base(c)).collect();
+            let is_known = |w: &str| known.contains(w);
+            let (_, fresh) = own_scenario(&texts, true, 4, 1, clip, &is_known).unwrap();
+            for (t, of_book) in [(&plain, true), (&fresh, false)] {
+                assert!(!t.text.contains('{') && encode(&t.text).is_ok());
+                let sent = |s: &str| t.text.split(' ').find(|w| w.ends_with(s)).map(String::from);
+                let calls: Vec<String> = [sent("/QRP"), sent("/P")].into_iter().flatten().collect();
+                let mut listed = t.callsigns.clone();
+                listed.sort();
+                let mut wanted = calls.clone();
+                wanted.sort();
+                assert_eq!(listed, wanted, "{}", t.text);
+                for c in &calls {
+                    assert_eq!(known.contains(&base(c)), of_book, "{c}");
+                    // the place is the whole word
+                    let place = t.places.iter().find(|p| &p.value == c).unwrap();
+                    assert_eq!(place.kind, PlaceKind::Call);
+                    assert_eq!(&t.text[place.start..place.start + c.len()], c);
+                }
+            }
+        }
+        // no other word is a slot with a suffix
+        for w in ["{name}/P", "{mycall}P", "{mycall}/", "SP9XYZ/P"] {
+            assert_eq!(split_suffix(w), (w, ""));
+        }
+    }
+
+    /// A callsign without the suffix of [`a_callsign_slot_may_have_a_suffix`].
+    fn base(call: &str) -> String {
+        let at = call.rfind('/').unwrap();
+        call[..at].to_string()
     }
 
     #[test]

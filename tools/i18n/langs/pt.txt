@@ -393,8 +393,8 @@ models_dir | Pasta dos modelos
 context_files | Ficheiros de contexto
 lm_path | Modelo de linguagem
 scp_path | Livro de indicativos (MASTER.SCP)
-active_calls | Indicativos do tráfego normal: {} ({}). Ajudam em CW fora das áreas Contest e DX.
-active_calls_one | Indicativos do tráfego normal: {} ({}). Ajudam em CW na receção de uma só estação, fora das áreas Contest e DX.
+active_calls | O descodificador também conhece indicativos do tráfego normal: {} ({}). Usa-os em CW fora das áreas Contest e DX.
+active_calls_one | O descodificador também conhece indicativos do tráfego normal: {} ({}). Usa-os em CW com uma só estação, fora das áreas Contest e DX.
 active_calls_bad | Não é possível usar {}: o descodificador funciona sem os indicativos do tráfego normal.
 cty_path | Países e zonas (cty.dat)
 lm_weight | Peso do modelo de linguagem
@@ -866,7 +866,8 @@ retry_load | Tentar novamente
 sc_wf_speed | + / − velocidade da cascata
 sc_wf_zoom | Ctrl+↑/↓ ampliar / reduzir a cascata
 sc_wf_move | Ctrl+←/→ deslocar a cascata ampliada
-sc_wf_back | Ctrl+Home cascata no intervalo escolhido
+app:sc_wf_back | Ctrl+Home cascata no intervalo escolhido, no modo «Banda» toda a banda
+web:sc_wf_back | Ctrl+Home cascata no intervalo escolhido
 wf_speed_label | Velocidade
 wf_speed_unit | linhas/s
 wf_speed_tip | + e − mudam a velocidade enquanto a cascata está visível
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Os pares de tons afastados 170 Hz (mark = o tom agudo, sem invers
 band_centre | Centro (kHz)
 band_centre_tip | O centro do fluxo que o recetor cobre. A 96 kS/s veem-se sinais até cerca de 45 kHz de cada lado.
 band_status | {} encontrados · {} descodificados
+band_seen | visível: {}–{} kHz, largura {} kHz
+band_back_to | Voltar a {} kHz
 band_listening | A ouvir: {} kHz
 band_listen_stop | Parar
 band_click_tip | Clique na imagem ou num sinal da tabela para o ouvir.

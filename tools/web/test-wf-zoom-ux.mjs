@@ -21,6 +21,11 @@ const tune = async (page, hz) => {
   }, hz);
   await drawn(page);
 };
+/** Waits until the pointer has rested so long that the picture goes with a station again. */
+const rested = async (page) => {
+  await page.waitForTimeout(1100);
+  await drawn(page);
+};
 /** The page as it is while the decoder runs: `channels` are the open ones. */
 const running = async (page, channels) => {
   await page.evaluate((list) => {
@@ -102,6 +107,7 @@ try {
     await drawn(page);
     const stepped = await view(page);
     check(`${way}: a step to the edge moves the picture`, stepped[0] > 600 && near([stepped[1] - stepped[0]], [200]), JSON.stringify(stepped));
+    await rested(page);
     await tune(page, 780);
     await running(page, [{ channel: 4, freq_hz: 795, wpm: 20 }]);
     await setView(page, [600, 800]);
@@ -117,6 +123,47 @@ try {
     await setView(page, [1500, 1700]);
     await running(page, [{ channel: 4, freq_hz: 804, wpm: 20 }]);
     check(`${way}: a picture that was moved away stays there`, near(await view(page), [1500, 1700]));
+
+    // the picture does not go away under the pointer: not while a button is held, nor for a second after a movement, unless the station leaves it
+    const drift = async (hz) => {
+      await running(page, [{ channel: 4, freq_hz: hz, wpm: 20 }]);
+      return view(page);
+    };
+    const begin = async () => {
+      await rested(page);
+      await setView(page, [600, 800]);
+      await drift(770);
+    };
+    await begin();
+    await page.mouse.move(at(0.5).x, at(0.5).y);
+    check(`${way}: a station goes into the last tenth just after a movement of the pointer: nothing moves`, near(await drift(785), [600, 800]));
+    await rested(page);
+    check(`${way}: a second later the picture goes with it, without a new report`, near(await view(page), [605, 805]), JSON.stringify(await view(page)));
+    await begin();
+    await page.mouse.move(at(0.4).x, at(0.4).y);
+    check(`${way}: one that leaves the picture then is followed at once`, near(await drift(803), [623, 823]), JSON.stringify(await view(page)));
+    await begin();
+    await page.mouse.move(at(0.5).x, at(0.5).y);
+    await page.mouse.down();
+    await drift(790);
+    await rested(page);
+    check(`${way}: while a button is held nothing moves, also when the station has left the picture`, near(await drift(806), [600, 800]), JSON.stringify(await view(page)));
+    await page.evaluate(() => (window.__cw.wf.noClick = true)); // (this is about the hold, not about the tuning by a click)
+    await page.mouse.up();
+    await drawn(page);
+    check(`${way}: at the release the picture goes after it`, near(await view(page), [626, 826]), JSON.stringify(await view(page)));
+    await begin();
+    await page.mouse.move(at(0.3).x, at(0.3).y);
+    await page.mouse.down();
+    await page.mouse.move(at(0.6).x, at(0.6).y);
+    await page.mouse.move(at(0.9).x, at(0.9).y);
+    const dragged = await view(page);
+    await drift(774);
+    await rested(page);
+    check(`${way}: a picture that was dragged and is still held does not move`, dragged[1] < 770 && near(await drift(778), dragged), JSON.stringify(dragged));
+    await page.mouse.up();
+    await rested(page);
+    check(`${way}: and stays where it was dragged to`, near(await drift(779), dragged) && (await freq(page)) === 780, JSON.stringify(await view(page)));
     await running(page, []);
 
     // 3 and 8: two ordinary buttons with the names of their keys; at the limit the focus stays, and one press more does nothing

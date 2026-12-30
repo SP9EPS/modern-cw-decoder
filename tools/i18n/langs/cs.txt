@@ -393,8 +393,8 @@ models_dir | Složka s modely
 context_files | Soubory kontextu
 lm_path | Jazykový model
 scp_path | Databáze značek (MASTER.SCP)
-active_calls | Značky z běžného provozu: {} ({}). Pomáhají v CW mimo oblasti Contest a DX.
-active_calls_one | Značky z běžného provozu: {} ({}). Pomáhají v CW při příjmu jedné stanice, mimo oblasti Contest a DX.
+active_calls | Dekodér zná i značky z běžného provozu: {} ({}). Používá je v CW mimo oblasti Contest a DX.
+active_calls_one | Dekodér zná i značky z běžného provozu: {} ({}). Používá je v CW při jedné stanici, mimo oblasti Contest a DX.
 active_calls_bad | Soubor {} nelze použít: dekodér pracuje bez značek z běžného provozu.
 cty_path | Země a zóny (cty.dat)
 lm_weight | Váha jazykového modelu
@@ -866,7 +866,8 @@ retry_load | Zkusit znovu
 sc_wf_speed | + / − rychlost vodopádu
 sc_wf_zoom | Ctrl+↑/↓ přiblížit / oddálit vodopád
 sc_wf_move | Ctrl+←/→ posunout přiblížený vodopád
-sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu
+app:sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu, v režimu „Pásmo“ celé pásmo
+web:sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu
 wf_speed_label | Rychlost
 wf_speed_unit | řádk./s
 wf_speed_tip | + a − mění rychlost, dokud je vidět vodopád
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Dvojice tónů vzdálené 170 Hz (mark = vyšší tón, bez autom
 band_centre | Střed (kHz)
 band_centre_tip | Střed proudu, který přijímač pokrývá. Při 96 kS/s jsou vidět signály přibližně do 45 kHz na každou stranu.
 band_status | nalezeno {} · dekódováno {}
+band_seen | vidět {}–{} kHz, šířka {} kHz
+band_back_to | Zpět na {} kHz
 band_listening | Posloucháte: {} kHz
 band_listen_stop | Zastavit
 band_click_tip | Kliknutím na obrázek nebo na signál v tabulce ho uslyšíte.

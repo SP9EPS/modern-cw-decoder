@@ -393,8 +393,8 @@ models_dir | Modellordner
 context_files | Kontextdateien
 lm_path | Sprachmodell
 scp_path | Rufzeichenbuch (MASTER.SCP)
-active_calls | Rufzeichen aus dem normalen Funkverkehr: {} ({}). Sie helfen in CW außerhalb der Bereiche Contest und DX.
-active_calls_one | Rufzeichen aus dem normalen Funkverkehr: {} ({}). Sie helfen in CW beim Empfang einer Station, außerhalb der Bereiche Contest und DX.
+active_calls | Der Dekoder kennt auch Rufzeichen aus dem normalen Funkverkehr: {} ({}). Er nutzt sie in CW außerhalb der Bereiche Contest und DX.
+active_calls_one | Der Dekoder kennt auch Rufzeichen aus dem normalen Funkverkehr: {} ({}). Er nutzt sie in CW bei nur einer Station, außerhalb der Bereiche Contest und DX.
 active_calls_bad | {} ist nicht verwendbar: Der Dekoder arbeitet ohne die Rufzeichen aus dem normalen Funkverkehr.
 cty_path | Länder und Zonen (cty.dat)
 lm_weight | Gewicht des Sprachmodells
@@ -866,7 +866,8 @@ retry_load | Erneut versuchen
 sc_wf_speed | + / − Wasserfall-Tempo
 sc_wf_zoom | Strg+↑/↓ Wasserfall vergrößern / verkleinern
 sc_wf_move | Strg+←/→ vergrößerten Wasserfall verschieben
-sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich
+app:sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich, im Modus „Band“ das ganze Band
+web:sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich
 wf_speed_label | Tempo
 wf_speed_unit | Zeilen/s
 wf_speed_tip | + und − ändern das Tempo, solange der Wasserfall zu sehen ist
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Tonpaare im Abstand von 170 Hz (Mark = der höhere Ton, keine aut
 band_centre | Mitte (kHz)
 band_centre_tip | Die Mitte des Stroms, den der Empfänger abdeckt. Bei 96 kS/s sieht man Signale bis etwa 45 kHz zu beiden Seiten.
 band_status | {} gefunden · {} dekodiert
+band_seen | sichtbar: {}–{} kHz, Breite {} kHz
+band_back_to | Zurück auf {} kHz
 band_listening | Hören: {} kHz
 band_listen_stop | Beenden
 band_click_tip | Auf das Bild oder ein Signal in der Tabelle klicken, um es zu hören.

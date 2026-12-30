@@ -7,7 +7,7 @@ import { ageFrac, timeAt } from './magnify.js';
 import { LevelHistory, ColumnTimes, ROWS, HALF_ROW_S, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
 import { DEFAULT_STYLE } from './waterfall-looks.js';
 import { FinePicture, addGestures, stepAside, stepView, viewOnTone, wheelView } from './waterfall-zoom.js';
-import { SPAN_VIEWS, followDrift, followFrom, holdTones, khzDecimals, tickStep, viewName, viewTicks } from './zoom.js';
+import { Follower, SPAN_VIEWS, followFrom, holdTones, khzDecimals, tickStep, viewName, viewTicks } from './zoom.js';
 import { LetterPainter, LINE_H, leftOfTrace, letterAsk, letterFont, letterInks, letterSpots, lineAsk, linePlaces, lineSpots, spotAt } from './wf-letters.js';
 
 const AXIS_H = 18;
@@ -343,6 +343,7 @@ export class Waterfall {
     this.onView = () => {}; // the view has changed: the page shows it beside the buttons
     this.zoomTone = () => null; // the tone that is listened to, Hz, or null (set by the page)
     this.heard = null; // the station that is listened to in the one-signal view, {channel, hz}, or null while none is open (set by the page)
+    this.follower = new Follower(); // how the zoomed view goes with it, and what the pointer does on the picture
     this.arrowBox = null; // where the arrow of a tuning outside the picture stands, CSS pixels
     // the signs at the edge of stations outside the picture, {box: [left, top, right, bottom] in CSS pixels, hz, channel}: a click shows the station and tunes nothing
     this.signs = [];
@@ -908,7 +909,7 @@ export class Waterfall {
   /**
    * The tuning of the field, for the arrow at the edge when it lies outside the visible part (T39.61): in Hz, or null (RTTY, many signals); `heard` is
    * the station that is listened to, {channel, hz}, or null. A zoomed view goes with a tuning that comes to its edge by a step, and with the station
-   * when that drifts into the last tenth of the picture (`followDrift`); a view that was moved away from it stays away.
+   * when that drifts into the last tenth of the picture and the pointer lets it (`Follower`); a view that was moved away from it stays away.
    */
   setTuneHz(hz, heard = null) {
     const v = hz === null || hz === undefined || !Number.isFinite(Number(hz)) ? null : Number(hz);
@@ -916,15 +917,19 @@ export class Waterfall {
     this.heard = v === null ? null : heard;
     if (v !== this.tuneHz || before?.hz !== this.heard?.hz || before?.channel !== this.heard?.channel) this.dirty = true;
     this.tuneHz = v;
-    if (v === null) return;
     const from = this.followedHz ?? v;
-    this.followedHz = v;
-    if (!this.zoom) return;
-    if (v !== from) this.moveTo(followFrom(this.zoom, from, v));
-    else if (before && this.heard && before.channel === this.heard.channel) {
-      const next = followDrift(this.zoom, before.hz, this.heard.hz, v === this.clickedHz ? v : null);
-      if (next !== this.zoom) this.moveTo(next);
-    }
+    if (v !== null) this.followedHz = v;
+    if (v === null || !this.zoom || v !== from) {
+      this.follower.see(v !== null && !!this.zoom, performance.now() / 1000, this.heard);
+      if (v !== null && this.zoom) this.moveTo(followFrom(this.zoom, from, v));
+    } else this.goWithStation();
+  }
+
+  /** The zoomed view goes with the station that is heard; asked again with every frame, because the view may have waited for the pointer. */
+  goWithStation() {
+    if (!this.zoom || this.tuneHz === null) return;
+    const next = this.follower.go(this.zoom, performance.now() / 1000, this.heard, this.tuneHz === this.clickedHz ? this.tuneHz : null);
+    if (next !== this.zoom) this.moveTo(next);
   }
 
   /** A click in the picture is about to tune to `hz`: a tone that is in the picture moves nothing, however near the edge. */
@@ -1551,6 +1556,7 @@ export class Waterfall {
       c.height = h;
       this.dirty = true;
     }
+    this.goWithStation();
     // the rows slide between the steps of the decoder: a frame each time, with the smooth scrolling only
     if (this.anim.smoothScroll && this.rowAt) this.dirty = true;
     if (!this.dirty && !this.fine.dirty) return;

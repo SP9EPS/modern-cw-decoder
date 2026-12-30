@@ -6664,6 +6664,120 @@ impl CqBench {
     }
 }
 
+/// FUNC8.4: a place that is chosen on the card comes into the zoomed picture of the band, one that is seen moves nothing; in the zoomed picture a click in
+/// a place chooses it and listens at the pointer, in the picture of the whole band it only chooses.
+#[test]
+fn a_quiet_place_is_shown_and_heard_in_the_zoomed_picture() {
+    use crate::wf_zoom::Zoomable;
+    use cw_engine::zoom::View;
+    let mut b = CqBench::new("cq-zoom", "0");
+    b.app.worker = None;
+    b.app.test_live = false;
+    let center = 7_030_000.0;
+    b.app.band_ui.stopped = true;
+    b.app.band_ui.center_hz = center;
+    for _ in 0..3 {
+        let row = cw_iq::live::WaterRow {
+            t_s: 0.0,
+            center_hz: Some(center),
+            db: vec![-90.0; 2048],
+            bins: None,
+        };
+        let w = 96_000.0 / 2048.0;
+        b.app.band_ui.picture.push(row, (-48_000.0 + 0.5 * w, w));
+    }
+    b.app.band_ui.keep_view();
+    b.open();
+    let places: Vec<f64> = b.app.cq_marks().iter().map(|m| m.0 - center).collect();
+    assert!(places.len() > 1, "{places:?}");
+    b.app.band_ui.show(View {
+        lo: places[0] - 500.0,
+        hi: places[0] + 500.0,
+    });
+    let near = b.app.band_ui.seen();
+    b.frame(vec![]);
+    assert_eq!(b.app.band_ui.seen(), near, "the choice of the program");
+    for k in 1..=places.len() {
+        b.key(egui::Key::ArrowDown);
+        let sel = b.app.cq.sel_hz().unwrap() - center;
+        assert!((sel - places[k % places.len()]).abs() < 1.0);
+        let v = b.app.band_ui.seen();
+        assert!(v.lo <= sel - 399.0 && v.hi >= sel + 399.0, "{v:?} {sel}");
+        assert!((v.width() - 1000.0).abs() < 1e-6);
+    }
+    // the first one again, off the middle: it is seen, so nothing moves
+    let off = View {
+        lo: places[0] - 300.0,
+        hi: places[0] + 700.0,
+    };
+    b.key(egui::Key::ArrowUp);
+    b.app.band_ui.show(off);
+    b.key(egui::Key::ArrowDown);
+    assert_eq!(b.app.band_ui.seen(), off);
+
+    // the picture alone in a window of 1000 points
+    let picture = |b: &mut CqBench, time: f64, events: Vec<egui::Event>| -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 344.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = b.ctx.run_ui(input, |ui| b.app.band_picture_ui(ui));
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
+    };
+    let words = b.app.cq_marks()[1].2.clone();
+    let mut time = 100.0;
+    for zoomed in [true, false] {
+        let hz = places[1] + 100.0;
+        b.app.cq_select(places[0] + center);
+        b.app.band_ui.asked = None;
+        match zoomed {
+            true => b.app.band_ui.show(View {
+                lo: places[1] - 400.0,
+                hi: places[1] + 600.0,
+            }),
+            false => b.app.band_ui.wf.zoom = None,
+        }
+        let seen = b.app.band_ui.seen();
+        let at = egui::pos2(((hz - seen.lo) / seen.width() * 1000.0) as f32, 200.0);
+        let mut texts = Vec::new();
+        for i in 0..5 {
+            time += 0.7;
+            let moved = (i == 0).then_some(egui::Event::PointerMoved(at));
+            texts = picture(&mut b, time, moved.into_iter().collect());
+        }
+        let tip = texts
+            .iter()
+            .find(|t| t.contains(&words))
+            .expect("a tooltip");
+        assert_eq!(tip.starts_with(&words), !zoomed, "{tip}");
+        for pressed in [true, false] {
+            time += 0.05;
+            let button = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            picture(&mut b, time, vec![button]);
+        }
+        assert!((b.app.cq.sel_hz().unwrap() - center - places[1]).abs() < 1.0);
+        let asked = b.app.band_ui.asked;
+        assert_eq!(asked.is_some_and(|f| (f - hz).abs() < 1.0), zoomed);
+        assert_eq!(asked.is_some(), zoomed);
+        assert_eq!(b.app.band_ui.seen(), seen);
+    }
+}
+
 /// FUNC4.3: one press of Enter in the panel is one command, a held key none, and the way back is there also outside the Contest area.
 #[test]
 fn enter_in_the_panel_of_quiet_places_tunes_the_radio_once() {

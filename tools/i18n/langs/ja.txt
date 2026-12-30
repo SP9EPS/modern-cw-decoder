@@ -393,8 +393,8 @@ models_dir | モデルフォルダー
 context_files | コンテキストのファイル
 lm_path | 言語モデル
 scp_path | コールサイン帳（MASTER.SCP）
-active_calls | 通常の交信のコールサイン: {} 件（{}）。ContestとDX以外のエリアのCWで役立ちます。
-active_calls_one | 通常の交信のコールサイン: {} 件（{}）。ContestとDX以外のエリアで、1局を受信するCWに役立ちます。
+active_calls | デコーダーは通常の交信のコールサインも知っています: {} 件（{}）。ContestとDX以外のエリアのCWで使います。
+active_calls_one | デコーダーは通常の交信のコールサインも知っています: {} 件（{}）。ContestとDX以外のエリアで、1局を受信するCWに使います。
 active_calls_bad | {} は使用できません。デコーダーは通常の交信のコールサインなしで動作します。
 cty_path | 国とゾーン（cty.dat）
 lm_weight | 言語モデルの重み
@@ -866,7 +866,8 @@ retry_load | 再試行
 sc_wf_speed | + / − ウォーターフォールの速度
 sc_wf_zoom | Ctrl+↑/↓ ウォーターフォールを拡大 / 縮小
 sc_wf_move | Ctrl+←/→ 拡大したウォーターフォールを移動
-sc_wf_back | Ctrl+Home 選んだ範囲のウォーターフォールに戻る
+app:sc_wf_back | Ctrl+Home 選んだ範囲のウォーターフォールに戻る（「バンド」モードではバンド全体）
+web:sc_wf_back | Ctrl+Home 選んだ範囲のウォーターフォールに戻る
 wf_speed_label | 速度
 wf_speed_unit | 行/秒
 wf_speed_tip | ウォーターフォールの表示中、+ と − で速度を変更
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | 170 Hz差の2つのトーン（Markは高い方、リバースな
 band_centre | 中心（kHz）
 band_centre_tip | 受信機がカバーするストリームの中心です。96 kS/sでは両側約45 kHzまでの信号が見えます。
 band_status | {} 件検出 · {} 件デコード中
+band_seen | 表示 {}–{} kHz、幅 {} kHz
+band_back_to | {} kHzに戻る
 band_listening | 受信中: {} kHz
 band_listen_stop | 停止
 band_click_tip | 画像または表の信号をクリックすると聴けます。

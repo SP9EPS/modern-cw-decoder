@@ -87,8 +87,15 @@ fn neural() -> DecoderKind {
     }
 }
 
-/// The text of an event as it was when the fingerprints were taken: without the sound of a row of the spectrum, which came later (FUNC8.2).
+/// The text of an event as it was when the fingerprints were taken: without the sound of a row of the spectrum, which came later (FUNC8.2), and
+/// without the word that a channel begins in the middle of (T67.69): that event came later, so it leaves no text, and the old one has no `start`.
 fn text(mut e: EngineEvent) -> String {
+    if let EngineEvent::WordCut { start, .. } = &e {
+        return match start {
+            true => String::new(),
+            false => format!("{e:?}").replace(", start: false", ""),
+        };
+    }
     if let EngineEvent::Spectrum { sound, .. } = &mut e {
         sound.clear();
         return format!("{e:?}").replace(", sound: []", "");

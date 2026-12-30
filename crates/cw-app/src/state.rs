@@ -59,9 +59,40 @@ pub struct ChannelView {
     pub word_open: bool,
     /// The program ended the reading of the channel in the middle of its last word (`EngineEvent::WordCut`): the word is never a callsign.
     pub cut: bool,
+    /// The channel began in the middle of its first word (`EngineEvent::WordCut` with `start`, T67.69): the time of the last letter of that word, which is
+    /// never a callsign either.
+    pub cut_start_s: Option<f64>,
+    /// The times of the letters of the words that a hole in the sound cut (T44.43): these are never callsigns either.
+    pub cuts: Vec<f64>,
 }
 
+/// The most letters of cut words kept of a channel.
+const CUTS_KEPT: usize = 128;
+
 impl ChannelView {
+    /// The word that is sent now has no beginning (`start`) or no end; its letters are known up to `time_s`.
+    fn cut_word(&mut self, time_s: f64, start: bool) {
+        self.cut |= !start;
+        let spaced = |c: &DecodedChar| c.token == cw_core::token::SPACE;
+        // (the first letter of a word without its beginning is told before it comes)
+        let open = self.chars.last().is_some_and(|c| !spaced(c));
+        let from = match open {
+            true => (self.chars.iter().rposition(spaced)).map_or(0, |i| i + 1),
+            false => self.chars.len(),
+        };
+        if self.chars[..from].iter().all(spaced) && start {
+            self.cut_start_s = Some(time_s);
+            return;
+        }
+        // (a word with one such letter is plain; the decoder may have glued a whole word to it, which the second opinion parts from it)
+        // (without an end: the classic decoder stamps a letter with its beginning, the event carries its end)
+        let last_s = self.chars.last().filter(|_| open && !start);
+        self.cuts.push(last_s.map_or(time_s, |c| c.time_s));
+        if self.cuts.len() > CUTS_KEPT {
+            self.cuts.remove(0);
+        }
+    }
+
     /// The last word is not finished: it is being keyed, or the program cut it.
     pub fn unfinished(&self) -> bool {
         self.cut || self.word_open && !self.closed
@@ -414,6 +445,7 @@ impl AppState {
             | EngineEvent::Status { .. }
             | EngineEvent::ChannelOpened { .. }
             | EngineEvent::FinalText { .. }
+            | EngineEvent::WordCut { .. }
             | EngineEvent::ChannelClosed { .. } => self.shifted(ev.clone()),
             _ => EngineEvent::RecordingStopped,
         }
@@ -428,7 +460,9 @@ impl AppState {
             EngineEvent::ChannelOpened {
                 channel, time_s, ..
             }
-            | EngineEvent::WordCut { channel, time_s }
+            | EngineEvent::WordCut {
+                channel, time_s, ..
+            }
             | EngineEvent::ChannelClosed { channel, time_s } => {
                 *channel += ch;
                 *time_s += t;
@@ -605,6 +639,8 @@ impl AppState {
                     tuned_out: false,
                     word_open: false,
                     cut: false,
+                    cut_start_s: None,
+                    cuts: Vec::new(),
                 });
             }
             EngineEvent::KeyRun {
@@ -646,11 +682,12 @@ impl AppState {
                         text: token_str(ch.token).unwrap_or("?").to_string(),
                     });
                 }
-                let freq_hz = self
-                    .channels
-                    .iter()
-                    .find(|c| c.id == channel)
-                    .map_or(0.0, |c| c.freq_hz);
+                let c = self.channels.iter_mut().find(|c| c.id == channel);
+                let freq_hz = c.map_or(0.0, |c| {
+                    // after a hole in the sound another word comes: the one that it cut is not the last any more
+                    c.cut &= ch.token == cw_core::token::SPACE;
+                    c.freq_hz
+                });
                 self.heard
                     .push(ch.time_s, freq_hz, token_str(ch.token).unwrap_or("?"));
                 self.letters.on_char(channel, &ch, freq_hz);
@@ -704,12 +741,17 @@ impl AppState {
                 self.recording_s = None;
                 self.rec_finished = true;
             }
-            // the program ended the reading in the middle of a word: the text keeps the letters, nobody else reads them as a word
-            EngineEvent::WordCut { channel, time_s } => {
+            // the program began or ended the reading in the middle of a word: the text keeps the letters, nobody else reads them as a word
+            EngineEvent::WordCut {
+                channel,
+                time_s,
+                start,
+            } => {
                 let (cut, waits) = (DecodedChar::word_cut(time_s), self.judged.awaits(channel));
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
-                    c.cut = true;
+                    c.cut_word(time_s, start);
                 }
+                self.letters.word_cut(channel, time_s, start);
                 self.alert.on_char(channel, &cut, 0.0);
                 self.exch.hear(channel, &cut, waits);
                 self.dx.hear(channel, &cut, waits);
@@ -1431,6 +1473,123 @@ pub(crate) mod tests {
             freq_max_hz: 600.0,
             channel: 0,
         })
+    }
+
+    /// T67.69: a first word without its beginning has no look of a callsign on the waterfall, in both views; the letters and their places are the same.
+    #[test]
+    fn a_first_word_without_its_beginning_is_a_plain_word_on_the_waterfall() {
+        use cw_lang::wf_letters::{LetterKind, LetterView, LineView, Stamp};
+        let view = LetterView {
+            letter_cols: 0.2,
+            height: 300.0,
+            lo_hz: 300.0,
+            hi_hz: 1200.0,
+            letter_h: 14.0,
+            row_h: 14.0,
+            uncertain_below: 0.6,
+            unreadable_below: None,
+            revised: true,
+            front: Vec::new(),
+        };
+        let lines = LineView {
+            letter_w: 7.2,
+            row_h: 1.0,
+            width: 900.0,
+            lo_hz: 300.0,
+            hi_hz: 1200.0,
+            uncertain_below: 0.6,
+            unreadable_below: None,
+            revised: true,
+            front: Vec::new(),
+        };
+        let read = |cut: bool| {
+            let mut s = AppState {
+                letter_stamp: Some(Stamp::AfterEnd),
+                ..Default::default()
+            };
+            s.apply(opened(0));
+            for (i, c) in "1ABC DL1XYZ K".chars().enumerate() {
+                let time_s = 1.0 + 0.4 * i as f64;
+                say(&mut s, &c.to_string(), time_s);
+                if cut && i < 4 {
+                    s.apply(EngineEvent::WordCut {
+                        channel: 0,
+                        time_s,
+                        start: true,
+                    });
+                }
+            }
+            let words = s.letters.layout(&view, &[], 0.0);
+            (words, s.letters.lines(&lines, &[], 0.0))
+        };
+        let (mut words, mut rows) = read(false);
+        let (cut_words, cut_rows) = read(true);
+        assert_eq!(words[0].kind, LetterKind::Call);
+        assert_eq!(rows[0].words[0].kind, LetterKind::Call);
+        // nothing else is different
+        words[0].kind = LetterKind::Plain;
+        rows[0].words[0].kind = LetterKind::Plain;
+        assert_eq!((words, rows), (cut_words, cut_rows));
+    }
+
+    /// T44.43: both kinds of `WordCut` reach the waterfall, and a word without its end is marked in the transcript also when the event is later than
+    /// its last letter (the classic decoder stamps a letter with its beginning).
+    #[test]
+    fn a_word_that_a_hole_cut_is_plain_on_the_waterfall_and_in_the_text() {
+        use cw_lang::wf_letters::{LetterKind, LetterView, Stamp};
+        let view = LetterView {
+            letter_cols: 0.2,
+            height: 300.0,
+            lo_hz: 300.0,
+            hi_hz: 1200.0,
+            letter_h: 14.0,
+            row_h: 14.0,
+            uncertain_below: 0.6,
+            unreadable_below: None,
+            revised: true,
+            front: Vec::new(),
+        };
+        let mut s = AppState {
+            letter_stamp: Some(Stamp::AfterEnd),
+            ..Default::default()
+        };
+        s.apply(opened(0));
+        for (i, c) in "K1ABC DL1A 1ABC ".chars().enumerate() {
+            let time_s = 1.0 + 0.4 * i as f64;
+            say(&mut s, &c.to_string(), time_s);
+            // the end of `DL1A` is missing (told 0.3 s after its stamp), and the beginning of `1ABC`
+            if i == 9 {
+                s.apply(EngineEvent::WordCut {
+                    channel: 0,
+                    time_s: time_s + 0.3,
+                    start: false,
+                });
+            }
+            if (11..15).contains(&i) {
+                s.apply(EngineEvent::WordCut {
+                    channel: 0,
+                    time_s,
+                    start: true,
+                });
+            }
+        }
+        let words = s.letters.layout(&view, &[], 0.0);
+        let kinds: Vec<LetterKind> = words.iter().map(|w| w.kind).collect();
+        use LetterKind::{Call, Plain};
+        assert_eq!(kinds, [Call, Plain, Plain]);
+        let c = &s.channels[0];
+        let last_of_cut = c.chars[9].time_s;
+        assert!((c.cuts[0] - last_of_cut).abs() < 1e-9, "{:?}", c.cuts);
+        let paras = crate::transcript::paragraphs(std::slice::from_ref(c), None);
+        let refs: Vec<_> = paras.iter().collect();
+        let texts = crate::transcript::paragraph_chars(c, &refs, true, &[], &Default::default());
+        let plain: String = texts
+            .iter()
+            .flatten()
+            .map(|c| if c.turned { '-' } else { '+' })
+            .collect();
+        // (a word with one marked letter is plain)
+        assert_eq!(plain, "+++++++++-+----+");
     }
 
     /// FUNC6.2: the letters of the waterfall are the reading of the text, each at the time of its own signal on the picture.
@@ -2683,6 +2842,7 @@ pub(crate) mod tests {
                 s.apply(EngineEvent::WordCut {
                     channel: 0,
                     time_s: 2.4,
+                    start: false,
                 });
             }
             s.apply(EngineEvent::ChannelClosed {
@@ -2701,6 +2861,81 @@ pub(crate) mod tests {
             assert_eq!(alarms("QRL NW SP9XYG") == 0, cut);
             assert_eq!(alarms("QRL NW SP9XYZ"), 1);
         }
+    }
+
+    /// T67.69: the same for a first word whose beginning the program did not hear, and the word after it counts.
+    #[test]
+    fn a_first_word_without_its_beginning_stays_in_the_text_but_is_no_callsign() {
+        let read = |text: &str, letters: usize| {
+            let mut s = AppState::default();
+            s.alert.configure("SP9XYZ", true, true, None);
+            s.apply(opened(0));
+            for (i, c) in text.char_indices() {
+                let time_s = 1.0 + 0.1 * i as f64;
+                say(&mut s, &c.to_string(), time_s);
+                if i < letters {
+                    s.apply(EngineEvent::WordCut {
+                        channel: 0,
+                        time_s,
+                        start: true,
+                    });
+                }
+            }
+            assert_eq!(s.channels[0].chars.len(), text.len(), "the text stays");
+            assert_eq!(s.channels[0].cut_start_s.is_some(), letters > 0);
+            s
+        };
+        for cut in [false, true] {
+            let alarms = |text: &str, n: usize| {
+                let n = if cut { n } else { 0 };
+                read(text, n).alert.take_pending().len()
+            };
+            // a piece of the own callsign (`I` is a cut `S`) as a similar one, and the whole one after the cut word
+            assert_eq!(alarms("IP9XYZ NW ", 6) == 0, cut);
+            assert_eq!(alarms("L1ABC SP9XYZ ", 5), 1);
+        }
+    }
+
+    /// T44.43: a hole in the sound cuts a word in the middle of the text: it is no callsign, the text goes on, and the next word is not an open one.
+    #[test]
+    fn a_word_that_a_hole_cut_is_no_callsign_and_the_text_goes_on() {
+        let read = |told: bool| {
+            let mut s = AppState::default();
+            s.apply(opened(0));
+            for (i, c) in "CQ DE DL1A 1ABC K SP9XYZ ".chars().enumerate() {
+                let time_s = 1.0 + 0.1 * i as f64;
+                say(&mut s, &c.to_string(), time_s);
+                let start = (11..15).contains(&i);
+                if told && (i == 9 || start) {
+                    s.apply(EngineEvent::WordCut {
+                        channel: 0,
+                        time_s,
+                        start,
+                    });
+                }
+                if i == 9 {
+                    assert_eq!(s.channels[0].cut, told);
+                }
+            }
+            s
+        };
+        let (today, told) = (read(false), read(true));
+        assert_eq!(today.channels[0].chars, told.channels[0].chars);
+        assert!(!told.channels[0].cut, "a letter came after it");
+        assert_eq!(told.channels[0].cuts.len(), 5);
+        assert!(told.channels[0].cut_start_s.is_none());
+        let of = |s: &AppState| s.exch.areas(None).run.call.clone();
+        assert!(of(&told).is_none_or(|c| c != of(&today).unwrap()));
+        // the feed of the spots gets it too
+        let ev = EngineEvent::WordCut {
+            channel: 0,
+            time_s: 2.0,
+            start: false,
+        };
+        assert_eq!(
+            format!("{:?}", told.shifted_for_feed(&ev)),
+            format!("{ev:?}")
+        );
     }
 
     #[test]

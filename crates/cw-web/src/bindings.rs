@@ -396,6 +396,16 @@ impl WebSession {
         self.inner.set_clock_point(t_s, unix_s);
     }
 
+    /// Sound is missing before the sample `offset` of the block that comes next (see `Session::sound_hole`).
+    pub fn sound_hole(&mut self, offset: usize, filled_s: f64) {
+        self.inner.sound_hole(offset, filled_s);
+    }
+
+    /// The sound is that of a receiver (see `Session::set_receiver`).
+    pub fn set_receiver(&mut self, on: bool) {
+        self.inner.set_receiver(on);
+    }
+
     /// The receiver of the bridge has been away for `away_s` seconds (0: it is there), for the ages of the cards and the Radar.
     pub fn set_away(&mut self, away_s: f64) {
         self.inner.set_away(away_s);

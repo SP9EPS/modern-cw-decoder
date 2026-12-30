@@ -16,6 +16,8 @@ export const PAN_PART = 0.2;
 export const HERE_HZ = 200;
 /** A tone that is tuned to stays this part of the width away from the edges of a zoomed view. */
 export const FOLLOW_PART = 0.1;
+/** So long after the last movement of the pointer over the picture the view does not go with a station that drifts, s. */
+export const REST_S = 1;
 /** The step of a click in the picture, Hz: the tone that is heard after it may stand so far from it. */
 const CLICK_STEP_HZ = 5;
 /** The edges of the picture of the whole band, Hz. */
@@ -82,6 +84,49 @@ export function followDrift(v, was, now, clicked = null) {
   const from = clicked !== null && fromEdge(clicked) < near + CLICK_STEP_HZ ? 0 : near;
   const enters = (d) => fromEdge(was) >= d && fromEdge(now) < d;
   return enters(from) || enters(0) ? followTone(v, now) : v;
+}
+
+/**
+ * How a zoomed view goes with the station that is heard when that drifts without taking the picture away from under the pointer (`Follower` of the program):
+ * it waits while a button or a finger is held on the picture and `REST_S` after the last movement of the pointer over it. A station that leaves the picture
+ * during that second is followed at once, one that left it during the hold at its end. Stations are `{channel, hz}` or null, times are in s.
+ */
+export class Follower {
+  constructor() {
+    this.station = null; // where the view went with it last: it does not change while the view waits
+    this.held = false;
+    this.movedS = -Infinity;
+  }
+
+  /** What the pointer does on the picture: a button or a finger is `held` there, it `moved` or turned the wheel. */
+  pointer(nowS, held, moved) {
+    this.held = held;
+    if (moved) this.movedS = nowS;
+  }
+
+  rests(nowS) {
+    const ago = nowS - this.movedS;
+    return !(ago >= 0 && ago < REST_S);
+  }
+
+  /** The station that is `heard` when the view does not go with it: nothing is `zoomed`, or a step of the tuning moves the view. */
+  see(zoomed, nowS, heard) {
+    const same = this.station?.channel === heard?.channel;
+    if (!(zoomed && same && (this.held || !this.rests(nowS)))) this.station = heard;
+  }
+
+  /** The view after the station that is `heard` was looked at; `clicked` as in `followDrift`. */
+  go(v, nowS, heard, clicked) {
+    if (!this.station || !heard || this.station.channel !== heard.channel) {
+      this.station = heard;
+      return v;
+    }
+    const rests = this.rests(nowS);
+    if (this.held || (!rests && heard.hz >= v[0] && heard.hz <= v[1])) return v;
+    const next = followDrift(v, this.station.hz, heard.hz, clicked);
+    if (rests || next !== v) this.station = heard;
+    return next;
+  }
 }
 
 /** The view that is drawn when RTTY listens to `tones` (two, Hz): it holds both with 30 Hz to spare; null (CW) changes nothing. */

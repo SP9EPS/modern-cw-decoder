@@ -113,6 +113,43 @@ pub fn paragraph_chars(
     lined_chars(ch, paras, revised, highlights, turns, None)
 }
 
+/// Takes the look of a callsign from the characters of the words that are cut, given one after the other with their times: the first word without its beginning
+/// (T67.69) and the words at a hole in the sound (T44.43).
+pub(crate) struct CutWords<'a> {
+    /// The time up to which the letters of the first word are known; `None` when it is over or whole.
+    first_upto_s: Option<f64>,
+    cuts: &'a [f64],
+    /// A letter of a cut word has come: the letters up to the next space are of it.
+    begun: bool,
+}
+
+impl<'a> CutWords<'a> {
+    /// The cut words of `ch`; its first character comes next.
+    pub(crate) fn of(ch: &'a ChannelView) -> Self {
+        CutWords {
+            first_upto_s: ch.cut_start_s,
+            cuts: &ch.cuts,
+            begun: false,
+        }
+    }
+
+    /// The next character `c` with the time `t`.
+    pub(crate) fn look(&mut self, t: f64, c: &mut DChar) {
+        const EPS: f64 = 1e-9;
+        if c.text != " " && c.mark.is_none() && c.gone().is_none() {
+            let first = self.first_upto_s.is_some_and(|upto_s| t <= upto_s + EPS);
+            let near = |cut: &f64| (cut - t).abs() <= EPS;
+            self.begun |= first || self.cuts.iter().any(near);
+            c.turned |= self.begun;
+            if !self.begun {
+                self.first_upto_s = None;
+            }
+        } else if self.begun {
+            (self.begun, self.first_upto_s) = (false, None);
+        }
+    }
+}
+
 /// [`paragraph_chars`] for the screen: with `lines` (how the decoder stamps its letters) the characters at which the picture of a contest text begins a new
 /// line say so ([`DChar::begins`], `cw_lang::lines`, T67.45). The text is the same with it and without.
 pub fn lined_chars(
@@ -146,6 +183,7 @@ pub fn lined_chars(
             k.saturating_sub(1)
         })
         .collect();
+    let mut cut = CutWords::of(ch);
     for (t, mut c) in display_chars_settled(
         &ch.chars,
         &ch.revisions,
@@ -156,6 +194,7 @@ pub fn lined_chars(
         // both by the time the character was heard at, also one of a revision: the highlight stays when the context changed the characters
         c.alarm = highlight_for(highlights, ch.id, t).filter(|_| c.gone().is_none());
         c.turned = turns.hides(t, t);
+        cut.look(t, &mut c);
         let k = match c.rev {
             Some(r) => rev_para.get(r).copied().unwrap_or(0),
             None => paras
@@ -1359,11 +1398,39 @@ mod tests {
             tuned_out: false,
             word_open: false,
             cut: false,
+            cut_start_s: None,
+            cuts: Vec::new(),
         }
     }
 
     fn tok(s: &str) -> Vec<u8> {
         encode(s).unwrap()
+    }
+
+    /// T67.69: the letters of a first word without its beginning have no callsign colour, before a revision and after it; the next word may have it.
+    #[test]
+    fn the_first_word_without_its_beginning_has_not_the_look_of_a_callsign() {
+        let plain = |v: &ChannelView| {
+            let paras = paragraphs(std::slice::from_ref(v), None);
+            let refs: Vec<&Paragraph> = paras.iter().collect();
+            let texts = paragraph_chars(v, &refs, true, &[], &FastTurns::default());
+            let of = |c: &DChar| if c.turned { "-" } else { "+" };
+            texts.iter().flatten().map(of).collect::<String>()
+        };
+        let mut v = view_of("L1ABC DL1XYZ");
+        assert_eq!(plain(&v), "++++++++++++");
+        v.cut_start_s = Some(v.chars[4].time_s);
+        assert_eq!(plain(&v), "-----+++++++");
+        // (the mark after the first letters only: the word goes on)
+        v.cut_start_s = Some(v.chars[1].time_s);
+        assert_eq!(plain(&v), "-----+++++++");
+        // T44.43: a word in the middle that a hole in the sound cut
+        let mut v = view_of("L1ABC DL1XYZ K");
+        for (i, c) in v.chars.iter_mut().enumerate() {
+            c.time_s = 1.0 + 0.1 * i as f64;
+        }
+        v.cuts = vec![v.chars[6].time_s];
+        assert_eq!(plain(&v), "++++++------++");
     }
 
     /// T48.5b: the line that marks where the settled text ends is in the first paragraph of the channel that has dimmed text.

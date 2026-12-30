@@ -20,12 +20,14 @@ const fetchFn = async (url) => {
   v.setBigUint64(0, BigInt(from), true);
   v.setFloat64(8, bridge.dial, true);
   for (let i = 0; i < n; i += 1) v.setInt16(16 + 2 * i, (from + i) % 1000, true);
-  return { ok: true, status: 200, headers: new Headers(bridge.clock ? { 'X-CW-Clock': bridge.clock } : {}), arrayBuffer: async () => b };
+  return { ok: true, status: 200, headers: new Headers({ ...(bridge.clock && { 'X-CW-Clock': bridge.clock }), ...(bridge.holes && { 'X-CW-Holes': bridge.holes }) }), arrayBuffer: async () => b };
 };
 /** A decoder's port: it keeps the blocks and gives a buffer back when told to (`back()`), or at once (`fast`). */
 const decoder = (fast) => ({
-  got: [], clocks: [], due: 0, closed: false, onmessage: null,
+  got: [], clocks: [], holes: [], receiver: 0, due: 0, closed: false, onmessage: null,
   postMessage(buffer) {
+    if (buffer.receiver) return void (this.receiver += 1);
+    if (buffer.holes) return void this.holes.push([this.got.length, ...buffer.holes]);
     if (buffer.clock) return void this.clocks.push([this.got.length, ...buffer.clock]);
     this.got.push(new Float32Array(buffer));
     this.due += 1;
@@ -107,6 +109,23 @@ check('and followed', !told.at(-1).again && told.at(-1).samples === 5900 && told
   bridge.clock = null;
 }
 
+// T44.43: the place where sound is missing goes to the decoder just before the block that holds it, once
+{
+  check('each session is told that a receiver brings the sound', [a, slow, b].every((p) => p.receiver === 1));
+  check('no hole is told without one', a.holes.length === 0 && slow.holes.length === 0);
+  const started = b.holes.length; // (the bridge that was started again: the page's own silence)
+  check('a new start of the bridge is a hole with its silence', started === 1 && b.holes[0][1].filled === 3, JSON.stringify(b.holes));
+  const waiting = pump.queue.waiting;
+  bridge.holes = `${bridge.made + 3000}:3.000 ${bridge.made + 3500}:0.000`;
+  const blocks = b.got.length;
+  bridge.made += 8000;
+  await turn();
+  bridge.holes = null;
+  await turn();
+  const told = b.holes.slice(started).flatMap(([at, ...all]) => all.map((h) => [(at - blocks) * 2048 + h.offset - waiting, h.filled]));
+  check('a hole goes with its block, once', JSON.stringify(told) === '[[3000,3],[3500,0]]', JSON.stringify(told));
+}
+
 // a session replaced for 9 s: the queue takes what fits and the bridge (a ring of 8 s) keeps the rest
 {
   const start = bridge.made;
@@ -139,6 +158,7 @@ for (let i = 0; i < 6; i += 1) {
 for (let i = 0; i < 60 && stuck.due; i += 1) stuck.back();
 const lost = stuck.got.at(-1)[0];
 check('what does not fit into 6 s is counted as lost', lost > 0 && lost + MAX_QUEUE >= 96000 - 16000 && stuck.got.length * 2048 <= MAX_QUEUE + 2 * 2048, `${lost} ${stuck.got.length}`);
+check('and it is a hole', stuck.holes.length > 0 && stuck.holes[0][1].offset === 0 && stuck.holes[0][1].filled === 0, JSON.stringify(stuck.holes));
 pump.stop();
 const n = told.length;
 await turn();

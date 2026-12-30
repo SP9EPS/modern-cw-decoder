@@ -176,6 +176,55 @@ pub(super) fn drop_ghosts(chars: &mut Vec<SecondChar>, db: f64) {
     }
 }
 
+/// The letters of one or two marks.
+const SHORT: [&str; 6] = ["E", "T", "I", "A", "N", "M"];
+
+/// Drops a word of one letter with one or two marks that the network does not hear and that has less evidence than `least` (nats): noise and the clicks of others
+/// write such letters. One for which `is_word` holds stays, because a weak station sends an "A" with less evidence; it is told the letter and whether the word before is made of digits. Nothing is dropped without a network. `ends` = whether the last word is over; one that may go on is no word of one letter.
+pub(super) fn drop_stray(
+    net: &NetVoice,
+    least: f64,
+    is_word: impl Fn(u8, bool) -> bool,
+    ends: bool,
+    chars: &mut Vec<SecondChar>,
+) {
+    if net.is_empty() || least <= 0.0 {
+        return;
+    }
+    let is_after_number = |i: usize| {
+        let word = chars[..i].chunk_by(|_, c| !c.starts_word).next_back();
+        word.is_some_and(|w| w.iter().all(|c| DIGITS.contains(&c.token)))
+    };
+    let is_stray = |i: usize| {
+        let (c, next) = (&chars[i], chars.get(i + 1));
+        let is_alone = (i == 0 || c.starts_word) && next.map_or(ends, |n| n.starts_word);
+        let gap = next.map_or(1.0, |n| n.start_s - c.end_s);
+        is_alone
+            && c.evidence < least
+            && !is_word(c.token, is_after_number(i))
+            && SHORT.contains(&&*token::decode(&[c.token]))
+            && !net.hears(c.token, c.end_s, DOT_S / c.wpm, gap)
+    };
+    let stray: Vec<bool> = (0..chars.len()).map(is_stray).collect();
+    if !stray.contains(&true) {
+        return;
+    }
+    let mut kept = Vec::with_capacity(chars.len());
+    // the letter after it begins what it has begun
+    let mut begins = false;
+    for (c, stray) in chars.iter().zip(stray) {
+        let starts_transmission = c.starts_transmission || begins;
+        begins = stray && starts_transmission;
+        if !stray {
+            kept.push(SecondChar {
+                starts_transmission,
+                ..*c
+            });
+        }
+    }
+    *chars = kept;
+}
+
 /// Behind the filter of a receiver: drops one or two characters at an end that the noise has written. The AGC makes the noise of a pause about as loud as the
 /// station, so that their level tells nothing; but the marks of the station press the noise down, and these do not. They stand more than [`PAUSE_DB`] less above the noise of their
 /// time than those beside them. `noise` = its variance at every sample.
@@ -431,7 +480,7 @@ fn in_words(token: u8) -> bool {
 }
 
 /// Whether a word is a number: two digits at least, or digits with a unit (`40M`, `5C`, `3EL`, `2ND`).
-fn is_number(word: &[u8]) -> bool {
+pub(super) fn is_number(word: &[u8]) -> bool {
     const UNITS: [&str; 15] = [
         "CM", "DB", "EL", "FT", "KM", "KW", "ND", "RD", "ST", "TH", "KHZ", "MHZ", "UTC", "WPM",
         "YRS",
@@ -710,6 +759,102 @@ mod tests {
         let mut c = vec![part("T", 3.0, -40.0, 5.0)];
         drop_unheard(&NetVoice::new(&[], &cfg), &cfg, &mut c);
         assert_eq!(text(&c), "T");
+    }
+
+    #[test]
+    fn a_stray_letter_needs_evidence_when_the_network_does_not_hear_it() {
+        let cfg = SecondConfig::default();
+        // a character starts every second and ends half a second later; the network hears the one that ends at 3.5 s
+        let net = NetVoice::new(&network(600, &[(222, "T")], 0.999), &cfg);
+        let read_with = |net: &NetVoice, least: f64, ends: bool, signs: &[(&str, f64)]| {
+            let mut c = chars(signs);
+            for (c, (_, evidence)) in c.iter_mut().zip(signs) {
+                (c.level_db, c.evidence) = (-40.0, *evidence);
+            }
+            c[0].starts_transmission = true;
+            drop_stray(net, least, |_, _| false, ends, &mut c);
+            assert!(c.is_empty() || c[0].starts_word && c[0].starts_transmission);
+            text(&c)
+        };
+        let read = |signs: &[(&str, f64)]| read_with(&net, 60.0, true, signs);
+        let sent = |letter: &str, evidence: f64| {
+            let word = format!(" {letter}");
+            let signs = [
+                ("T", 90.0),
+                ("U", 90.0),
+                (word.as_str(), evidence),
+                (" 7", 9.0),
+            ];
+            read(&signs)
+        };
+        // the spaces around it become one
+        for letter in SHORT {
+            assert_eq!(sent(letter, 59.0), "TU 7", "{letter}");
+            assert_eq!(sent(letter, 60.0), format!("TU {letter} 7"));
+        }
+        // longer letters, digits and signs stay
+        for letter in ["S", "K", "R", "U", "5", "="] {
+            assert_eq!(sent(letter, 5.0), format!("TU {letter} 7"));
+        }
+        // letters inside a word, and one with a sign of its own beside it
+        let word = [
+            ("A", 5.0),
+            ("T", 5.0),
+            (" E", 5.0),
+            ("?", 5.0),
+            (" =", 5.0),
+            ("E", 5.0),
+        ];
+        assert_eq!(read(&word), "AT E? =E");
+        // the network hears the "T" that ends at 3.5 s, not the one that ends at 2.5 s
+        let two = [
+            ("7", 9.0),
+            ("3", 9.0),
+            (" T", 5.0),
+            (" T", 5.0),
+            (" 7", 9.0),
+        ];
+        assert_eq!(read(&two), "73 T 7");
+        // the first letter takes the start of the transmission with it, and one that is alone the whole of it
+        assert_eq!(
+            read(&[("E", 5.0), (" E", 5.0), (" T", 90.0), ("U", 5.0)]),
+            "TU"
+        );
+        assert_eq!(read(&[("E", 5.0)]), "");
+        // nobody knows how the last word goes on when the clip ends in it
+        let open = [("T", 90.0), ("U", 90.0), (" E", 5.0)];
+        assert_eq!(read(&open), "TU");
+        assert_eq!(read_with(&net, 60.0, false, &open), "TU E");
+        // with the rule off, and without a network, all stay
+        assert_eq!(read_with(&net, 0.0, true, &open), "TU E");
+        assert_eq!(
+            read_with(&NetVoice::new(&[], &cfg), 60.0, true, &open),
+            "TU E"
+        );
+        drop_stray(&net, 60.0, |_, _| false, true, &mut Vec::new());
+        // an ordinary word of one letter stays, and one that is a word behind a number
+        let kept = |signs: &[(&str, f64)]| {
+            let mut c = chars(signs);
+            c.iter_mut().for_each(|c| c.level_db = -40.0);
+            let is_word = |t: u8, after_number: bool| match token::decode(&[t]).as_str() {
+                "A" => true,
+                "M" => after_number,
+                _ => false,
+            };
+            drop_stray(&net, 60.0, is_word, true, &mut c);
+            text(&c)
+        };
+        let signs = [
+            ("T", 0.0),
+            ("U", 0.0),
+            (" A", 0.0),
+            (" E", 0.0),
+            (" M", 0.0),
+        ];
+        assert_eq!(kept(&signs), "TU A");
+        let signs = [("O", 0.0), ("N", 0.0), (" 2", 0.0), ("0", 0.0), (" M", 0.0)];
+        assert_eq!(kept(&signs), "ON 20 M");
+        assert_eq!(kept(&[("K", 0.0), ("2", 0.0), (" M", 0.0)]), "K2");
     }
 
     #[test]

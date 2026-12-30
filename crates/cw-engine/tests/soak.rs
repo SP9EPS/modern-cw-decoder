@@ -162,7 +162,10 @@ fn soak_two_hours() {
                 assert!(c.text.chars().count() >= 3, "{c:?}");
             }
             EngineEvent::FinalText { .. } => panic!("no second opinion here"),
-            EngineEvent::WordCut { .. } => panic!("the sound came to its end by itself"),
+            EngineEvent::WordCut { start: false, .. } => {
+                panic!("the sound came to its end by itself")
+            }
+            EngineEvent::WordCut { time_s, .. } => assert!(time_s.is_finite()),
             EngineEvent::Spectrum { .. }
             | EngineEvent::Status { .. }
             | EngineEvent::RecordingStarted { .. }

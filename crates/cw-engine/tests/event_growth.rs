@@ -86,6 +86,14 @@ impl AudioSource for Source {
     fn is_finished(&self) -> bool {
         self.pos >= self.data.len()
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 fn name(e: &EngineEvent) -> &'static str {

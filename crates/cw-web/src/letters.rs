@@ -103,6 +103,13 @@ impl Letters {
                 ch.time_s = self.picture_s(ch.time_s);
                 self.log.on_char(id(*channel), &ch, freq_hz);
             }
+            EngineEvent::WordCut {
+                channel,
+                time_s,
+                start,
+            } => self
+                .log
+                .word_cut(id(*channel), self.picture_s(*time_s), *start),
             EngineEvent::ChannelClosed { channel, .. } => self.log.on_closed(id(*channel)),
             EngineEvent::Revision {
                 channel,
@@ -276,5 +283,123 @@ mod tests {
         let calls: Vec<LetterKind> = calls.map(|w| w.kind).collect();
         use LetterKind::{Call, Plain};
         assert_eq!(calls, [Call, Call, Call, Plain]);
+    }
+
+    /// T67.69: the first word without its beginning is no callsign on the picture, on its clock and with its channel numbers; the rest of the picture
+    /// is the same.
+    #[test]
+    fn a_first_word_without_its_beginning_is_a_plain_word_in_both_views() {
+        let read = |cut: bool, picture: &str| {
+            let mut l = Letters::new(Some(Stamp::AfterEnd));
+            for session in 0..2 {
+                let time_s = 0.0;
+                let (channel, freq_hz) = (0, 600.0);
+                l.event(
+                    &EngineEvent::ChannelOpened {
+                        channel,
+                        freq_hz,
+                        time_s,
+                    },
+                    freq_hz,
+                );
+                let mut tokens = cw_core::token::encode("1ABC DL1XYZ").unwrap();
+                tokens.push(cw_core::token::SPACE);
+                for (i, token) in tokens.into_iter().enumerate() {
+                    let time_s = 1.0 + 0.4 * i as f64;
+                    let ch = cw_core::decoder::DecodedChar::new(token, time_s, 0.9);
+                    l.event(&EngineEvent::Char { channel, ch }, freq_hz);
+                    // (in the second session only)
+                    if cut && session == 1 && i < 4 {
+                        let start = true;
+                        l.event(
+                            &EngineEvent::WordCut {
+                                channel,
+                                time_s,
+                                start,
+                            },
+                            0.0,
+                        );
+                    }
+                }
+                l.observe(8.0, &[]);
+                if session == 0 {
+                    l = l.next_session(Some(Stamp::AfterEnd));
+                }
+            }
+            l.set(picture).unwrap();
+            serde_json::from_str::<serde_json::Value>(&l.take().unwrap()).unwrap()
+        };
+        let rest = r#""lo_hz":300,"hi_hz":1200,"row_h":1,"uncertain_below":0.6,"unreadable_below":null,"revised":true,"front":[]"#;
+        for picture in [
+            format!(
+                r#"{{"columns_per_s":8,"picture":{{"letter_cols":0.2,"height":300,"letter_h":14,{rest}}}}}"#
+            ),
+            format!(
+                r#"{{"columns_per_s":16,"picture":null,"lines":{{"letter_w":7.2,"width":900,{rest}}}}}"#
+            ),
+        ] {
+            let (whole, cut) = (read(false, &picture), read(true, &picture));
+            // the looks in their order, and the picture without them
+            let looks = |v: &serde_json::Value| -> Vec<String> {
+                let text = v.to_string();
+                let kinds = text.split(r#""kind":""#).skip(1);
+                kinds.map(|k| k.split('"').next().unwrap().into()).collect()
+            };
+            let plain = |v: &serde_json::Value| {
+                v.to_string()
+                    .replace(r#""kind":"call""#, r#""kind":"plain""#)
+            };
+            let first = ["call", "call"];
+            assert_eq!(looks(&whole), [first, first].concat(), "{whole}");
+            let second = ["plain", "call"];
+            assert_eq!(looks(&cut), [first, second].concat());
+            assert_eq!(plain(&whole), plain(&cut));
+        }
+    }
+
+    /// T44.43: both kinds of `WordCut` arrive: the word without its end and the one without its beginning after it are plain, the earlier one stays.
+    #[test]
+    fn a_word_that_a_hole_cut_is_plain_on_the_picture() {
+        let mut l = Letters::new(Some(Stamp::AfterEnd));
+        let (channel, freq_hz) = (0, 600.0);
+        l.event(
+            &EngineEvent::ChannelOpened {
+                channel,
+                freq_hz,
+                time_s: 0.0,
+            },
+            freq_hz,
+        );
+        for (i, c) in "K1ABC DL1A 1ABC ".chars().enumerate() {
+            let time_s = 1.0 + 0.4 * i as f64;
+            let token = match c {
+                ' ' => cw_core::token::SPACE,
+                c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+            };
+            let ch = cw_core::decoder::DecodedChar::new(token, time_s, 0.9);
+            l.event(&EngineEvent::Char { channel, ch }, freq_hz);
+            // the end of `DL1A` is missing, and the beginning of `1ABC`
+            if i == 9 || (11..15).contains(&i) {
+                let start = i != 9;
+                l.event(
+                    &EngineEvent::WordCut {
+                        channel,
+                        time_s,
+                        start,
+                    },
+                    0.0,
+                );
+            }
+        }
+        l.observe(8.0, &[]);
+        l.set(r#"{"columns_per_s":8,"picture":{"letter_cols":0.2,"height":300,"letter_h":14,"lo_hz":300,"hi_hz":1200,"row_h":1,"uncertain_below":0.6,"unreadable_below":null,"revised":true,"front":[]}}"#)
+            .unwrap();
+        let text = l.take().unwrap();
+        let kinds: Vec<&str> = text
+            .split(r#""kind":""#)
+            .skip(1)
+            .filter_map(|k| k.split('"').next())
+            .collect();
+        assert_eq!(kinds, ["call", "plain", "plain"], "{text}");
     }
 }

@@ -162,7 +162,63 @@ pub struct WaterRow {
     pub center_hz: Option<f64>,
     /// Power per column, dB (re 1 for a full-scale tone: `10·log10` of the power the spectrum reports).
     pub db: Vec<f32>,
+    /// The same row with every bin of the spectrum, when [`LiveConfig::row_bins`] asks for it.
+    pub bins: Option<BinRow>,
 }
+
+/// Every bin of the spectrum in a row of the picture (FUNC8.4): the strongest of the group, one byte a bin. Bin `j` is at the baseband frequency
+/// `(j − n/2) · fs/n`, `n` the number of bins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BinRow {
+    /// The level of the byte 255, dB: the strongest bin of the row, rounded up to half a decibel.
+    pub top_db: f32,
+    /// The levels, [`BIN_STEP_DB`] a step; 0 is 127.5 dB below the top or anything lower.
+    pub levels: Vec<u8>,
+}
+
+/// One step of a level of [`BinRow`], dB.
+pub const BIN_STEP_DB: f32 = 0.5;
+
+impl BinRow {
+    /// The row of the powers `p`.
+    fn of(p: &[f32]) -> BinRow {
+        // sixteen at a time, for the vector unit
+        let mut lanes = [0.0f32; 16];
+        let (blocks, rest) = p.as_chunks::<16>();
+        for b in blocks {
+            for (m, &v) in lanes.iter_mut().zip(b) {
+                *m = if v > *m { v } else { *m };
+            }
+        }
+        let most = lanes.iter().chain(rest).copied().fold(0.0f32, f32::max);
+        let top_db = (10.0 * most.max(1e-20).log10() / BIN_STEP_DB).ceil() * BIN_STEP_DB;
+        // `+ 0.5`: the nearest step
+        let zero = 255.5 - top_db / BIN_STEP_DB;
+        let levels = p
+            .iter()
+            .map(|&p| (fast_db(p) / BIN_STEP_DB + zero).clamp(0.0, 255.0) as u8)
+            .collect();
+        BinRow { top_db, levels }
+    }
+
+    /// The level of a byte of the row, dB.
+    pub fn db(&self, level: u8) -> f32 {
+        self.top_db - BIN_STEP_DB * f32::from(255 - level)
+    }
+}
+
+/// `10·log10(p)` to a thousandth of a decibel, for 65 536 bins ten times a second: without a call, so that the compiler can use the vector unit.
+fn fast_db(p: f32) -> f32 {
+    let bits = p.max(1e-30).to_bits();
+    let exponent = (bits >> 23) as i32 - 127;
+    let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000) - 1.0;
+    // log2(1 + m) on 0..1, exact at both ends
+    let log2 = m * (LOG2[0] + m * (LOG2[1] + m * (LOG2[2] + m * (LOG2[3] + m * LOG2[4]))));
+    std::f32::consts::LOG10_2 * 10.0 * (exponent as f32 + log2)
+}
+
+/// The polynomial of [`fast_db`], less than 0.001 dB off.
+const LOG2: [f32; 5] = [1.441_917, -0.7090964, 0.415_606, -0.1935756, 0.0451490];
 
 /// Mean power of the usable part of the band over [`LiveConfig::mean_s`] seconds, in columns about [`MEAN_COLUMN_HZ`] wide (FUNC4.3): unlike
 /// [`WaterRow`], which has the strongest row of a group, it tells noise from a weak signal.
@@ -207,6 +263,8 @@ pub struct LiveConfig {
     /// Rows of the picture per second (0 = none): the strongest of the spectrum rows of each `1/row_hz` seconds, cut on the frame
     /// number, so the rows do not depend on the cut of the input.
     pub row_hz: f64,
+    /// The rows of the picture have every bin of the spectrum too ([`WaterRow::bins`]); `false` by default, for a window that can be zoomed.
+    pub row_bins: bool,
     /// Seconds of a [`MeanRow`] (0 = none, the default).
     pub mean_s: f64,
     /// Look for RTTY signals too (T44.19): pairs of tones 170 Hz apart in the spectrum are decoded as RTTY and CW detections on
@@ -236,6 +294,7 @@ impl LiveConfig {
             segment_s: MAX_SEGMENT_S,
             own_bb_hz: None,
             row_hz: 0.0,
+            row_bins: false,
             mean_s: 0.0,
             rtty: false,
             hits_kept: None,
@@ -334,6 +393,8 @@ pub struct LiveBand {
     tools: Tools,
     rows: Vec<WaterRow>,
     row_acc: Vec<f32>,
+    /// The strongest power of each bin in the group, for [`LiveConfig::row_bins`].
+    bin_acc: Vec<f32>,
     row_pool: usize,
     row_group: u64,
     means: Vec<MeanRow>,
@@ -452,6 +513,7 @@ impl LiveBand {
             tools: Tools::default(),
             rows: Vec::new(),
             row_acc: Vec::new(),
+            bin_acc: Vec::new(),
             row_pool: pool,
             row_group: group,
             means: Vec::new(),
@@ -839,6 +901,7 @@ impl LiveBand {
             self.spec.hop as u64,
         );
         let with_rows = self.cfg.row_hz > 0.0;
+        let (with_bins, bin_acc) = (self.cfg.row_bins, &mut self.bin_acc);
         let bin_hz = self.spec.bin_hz();
         // the bins of a mean column, the first bin of the usable part and the spectrum rows of a mean row
         let mean_pool = ((MEAN_COLUMN_HZ / bin_hz).round() as usize).max(1);
@@ -881,8 +944,17 @@ impl LiveBand {
                         row_acc[c] = m;
                     }
                 }
+                if with_bins {
+                    bin_acc.resize(row.len(), 0.0);
+                    for (a, &p) in bin_acc.iter_mut().zip(row) {
+                        *a = if p > *a { p } else { *a };
+                    }
+                }
                 if (start / hop + 1) % group == 0 {
+                    let bins = with_bins.then(|| BinRow::of(bin_acc));
+                    bin_acc.fill(0.0);
                     rows.push(WaterRow {
+                        bins,
                         t_s: (start + n / 2) as f64 / fs,
                         center_hz,
                         db: row_acc
@@ -1347,6 +1419,7 @@ impl LiveBand {
         self.end_all(CloseReason::Gap, out)?;
         self.listen_stop();
         self.row_acc.clear();
+        self.bin_acc.clear();
         self.mean_acc.clear();
         self.mean_n = 0;
         out.push(LiveEvent::Gap {
@@ -1363,6 +1436,7 @@ impl LiveBand {
         self.end_all(CloseReason::Retune, out)?;
         self.listen_stop();
         self.row_acc.clear();
+        self.bin_acc.clear();
         self.mean_acc.clear();
         self.mean_n = 0;
         out.push(LiveEvent::Retune {

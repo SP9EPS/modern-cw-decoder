@@ -24,6 +24,12 @@ pub trait TextSink {
         let _ = time_s;
         self.push_text(text)
     }
+    /// The word that is open or comes next has no beginning ([`EngineEvent::WordCut`] with `start`, T67.69): what comes of it, up to the next space or the
+    /// end of the line, is not written. Default: nothing changes.
+    fn skip_word(&mut self) {}
+    /// The end of the word that is open is missing ([`EngineEvent::WordCut`] without `start`): a sink that still holds it does not write it. Default: nothing
+    /// changes.
+    fn drop_word(&mut self) {}
     /// Stream time has reached `now_s` without new text; returns the bytes to write now.
     /// Default: nothing.
     fn tick(&mut self, now_s: f64) -> Vec<u8> {
@@ -39,6 +45,8 @@ pub trait TextSink {
 /// empty line is never written (a line made only of spaces is empty). With timed text
 /// (`push_timed`, `tick`) a line also ends after a pause longer than the sink's pause
 /// (`LINE_BREAK_PAUSE_S` by default).
+///
+/// A sink that holds its words ([`AsciiLineSink::hold_words`]) writes a word when it is over.
 #[derive(Debug)]
 pub struct AsciiLineSink {
     /// Bytes already returned on the current line.
@@ -49,7 +57,23 @@ pub struct AsciiLineSink {
     pause_s: Option<f64>,
     /// Stream time of the last timed text.
     last_time_s: Option<f64>,
+    /// How long a held word waits for its next letter, seconds ([`AsciiLineSink::set_speed`]).
+    hold_s: f64,
+    /// The letters up to the next space are not written ([`TextSink::skip_word`]).
+    skips: bool,
+    /// The bytes of the open word, when words are held; `None`: each letter is written at once.
+    held: Option<Vec<u8>>,
 }
+
+/// A word that is held is written when no letter has come for a while, seconds of stream time: the end of a transmission does not wait for its space. This is
+/// the shortest such wait.
+const HOLD_MIN_S: f64 = 1.5;
+/// The longest digit (`0`) with the space before it, dots: it is told only at its end, so a word must wait that long for it (T44.43b).
+const HOLD_DOTS: f64 = 22.0;
+/// What a letter takes to be told after its end, seconds.
+const HOLD_LATE_S: f64 = 0.7;
+/// The longest wait, seconds; also the wait while the speed of the station is not known (the first two or three letters of a channel, and RTTY).
+const HOLD_MAX_S: f64 = 3.0;
 
 impl Default for AsciiLineSink {
     fn default() -> Self {
@@ -71,7 +95,44 @@ impl AsciiLineSink {
             pending_space: false,
             pause_s,
             last_time_s: None,
+            hold_s: HOLD_MAX_S,
+            skips: false,
+            held: None,
         }
+    }
+
+    /// The speed of the station whose text comes, words per minute: a held word waits 22 dots of it and 0.7 s for its next letter, at least 1.5 s and at most
+    /// 3 s (T44.43b). `None`, or no speed that can be one: 3 s. Call it where [`TextSink::tick`] is called.
+    pub fn set_speed(&mut self, wpm: Option<f32>) {
+        self.hold_s = match wpm.map(f64::from).filter(|w| w.is_finite() && *w > 0.0) {
+            Some(w) => (HOLD_DOTS * 1.2 / w + HOLD_LATE_S).clamp(HOLD_MIN_S, HOLD_MAX_S),
+            None => HOLD_MAX_S,
+        };
+    }
+
+    /// Whether a word is written only when it is over (its space, the end of the line, or a wait without a letter, [`AsciiLineSink::set_speed`]), so that one that is cut in the
+    /// middle ([`TextSink::drop_word`]) is not written at all (T44.43). The bytes are the same, only later. It is for the sound of a receiver, which can go
+    /// away in the middle of a callsign; off, each letter is written as it comes.
+    pub fn hold_words(&mut self, on: bool) {
+        if on != self.held.is_some() {
+            // (a word that is half written, or held, when this changes is left as it is)
+            self.skips |= self.held.as_ref().is_some_and(|h| !h.is_empty());
+            self.held = on.then(Vec::new);
+        }
+    }
+
+    /// The word that is held goes out.
+    fn release(&mut self, out: &mut Vec<u8>) {
+        let Some(word) = self.held.as_mut().filter(|h| !h.is_empty()) else {
+            return;
+        };
+        if self.pending_space {
+            out.push(b' ');
+            self.line_len += 1;
+            self.pending_space = false;
+        }
+        self.line_len += word.len();
+        out.append(word);
     }
 
     /// Whether the sink is at the start of a line (nothing returned on it yet).
@@ -98,8 +159,17 @@ impl TextSink for AsciiLineSink {
                 b' '
             };
             if b == b' ' {
+                self.release(&mut out);
                 // a space counts only after some text on the line
                 self.pending_space = self.line_len > 0;
+                self.skips = false;
+                continue;
+            }
+            if self.skips {
+                continue;
+            }
+            if let Some(word) = &mut self.held {
+                word.push(b);
                 continue;
             }
             if self.pending_space {
@@ -114,12 +184,16 @@ impl TextSink for AsciiLineSink {
     }
 
     fn end_line(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.release(&mut out);
         self.pending_space = false;
+        self.skips = false;
         if self.line_len == 0 {
-            return Vec::new();
+            return out;
         }
         self.line_len = 0;
-        b"\r\n".to_vec()
+        out.extend(b"\r\n");
+        out
     }
 
     fn push_timed(&mut self, text: &str, time_s: f64) -> Vec<u8> {
@@ -133,11 +207,26 @@ impl TextSink for AsciiLineSink {
         out
     }
 
+    fn skip_word(&mut self) {
+        self.skips = true;
+        self.drop_word();
+    }
+
+    fn drop_word(&mut self) {
+        if let Some(word) = &mut self.held {
+            word.clear();
+        }
+    }
+
     fn tick(&mut self, now_s: f64) -> Vec<u8> {
         if self.paused(now_s) {
             self.end_line()
         } else {
-            Vec::new()
+            let mut out = Vec::new();
+            if self.last_time_s.is_some_and(|t| now_s - t > self.hold_s) {
+                self.release(&mut out);
+            }
+            out
         }
     }
 }
@@ -145,7 +234,8 @@ impl TextSink for AsciiLineSink {
 /// Feeds one engine event to `sink` and writes the resulting bytes to `out`.
 ///
 /// `Char` events give their text at their stream time (`TextSink::push_timed`); an RTTY carriage return
-/// or line feed (`DecodedChar::line_break`, SPEC §17.4) ends the line; `ChannelClosed` ends the line;
+/// or line feed (`DecodedChar::line_break`, SPEC §17.4) ends the line; `ChannelClosed` ends the line; a first word
+/// without its beginning is left out (T67.69), and one without its end when the sink still holds it (T44.43);
 /// other events are ignored.
 /// Events of all channels go to the same sink: the caller selects the events (one stream
 /// per output). The output is flushed after each write.
@@ -161,6 +251,15 @@ pub fn write_event<S: TextSink, W: Write>(
             None => return Ok(()),
         },
         EngineEvent::ChannelClosed { .. } => sink.end_line(),
+        // N1MM would take the rest of a callsign for a callsign
+        EngineEvent::WordCut { start: true, .. } => {
+            sink.skip_word();
+            return Ok(());
+        }
+        EngineEvent::WordCut { start: false, .. } => {
+            sink.drop_word();
+            return Ok(());
+        }
         _ => return Ok(()),
     };
     write_bytes(&bytes, out)
@@ -432,6 +531,89 @@ mod tests {
         ));
         assert!(check_tnc_port("/dev/null").is_ok());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// T44.43: with a receiver a word goes out when it is over, and one without its end not at all; the bytes are the same.
+    #[test]
+    fn a_held_word_goes_out_whole_or_not_at_all() {
+        let ch = |text: &str, time_s: f64| EngineEvent::Char {
+            channel: 0,
+            ch: cw_core::decoder::DecodedChar::new(
+                match text {
+                    " " => cw_core::token::SPACE,
+                    _ => cw_core::token::encode(text).unwrap()[0],
+                },
+                time_s,
+                1.0,
+            ),
+        };
+        let cut = |start: bool| EngineEvent::WordCut {
+            channel: 0,
+            time_s: 0.0,
+            start,
+        };
+        let run = |hold: bool, cut_at: Option<usize>| {
+            let mut s = AsciiLineSink::new();
+            s.hold_words(hold);
+            let (mut out, mut after) = (Vec::new(), Vec::new());
+            for (i, c) in "DE SP9A K TU ".chars().enumerate() {
+                write_event(&mut s, &ch(&c.to_string(), 0.1 * i as f64), &mut out).unwrap();
+                if cut_at == Some(i) {
+                    write_event(&mut s, &cut(false), &mut out).unwrap();
+                }
+                after.push(out.len());
+            }
+            (String::from_utf8(out).unwrap(), after)
+        };
+        let (held, after) = run(true, None);
+        assert_eq!(held, run(false, None).0);
+        assert_eq!(held, "DE SP9A K TU");
+        assert_eq!(
+            after[..8],
+            [0, 0, 2, 2, 2, 2, 2, 7],
+            "with the space after it"
+        );
+        assert_eq!(run(true, Some(6)).0, "DE K TU", "the cut word");
+        assert_eq!(run(false, Some(6)).0, "DE SP9A K TU", "as before");
+        // the end of the line, and a while without a letter
+        let mut s = AsciiLineSink::new();
+        s.hold_words(true);
+        s.set_speed(Some(35.0)); // (the shortest wait)
+        assert!(s.push_timed("TU", 10.0).is_empty() && s.tick(11.0).is_empty());
+        assert_eq!(s.tick(11.6), b"TU");
+        assert!(s.push_timed(" SP", 11.7).is_empty());
+        assert_eq!(s.end_line(), b" SP\r\n");
+        // the rest of a word that began before stays out, and so does one that is open when this changes
+        s.skip_word();
+        assert!(s.push_text("9AB").is_empty());
+        assert!(s.push_text(" DL1").is_empty());
+        s.hold_words(false);
+        assert_eq!(s.push_text("ABC K"), b"K");
+    }
+
+    /// T44.43b: the wait of a held word follows the speed of the station.
+    #[test]
+    fn a_held_word_waits_as_long_as_the_speed_of_the_station_needs() {
+        let held = |wpm: Option<f32>, after: f64| {
+            let mut s = AsciiLineSink::new();
+            s.hold_words(true);
+            s.set_speed(wpm);
+            assert!(s.push_timed("DL", 10.0).is_empty());
+            !s.tick(10.0 + after).is_empty()
+        };
+        for (wpm, wait) in [
+            (None, 3.0),
+            (Some(0.0), 3.0),
+            (Some(f32::NAN), 3.0),
+            (Some(5.0), 3.0),
+            (Some(12.0), 2.9),
+            (Some(20.0), 2.02),
+            (Some(35.0), 1.5),
+            (Some(60.0), 1.5),
+        ] {
+            assert!(!held(wpm, wait - 0.01), "{wpm:?} {wait}");
+            assert!(held(wpm, wait + 0.01), "{wpm:?} {wait}");
+        }
     }
 
     /// The Windows branch of `check_tnc_port`, on any system: the name rules, "not found" at once,
@@ -722,6 +904,39 @@ mod tests {
         // finishing twice adds nothing
         finish_line(&mut s, &mut out).unwrap();
         assert_eq!(out, b"CQ K\r\nE\r\n");
+    }
+
+    #[test]
+    fn a_word_without_its_beginning_is_left_out_up_to_its_space() {
+        let mut s = AsciiLineSink::with_pause(None);
+        let mut out = Vec::new();
+        let cut = |start| EngineEvent::WordCut {
+            channel: 0,
+            time_s: 1.0,
+            start,
+        };
+        let mut say = |s: &mut AsciiLineSink, text: &str, marked: bool| {
+            for c in text.chars() {
+                let token = match c {
+                    ' ' => cw_core::token::SPACE,
+                    c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+                };
+                let ch = DecodedChar::new(token, 1.0, 1.0);
+                if marked {
+                    write_event(s, &cut(true), &mut out).unwrap();
+                }
+                write_event(s, &EngineEvent::Char { channel: 0, ch }, &mut out).unwrap();
+            }
+        };
+        say(&mut s, "L1ABC", true);
+        say(&mut s, " 5NN", false);
+        // (the mark after the last letter, then the end of the line instead of a space)
+        s.skip_word();
+        say(&mut s, "TT", false);
+        assert_eq!(s.end_line(), b"\r\n");
+        say(&mut s, "TU", false);
+        write_event(&mut s, &cut(false), &mut out).unwrap();
+        assert_eq!(out, b"5NNTU", "a missing end is another matter");
     }
 
     #[test]

@@ -327,6 +327,11 @@ impl TncLink {
         }
     }
 
+    /// Whether a word is written only when it is over ([`AsciiLineSink::hold_words`]).
+    pub fn hold_words(&mut self, on: bool) {
+        self.sink.hold_words(on);
+    }
+
     /// Lets a full queue make the caller wait up to `limit` before bytes are dropped. For a batch
     /// program (`cw-cli decode`), which decodes faster than real time and has no window to freeze;
     /// the window keeps the default, zero. The wait is bounded, so a stalled port still never holds
@@ -448,7 +453,12 @@ impl TncLink {
         let mut bytes = Vec::new();
         // writing to a Vec cannot fail
         match ev {
-            EngineEvent::Status { stream_time_s, .. } => {
+            EngineEvent::Status {
+                stream_time_s,
+                channels,
+                ..
+            } => {
+                self.sink.set_speed(channels.iter().find_map(|c| c.wpm));
                 write_tick(&mut self.sink, *stream_time_s, &mut bytes).ok()
             }
             _ => write_event(&mut self.sink, ev, &mut bytes).ok(),

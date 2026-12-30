@@ -243,7 +243,7 @@ impl TrackDecoder {
 
     /// Like [`TrackDecoder::with_context_memory`] (or without a context when `context` is `None`), with the engine in `mode` and
     /// the capture mode of the AFC (`Engine::set_afc_capture`) set to `afc_capture`, or, with `None`, not touched (the engine's own
-    /// default: on in `Single` and `Multi`, off in `Fixed`). The decoders of the measuring path ([`TrackDecoder::new`] and the
+    /// default: on in `Single`, off in `Multi` and `Fixed`). The decoders of the measuring path ([`TrackDecoder::new`] and the
     /// others) are `Mode::Fixed` at [`TRACK_PITCH_HZ`] with the capture mode on; `cw-app` never calls `set_afc_capture`, so a tool
     /// that measures the product's `Single` mode passes `None`.
     pub fn with_mode(

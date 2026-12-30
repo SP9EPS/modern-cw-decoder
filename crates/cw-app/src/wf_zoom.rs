@@ -5,7 +5,7 @@ use crate::app::CwApp;
 use crate::settings::ModeChoice;
 use crate::strings::s as txt;
 use crate::waterfall::{scale_of_active, unit_of, Style, WfHistory, ROWS};
-use cw_engine::zoom::{self, Piece, View, Zoomer};
+use cw_engine::zoom::{self, Follower, Limits, Piece, View, Zoomer};
 
 /// The noise in the window of the finer spectrum, twice as long as today's, lies so much lower, dB: the dark end of the scale goes down by it, the
 /// loud end stays.
@@ -268,6 +268,9 @@ const SLICE_S: f64 = 0.004;
 /// Points that one line of a wheel stands for.
 const LINE_PT: f32 = 100.0;
 
+/// How long the tooltip of a picture is shown, s: it covers something and the pointer rests on the picture all the time.
+const PICTURE_TIP_S: f64 = 4.0;
+
 /// A view rests when it has not moved for so long, s: the screen reader hears its range then.
 const REST_S: f64 = 0.7;
 
@@ -299,14 +302,16 @@ pub struct ViewState {
     pub(crate) followed_hz: f64,
     /// The tuning that a click in the picture chose, Hz: near the edge it moves nothing.
     pub(crate) clicked_hz: Option<f64>,
-    /// The channel that is heard and its tone in the last frame, Hz.
-    heard: Option<(u32, f64)>,
+    /// How the view goes with the station that is heard, and what the pointer does on the picture.
+    pub(crate) follower: Follower,
     /// Whether the last frame was in RTTY.
     rtty: Option<bool>,
+    /// Where the pointer was over the picture in the last frame.
+    pointer_at: Option<egui::Pos2>,
     /// The frequency that a drag holds under the pointer.
     held_hz: Option<f64>,
     /// The buttons − and +.
-    buttons: Option<[egui::Id; 2]>,
+    pub(crate) buttons: Option<[egui::Id; 2]>,
     /// The view of the last frame and since when it is there, s.
     since: Option<(View, f64)>,
     /// What the screen reader was told about the view.
@@ -319,6 +324,267 @@ impl ViewState {
     /// The sign at the edge under a point.
     pub fn sign_at(&self, p: egui::Pos2) -> Option<EdgeSign> {
         self.signs.iter().find(|s| s.rect.contains(p)).copied()
+    }
+
+    /// How long the tooltip of the picture may still be shown in this visit of the pointer, s; `None` when its time is over.
+    pub(crate) fn tip_left(&self, now: f64) -> Option<f64> {
+        let left = PICTURE_TIP_S - self.tip_since.map_or(0.0, |since| now - since);
+        (left > 0.0).then_some(left)
+    }
+
+    /// After the tooltip was put on `resp`: its time runs from the frame it is seen in, and a frame comes at its end.
+    pub(crate) fn tip_runs(&mut self, resp: &egui::Response, now: f64, left: f64) {
+        if resp.is_tooltip_open() {
+            self.tip_since.get_or_insert(now);
+            let left = std::time::Duration::from_secs_f64(left);
+            resp.ctx.request_repaint_after(left);
+        }
+    }
+
+    /// The buttons − and +, each `on` while there is somewhere to go; the step that was clicked: `1` closer, `-1` out.
+    pub(crate) fn step_buttons(&mut self, ui: &mut egui::Ui, on: [bool; 2]) -> Option<i32> {
+        let mut clicked = None;
+        let drawn = [("−", txt().wide_zf_out, -1), ("+", txt().wide_zf_in, 1)].map(
+            |(sign, tip, closer)| {
+                let on = on[usize::from(closer > 0)];
+                let button = egui::Button::new(sign).min_size(egui::vec2(24.0, 0.0));
+                // one that goes out at the limit keeps the focus: one press more must not do the opposite
+                let resp = ui
+                    .scope(|ui| {
+                        if !on {
+                            ui.multiply_opacity(ui.visuals().disabled_alpha());
+                            let w = &mut ui.visuals_mut().widgets;
+                            w.hovered = w.inactive;
+                            w.active.bg_fill = w.inactive.bg_fill;
+                            w.active.weak_bg_fill = w.inactive.weak_bg_fill;
+                        }
+                        ui.add(button)
+                    })
+                    .inner;
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
+                if on && resp.clicked() {
+                    clicked = Some(closer);
+                }
+                resp.on_hover_text(button_tip(tip, closer))
+            },
+        );
+        self.buttons = Some([drawn[0].id, drawn[1].id]);
+        clicked
+    }
+
+    /// The range in words after the buttons that end at `from` in the row `bar`, `text` or, when there is no more room before `end`, `short`.
+    pub(crate) fn range_text(
+        ui: &mut egui::Ui,
+        bar: egui::Rect,
+        (from, end): (f32, f32),
+        text: &str,
+        short: &str,
+    ) {
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        for shown in [text, short] {
+            let ink = ui.visuals().text_color();
+            let size = ui
+                .painter()
+                .layout_no_wrap(shown.to_string(), font.clone(), ink)
+                .size();
+            let at = egui::pos2(from + 10.0, bar.center().y - 0.5 * size.y);
+            if at.x + size.x + 8.0 <= end {
+                let label = egui::Label::new(egui::RichText::new(shown).small())
+                    .selectable(false)
+                    .extend();
+                ui.put(egui::Rect::from_min_size(at, size), label)
+                    .on_hover_text(text);
+                return;
+            }
+        }
+    }
+
+    /// The range of the view for the screen reader, a part of the window that it reads out when it changes: only when the view has come to rest, not at
+    /// every step of a gesture. `words` are those of a `zoomed` view, or after the zoom the name of what is seen then.
+    pub(crate) fn tell_reader(&mut self, ui: &mut egui::Ui, view: View, zoomed: bool, words: &str) {
+        let now = ui.input(|i| i.time);
+        let since = match self.since {
+            Some((was, since)) if was == view => since,
+            _ => now,
+        };
+        self.since = Some((view, since));
+        if now - since < REST_S {
+            let left = std::time::Duration::from_secs_f64(REST_S - (now - since));
+            ui.ctx().request_repaint_after(left);
+        } else if (zoomed || !self.said.is_empty()) && self.said != words {
+            self.said = words.to_string();
+        }
+        if self.said.is_empty() {
+            return;
+        }
+        let at = egui::Rect::from_min_size(ui.min_rect().min, egui::Vec2::ZERO);
+        let told = ui.interact(at, ui.scope_id().with("wf-seen-sr"), egui::Sense::hover());
+        let said = &self.said;
+        told.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
+        ui.ctx().accesskit_node_builder(told.id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+    }
+}
+
+/// A picture that is zoomed and moved: the ordinary waterfall and the picture of the band mode. What a gesture, a button or a key does is here once.
+pub(crate) trait Zoomable {
+    /// How far a view may go.
+    fn limits(&self) -> Limits;
+    /// The view that is shown.
+    fn seen(&self) -> View;
+    /// Shows another view.
+    fn show(&mut self, view: View);
+    /// The frequency at the part `frac` of the view that is shown, Hz.
+    fn hz_at(&self, frac: f32) -> f64;
+    /// What goes with the view.
+    fn view_state(&mut self) -> &mut ViewState;
+
+    /// One step closer (`1`) or out (`-1`): about `heard`, the station that is heard, when it is in the picture, else about the middle.
+    fn step_zoom(&mut self, closer: i32, heard: Option<f64>) {
+        let view = self.seen();
+        let about = heard
+            .filter(|hz| (view.lo..=view.hi).contains(hz))
+            .unwrap_or(0.5 * (view.lo + view.hi));
+        self.show(
+            self.limits()
+                .zoom(view, about, zoom::ZOOM_STEP.powi(-closer)),
+        );
+    }
+
+    /// One step down (`-1`) or up (`1`) the band.
+    fn step_move(&mut self, up: i32) {
+        let view = self.seen();
+        let by = f64::from(up) * zoom::PAN_PART * view.width();
+        self.show(self.limits().pan(view, by));
+    }
+
+    /// The gestures in the picture `pic`: the wheel with `Ctrl`, two fingers and, unless a drag `marks` something, a drag along the frequency, which runs
+    /// down in a `horizontal` picture.
+    fn gestures(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        pic: egui::Rect,
+        horizontal: bool,
+        marks: bool,
+    ) {
+        let frac = |p: egui::Pos2| {
+            if horizontal {
+                (p.y - pic.top()) / pic.height().max(1.0)
+            } else {
+                (p.x - pic.left()) / pic.width().max(1.0)
+            }
+        };
+        let along = |d: egui::Vec2| {
+            f64::from(if horizontal {
+                d.y / pic.height().max(1.0)
+            } else {
+                d.x / pic.width().max(1.0)
+            })
+        };
+        let (now, turns) = ui.input(|i| {
+            let turned = |e: &egui::Event| {
+                matches!(e, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_))
+            };
+            (i.time, i.events.iter().any(turned))
+        });
+        let held = resp.is_pointer_button_down_on();
+        let at = ui.input(|i| i.pointer.latest_pos());
+        let at = at.filter(|_| held || resp.contains_pointer());
+        let state = self.view_state();
+        // (the pointer that comes over the picture has moved, too)
+        let moved = at.is_some() && (turns || at != state.pointer_at);
+        state.pointer_at = at;
+        state.follower.pointer(now, held, moved);
+        if let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos()) {
+            let (steps, touch) = ui.input(|i| {
+                let steps: Vec<(f64, f64)> = i
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Zoom(times) => Some((1.0 / f64::from(times.max(0.01)), 0.0)),
+                        egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                            ..
+                        } if is_view_wheel(*delta, *modifiers, !horizontal) => {
+                            let d = wheel_points(*unit, *delta);
+                            Some(if modifiers.command || modifiers.ctrl {
+                                (
+                                    zoom::wheel_times(f64::from(if d.y != 0.0 {
+                                        d.y
+                                    } else {
+                                        d.x
+                                    })),
+                                    0.0,
+                                )
+                            } else {
+                                (1.0, along(d))
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (steps, i.multi_touch())
+            });
+            for (times, moved) in steps {
+                let view = self.seen();
+                let next = if times == 1.0 {
+                    self.limits().pan(view, -moved * view.width())
+                } else {
+                    let about = self.hz_at(frac(at).clamp(0.0, 1.0));
+                    self.limits().zoom(view, about, times)
+                };
+                self.show(next);
+            }
+            if let Some(t) = touch {
+                let view = self.seen();
+                let about = self.hz_at(frac(t.center_pos).clamp(0.0, 1.0));
+                let l = self.limits();
+                let next = l.zoom(view, about, 1.0 / f64::from(t.zoom_delta.max(0.01)));
+                self.show(l.pan(next, -along(t.translation_delta) * next.width()));
+                self.view_state().held_hz = None;
+                return;
+            }
+        }
+        if marks || !resp.dragged_by(egui::PointerButton::Primary) {
+            self.view_state().held_hz = None;
+            return;
+        }
+        let view = self.seen();
+        if resp.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin());
+            let held = from.map(|p| self.hz_at(frac(p)));
+            self.view_state().held_hz = held;
+        }
+        if let (Some(held), Some(at)) = (self.view_state().held_hz, resp.interact_pointer_pos()) {
+            self.show(self.limits().pan(view, held - self.hz_at(frac(at))));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+}
+
+impl Zoomable for CwApp {
+    fn limits(&self) -> Limits {
+        zoom::AUDIO
+    }
+
+    fn seen(&self) -> View {
+        self.shown_view()
+    }
+
+    fn show(&mut self, view: View) {
+        self.set_view(view);
+    }
+
+    fn hz_at(&self, frac: f32) -> f64 {
+        self.shown_view().hz_at(frac)
+    }
+
+    fn view_state(&mut self) -> &mut ViewState {
+        &mut self.wf_view
     }
 }
 
@@ -443,18 +709,12 @@ impl CwApp {
 
     /// One step closer (`1`) or out (`-1`) with the keys or the buttons: about the station that is heard when it is in the picture, else about the middle.
     pub(crate) fn zoom_step(&mut self, closer: i32) {
-        let view = self.shown_view();
-        let about = self
-            .zoom_tone()
-            .filter(|hz| (view.lo..=view.hi).contains(hz))
-            .unwrap_or(0.5 * (view.lo + view.hi));
-        self.set_view(view.zoom(about, zoom::ZOOM_STEP.powi(-closer)));
+        self.step_zoom(closer, self.zoom_tone());
     }
 
     /// The view one step down (`-1`) or up (`1`) the band.
     pub(crate) fn move_step(&mut self, up: i32) {
-        let view = self.shown_view();
-        self.set_view(view.pan(f64::from(up) * zoom::PAN_PART * view.width()));
+        self.step_move(up);
     }
 
     /// The view as wide as it is, with `hz` in the middle (a click on a sign at the edge).
@@ -462,9 +722,9 @@ impl CwApp {
         self.set_view(View::around(hz, self.shown_view().width()));
     }
 
-    /// Once a frame: a zoomed view goes with the tone that wanders to the edge or beyond, by the tuning or by itself; in RTTY it keeps both tones. A change
-    /// between CW and RTTY ends the zoom.
-    pub(crate) fn zoom_follows_tone(&mut self) {
+    /// Once a frame: a zoomed view goes with the tone that wanders to the edge or beyond, by the tuning or, when the pointer lets it ([`Follower`]), by
+    /// itself; in RTTY it keeps both tones. A change between CW and RTTY ends the zoom.
+    pub(crate) fn zoom_follows_tone(&mut self, now_s: f64) {
         let rtty = self.extra.rtty_enabled;
         if self
             .wf_view
@@ -476,27 +736,27 @@ impl CwApp {
         }
         let from = std::mem::replace(&mut self.wf_view.followed_hz, self.freq_hz);
         let heard = self.heard_channel();
-        let before = std::mem::replace(&mut self.wf_view.heard, heard);
         let Some(view) = self.wf_view.zoom else {
+            self.wf_view.follower.see(false, now_s, heard);
             return;
         };
-        let next = if rtty {
-            view.holding(self.rtty_tones())
-        } else if self.mode != ModeChoice::Single {
-            view
-        } else if (self.freq_hz - from).abs() > 1e-6 {
-            view.follow_from(from, self.freq_hz)
+        let single = !rtty && self.mode == ModeChoice::Single;
+        let next = if single && (self.freq_hz - from).abs() <= 1e-6 {
+            // the station drifted to the edge of the picture (a view that was moved away from it stays away)
+            let clicked = self
+                .wf_view
+                .clicked_hz
+                .filter(|hz| (hz - self.freq_hz).abs() < 1e-6);
+            let follower = &mut self.wf_view.follower;
+            follower.go(zoom::AUDIO, view, now_s, heard, clicked)
         } else {
-            match (before, heard) {
-                // the station drifted to the edge of the picture (a view that was moved away from it stays away)
-                (Some((a, was)), Some((b, now))) if a == b => {
-                    let clicked = self
-                        .wf_view
-                        .clicked_hz
-                        .filter(|hz| (hz - self.freq_hz).abs() < 1e-6);
-                    view.drift(was, now, clicked)
-                }
-                _ => view,
+            self.wf_view.follower.see(true, now_s, heard);
+            if rtty {
+                view.holding(self.rtty_tones())
+            } else if single {
+                view.follow_from(from, self.freq_hz)
+            } else {
+                view
             }
         };
         self.wf_view.zoom = Some(next);
@@ -523,85 +783,8 @@ impl CwApp {
 
     /// The gestures that change the view of the picture `pic`: the wheel with `Ctrl`, two fingers, a drag along the frequency.
     pub(crate) fn zoom_gestures(&mut self, ui: &egui::Ui, resp: &egui::Response, pic: egui::Rect) {
-        let horizontal = self.wf_horizontal();
-        let frac = |p: egui::Pos2| {
-            if horizontal {
-                (p.y - pic.top()) / pic.height().max(1.0)
-            } else {
-                (p.x - pic.left()) / pic.width().max(1.0)
-            }
-        };
-        let along = |d: egui::Vec2| {
-            f64::from(if horizontal {
-                d.y / pic.height().max(1.0)
-            } else {
-                d.x / pic.width().max(1.0)
-            })
-        };
-        if let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos()) {
-            let (steps, touch) = ui.input(|i| {
-                let steps: Vec<(f64, f64)> = i
-                    .events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::Zoom(times) => Some((1.0 / f64::from(times.max(0.01)), 0.0)),
-                        egui::Event::MouseWheel {
-                            unit,
-                            delta,
-                            modifiers,
-                            ..
-                        } if is_view_wheel(*delta, *modifiers, !horizontal) => {
-                            let d = wheel_points(*unit, *delta);
-                            Some(if modifiers.command || modifiers.ctrl {
-                                (
-                                    zoom::wheel_times(f64::from(if d.y != 0.0 {
-                                        d.y
-                                    } else {
-                                        d.x
-                                    })),
-                                    0.0,
-                                )
-                            } else {
-                                (1.0, along(d))
-                            })
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                (steps, i.multi_touch())
-            });
-            for (times, moved) in steps {
-                let view = self.shown_view();
-                let next = if times == 1.0 {
-                    view.pan(-moved * view.width())
-                } else {
-                    view.zoom(view.hz_at(frac(at).clamp(0.0, 1.0)), times)
-                };
-                self.set_view(next);
-            }
-            if let Some(t) = touch {
-                let view = self.shown_view();
-                let about = view.hz_at(frac(t.center_pos).clamp(0.0, 1.0));
-                let next = view.zoom(about, 1.0 / f64::from(t.zoom_delta.max(0.01)));
-                self.set_view(next.pan(-along(t.translation_delta) * next.width()));
-                self.wf_view.held_hz = None;
-                return;
-            }
-        }
-        // "Magic selection" marks with a drag
-        if self.magnify.open || !resp.dragged_by(egui::PointerButton::Primary) {
-            self.wf_view.held_hz = None;
-            return;
-        }
-        let view = self.shown_view();
-        if resp.drag_started() {
-            let from = ui.input(|i| i.pointer.press_origin());
-            self.wf_view.held_hz = from.map(|p| view.hz_at(frac(p)));
-        }
-        if let (Some(held), Some(at)) = (self.wf_view.held_hz, resp.interact_pointer_pos()) {
-            self.set_view(view.pan(held - view.hz_at(frac(at))));
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
+        let (horizontal, marks) = (self.wf_horizontal(), self.magnify.open);
+        self.gestures(ui, resp, pic, horizontal, marks);
     }
 
     /// The buttons − and + after the spans.
@@ -610,32 +793,7 @@ impl CwApp {
         let whole = zoom::BAND_HZ.1 - zoom::BAND_HZ.0;
         let least = View::narrowest(self.rtty_tones());
         let on = [width < whole - 1e-6, width > least + 1e-6];
-        let mut clicked = None;
-        let drawn = [("−", txt().wide_zf_out, -1), ("+", txt().wide_zf_in, 1)].map(
-            |(sign, tip, closer)| {
-                let on = on[usize::from(closer > 0)];
-                let button = egui::Button::new(sign).min_size(egui::vec2(24.0, 0.0));
-                // one that goes out at the limit keeps the focus: one press more must not do the opposite
-                let resp = ui
-                    .scope(|ui| {
-                        if !on {
-                            ui.multiply_opacity(ui.visuals().disabled_alpha());
-                            let w = &mut ui.visuals_mut().widgets;
-                            w.hovered = w.inactive;
-                            w.active.bg_fill = w.inactive.bg_fill;
-                            w.active.weak_bg_fill = w.inactive.weak_bg_fill;
-                        }
-                        ui.add(button)
-                    })
-                    .inner;
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
-                if on && resp.clicked() {
-                    clicked = Some(closer);
-                }
-                resp.on_hover_text(button_tip(tip, closer))
-            },
-        );
-        self.wf_view.buttons = Some([drawn[0].id, drawn[1].id]);
+        let clicked = self.wf_view.step_buttons(ui, on);
         if let Some(closer) = clicked {
             self.zoom_step(closer);
         }
@@ -650,8 +808,16 @@ impl CwApp {
             txt().wf_seen,
             &[&hz(view.lo), &hz(view.hi), &hz(view.width())],
         );
-        self.tell_reader(ui, view, &text);
-        if view.name().is_some() {
+        // after the zoom the reader is told the name of the span
+        let words = match view.name() {
+            None => text.as_str(),
+            Some("wide") => txt().wf_span_wide,
+            Some("cw") => txt().wf_span_cw,
+            Some(_) => txt().wf_span_full,
+        };
+        let zoomed = view.name().is_none();
+        self.wf_view.tell_reader(ui, view, zoomed, words);
+        if !zoomed {
             return;
         }
         let end = if self.wf_panel_button_rect.is_positive() {
@@ -659,57 +825,8 @@ impl CwApp {
         } else {
             bar.right()
         };
-        let font = egui::TextStyle::Small.resolve(ui.style());
         let short = format!("{}–{} Hz", hz(view.lo), hz(view.hi));
-        for shown in [&text, &short] {
-            let ink = ui.visuals().text_color();
-            let size = ui
-                .painter()
-                .layout_no_wrap(shown.clone(), font.clone(), ink)
-                .size();
-            let at = egui::pos2(from + 10.0, bar.center().y - 0.5 * size.y);
-            if at.x + size.x + 8.0 <= end {
-                let label = egui::Label::new(egui::RichText::new(shown).small())
-                    .selectable(false)
-                    .extend();
-                ui.put(egui::Rect::from_min_size(at, size), label)
-                    .on_hover_text(&text);
-                return;
-            }
-        }
-    }
-
-    /// The range of the view for the screen reader, a part of the window that it reads out when it changes: only when the view has come to rest, not at
-    /// every step of a gesture. After the zoom it is the name of the span.
-    fn tell_reader(&mut self, ui: &mut egui::Ui, view: View, text: &str) {
-        let now = ui.input(|i| i.time);
-        let since = match self.wf_view.since {
-            Some((was, since)) if was == view => since,
-            _ => now,
-        };
-        self.wf_view.since = Some((view, since));
-        if now - since < REST_S {
-            let left = std::time::Duration::from_secs_f64(REST_S - (now - since));
-            ui.ctx().request_repaint_after(left);
-        } else {
-            match view.name() {
-                None => self.wf_view.said = text.to_string(),
-                Some(_) if self.wf_view.said.is_empty() => {}
-                Some("wide") => self.wf_view.said = txt().wf_span_wide.to_string(),
-                Some("cw") => self.wf_view.said = txt().wf_span_cw.to_string(),
-                Some(_) => self.wf_view.said = txt().wf_span_full.to_string(),
-            }
-        }
-        if self.wf_view.said.is_empty() {
-            return;
-        }
-        let at = egui::Rect::from_min_size(ui.min_rect().min, egui::Vec2::ZERO);
-        let told = ui.interact(at, ui.scope_id().with("wf-seen-sr"), egui::Sense::hover());
-        let said = &self.wf_view.said;
-        told.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
-        ui.ctx().accesskit_node_builder(told.id, |node| {
-            node.set_live(egui::accesskit::Live::Polite);
-        });
+        ViewState::range_text(ui, bar, (from, end), &text, &short);
     }
 }
 
@@ -1185,6 +1302,66 @@ mod tests {
         assert_eq!(b.app.shown_view(), v);
         hear(&mut b, 811.0);
         assert!((b.app.shown_view().hi - 831.0).abs() < 1e-3);
+    }
+
+    /// The view does not go away under the pointer: not while a button is held, nor for a second after the last movement, unless the station leaves it.
+    #[test]
+    fn the_view_waits_for_the_pointer() {
+        let v = View::new(600.0, 800.0);
+        let start = |name: &str| {
+            let mut b = Bench::new(name);
+            b.station(4, 770.0);
+            b.app.freq_hz = 775.0;
+            b.app.wf_view.zoom = Some(v);
+            b.frame(vec![]);
+            b
+        };
+        let to = |b: &mut Bench, hz: f64, after: f64| {
+            b.app.state.channels[0].freq_hz = hz;
+            b.time += after;
+            b.frame(vec![]);
+            b.app.shown_view()
+        };
+        let at = pos2(450.0, 150.0);
+        let mut b = start("rest");
+        b.frame(vec![Event::PointerMoved(at)]);
+        assert_eq!(to(&mut b, 785.0, 0.5), v);
+        assert!((to(&mut b, 785.0, 0.6).hi - 805.0).abs() < 1e-3);
+        let mut b = start("rest-out");
+        b.frame(vec![Event::PointerMoved(at)]);
+        assert!((to(&mut b, 802.0, 0.1).hi - 822.0).abs() < 1e-3);
+        let mut b = start("held");
+        b.button(at, PointerButton::Primary, true);
+        assert_eq!(to(&mut b, 790.0, 10.0), v);
+        assert_eq!(to(&mut b, 830.0, 18.0), v);
+        b.button(at, PointerButton::Primary, false);
+        assert_eq!(b.app.freq_hz, 775.0, "no click");
+        assert!((to(&mut b, 830.0, 0.0).hi - 850.0).abs() < 1e-3);
+        // a step of the tuning does not wait
+        let mut b = start("step");
+        b.frame(vec![Event::PointerMoved(at)]);
+        b.app.freq_hz = 790.0;
+        assert!((to(&mut b, 770.0, 0.0).hi - 810.0).abs() < 1e-3);
+        // the same after a drag
+        let mut b = start("dragged");
+        b.button(at, PointerButton::Primary, true);
+        b.frame(vec![Event::PointerMoved(pos2(440.0, 150.0))]);
+        b.frame(vec![Event::PointerMoved(pos2(430.0, 150.0))]);
+        let held = b.app.shown_view();
+        assert_eq!(to(&mut b, 825.0, 20.0), held);
+        b.button(pos2(430.0, 150.0), PointerButton::Primary, false);
+        assert!((to(&mut b, 825.0, 0.0).hi - 845.0).abs() < 1e-3);
+        // moved away in the hold
+        let mut b = start("away");
+        b.button(at, PointerButton::Primary, true);
+        b.frame(vec![Event::PointerMoved(pos2(500.0, 150.0))]);
+        b.frame(vec![Event::PointerMoved(pos2(890.0, 150.0))]);
+        let away = b.app.shown_view();
+        assert!(away.hi < 770.0, "{away:?}");
+        b.button(pos2(890.0, 150.0), PointerButton::Primary, false);
+        assert_eq!(to(&mut b, 775.0, 0.1), away);
+        assert_eq!(to(&mut b, 777.0, 3.0), away);
+        assert_eq!(to(&mut b, 779.0, 3.0), away);
     }
 
     /// A button of a span, also of the one that is set, Ctrl+Home and a change between CW and RTTY end the zoom; nothing is saved.

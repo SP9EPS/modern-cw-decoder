@@ -72,6 +72,9 @@ pub fn unjudged_rest(events: &[TrackEvent]) -> Vec<TrackEvent> {
         };
         match &e.event {
             EngineEvent::Char { ch, .. } if r.is_after(ch.time_s) => r.chars.push(ch.clone()),
+            EngineEvent::WordCut { time_s, start, .. } if *start && r.is_after(*time_s) => {
+                r.chars.push(DecodedChar::word_cut(*time_s));
+            }
             EngineEvent::CallCandidate(c) if r.is_after(c.t_last) => r.calls.push(c.clone()),
             _ => {}
         }
@@ -404,7 +407,7 @@ impl Plan {
                     });
                     seq += 1;
                 }
-                EngineEvent::WordCut { time_s, .. } => {
+                EngineEvent::WordCut { time_s, start, .. } => {
                     let Some(s) = seg_at(track, *time_s) else {
                         continue;
                     };
@@ -417,6 +420,7 @@ impl Plan {
                         ev: EngineEvent::WordCut {
                             channel: s.channel,
                             time_s: t,
+                            start: *start,
                         },
                     });
                     seq += 1;
@@ -951,6 +955,36 @@ mod tests {
         ev.push(judged(12.0, &all, vec![call("E", 1, 8.0)]));
         let plan = Plan::build(&ev, &[line(1, 10.0)], &[], 4);
         assert_eq!(said(plan), ["opened [] K [K] closed"]);
+    }
+
+    /// T67.69: the marks of a first word without its beginning go with a stopped run into the final text, and to the channel that speaks them.
+    #[test]
+    fn a_word_without_its_beginning_keeps_its_marks() {
+        let mut ev = vec![judged(0.0, &[], Vec::new())];
+        for (t, c) in [(1.0, "L"), (1.2, "1")] {
+            ev.push(chr(1, t, c));
+            ev.push(TrackEvent {
+                track: 1,
+                time_s: t,
+                event: EngineEvent::WordCut {
+                    channel: 1,
+                    time_s: t,
+                    start: true,
+                },
+            });
+        }
+        let rest = unjudged_rest(&ev);
+        let EngineEvent::FinalText { chars, .. } = &rest[0].event else {
+            panic!("{rest:?}");
+        };
+        let marks: Vec<bool> = chars.iter().map(DecodedChar::is_word_cut).collect();
+        assert_eq!(marks, [false, true, false, true]);
+        let plan = Plan::build(&ev, &[line(1, 10.0)], &[], 4);
+        let starts = plan
+            .items
+            .iter()
+            .filter(|i| matches!(i.ev, EngineEvent::WordCut { start: true, .. }));
+        assert_eq!(starts.count(), 2);
     }
 
     /// A run that was stopped: what the second opinion has not judged stays as it was read first, for whoever waits for the final text.

@@ -4,6 +4,7 @@
 
 use crate::engine::{DecoderKind, Engine, EngineConfig, EngineEvent, EngineParts, Mode};
 use crate::error::EngineError;
+use cw_core::decoder::DecodedChar;
 use cw_lang::wordfeed::{ChannelWords, Word};
 use cw_lang::words::{classify_masked, WordKind};
 use std::collections::BTreeMap;
@@ -32,6 +33,8 @@ pub struct PileupReader {
     next_tick_s: f64,
     /// The last known frequency of the DX station.
     dx_hz: Option<f64>,
+    /// The sound had a hole ([`PileupReader::sound_hole`]): the words that it cut are no callsigns.
+    holed: bool,
     events: Vec<EngineEvent>,
 }
 
@@ -99,6 +102,7 @@ impl PileupReader {
             start_s,
             next_tick_s: TICK_S,
             dx_hz: None,
+            holed: false,
             events: Vec::new(),
         })
     }
@@ -120,6 +124,11 @@ impl PileupReader {
         for f in self.freqs.values_mut() {
             *f += delta_hz;
         }
+    }
+
+    /// The sound has a hole here ([`Engine::sound_hole`]).
+    pub fn sound_hole(&mut self, filled_s: f64) {
+        self.holed |= self.engine.sound_hole(filled_s);
     }
 
     /// Reads a block the engine `dx` of the DX station has already had, and appends the callsigns that were finished in it.
@@ -155,6 +164,11 @@ impl PileupReader {
                             .into_iter()
                             .map(|w| (*channel, w)),
                     );
+                }
+                EngineEvent::WordCut {
+                    channel, time_s, ..
+                } if self.holed => {
+                    let _ = self.words.push(*channel, &DecodedChar::word_cut(*time_s));
                 }
                 EngineEvent::ChannelClosed { channel, .. } => {
                     done.extend(self.words.end_channel(*channel).map(|w| (*channel, w)));

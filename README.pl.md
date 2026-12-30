@@ -49,15 +49,21 @@ Większość tytułów prowadzi do opisu w podręczniku.
 
 - **[Przybliżanie waterfalla](guide/features.pl.md#przybliżanie-waterfalla).** Przytrzymaj Ctrl i pokręć kółkiem nad dwiema stacjami
   blisko siebie, a na telefonie rozsuń dwa palce: każda dostanie własny ślad, aż do widoku szerokiego na 100 Hz. Przeciągnij
-  obraz, żeby przesunąć się po paśmie.
-- **[Znaki ze zwykłego ruchu](guide/how-it-reads.md#on-ordinary-traffic).** Poza zawodami ok. połowy stacji nie ma na liście znaków,
-  której używają programy zawodnicze. Dekoder zna teraz o 11 230 znaków więcej i wie, jak często każdy z nich nadaje. Na
-  prawdziwych nagraniach, których nigdy nie widział, znak stacji był dobry w **76,0%** miejsc zamiast 70,4%.
+  obraz, żeby przesunąć się po paśmie. W programie tak samo przybliża się obraz całego pasma z odbiornika SDR.
+- **[Znaki w zwykłych łącznościach](guide/how-it-reads.md#on-ordinary-traffic).** Poza zawodami ok. połowy stacji nie ma na liście
+  znaków, której używają programy zawodnicze. Dekoder zna teraz o 11 230 znaków więcej i wie, jak często każdy z nich nadaje.
+  Pamięta też znaki podane w rozmowie: zła kopia staje się znakiem podanym wcześniej, a `SP 9XYZ`, rozcięte przez wolną rękę, jest
+  znowu jednym słowem. Na siedmiu dniach prawdziwego ruchu, na których tego nie dostrajaliśmy, znak stacji był dobry w
+  **79,5%** miejsc zamiast 67,4%.
+- **Bez znaków z uciętym początkiem.** Gdy naciśniesz Start albo przejdziesz z „Jeden” na „Wiele” w środku znaku, usłyszany kawałek
+  (`P9XYZ` z `SP9XYZ`) zostaje w tekście, ale nie trafia już na listę, na karty ani do spotów.
 - **[Dwie stacje tuż obok siebie](guide/how-it-reads.md#on-simulated-signals).** Druga opinia usuwa obcą stację z dźwięku, zanim zacznie
   czytać. Przy odstępie 8–35 Hz zostaje jedna czwarta złych znaków, a przy 35–150 Hz trochę więcej niż jedna trzecia (symulacja).
+  W „Wiele” każdy kanał zostaje teraz przy swojej stacji: o 36% mniej złych znaków, gdy druga nadaje 15–60 Hz obok.
 - **Start, Stop i pliki nie zatrzymują już okna** (Windows). Dekoder powstaje w tle, a odbiornik też otwiera się w tle.
 - **Odbiornik, który znika i wraca.** Po przerwie w kablu odbiór rusza dalej sam, teraz także na stronie, a godziny obok
-  tekstu zostają prawdziwe.
+  tekstu zostają prawdziwe. Znak przecięty taką przerwą nie liczy się już jako znak, a stacja,
+  która woła zaraz po powrocie, jest czytana od pierwszej litery.
 - **[Nowe nazwy i nowy porządek w paczkach dla Windows](#program-na-windows).** Każdą wersję rozpakuj do osobnego folderu.
 
 **Nowe w wersji 0.0.6**
@@ -206,8 +212,9 @@ odbiorniki w Europie, gdy sygnał był także u nas. Dalsze 24 nagrania, pełne 
 | Śmieci w tekście, znaków na godzinę jednego sygnału | 477 | **402** |
 | Znaki stacji, których nie zna żadna lista, na godzinę jednego sygnału | 86,9 | 87,0 |
 
-Wersja 0.0.7 zna też znaki ze zwykłego ruchu. Na 581 nagraniach, każde z jedną stacją, razem 17 godzin z dwóch innych dni, znak
-tej stacji był dobry w **76,0%** miejsc, w których stoi w tekście cały albo uszkodzony. Z krótszą listą wersji 0.0.6 było to 70,4%.
+Wersja 0.0.7 zna też znaki ze zwykłego ruchu i pamięta te, które padły w rozmowie. Na 1967 nagraniach, każde z jedną stacją, razem
+59 godzin z siedmiu innych dni bez zawodów, znak tej stacji był dobry w **79,5%** miejsc, w których stoi w tekście cały albo
+uszkodzony. W wersji 0.0.6 było to 67,4%.
 
 ### Na sygnałach symulowanych
 
@@ -248,6 +255,7 @@ minus oznacza poprawę.
 | | znaki z listy, których nie potwierdzają ani logi, ani Reverse Beacon Network: 330&nbsp;→&nbsp;**196** | −41% | prawdziwe nagrania |
 | **Sklejone słowa.** `OK1XYZ5NN14` rozdziela się na `OK1XYZ 5NN14`. | odczytane stacje wołające, z&nbsp;2890: 2094&nbsp;→&nbsp;**2100** | +0,3% | prawdziwe nagrania |
 | **Znaki ze zwykłego ruchu.** 11 230 znaków, których nie znają programy zawodnicze, i to, jak często każdy nadaje. | miejsca, w których znak stacji jest dobry: 70,4%&nbsp;→&nbsp;**76,0%** | +5,6&nbsp;punktu | prawdziwe nagrania |
+| **Znaki podane w rozmowie.** Znak, który pada znowu, jest bardziej prawdopodobny, jego zła kopia staje się znakiem podanym wcześniej, a znak rozcięty przez wolną rękę (`SP 9XYZ`) jest znowu jednym słowem. | miejsca, w których znak stacji jest dobry: 76,5%&nbsp;→&nbsp;**79,5%** | +3,0&nbsp;punktu | prawdziwe nagrania |
 | **Stacja tuż obok Twojej** znika z dźwięku, zanim druga opinia zacznie czytać. | złe znaki, gdy nadają obie naraz, 8–35 Hz od siebie: 5921&nbsp;→&nbsp;**1460** | −75% | symulacja |
 | **Druga opinia w rozmowach.** Wie, jak rozmawiają krótkofalowcy, i czyta też to, co nadano kluczem sztorcowym albo bugiem, gdzie odstępy są często błędne. | błędne litery przy nadawaniu ręcznym: 8,44%&nbsp;→&nbsp;**2,43%** | −71% | symulacja |
 | | błędne litery przy kluczu elektronicznym: 2,24%&nbsp;→&nbsp;**0,29%** | −87% | symulacja |

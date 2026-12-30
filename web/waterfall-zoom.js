@@ -257,6 +257,38 @@ export function addGestures(wf) {
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
 
+  // what is held on the picture, so that the view does not go away with a station (`Follower`): the pointers with a button down and the fingers, which are no
+  // pointers any more once the page scrolls
+  const down = new Set();
+  let fingers = 0;
+  let last = null;
+  const pointer = (moved) => wf.follower.pointer(performance.now() / 1000, down.size > 0 || fingers > 0, moved);
+  canvas.addEventListener('pointerdown', (e) => {
+    down.add(e.pointerId);
+    pointer(false);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    // (a pointer whose button was let go where nobody said so)
+    if (e.buttons === 0) down.delete(e.pointerId);
+    // (some browsers tell of a move when only the page under the pointer has changed)
+    const moved = last === null || last[0] !== e.clientX || last[1] !== e.clientY;
+    last = [e.clientX, e.clientY];
+    pointer(moved);
+  });
+  for (const name of ['pointerup', 'pointercancel']) {
+    // (the tests draw the picture without a window)
+    globalThis.addEventListener?.(name, (e) => {
+      if (down.delete(e.pointerId)) pointer(false);
+    });
+  }
+  canvas.addEventListener('wheel', () => pointer(true), { passive: true });
+  for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    canvas.addEventListener(name, (e) => {
+      fingers = e.targetTouches.length;
+      pointer(name === 'touchmove');
+    }, { passive: true });
+  }
+
   let touch = null; // one finger: {one, view, moved}; two: {hz, dist, width}
   const spots = (e) => Array.from(e.touches, (t) => wf.pointOf(t));
   const middle = ([a, b]) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });

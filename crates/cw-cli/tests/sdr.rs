@@ -361,7 +361,8 @@ fn bridge_with(d: &std::path::Path, text: &str) -> (std::process::Child, u16) {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let port = BufReader::new(bridge.stdout.take().unwrap())
+    let mut said = BufReader::new(bridge.stdout.take().unwrap());
+    let port = (&mut said)
         .lines()
         .map_while(Result::ok)
         .find_map(|l| {
@@ -369,6 +370,8 @@ fn bridge_with(d: &std::path::Path, text: &str) -> (std::process::Child, u16) {
             at.parse::<u16>().ok()
         })
         .unwrap();
+    // (the bridge says more after this, and ends when nobody can hear it: its output stays open as long as the test has the bridge)
+    bridge.stdout = Some(said.into_inner());
     (bridge, port)
 }
 

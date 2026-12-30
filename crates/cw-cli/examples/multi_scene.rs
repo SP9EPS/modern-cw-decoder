@@ -28,7 +28,7 @@ use cw_sim::textgen::gen_callsign;
 use cw_sim::tx::{render_station, TxParams};
 use cw_spots::feed::{RfMap, SpotsFeed};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,9 @@ struct Cli {
     /// Write the sound here (16 bits, 8 kHz).
     #[arg(long)]
     wav: Option<PathBuf>,
+    /// The capture step of the AFC (T67.63): on or off, whatever the program does by itself.
+    #[arg(long)]
+    capture: Option<bool>,
     #[command(flatten)]
     ctx: ContextArgs,
 }
@@ -274,7 +277,12 @@ fn main() {
         context,
     })
     .unwrap();
+    if let Some(on) = cli.capture {
+        engine.set_afc_capture(on);
+    }
     let mut all: Vec<Value> = Vec::new();
+    // the tones of the open channels: at every step of the AFC, and twice a second with the tone of the nearest track
+    let (mut tones, mut tone_of) = (Vec::new(), BTreeMap::new());
     let mut ev = Vec::new();
     let (mut behind, mut most_open, mut longest) = (Vec::new(), 0, 0.0f64);
     // the spots, as the programs make them
@@ -305,6 +313,15 @@ fn main() {
         behind.push(at - stream_s);
         spot(&mut feed, &ev, &mut spots);
         take(&mut ev, at, &mut all);
+        for c in engine.channels() {
+            if tone_of.insert(c.channel, c.freq_hz) != Some(c.freq_hz) || stream_s >= next_status_s
+            {
+                let tracks = engine.tracks().iter().map(|t| t.freq_hz);
+                let track =
+                    tracks.min_by(|a, b| (a - c.freq_hz).abs().total_cmp(&(b - c.freq_hz).abs()));
+                tones.push(json!([c.channel, stream_s, c.freq_hz, track]));
+            }
+        }
         if stream_s >= next_status_s {
             next_status_s += 0.5;
             let status = EngineEvent::Status {
@@ -337,7 +354,7 @@ fn main() {
         .collect();
     let out = json!({"kind": cli.kind, "seed": cli.seed, "seconds": cli.seconds, "live": cli.live, "threads": threads, "cpu_s": cpu,
         "wall_s": begin.elapsed().as_secs_f64(), "most_open": most_open, "rolling_late": engine.rolling_late(), "longest_push_s": longest,
-        "behind_s": {"p50": of(0.5), "p99": of(0.99), "p999": of(0.999), "max": of(1.0)}, "spots": spots, "stations": sent, "events": all});
+        "behind_s": {"p50": of(0.5), "p99": of(0.99), "p999": of(0.999), "max": of(1.0)}, "spots": spots, "tones": tones, "stations": sent, "events": all});
     std::fs::write(&cli.out, out.to_string()).unwrap();
     println!(
         "{} {}: cpu {cpu:.1} s, at most {most_open} channels, behind p99 {:.3} s, max {:.3} s",
@@ -380,7 +397,14 @@ fn take(ev: &mut Vec<EngineEvent>, at: f64, all: &mut Vec<Value>) {
                 let tokens: Vec<_> = ctx_tokens.iter().map(|t| text(*t)).collect();
                 json!({"e": "rev", "c": channel, "t0": t_start, "t1": t_end, "raw": raw, "ctx": ctx, "tokens": tokens, "times": ctx_times, "second": second, "at": at})
             }
-            EngineEvent::FinalText { channel, t, chars: x, .. } => json!({"e": "final", "c": channel, "t": t, "chars": chars(&x), "at": at}),
+            EngineEvent::FinalText { channel, t, chars: x, calls } => {
+                // the callsigns of the program's list: with whether they are in the book (T67.66), and with when they began (T67.69)
+                let list: Vec<_> = calls.iter().map(|c| json!([c.id, c.text, c.status == cw_lang::calltracker::CallStatus::Exact])).collect();
+                let calls: Vec<_> = calls.iter().map(|c| json!([c.id, c.text, c.t_first])).collect();
+                json!({"e": "final", "c": channel, "t": t, "chars": chars(&x), "list": list, "calls": calls, "at": at})
+            }
+            EngineEvent::WordCut { channel, time_s, start } => json!({"e": "cut", "c": channel, "t": time_s, "start": start, "at": at}),
+            EngineEvent::CallCandidate(c) => json!({"e": "call", "c": c.channel, "id": c.id, "text": c.text, "t": c.t_first, "at": at}),
             _ => continue,
         });
     }

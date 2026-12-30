@@ -90,6 +90,13 @@ impl TncOutput {
         self.message(notices)
     }
 
+    /// Whether a word goes to the port only when it is over (T44.43): the sound comes from a receiver, which can go away in the middle of a callsign.
+    pub fn hold_words(&mut self, on: bool) {
+        if let Some(link) = &mut self.link {
+            link.hold_words(on);
+        }
+    }
+
     /// Passes one engine event to the port (`Char`, `ChannelClosed`; `Status` gives the stream
     /// time for the line end after a pause), without waiting. Returns a message when the port
     /// failed or does not answer.
@@ -303,6 +310,30 @@ mod tests {
         assert!(t.event(&ch("E", 7.0)).is_none());
         assert!(t.close_wait(WAIT), "stop");
         assert_eq!(cap.finish(), b"E\r\n");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// T44.43: with a receiver a word goes to the port when it is over, and one that a hole in the sound cut does not go at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_word_that_is_cut_does_not_go_out_when_words_are_held() {
+        let d = dir("held");
+        for (hold, want) in [(true, &b"K\r\n"[..]), (false, &b"QRK\r\n"[..])] {
+            let cap = pipe(&d, if hold { "com18" } else { "com19" });
+            let mut t = TncOutput::default();
+            assert!(open_now(&mut t, cap.name()).is_empty());
+            t.hold_words(hold);
+            let cut = EngineEvent::WordCut {
+                channel: 0,
+                time_s: 1.1,
+                start: false,
+            };
+            for ev in [ch("Q", 1.0), ch("R", 1.1), cut, ch("K", 1.5), status(6.0)] {
+                assert!(t.event(&ev).is_none());
+            }
+            assert!(t.close_wait(WAIT), "stop");
+            assert_eq!(cap.finish(), want, "{hold}");
+        }
         std::fs::remove_dir_all(&d).ok();
     }
 

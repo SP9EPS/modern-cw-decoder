@@ -393,8 +393,8 @@ models_dir | 모델 폴더
 context_files | 문맥 파일
 lm_path | 언어 모델
 scp_path | 호출부호 데이터베이스 (MASTER.SCP)
-active_calls | 일반 교신의 호출부호: {}개 ({}). Contest와 DX 이외 영역의 CW에서 도움이 됩니다.
-active_calls_one | 일반 교신의 호출부호: {}개 ({}). Contest와 DX 이외 영역에서 한 국을 수신하는 CW에 도움이 됩니다.
+active_calls | 디코더는 일반 교신의 호출부호도 알고 있습니다: {}개 ({}). Contest와 DX 이외 영역의 CW에서 사용합니다.
+active_calls_one | 디코더는 일반 교신의 호출부호도 알고 있습니다: {}개 ({}). Contest와 DX 이외 영역에서 한 국을 수신하는 CW에 사용합니다.
 active_calls_bad | {} 파일을 사용할 수 없습니다. 디코더는 일반 교신의 호출부호 없이 동작합니다.
 cty_path | 국가와 존 (cty.dat)
 lm_weight | 언어 모델 가중치
@@ -866,7 +866,8 @@ retry_load | 다시 시도
 sc_wf_speed | + / − 워터폴 속도
 sc_wf_zoom | Ctrl+↑/↓ 워터폴 확대 / 축소
 sc_wf_move | Ctrl+←/→ 확대한 워터폴 이동
-sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로
+app:sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로, “대역” 모드에서는 대역 전체로
+web:sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로
 wf_speed_label | 속도
 wf_speed_unit | 행/초
 wf_speed_tip | 워터폴이 보이는 동안 + 와 − 로 속도를 바꿉니다
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | 170 Hz 차이의 두 음(mark는 높은 음, 자동 반전 없음
 band_centre | 중심(kHz)
 band_centre_tip | 수신기가 덮는 스트림의 중심입니다. 96 kS/s에서는 양쪽 약 45 kHz까지의 신호가 보입니다.
 band_status | {}개 발견 · {}개 디코딩 중
+band_seen | 표시 {}–{} kHz, 폭 {} kHz
+band_back_to | {} kHz로 돌아가기
 band_listening | 수신 중: {} kHz
 band_listen_stop | 중지
 band_click_tip | 그림이나 표의 신호를 클릭하면 들을 수 있습니다.

@@ -131,10 +131,14 @@ fn reply(status: u16, body: Value) -> Response {
     }
 }
 
+/// The number of the first sample of a body of `/api/sdr/audio` (0 for a body that is not one).
+fn chunk_start(raw: &[u8]) -> u64 {
+    raw.first_chunk::<8>().map_or(0, |b| u64::from_le_bytes(*b))
+}
+
 /// The number of the sample after the last one of a body of `/api/sdr/audio` (0 for a body that is not one).
 fn chunk_end(raw: &[u8]) -> u64 {
-    let start = raw.first_chunk::<8>().map_or(0, |b| u64::from_le_bytes(*b));
-    start + (raw.len().saturating_sub(16) / 2) as u64
+    chunk_start(raw) + (raw.len().saturating_sub(16) / 2) as u64
 }
 
 /// The headers that tell the page the hour of a sample; a page of another origin may read it only when it is named.
@@ -145,6 +149,18 @@ fn clock_headers(clock: Option<String>) -> Vec<(String, String)> {
             ("Access-Control-Expose-Headers".into(), "X-CW-Clock".into()),
         ]
     })
+}
+
+/// [`clock_headers`] and, when sound is missing in the answer, the header that tells the page where (T44.43).
+fn sound_headers(clock: Option<String>, holes: Option<String>) -> Vec<(String, String)> {
+    let mut headers = clock_headers(clock);
+    if let Some(h) = holes {
+        let expose = "Access-Control-Expose-Headers";
+        headers.retain(|h| h.0 != expose);
+        headers.push(("X-CW-Holes".into(), h));
+        headers.push((expose.into(), "X-CW-Clock, X-CW-Holes".into()));
+    }
+    headers
 }
 
 fn error(status: u16, why: &str) -> Response {
@@ -549,9 +565,10 @@ impl Bridge {
                         .find_map(|kv| kv.strip_prefix("since="))
                         .and_then(|v| v.parse::<u64>().ok());
                     let raw = s.audio(since);
+                    let (start, end) = (chunk_start(&raw), chunk_end(&raw));
                     Response {
                         status: 200,
-                        headers: clock_headers(s.clock_before(chunk_end(&raw))),
+                        headers: sound_headers(s.clock_before(end), s.holes_in(start, end)),
                         body: String::new(),
                         raw: Some(raw),
                     }
@@ -1322,6 +1339,18 @@ mod tests {
         raw.extend_from_slice(&[0; 200]);
         assert_eq!(chunk_end(&raw), 612);
         assert_eq!(chunk_end(&[]), 0);
+        assert_eq!((chunk_start(&raw), chunk_start(&[])), (512, 0));
+        // sound is missing (T44.43)
+        assert_eq!(sound_headers(None, None), []);
+        let h = sound_headers(
+            Some("24000 1795867240.500".into()),
+            Some("12000:3.000".into()),
+        );
+        assert!(h.contains(&("X-CW-Clock".into(), "24000 1795867240.500".into())));
+        assert!(h.contains(&("X-CW-Holes".into(), "12000:3.000".into())));
+        let expose: Vec<_> = h.iter().filter(|h| h.0.starts_with("Access")).collect();
+        assert_eq!(expose.len(), 1);
+        assert_eq!(expose[0].1, "X-CW-Clock, X-CW-Holes");
     }
 
     #[test]

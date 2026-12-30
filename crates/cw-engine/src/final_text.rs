@@ -54,6 +54,34 @@ struct ChannelText {
     in_word: bool,
     /// The time of the last letter that was given out.
     letter_s: f64,
+    /// The time of the last letter of the first raw word, whose beginning is missing (T67.69), and how far its place in the final text is.
+    cut_start_s: Option<f64>,
+    first: First,
+    /// The words that a hole in the sound cut (T44.43), the oldest first, and whether the text stands in one.
+    cuts: Vec<Cut>,
+    in_cut: bool,
+}
+
+/// A raw word that a hole in the sound cut: the times of its first and last letters. The final text may have two words there: the hole cut the last one, or
+/// both when the beginning is missing (`start`): where the raw word is whole again is known from the key.
+struct Cut {
+    from_s: f64,
+    to_s: f64,
+    start: bool,
+    /// Its word has come in the final text.
+    done: bool,
+}
+
+/// How far the text that was given out is with the first word.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum First {
+    /// No letter yet.
+    #[default]
+    Before,
+    /// In the word, which is cut.
+    Cut,
+    /// It is over, or it is whole.
+    Over,
 }
 
 /// The end of the text of a channel.
@@ -111,6 +139,61 @@ impl End {
 }
 
 impl ChannelText {
+    /// `chars` of a channel whose first raw word has no beginning, with the mark of the cut after every letter of the first word, whatever the second
+    /// opinion reads there. Where that took the cut word away, the first word is a later one, which is whole.
+    fn with_cut_start(&mut self, chars: Vec<DecodedChar>, upto_s: f64) -> Vec<DecodedChar> {
+        let mut out = Vec::with_capacity(chars.len());
+        for c in chars {
+            let (letter, t) = (c.token != SPACE && !c.is_word_cut(), c.time_s);
+            self.first = match self.first {
+                First::Before if !letter => First::Before,
+                First::Before if t <= upto_s + EPS => First::Cut,
+                First::Cut if letter => First::Cut,
+                _ => First::Over,
+            };
+            out.push(c);
+            if self.first == First::Cut {
+                out.push(DecodedChar::word_cut(t));
+            }
+        }
+        out
+    }
+
+    /// `chars` of a channel with the mark of the cut after the letters of a word that a hole in the sound cut, from one of them on up to its space: who
+    /// collects words drops the whole word at a mark. The text is judged up to `t`.
+    fn with_holes(&mut self, chars: Vec<DecodedChar>, t: f64) -> Vec<DecodedChar> {
+        let letter = |c: &DecodedChar| c.token != SPACE && !c.is_word_cut();
+        let mut begins = Vec::new();
+        for cut in self.cuts.iter_mut().filter(|c| !c.done) {
+            let of_it = |c: &DecodedChar| {
+                letter(c) && cut.from_s <= c.time_s + EPS && c.time_s <= cut.to_s + EPS
+            };
+            if cut.start {
+                // (the second opinion may read the rest of a letter as a word of its own: what begins in the cut word is cut)
+                begins.extend((0..chars.len()).filter(|&i| of_it(&chars[i])));
+                continue;
+            }
+            let Some(at) = chars.iter().rposition(of_it) else {
+                continue;
+            };
+            // (the rest of the raw word is not judged yet: when this word is over, it is not the last one)
+            let later = cut.to_s > t + EPS && chars[at..].iter().any(|c| c.token == SPACE);
+            if !later {
+                cut.done = cut.to_s <= t + EPS;
+                begins.push(at);
+            }
+        }
+        let mut out = Vec::with_capacity(chars.len() + 1);
+        for (i, c) in chars.into_iter().enumerate() {
+            let mark = letter(&c).then_some(c.time_s);
+            self.in_cut = (self.in_cut || begins.contains(&i)) && c.token != SPACE;
+            out.push(c);
+            out.extend(mark.filter(|_| self.in_cut).map(DecodedChar::word_cut));
+        }
+        self.cuts.retain(|cut| cut.to_s > t);
+        out
+    }
+
     /// `chars` of a channel that the program closes in the middle of a word, up to `t`. A space at their end may be one after that word: it waits for a
     /// letter. When the channel `closes`, it is left out and the mark of the cut stands in its place: the letters stay, the word is none. Where the
     /// second opinion took the cut word away, the word before it is whole and gets its space.
@@ -264,6 +347,12 @@ impl FinalTexts {
         if c.cut {
             chars = c.with_cut_word(chars, t, closes);
         }
+        if let Some(upto_s) = c.cut_start_s.filter(|_| c.first != First::Over) {
+            chars = c.with_cut_start(chars, upto_s);
+        }
+        if c.in_cut || !c.cuts.is_empty() {
+            chars = c.with_holes(chars, t);
+        }
         let mut calls: Vec<CallCandidate> = Vec::new();
         for ch in &chars {
             calls.extend(self.tracker.push(channel, freq_hz, ch));
@@ -277,6 +366,32 @@ impl FinalTexts {
     /// The last word of `channel` was cut in the middle ([`crate::EngineEvent::WordCut`]); told before the last texts of the channel are judged.
     pub(crate) fn cut(&mut self, channel: u32) {
         self.channel(channel).cut = true;
+    }
+
+    /// The newest raw word of `channel` was cut by a hole in the sound ([`crate::Engine::sound_hole`]); its letters are known up to `time_s`.
+    /// `start`: its beginning is missing.
+    pub(crate) fn cut_here(&mut self, channel: u32, time_s: f64, start: bool) {
+        let c = self.channel(channel);
+        let from_s = match c.in_word {
+            true => c.word_from_s.min(time_s),
+            false => time_s,
+        };
+        match c.cuts.last_mut() {
+            Some(last) if last.start == start && from_s <= last.to_s + EPS => {
+                last.to_s = last.to_s.max(time_s);
+            }
+            _ => c.cuts.push(Cut {
+                from_s,
+                to_s: time_s,
+                start,
+                done: false,
+            }),
+        }
+    }
+
+    /// The first word of `channel` has no beginning ([`crate::EngineEvent::WordCut`] with `start`); its letters are known up to `time_s`.
+    pub(crate) fn cut_start(&mut self, channel: u32, time_s: f64) {
+        self.channel(channel).cut_start_s = Some(time_s);
     }
 
     /// The channel is closed: what is left of it (a channel that was silenced) goes with it.
@@ -445,6 +560,62 @@ mod tests {
         assert_eq!(text(&up_to(&mut f, 5.3)), "0ABC K");
     }
 
+    /// The text up to `at` with `|` where a word is cut, and the callsigns.
+    fn marked(f: &mut FinalTexts, at: f64) -> (String, Vec<String>) {
+        let (_, chars, calls) = f.judged(0, 600.0, (at, &[]), false);
+        let sign = |c: &DecodedChar| match c.is_word_cut() {
+            true => "|".to_string(),
+            false => decode(&[c.token]),
+        };
+        let calls = calls.into_iter().map(|c| c.text).collect();
+        (chars.iter().map(sign).collect(), calls)
+    }
+
+    /// T44.43: the raw text has a whole callsign glued to a cut one; the second opinion parts them.
+    #[test]
+    fn a_word_cut_by_a_hole_is_marked_and_the_whole_one_beside_it_counts() {
+        // the end is missing: the last word of the raw one
+        let mut f = texts(&typed("SP9ABCDL1A", 1.0), &[]);
+        f.cut_here(0, 1.9, false);
+        add(&mut f, &(1.0, 1.9, "SP9ABCDL1A", "SP9ABC DL1A", true));
+        f.raw(0, &DecodedChar::new(SPACE, 5.0, 1.0));
+        f.raw(0, &typed("K", 5.1)[0]);
+        let (text, calls) = marked(&mut f, 5.2);
+        assert!(
+            text.starts_with("SP9ABC D") && text.ends_with("A| K"),
+            "{text}"
+        );
+        assert_eq!(calls, ["SP9ABC"]);
+        // the beginning is missing: the first one
+        let mut f = texts(&typed("1ABCSP9ABC", 1.0), &[]);
+        f.cut_here(0, 1.0, true);
+        f.cut_here(0, 1.3, true);
+        add(&mut f, &(1.0, 1.9, "1ABCSP9ABC", "1ABC SP9ABC", true));
+        f.raw(0, &DecodedChar::new(SPACE, 2.0, 1.0));
+        let (text, calls) = marked(&mut f, 2.1);
+        assert_eq!(text, "1|A|B|C| SP9ABC ");
+        assert_eq!(calls, ["SP9ABC"]);
+        // the rest of a letter is a word of its own in the final text
+        let mut f = texts(&typed("GA2XBA", 1.0), &[]);
+        f.cut_here(0, 1.0, true);
+        f.cut_here(0, 1.5, true);
+        add(&mut f, &(1.0, 1.5, "GA2XBA", "M A2XBA", true));
+        f.raw(0, &DecodedChar::new(SPACE, 1.6, 1.0));
+        let (text, calls) = marked(&mut f, 1.7);
+        assert_eq!(
+            (text.as_str(), calls),
+            ("M| A|2|X|B|A| ", Vec::<String>::new())
+        );
+        // the text comes in parts, one of them ends in the middle of the cut word
+        let mut f = texts(&typed("DL1ABC", 1.0), &[]);
+        f.cut_here(0, 1.5, false);
+        f.raw(0, &DecodedChar::new(SPACE, 1.6, 1.0));
+        f.raw(0, &typed("K", 1.7)[0]);
+        assert_eq!(marked(&mut f, 1.2).0, "DL1|");
+        assert_eq!(marked(&mut f, 1.9), ("A|B|C| K".to_string(), vec![]));
+        assert!(f.channels[&0].cuts.is_empty());
+    }
+
     /// T67.23: the space of a long silence never comes into the final text, not even where no word has ended (a noise keeps the key busy), with
     /// letters that a second reading has judged and with those of the network; the space between two glued words does.
     #[test]
@@ -606,6 +777,31 @@ mod tests {
         for new in [None, Some("DE SP9AB"), Some("DE SP9AD")] {
             assert!(calls("DE SP9AB", new).is_empty(), "{new:?}");
         }
+    }
+
+    /// T67.69: the first word has no beginning. The mark follows every letter of it, whatever the second opinion reads there; the words after it are whole.
+    #[test]
+    fn the_first_word_without_its_beginning_names_nobody_whatever_the_second_opinion_reads() {
+        let read = |new: Option<&str>| {
+            let raw = "L1ABC DL1XYZ K";
+            let revs: Vec<_> = new.map(|n| (5.0, 7.0, raw, n, true)).into_iter().collect();
+            let mut f = texts(&typed(raw, 5.0), &revs);
+            f.cut_start(0, 5.4);
+            let (_, chars, calls) = f.judged(0, 600.0, (8.0, &[]), true);
+            let marks = chars.iter().filter(|c| c.is_word_cut()).count();
+            (marks, calls.into_iter().map(|c| c.text).collect::<Vec<_>>())
+        };
+        for new in [None, Some("L1ABC DL1XYZ K"), Some("K1ABC DL1XYZ K")] {
+            assert_eq!(read(new), (5, vec!["DL1XYZ".to_string()]), "{new:?}");
+        }
+        assert_eq!(read(Some("HL1ABC DL1XYZ K")).1, ["DL1XYZ"]);
+        // the text comes in parts, the first of them in the middle of the word
+        let mut f = texts(&typed("L1ABC DL1XYZ K", 5.0), &[]);
+        f.cut_start(0, 5.4);
+        let mut calls = f.judged(0, 600.0, (5.25, &[]), false).2;
+        calls.extend(f.judged(0, 600.0, (8.0, &[]), true).2);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].text, "DL1XYZ");
     }
 
     #[test]

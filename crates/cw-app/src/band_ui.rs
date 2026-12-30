@@ -4,6 +4,7 @@
 
 use crate::app::CwApp;
 use crate::band::{BandContext, BandRun, TrackEntry, TrackState, KEEP_ROWS};
+use crate::band_zoom::{BinRows, Piece, BAR_H};
 use crate::opening::LoadedContext;
 use crate::revision::DChar;
 use crate::sdr;
@@ -11,14 +12,12 @@ use crate::sdr_ui::{link_text, read_dial};
 use crate::strings::{fill, s as txt};
 use crate::textpanel::Span;
 use crate::topbar::{body_width, strip_line};
+use crate::wf_zoom::{ViewState, Zoomable};
 use cw_iq::live::WaterRow;
 use cw_iq::spectrum::USABLE_FRACTION;
 use cw_lang::exchange::{is_exchange_number, is_report};
 use cw_lang::words::WordKind;
 use std::collections::VecDeque;
-
-/// How far from a signal a click still picks it for the table (Hz).
-const PICK_HZ: f64 = 250.0;
 
 /// How long the small window stays on a signal that sends no more while another one does, seconds: a pause between words is no end.
 const BAR_STAY_S: f64 = 4.0;
@@ -59,7 +58,11 @@ fn bar_track(
 /// - the clicked row without a decoder (none was free, or it ended) at that very frequency: the operator listens by ear or waits there;
 /// - the nearest decoded row within the filter;
 /// - the row without a decoder at that very frequency that has the newest text.
-fn heard_row(tracks: &[TrackEntry], listening: Option<f64>, picked: Option<u32>) -> Option<u32> {
+pub(crate) fn heard_row(
+    tracks: &[TrackEntry],
+    listening: Option<f64>,
+    picked: Option<u32>,
+) -> Option<u32> {
     let at = listening?;
     let away = |t: &TrackEntry| (at - t.bb_hz).abs();
     let is_picked = |t: &&TrackEntry| Some(t.id) == picked;
@@ -91,6 +94,8 @@ fn shown_pick(tracks: &[TrackEntry], listening: Option<f64>, picked: Option<u32>
 #[derive(Default)]
 pub struct BandPicture {
     rows: VecDeque<Vec<f32>>,
+    /// The same rows with every bin of the spectrum, for a zoomed view (FUNC8.4).
+    pub(crate) fine: BinRows,
     /// The centre frequency the rows are on.
     pub center_hz: Option<f64>,
     /// The lowest baseband frequency (the middle of the first column) and the width of a column, Hz.
@@ -108,6 +113,7 @@ impl BandPicture {
             || self.rows.front().is_some_and(|r| r.len() != row.db.len());
         if other {
             self.rows.clear();
+            self.fine.clear();
             self.levels = None;
         }
         self.center_hz = row.center_hz;
@@ -122,6 +128,7 @@ impl BandPicture {
         while self.rows.len() > KEEP_ROWS {
             self.rows.pop_front();
         }
+        self.fine.push(row.bins);
         self.version += 1;
     }
 
@@ -131,9 +138,26 @@ impl BandPicture {
         self.rows.len()
     }
 
+    /// The columns of a row, 0 without any.
+    pub(crate) fn columns(&self) -> usize {
+        self.rows.front().map_or(0, Vec::len)
+    }
+
+    /// The row `age` back from the newest, dB.
+    pub(crate) fn row(&self, age: usize) -> Option<&[f32]> {
+        let i = self.rows.len().checked_sub(1 + age)?;
+        self.rows.get(i).map(Vec::as_slice)
+    }
+
+    /// The scale of the colours, that of the whole band also in a zoomed view: the level of the darkest and the width, dB.
+    pub(crate) fn scale(&self, range_db: f32) -> (f32, f32) {
+        let (floor, peak) = self.levels.unwrap_or((0.0, 0.0));
+        crate::waterfall::scale_of_active(floor, peak, floor, range_db, true)
+    }
+
     /// The columns that are shown: the usable part of the band, `[from, to)`; the rest is the edge of the filter of the receiver.
     pub fn usable_columns(&self) -> (usize, usize) {
-        let n = self.rows.front().map_or(0, Vec::len);
+        let n = self.columns();
         let cut = ((0.5 - USABLE_FRACTION) * n as f64).round() as usize;
         (cut.min(n / 2), n - cut.min(n / 2))
     }
@@ -155,15 +179,9 @@ impl BandPicture {
         let h = KEEP_ROWS;
         let ground = [style.bg[0], style.bg[1], style.bg[2], 255];
         let mut out = Vec::with_capacity(w * h * 4);
-        let (floor, peak) = self.levels.unwrap_or((0.0, 0.0));
-        let (lo, span) = crate::waterfall::scale_of_active(floor, peak, floor, range_db, true);
+        let (lo, span) = self.scale(range_db);
         for r in 0..h {
-            match self
-                .rows
-                .len()
-                .checked_sub(1 + r)
-                .and_then(|i| self.rows.get(i))
-            {
+            match self.row(r) {
                 Some(row) => {
                     for &d in &row[c0..c1] {
                         let c = style.lut
@@ -217,8 +235,16 @@ pub struct BandUi {
     pub rate: u32,
     /// The texture of the picture.
     texture: Option<egui::TextureHandle>,
-    /// The version of the picture the texture shows, and whether it has the one tint of the night palette.
-    texture_version: (u64, bool),
+    /// The version of the picture the texture shows, whether it has the one tint of the night palette, and the piece of a zoomed view.
+    texture_version: (u64, bool, Option<Piece>),
+    /// The zoomed view (baseband Hz) and what goes with it (FUNC8.4); never saved.
+    pub(crate) wf: ViewState,
+    /// The centre frequency the zoomed view is on.
+    pub(crate) view_center: Option<f64>,
+    /// The baseband frequency that the last click in the picture asked to hear, until the thread reports it: the view does not follow that one.
+    pub(crate) asked: Option<f64>,
+    /// The signal that the last click in the picture picked: the table brings its row in sight once.
+    pub(crate) row_wanted: Option<u32>,
     /// The volume of the sound, 0 to 1.
     pub volume: f32,
     /// The decoders were started with the second opinion.
@@ -290,7 +316,7 @@ impl CwApp {
                     second,
                     profile: Some(crate::settings::ProfileKey::of(&self.extra).in_force()),
                     rtty: self.extra.sdr.rtty,
-                    ..BandUi::default()
+                    ..self.band_ui.next()
                 };
                 run.volume(0.5);
                 self.band = Some(run);
@@ -395,6 +421,7 @@ impl CwApp {
         let ui = &mut self.band_ui;
         let mut error = None;
         let mut answers = Vec::new();
+        let mut heard = ui.listening;
         run.with_view(|v| {
             let geometry = v.geometry;
             while let Some(row) = v.rows.pop_front() {
@@ -408,7 +435,7 @@ impl CwApp {
             ui.lost = v.counters.lost_frames + v.counters.ring_drops;
             ui.center_hz = v.settings.as_ref().map_or(0.0, |s| s.center_hz);
             ui.rate = v.rate;
-            ui.listening = v.listening;
+            heard = v.listening;
             ui.sound_error = v
                 .sound_error
                 .as_ref()
@@ -421,6 +448,9 @@ impl CwApp {
                 answers.push((s.clone(), std::mem::take(&mut v.answers)));
             }
         });
+        ui.keep_view();
+        ui.hears(heard);
+        ui.go_with_the_station(ctx.input(|i| i.time));
         for (settings, list) in answers {
             for mut a in list {
                 // the centre of the window goes back unless another one was asked for since
@@ -600,21 +630,32 @@ impl CwApp {
         egui::CentralPanel::default_margins().show(ui, |ui| self.band_table_ui(ui));
     }
 
-    fn band_picture_ui(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.available_rect_before_wrap();
-        self.cq.top = rect.bottom();
+    /// The picture of the band with its axis, the marks over it and the row of buttons under it.
+    pub(crate) fn band_picture_ui(&mut self, ui: &mut egui::Ui) {
+        let place = ui.available_rect_before_wrap();
+        self.cq.top = place.bottom();
+        // the row of the buttons is under the picture, as in the ordinary waterfall
+        let (rect, bar) = place.split_top_bottom_at_y(place.bottom() - BAR_H);
         let marks = self.cq_marks();
-        let mut chosen: Option<f64> = None;
         let axis_h = 18.0;
         let image_rect = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, axis_h), rect.max);
         let style = self.wf_style();
         let range = self.extra.wf_range_db;
         // the night palette has one tint here too, as in the view of an IQ file (B3 of the second UX review)
         let amber = self.theme.wf_amber;
+        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let ui_state = &mut self.band_ui;
-        let version = (ui_state.picture.version, amber.is_some());
+        ui_state.wf.on_screen = true;
+        // before the picture is made, so that a gesture is seen in its own frame
+        ui_state.band_gestures(ui, &response, image_rect);
+        let zoom = ui_state.wf.zoom;
+        let piece = zoom.map(|v| ui_state.picture.piece(v, ui_state.texture_version.2));
+        let version = (ui_state.picture.version, amber.is_some(), piece);
         if version != ui_state.texture_version || ui_state.texture.is_none() {
-            let (w, h, rgba) = ui_state.picture.rgba(range, &style);
+            let (w, h, rgba) = match piece {
+                Some(p) => ui_state.picture.rgba_piece(p, range, &style),
+                None => ui_state.picture.rgba(range, &style),
+            };
             if w > 0 {
                 let image = crate::waterfall::color_image(w, h, &rgba, amber);
                 let options = if self.extra.wf_smooth_image {
@@ -626,29 +667,31 @@ impl CwApp {
                 ui_state.texture_version = version;
             }
         }
-        let response = ui.allocate_rect(rect, egui::Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, self.theme.bg_window);
-        let (c0, c1) = ui_state.picture.usable_columns();
-        let cols = (c1 - c0) as f64;
         let center = ui_state.picture.center_hz.unwrap_or(ui_state.center_hz);
         if let Some(tex) = &ui_state.texture {
+            let (u0, u1) = match (zoom, piece) {
+                (Some(v), Some(p)) => ui_state.picture.part(p, v),
+                _ => (0.0, 1.0),
+            };
             painter.image(
                 tex.id(),
                 image_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0)),
                 egui::Color32::WHITE,
             );
         }
-        if cols > 0.0 {
+        let mut under: Option<(f64, String)> = None;
+        if ui_state.picture.limits().is_some() {
+            let view = ui_state.seen();
             let x_of = |bb: f64| -> f32 {
-                let col = (bb - ui_state.picture.geometry.0) / ui_state.picture.geometry.1;
-                let u = (col - c0 as f64 + 0.5) / cols;
+                let u = (bb - view.lo) / view.width();
                 image_rect.left() + (u as f32) * image_rect.width()
             };
             let bb_at = |x: f32| -> f64 {
                 let u = f64::from((x - image_rect.left()) / image_rect.width());
-                ui_state.picture.bb_of_column(u * cols + c0 as f64 - 0.5)
+                view.lo + u * view.width()
             };
             // the axis in kHz of the radio frequency
             let lo_rf = center + bb_at(image_rect.left());
@@ -665,16 +708,20 @@ impl CwApp {
                     ],
                     egui::Stroke::new(1.0, self.theme.text_dim),
                 );
-                painter.text(
-                    egui::pos2(x + 2.0, rect.top() + 1.0),
-                    egui::Align2::LEFT_TOP,
-                    sdr::dial_text(f, comma)
+                let text = match zoom {
+                    Some(_) => crate::band_zoom::tick_text(f, step),
+                    None => sdr::dial_text(f, comma)
                         .trim_end_matches('0')
                         .trim_end_matches(['.', ','])
                         .to_string(),
-                    egui::FontId::monospace(10.0),
-                    self.theme.text_dim,
-                );
+                };
+                let ink = self.theme.text_dim;
+                let label = painter.layout_no_wrap(text, egui::FontId::monospace(10.0), ink);
+                let at = egui::pos2(x + 2.0, rect.top() + 1.0);
+                // no half of a number at the edge of a zoomed view
+                if zoom.is_none() || at.x + label.size().x <= rect.right() {
+                    painter.galley(at, label, ink);
+                }
                 f += step;
             }
             // the signals: a line at the frequency and the number
@@ -702,12 +749,16 @@ impl CwApp {
                 );
             }
             // the places to call CQ (FUNC4.3): a bracket over the window that is quiet, dashed or, for the chosen one, whole
-            let mut under: Option<(f64, String)> = None;
             for (i, (rf, on, words)) in marks.into_iter().enumerate() {
                 let half = crate::cqplace_ui::MARK_HALF_HZ;
                 let (a, b) = (x_of(rf - center - half), x_of(rf - center + half));
                 let mid = 0.5 * (a + b);
-                if mid < image_rect.left() || mid > image_rect.right() {
+                let seen = match zoom {
+                    // near by a place is wide: a part of it is seen when its middle is not
+                    Some(_) => b > image_rect.left() && a < image_rect.right(),
+                    None => mid >= image_rect.left() && mid <= image_rect.right(),
+                };
+                if !seen {
                     continue;
                 }
                 let w = (b - a).max(crate::cqplace_ui::MARK_MIN_PT);
@@ -741,8 +792,13 @@ impl CwApp {
                     egui::FontId::monospace(12.0),
                     self.theme.bg_window,
                 );
+                // the number stands in the part that is seen
+                let part = match zoom {
+                    Some(_) => area.intersect(image_rect).center().x,
+                    None => mid,
+                };
                 let at =
-                    egui::pos2(mid, area.bottom() - 3.0) - egui::vec2(0.5, 1.0) * number.size();
+                    egui::pos2(part, area.bottom() - 3.0) - egui::vec2(0.5, 1.0) * number.size();
                 let ground =
                     egui::Rect::from_min_size(at, number.size()).expand2(egui::vec2(3.0, 0.0));
                 painter.rect_filled(ground, 3.0, green);
@@ -761,43 +817,58 @@ impl CwApp {
                     egui::Stroke::new(1.0, self.theme.ok),
                 );
             }
-            // a click listens at that frequency; the nearest signal of the table is picked with it
-            if let Some(pos) = response.hover_pos().filter(|p| image_rect.contains(*p)) {
-                let rf = center + bb_at(pos.x);
-                let words = under.as_ref().map(|u| u.1.clone());
-                response.clone().on_hover_text(
-                    words.unwrap_or_else(|| format!("{} kHz", sdr::dial_text(rf, comma))),
-                );
-            }
-            if response.clicked() && under.is_some() {
-                chosen = under.map(|u| u.0);
-            } else if response.clicked() {
-                if let Some(pos) = response
-                    .interact_pointer_pos()
-                    .filter(|p| image_rect.contains(*p))
-                {
-                    let bb = bb_at(pos.x);
-                    let near = ui_state
-                        .tracks
-                        .iter()
-                        .filter(|t| t.state == TrackState::Decoding || ui_state.stopped)
-                        .min_by(|a, b| (a.bb_hz - bb).abs().total_cmp(&(b.bb_hz - bb).abs()))
-                        .filter(|t| (t.bb_hz - bb).abs() <= PICK_HZ)
-                        .map(|t| (t.id, t.bb_hz));
-                    let at = near.map_or(bb, |(_, f)| f);
-                    ui_state.selected = near.map(|(id, _)| id);
-                    if let Some(run) = &self.band {
-                        run.listen_bb(at);
-                    }
+        }
+        self.band_edge_sign(&painter, image_rect);
+        self.band_hover(&response, image_rect, under.as_ref().map(|u| u.1.clone()));
+        let clicked = response
+            .interact_pointer_pos()
+            .filter(|p| response.clicked() && image_rect.contains(*p));
+        if let Some(pos) = clicked {
+            if let Some(sign) = self.band_ui.wf.sign_at(pos) {
+                // back to the station that is heard; nothing is tuned
+                let width = self.band_ui.seen().width();
+                self.band_ui
+                    .show(self.band_ui.limits().around(sign.hz, width));
+            } else {
+                // near by a place is wide, and one listens before one calls: the click chooses it and listens
+                let listen = under.is_none() || self.band_ui.wf.zoom.is_some();
+                if let Some((rf, _)) = under {
+                    self.cq_select(rf);
+                }
+                if listen && self.band_ui.picture.limits().is_some() {
+                    self.band_click(pos, image_rect);
                 }
             }
         }
-        if let Some(hz) = chosen {
-            self.cq_select(hz);
+        self.band_zoom_bar(ui, bar);
+        ui.advance_cursor_after_rect(place);
+    }
+
+    /// A click in the picture `pic` listens at the frequency under it; the nearest signal of the table is picked with it.
+    fn band_click(&mut self, pos: egui::Pos2, pic: egui::Rect) {
+        let ui_state = &mut self.band_ui;
+        let width = f64::from(pic.width().max(1.0));
+        let bb = ui_state.hz_at((pos.x - pic.left()) / pic.width().max(1.0));
+        let reach = crate::band_zoom::pick_reach_hz(ui_state.seen().width() / width);
+        let near = ui_state
+            .tracks
+            .iter()
+            .filter(|t| t.state == TrackState::Decoding || ui_state.stopped)
+            .min_by(|a, b| (a.bb_hz - bb).abs().total_cmp(&(b.bb_hz - bb).abs()))
+            .filter(|t| (t.bb_hz - bb).abs() <= reach)
+            .map(|t| (t.id, t.bb_hz));
+        let at = near.map_or(bb, |(_, f)| f);
+        ui_state.selected = near.map(|(id, _)| id);
+        ui_state.row_wanted = ui_state.selected;
+        ui_state.asked = Some(at);
+        ui_state.wf.clicked_hz = Some(at);
+        if let Some(run) = &self.band {
+            run.listen_bb(at);
         }
     }
 
-    fn band_table_ui(&mut self, ui: &mut egui::Ui) {
+    /// The table of the signals.
+    pub(crate) fn band_table_ui(&mut self, ui: &mut egui::Ui) {
         let comma = crate::strings::lang().decimal_comma();
         if self.band_ui.tracks.is_empty() {
             ui.weak(txt().band_empty);
@@ -808,6 +879,7 @@ impl CwApp {
         let (listening, selected) = (self.band_ui.listening, self.band_ui.selected);
         let heard = heard_row(&tracks, listening, selected);
         let picked_row = shown_pick(&tracks, listening, selected);
+        let wanted = self.band_ui.row_wanted.take();
         let mut pick: Option<u32> = None;
         let text_pt = crate::textpanel::table_text_size(self.extra.text_size_pt);
         // the height of a row is that of its text: with that of a button half as many signals fit
@@ -843,6 +915,10 @@ impl CwApp {
                             let min = ui.cursor().left_top();
                             let row =
                                 egui::Rect::from_min_max(min, egui::pos2(right, min.y + line_h));
+                            if wanted == Some(t.id) {
+                                // (just so far that it is seen)
+                                ui.scroll_to_rect(row, None);
+                            }
                             let under = ui
                                 .interact(
                                     row,
@@ -873,6 +949,10 @@ impl CwApp {
             });
         if let Some(id) = pick {
             self.band_ui.selected = Some(id);
+            // at once, and also when it is heard already and the view was moved away from it
+            if let Some(t) = tracks.iter().find(|t| t.id == id) {
+                self.band_ui.show_heard(t.bb_hz);
+            }
             if let Some(run) = &self.band {
                 run.listen_track(id);
             }
@@ -947,6 +1027,11 @@ fn newest_call_of(track: &TrackEntry, own: &str) -> Option<String> {
             continue;
         }
         report = None;
+        // (`word` is a piece of the text, so this is its place)
+        let at = word.as_ptr() as usize - track.text.as_ptr() as usize;
+        if track.cut.iter().any(|c| c.contains(&at)) {
+            continue;
+        }
         if calls.iter().any(|c| c == word) && !word.eq_ignore_ascii_case(own.trim()) {
             known.push(word);
             newest = Some(word.to_string());
@@ -956,7 +1041,8 @@ fn newest_call_of(track: &TrackEntry, own: &str) -> Option<String> {
 }
 
 /// The text of a signal with its callsigns marked ([`crate::textpanel::table_spans`]). The first word is plain when the beginning of the text was
-/// dropped: it may be the rest of a word.
+/// dropped: it may be the rest of a word. So is a word whose beginning the program could not hear ([`TrackEntry::cut`], T67.69), also when it looks like
+/// the operator's `own`.
 fn word_spans(track: &TrackEntry, own: &str) -> Vec<Span> {
     let chars: Vec<DChar> = track
         .text
@@ -965,7 +1051,32 @@ fn word_spans(track: &TrackEntry, own: &str) -> Vec<Span> {
         .collect();
     let cut = chars.len() >= crate::band::KEEP_TEXT;
     let policy = crate::textpanel::Policy::default();
-    crate::textpanel::table_spans(&chars, &[], &policy, own, cut, track.word_open)
+    let mut spans = crate::textpanel::table_spans(&chars, &[], &policy, own, cut, track.word_open);
+    let mut at = 0;
+    for s in &mut spans {
+        let (from, to) = (at, at + s.text.len());
+        at = to;
+        if track.cut.iter().any(|c| c.start < to && from < c.end) && s.kind == WordKind::Call {
+            s.kind = WordKind::Plain;
+            s.call = None;
+            s.alarm = None;
+        }
+    }
+    spans
+}
+
+/// The words of a row that have the look of a callsign, each with its place in the text.
+#[cfg(test)]
+pub(crate) fn called_words(track: &TrackEntry) -> Vec<(usize, String)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for s in word_spans(track, "") {
+        if s.kind == WordKind::Call {
+            out.push((at, s.text.clone()));
+        }
+        at += s.text.len();
+    }
+    out
 }
 
 /// The word for the state of a track.
@@ -1144,6 +1255,7 @@ mod tests {
             t_s: 0.0,
             center_hz: center,
             db,
+            bins: None,
         }
     }
 
@@ -1230,7 +1342,11 @@ mod tests {
             assert!((got - (7_048_000.0 + want)).abs() < 60.0, "{rf:?}");
         }
         // listening to a track of the table
-        let id = app.band_ui.tracks[0].id;
+        let (id, bb) = (app.band_ui.tracks[0].id, app.band_ui.tracks[0].bb_hz);
+        // the window asked for the bins of the rows; a zoomed view goes to what the thread listens to
+        assert_eq!(app.band_ui.picture.fine.bins(), 16_384);
+        let away = app.band_ui.limits().around(-bb.signum() * 20_000.0, 2000.0);
+        app.band_ui.show(away);
         app.band.as_ref().unwrap().listen_track(id);
         let t1 = std::time::Instant::now();
         while app.band_ui.listening.is_none() && t1.elapsed() < std::time::Duration::from_secs(10) {
@@ -1238,6 +1354,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
         assert!(app.band_ui.listening.is_some());
+        let seen = app.band_ui.seen();
+        assert!((seen.lo..=seen.hi).contains(&bb), "{seen:?} {bb}");
         // a new centre frequency starts the picture on the new axis and ends the listening
         app.band_set_centre(7_060_000.0);
         let t2 = std::time::Instant::now();
@@ -1290,6 +1408,7 @@ mod tests {
             text: "CQ".into(),
             t_text,
             word_open: true,
+            cut: Vec::new(),
         };
         let tracks = [
             track(1, 5_000.0, 10.0),
@@ -1441,6 +1560,7 @@ mod tests {
             text: text.into(),
             t_text,
             word_open: !text.ends_with(' '),
+            cut: Vec::new(),
         }
     }
 
@@ -1469,6 +1589,37 @@ mod tests {
         t.text = format!("P9ABC {}", "CQ ".repeat(78));
         assert_eq!(t.text.len(), crate::band::KEEP_TEXT);
         assert!(calls(&t).is_empty());
+    }
+
+    /// T67.69c: a word without its beginning is plain, also as the operator's own, and is not copied; the same word sent whole is a callsign.
+    #[test]
+    fn a_word_without_its_beginning_is_no_callsign_in_the_table() {
+        let text = "K1ABC TEST 9A5N DE DL1ABC K1ABC ";
+        let mut t = signal(1, 0.0, text, 1.0);
+        assert_eq!(called_words(&t).len(), 4);
+        t.cut = vec![0..5, 11..15];
+        assert_eq!(
+            called_words(&t),
+            [(19, "DL1ABC".to_string()), (26, "K1ABC".to_string())]
+        );
+        let all: String = word_spans(&t, "K1ABC")
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(all, text, "the text is the same");
+        let own: Vec<bool> = word_spans(&t, "K1ABC")
+            .iter()
+            .filter(|s| s.text == "K1ABC")
+            .map(|s| s.alarm.is_some())
+            .collect();
+        assert_eq!(own, [false, true]);
+        assert_eq!(newest_call_of(&t, "").as_deref(), Some("K1ABC"));
+        assert_eq!(newest_call_of(&t, "K1ABC").as_deref(), Some("DL1ABC"));
+        // only the cut word looks like a callsign: nothing to copy
+        let mut t = signal(1, 0.0, "1ABC TEST ", 1.0);
+        assert_eq!(newest_call_of(&t, "").as_deref(), Some("1ABC"));
+        t.cut.push(0..4);
+        assert_eq!(newest_call_of(&t, ""), None);
     }
 
     /// B4: Ctrl+Shift+C takes the callsign of the signal that is heard or picked, else the newest one, never the own; without one it says so.

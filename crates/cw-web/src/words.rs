@@ -184,13 +184,21 @@ pub struct WordTracker {
     calls: VecDeque<Word>,
     /// Channels of which a revision took the newest text away whole, or whose transmission is over, with its time: a letter that comes next begins a word.
     gaps: BTreeMap<u32, f64>,
+    /// The words without their beginning or their end: the first word of a channel (T67.69) and those at a hole in the sound (T44.43), by the times of
+    /// their letters (from, to). They are no callsigns, also after a revision.
+    cuts: BTreeMap<u32, Vec<(f64, f64)>>,
 }
 
+/// The most letters of cut words kept of a channel.
+const CUTS_KEPT: usize = 128;
+
 impl WordTracker {
-    /// The word with the look it has: a callsign heard around a fast turn of the dial is a plain word, for it names nobody.
+    /// The word with the look it has: a callsign heard around a fast turn of the dial, or one without its beginning, is a plain word, for it names nobody.
     fn judged(&mut self, mut w: Word) -> Word {
         let call = WordKind::Call.as_str();
-        if w.kind == call && self.turns.hides(w.t_start, w.t_end) {
+        let mut cuts = self.cuts.get(&w.channel).into_iter().flatten();
+        let cut = cuts.any(|c| w.t_start <= c.1 + EPS && c.0 <= w.t_end + EPS);
+        if w.kind == call && (cut || self.turns.hides(w.t_start, w.t_end)) {
             w.kind = WordKind::Plain.as_str();
         } else if w.kind == call {
             if self.calls.len() == CALLS_KEPT {
@@ -287,6 +295,7 @@ impl WordTracker {
         self.open.remove(&channel);
         self.brk_next.remove(&channel);
         self.gaps.remove(&channel);
+        self.cuts.remove(&channel);
         self.ends.forget(channel);
     }
 
@@ -327,16 +336,39 @@ impl WordTracker {
         Some(self.judged(w))
     }
 
-    /// The program ended the reading of `channel` in the middle of its last word (`EngineEvent::WordCut`): that word with a plain look, whatever its
+    /// The word that is sent on `channel` is cut (`EngineEvent::WordCut`): it has no beginning or no end; its letters are known up to `time_s`.
+    fn note_cut(&mut self, channel: u32, time_s: f64) {
+        let first = self.history.get(&channel).is_none_or(|h| {
+            let open = h.iter().rev().take_while(|s| !s.is_space()).count();
+            h.iter().take(h.len() - open).all(Sign::is_space)
+        });
+        // (a letter of the first word may be written anew before the time of the raw one; to another one the decoder may have glued a whole word, which the
+        // second opinion parts from it)
+        let from_s = if first { f64::NEG_INFINITY } else { time_s };
+        let cuts = self.cuts.entry(channel).or_default();
+        cuts.push((from_s, time_s));
+        if cuts.len() > CUTS_KEPT {
+            cuts.remove(0);
+        }
+    }
+
+    /// The program ended the reading of `channel` in the middle of its last word (`EngineEvent::WordCut`), or the sound has a hole there: that word with a plain look, whatever its
     /// letters are like.
     pub fn cut_word(&mut self, channel: u32) -> Option<Word> {
         let w = self.finish_channel(channel)?;
+        self.note_cut(channel, w.t_end);
         self.calls
             .retain(|c| c.channel != channel || c.t_start < w.t_start);
         Some(Word {
             kind: WordKind::Plain.as_str(),
             ..w
         })
+    }
+
+    /// The first word of `channel`, or the first one after a hole in the sound, has no beginning (`EngineEvent::WordCut` with `start`); its letters are known
+    /// up to `time_s`.
+    pub fn cut_start(&mut self, channel: u32, time_s: f64) {
+        self.note_cut(channel, time_s);
     }
 
     /// Finishes the words of all channels (the end of the stream or a change of mode).
@@ -820,6 +852,40 @@ mod tests {
         let r = t.revise(0, 10.0, 11.1, RAW, "CQ SP9AC K ");
         assert_eq!(r.words[1].text, "SP9AC");
         assert!(near(r.words[1].t_end, 10.8) && near(r.words[2].t_start, 11.0));
+    }
+
+    /// T67.69: the first word without its beginning is a plain word, also after a revision; the next one is a callsign.
+    #[test]
+    fn the_first_word_without_its_beginning_is_a_plain_word() {
+        for cut in [false, true] {
+            let look = if cut { "plain" } else { "call" };
+            let mut t = WordTracker::default();
+            if cut {
+                t.cut_start(0, 1.4);
+            }
+            let w = feed(&mut t, 0, 1.0, "K1ABC DL1XYZ ");
+            assert_eq!([w[0].kind, w[1].kind], [look, "call"]);
+            let r = t.revise(0, 1.0, 2.3, "K1ABC DL1XYZ ", "L1ABC DL1XYZ ");
+            assert_eq!(r.words[0].text, "L1ABC");
+            assert_eq!([r.words[0].kind, r.words[1].kind], [look, "call"]);
+        }
+    }
+
+    /// T44.43: the words at a hole in the sound are plain ones, also after a revision that parts a whole word from the cut one; the others are callsigns.
+    #[test]
+    fn the_words_at_a_hole_are_plain_words() {
+        let mut t = WordTracker::default();
+        assert_eq!(feed(&mut t, 0, 1.0, "K1ABC ")[0].kind, "call");
+        // the end is missing
+        feed(&mut t, 0, 2.0, "DL1A");
+        assert_eq!(t.cut_word(0).unwrap().kind, "plain");
+        feed(&mut t, 0, 2.5, " ");
+        // the beginning is missing: told before the first letter and after each
+        t.cut_start(0, 5.0);
+        feed(&mut t, 0, 5.0, "1ABC");
+        t.cut_start(0, 5.3);
+        assert_eq!(feed(&mut t, 0, 5.4, " ")[0].kind, "plain");
+        assert_eq!(feed(&mut t, 0, 6.0, "SP9XYZ ")[0].kind, "call");
     }
 
     #[test]

@@ -155,6 +155,11 @@ miała własny ślad; najbliższy widok ma 100 Hz szerokości. Przeciągnij obra
 przyciski **−** i **+**, Ctrl+↑ / Ctrl+↓ i Ctrl+← / Ctrl+→, a **Przybliż tutaj** w menu prawego przycisku pokazuje od razu
 200 Hz. Strzałka przy krawędzi wraca do słuchanej stacji, a Ctrl+Home albo przycisk zakresu kończy przybliżenie. Klik nadal
 stroi. Z bliska ślady są ostrzejsze w częstotliwości, ale mniej ostre w czasie, więc pojedyncze kropki się zlewają.
+Obraz całego pasma (odbiornik SDR w trybie „Pasmo”, program) przybliża się tak samo, do 1 kHz; Ctrl+Home pokazuje tam całe pasmo.
+
+<p align="center"><img src="../assets/screenshots/web-zoom-light.png" alt="Ta sama chwila dwa razy: w całym paśmie dwie stacje odległe o 50 Hz tworzą jedną wiązkę, przy szerokości 200 Hz każda ma własny ślad i obok niego swoje słowa" width="760"></p>
+
+<p align="center">Dwie stacje odległe o 50 Hz: w całym paśmie (u góry) i po <b>Przybliż tutaj</b> (na dole).</p>
 
 ### Litery na waterfallu
 
@@ -217,7 +222,7 @@ część, opisuje osobny przewodnik (po angielsku): [How it reads CW](how-it-rea
 
 | Na ekranie | Co to znaczy |
 |---|---|
-| **Pomarańczowe podkreślenie** w tekście | Ta litera lub cyfra została zmieniona albo dodana po pierwszym odczycie. Po najechaniu myszą podpowiedź mówi **druga opinia** i pokazuje słowa, które stały tu wcześniej; na telefonie dotknij litery. Sam przesunięty odstęp nie ma oznaczenia. |
+| **Pomarańczowe podkreślenie** w tekście | Ta litera lub cyfra została zmieniona albo dodana po pierwszym odczycie. Po najechaniu myszą podpowiedź mówi **druga opinia** i pokazuje, co stało tu wcześniej (przy słowie, które przyszło w dwóch kawałkach, tylko zmieniony kawałek); na telefonie dotknij litery. Dodany, usunięty albo przesunięty odstęp nie ma oznaczenia. |
 | Mały napis **szum**, a wewnątrz wiersza **…** | Druga opinia uznała, że nikt tam nie nadawał, i zabrała tekst. Po najechaniu zobaczysz, co tam stało. Ten napis nie jest kopiowany razem z tekstem. |
 | **1. odczyt** obok tytułu karty wymiany albo karty DX | Coś na karcie czeka jeszcze na drugą opinię. |
 | **✓ G4XYA ≠ G4XYZ?** w miejscu tego tytułu, drugi znak na pomarańczowo | Program na komputer z [danymi z N1MM](#dane-z-n1mm-logger): w logu masz G4XYA, a druga opinia czyta G4XYZ. Sprawdź wpis w logu. |
@@ -255,7 +260,9 @@ Do schowka trafia sam znak.
 **Warto wiedzieć**
 
 - **W rozmowie** wie, jak rozmawiają krótkofalowcy. Przy włączonym **Poprawiaj na bieżąco** drugi dekoder czyta jeszcze raz
-  także te teksty z klucza sztorcowego i buga, których pierwszy był pewny, bo odstępy są w nich często błędne.
+  także te teksty z klucza sztorcowego i buga, których pierwszy był pewny, bo odstępy są w nich często błędne. Pamięta też
+  znaki podane w rozmowie: zła kopia może stać się jednym z nich, znak rozcięty przez wolną rękę jest zapisany jako jedno
+  słowo, a `CQCQDE` jest dzielone.
 - **Czekaj dłużej, popraw dokładniej** (Ustawienia, karta **Kontekst**; domyślnie wyłączone): w rozmowie z jedną stacją
   program czeka na 2 sekundy dźwięku więcej. W symulatorze jest wtedy mniej błędów (1,53 zamiast 1,61 na 100 znaków), ale
   każda poprawka przychodzi o ok. 1 sekundę później. Działa w obszarze Ragchew, gdy na pasku wybrano **Jeden** i
@@ -263,7 +270,8 @@ Do schowka trafia sam znak.
 - Czyta kawałkami, co kilka sekund, jeszcze w trakcie nadawania; w rozmowie zwykle co 8–10 sekund, a wcześniej tam, gdzie
   tekst jest bardzo niepewny. Tak samo w trybie **Wiele**: na symulowanym paśmie znak stacji jest tam poprawiony po ok. 3 sekundach. Przy dekodowaniu całego pasma naraz (tryb **Pasmo**, plik IQ) czyta
   po końcu nadania: stację, która nadaje bez przerw, mniej więcej raz na minutę.
-- **Woli znaki, które zna.** Znak spoza bazy może zamienić się w podobny z bazy. Zanim wpiszesz do logu znak, którego się nie
+- **Woli znaki, które zna.** Znak spoza bazy może zamienić się w podobny z bazy. W rozmowie znak może się też zamienić w
+  podobny, podany wcześniej, a czasem zostać rozcięty albo sklejony. Zanim wpiszesz do logu znak, którego się nie
   spodziewasz, zobacz pierwszy odczyt.
 - **Kosztuje czas procesora:** około 0,12 s jednego rdzenia na nadanie długości 10 sekund, a w trybie **Wiele** tyle na każdą stację. Program oddaje jej najwyżej połowę
   procesora; kawałek, na który w ciągu pół sekundy (w trybie **Wiele**: 3 sekund) nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
@@ -808,7 +816,7 @@ Twojemu loggerowi znaki odczytane przez dekoder przez mały lokalny serwer telne
 
 <table>
   <tr>
-    <td width="50%"><img src="../assets/screenshots/app-settings-radio-light.png" alt="Ustawienia, karta Radio w programie na komputer: źródło częstotliwości radia, strojenie, SDR w tle i spoty"></td>
+    <td width="50%"><img src="../assets/screenshots/app-settings-radio-light.png" alt="Ustawienia, karta Radio w programie na komputer: źródło częstotliwości radia, strojenie i SDR w tle"></td>
     <td width="50%"><img src="../assets/screenshots/web-settings-radio-light.png" alt="Ustawienia, karta Radio w wersji w przeglądarce: skąd program bierze częstotliwość radia i spoty dla loggera"></td>
   </tr>
   <tr>
@@ -1043,7 +1051,7 @@ Skróty nie działają, gdy piszesz w polu tekstowym. Ta sama lista jest w Ustaw
 | + / − | Szybkość waterfalla |
 | Ctrl+↑/↓ | Przybliż / oddal waterfall |
 | Ctrl+←/→ | Przesuń przybliżony waterfall |
-| Ctrl+Home | Waterfall w wybranym zakresie |
+| Ctrl+Home | Waterfall w wybranym zakresie (program, tryb „Pasmo”: całe pasmo) |
 | Z | Magiczne zaznaczenie: zaznacz fragment waterfalla, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki zmieniają rozmiar, Enter, Spacja, S, Esc) |
 | [ / ] | Opóźnienie odsłaniania w Nauce |
 | R | Pokaż cały tekst w Nauce |

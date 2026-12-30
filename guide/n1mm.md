@@ -23,6 +23,9 @@ port pair. This is the simplest way N1MM offers.
   lines ended with CR LF.
 - The text is always the first reading, without the later corrections (**Context**, **Second opinion**) you see in the
   decoder's own window. N1MM cannot take a text back, and the corrections come after it.
+- With a sound card every letter goes to N1MM at once. With an SDR receiver a word goes there when it is over: about a second after
+  its last letter, the last word of a transmission after 2 to 3 seconds. So N1MM never gets a piece of a callsign that the receiver
+  cut by going away.
 - It works in **One** mode only (one text stream per port). In **All** mode writing is paused, and it resumes when
   you switch back to One.
 

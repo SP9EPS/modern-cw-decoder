@@ -691,6 +691,15 @@ function onAudio(e) {
     }
     return;
   }
+  if (buffer.receiver && session) {
+    session.set_receiver(true);
+    return;
+  }
+  if (buffer.holes && session) {
+    // sound is missing in the block that comes next: a word that is open there is cut (T44.43)
+    for (const { offset, filled } of buffer.holes) session.sound_hole(offset, filled);
+    return;
+  }
   if (!(buffer instanceof ArrayBuffer) || !session) return;
   const block = new Float32Array(buffer);
   const samples = block.subarray(HEADER);

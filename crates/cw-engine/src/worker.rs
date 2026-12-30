@@ -93,9 +93,13 @@ pub trait AudioSource: Send {
     fn is_finished(&self) -> bool;
     /// True once after the source jumped to another place (a file that was seeked, T55.6): the audio that follows does not go on
     /// from the audio before it, so the worker builds a new decoder (open channels are closed first). Live sources never do.
-    fn take_discontinuity(&mut self) -> bool {
-        false
-    }
+    ///
+    /// No default body, like [`AudioSource::take_hole`]: every source says its answer, so that a source that wraps another one cannot forget to hand it on.
+    fn take_discontinuity(&mut self) -> bool;
+    /// A hole in the sound right before the samples of the last `read` (T44.43), given out once: how many seconds of silence stand in its place at the
+    /// beginning of what comes from there on, as [`Engine::sound_hole`] takes it. `read` stops short of the next hole. Only a receiver knows of holes: a
+    /// file has none.
+    fn take_hole(&mut self) -> Option<f64>;
 }
 
 /// Handle of the background engine thread.
@@ -131,7 +135,9 @@ impl StreamOffsets {
                 EngineEvent::ChannelOpened {
                     channel, time_s, ..
                 }
-                | EngineEvent::WordCut { channel, time_s }
+                | EngineEvent::WordCut {
+                    channel, time_s, ..
+                }
                 | EngineEvent::ChannelClosed { channel, time_s } => {
                     *time_s += self.time_offset_s;
                     *channel = channel.saturating_add(self.id_offset);
@@ -608,6 +614,12 @@ fn run(
             }
             if state.pileup.is_some() {
                 events.push(EngineEvent::PileupReset);
+            }
+        }
+        if let Some(filled_s) = source.take_hole() {
+            state.engine.sound_hole(filled_s);
+            if let Some(p) = &mut state.pileup {
+                p.sound_hole(filled_s);
             }
         }
         if n > 0 {

@@ -369,6 +369,13 @@ impl CwApp {
         self.cq.sel = Some((hz, None));
     }
 
+    /// A place that is chosen on the card is brought into the zoomed picture of the band, the whole of it, as a station by a click in the table.
+    fn cq_bring(&mut self, hz: f64) {
+        if let (true, Some(center)) = (self.band_shown(), self.band_ui.picture.center_hz) {
+            self.band_ui.show_place(hz - center, MARK_HALF_HZ);
+        }
+    }
+
     /// The keys of the panel that was on the screen; `true` when `Enter` asks for the tuning. The events that are used up are taken out of the
     /// input: a button with the focus would take `Enter` for its own click.
     pub(crate) fn cq_keys(&mut self, ctx: &egui::Context, esc: bool) -> bool {
@@ -438,6 +445,7 @@ impl CwApp {
             if let Some(p) = here.and_then(|h| self.cq.list.get((h + step) % n)) {
                 self.cq.sel = Some((p.freq_hz, None));
                 self.cq.focus_row = focus.is_some();
+                self.cq_bring(p.freq_hz);
             }
         }
         go
@@ -566,6 +574,7 @@ impl CwApp {
         ctx.request_repaint_after(Duration::from_millis(500));
         if let Some(hz) = out.select {
             self.cq_select(hz);
+            self.cq_bring(hz);
         }
         if out.go {
             self.cq.clicked = self.cq.sel.map(|s| (s.0, Instant::now()));

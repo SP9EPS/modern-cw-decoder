@@ -2,10 +2,12 @@
 //! the reading of a transmission, or of a part of one, that is over.
 
 use super::code::dots;
+use super::copies::{self, Seen};
 use super::desk::{Answer, Asked, Order};
 use super::fist::MACHINE;
 use super::pace::Pace;
 use super::signal::FB;
+use super::slow::{self, has_letter, Border, Open, LONGEST_GAP_S};
 use super::tongue::is_same_talk;
 use super::{
     breaks, is_sure, speed, starts, Chances, Desk, HeardCalls, Reading, SecondChar, SecondReader,
@@ -73,6 +75,8 @@ const KNOWN_STEPS: f64 = 1.5;
 const NUMBER_GAPS: f64 = 4.0;
 /// A longer word (tokens) without a space is no callsign with its neighbours: nobody keeps it.
 const LONGEST_WORD: usize = 64;
+/// The callsigns of a conversation that are remembered (T67.60).
+const GIVEN_CALLS: usize = 6;
 /// Two characters of a word that lie closer than this (dots) are parts of one.
 const PARTS_GAP_DOTS: f64 = 2.0;
 /// Behind the CW filter of a receiver a text by hand stays from this mean confidence of the network on when that of the reading is less
@@ -162,6 +166,18 @@ struct Tail {
     apart_hz: Option<[f64; 2]>,
     /// What the texts of the station have told about the language of the conversation.
     tongue: Tongue,
+    /// The last callsigns of the conversation that were read with evidence (their nodes in the list), the newest one at the end.
+    given: Vec<u32>,
+    /// The least evidence of a letter of `full_word` (nats).
+    least: f64,
+    /// The words of the conversation that may be callsigns of other stations (T67.73).
+    seen: Seen,
+    /// Its last word when a space follows it that the text has left out (T67.74): `space`, `word`, `full_word` and `times` are those with that space.
+    open: Option<Open>,
+    /// The tone of the station at its end (Hz), when it is known.
+    end_hz: Option<f64>,
+    /// Whether the word before its last one tells that a callsign comes ([`Job::is_call_likely`]).
+    is_call_likely: bool,
 }
 
 impl Tail {
@@ -195,6 +211,12 @@ impl Tail {
             station: None,
             apart_hz: None,
             tongue: Tongue::default(),
+            given: Vec::new(),
+            least: 0.0,
+            seen: Seen::default(),
+            open: None,
+            end_hz: None,
+            is_call_likely: false,
         }
     }
 }
@@ -550,6 +572,7 @@ impl Sound {
         let sound = clip.as_ref().map(|c| (&c.audio, c.tone_hz));
         let sound = sound.or(unread.as_ref().map(|(audio, hz)| (audio, *hz)));
         let behind = sound.is_some_and(|(x, hz)| SecondReader::is_behind_filter(x, hz));
+        let over = whole[1] && (own.space || !slow || end != End::Silence);
         let (tell, told) = channel();
         let time = self.pace.as_ref().map(|(pace, limit_s)| {
             let due_s = pace.stretch(out_time(start) + limit_s - self.end_s());
@@ -557,7 +580,8 @@ impl Sound {
         });
         let job = Job {
             time,
-            chances: self.reader.expect(&self.heard),
+            heard_calls: self.reader.expect(&self.heard),
+            chances: OnceCell::new(),
             reader: Arc::clone(&self.reader),
             net,
             from,
@@ -579,6 +603,7 @@ impl Sound {
             foreign: Arc::clone(&self.foreign),
             was_cut: std::mem::take(&mut self.was_cut),
             whole,
+            over,
             opens,
             same_line,
             pause,
@@ -588,9 +613,9 @@ impl Sound {
             done_s: self.done.map_or(f64::NEG_INFINITY, out_time),
             told: self.told.replace(told),
             known: OnceCell::new(),
+            real: OnceCell::new(),
             tell,
         };
-        let over = whole[1] && (job.own.space || !slow || end != End::Silence);
         self.remember(&chars, sure, [whole[0], over], last);
         self.keep(rows, last);
         // what was sent under a stretch without a character, which nobody reads, belongs to the next one
@@ -754,8 +779,9 @@ impl Sound {
 /// A stretch that is over, for the second reader.
 pub(crate) struct Job {
     reader: Arc<SecondReader>,
-    /// The chances of the callsigns, after all that was heard before it.
-    chances: Option<Chances>,
+    /// The chances of the callsigns, after all that the network was sure of before it, and with those that the conversation has given ([`Job::chances`]).
+    heard_calls: Option<Chances>,
+    chances: OnceCell<Option<Chances>>,
     /// The rows of the network, from a little before the stretch on, and the row with which it begins. None when there is nothing
     /// to be read, nothing to be put right and no letter that may be there twice.
     net: Vec<f32>,
@@ -793,6 +819,8 @@ pub(crate) struct Job {
     foreign: Arc<AtomicU64>,
     /// Whether its first word begins in it, and whether its last one ends in it.
     whole: [bool; 2],
+    /// The same for its last one, but that of a slow station may go on after the silence that has ended the stretch.
+    over: bool,
     /// Whether the network begins it with a space; where its text ends, and where the one before it ends, as the network has them.
     opens: bool,
     /// Whether it goes on in the line of the text before it.
@@ -808,6 +836,8 @@ pub(crate) struct Job {
     /// Where the text before it really ends, from the job of that stretch, once it is known, and the same for the next one.
     told: Option<Receiver<Tail>>,
     known: OnceCell<Tail>,
+    /// The same without the space that it has left out ([`Job::text_before`]).
+    real: OnceCell<Tail>,
     tell: Sender<Tail>,
     /// Until when its text is of use, on the clock of the channel ([`Sound::in_time`]).
     time: Option<(Arc<Pace>, f64)>,
@@ -889,6 +919,23 @@ pub(crate) struct Text {
     pub apart: bool,
 }
 
+/// What a stretch gives.
+#[derive(Default)]
+pub(crate) struct Told {
+    /// Its text in place of that of the network; `None` = that one stays.
+    pub text: Option<Text>,
+    /// What it tells about the words at its ends.
+    pub border: Border,
+}
+
+/// The last word of a text that may be the first piece of a callsign ([`Job::opened`]).
+struct Opened {
+    /// The text ends with a space, which it leaves to the next one.
+    spaced: bool,
+    /// Until when the next letter may come (s).
+    until_s: f64,
+}
+
 impl Text {
     fn push(&mut self, token: u8, written_s: f64) {
         self.tokens.push(token);
@@ -913,9 +960,15 @@ impl Job {
     /// The text of the second opinion, in place of `text`, that of the network with its context (tokens). `None` when `text` stays as
     /// it is: the network is sure of it, the sound cannot be read, or not now ([`SecondReader::in_turns`], [`Sound::in_time`]), or the reading does
     /// not take its place, and nothing in it is to be put right. Called once.
-    pub fn read(&self, text: &[u8]) -> Option<Text> {
+    fn read_now(&self, text: &[u8]) -> Told {
         self.choose_tongue();
         self.go_on(text, self.reading(text))
+    }
+
+    /// The text of [`Job::read_now`] alone.
+    #[cfg(test)]
+    pub fn read(&self, text: &[u8]) -> Option<Text> {
+        self.read_now(text).text
     }
 
     /// The reading of its sound, now, unless it is or comes too late.
@@ -956,7 +1009,7 @@ impl Job {
     }
 
     /// The text once the sound was read (`None` = it was not): read once more when the first reading has told that the language is another one.
-    fn go_on(&self, text: &[u8], reading: Option<Reading>) -> Option<Text> {
+    fn go_on(&self, text: &[u8], reading: Option<Reading>) -> Told {
         let first = self.outcome(text, reading);
         if !self.turns_to(&first.1.tongue) {
             return self.tell(first);
@@ -967,16 +1020,16 @@ impl Job {
         }
     }
 
-    /// The same as [`Job::read`]; the readings are made elsewhere when there is a place for them ([`Desk`]).
-    pub fn begin(self, text: Vec<u8>) -> Step<Option<Text>> {
+    /// The same as [`Job::read_now`]; the readings are made elsewhere when there is a place for them ([`Desk`]).
+    pub fn start(self, text: Vec<u8>) -> Step<Told> {
         self.choose_tongue();
         let Some(mut asked) = self.ask(&text) else {
-            return Step::Done(self.read(&text));
+            return Step::Done(self.read_now(&text));
         };
         let now_s = |job: &Job| job.time.as_ref().map(|(pace, _)| pace.now_s());
         let mut from_s = now_s(&self);
         // what the first reading has told, while the second one in another language is made
-        let mut first: Option<(Option<Text>, Tail)> = None;
+        let mut first: Option<(Told, Tail)> = None;
         Step::Waits(Box::new(move |call| {
             let answer = asked.answer();
             let over = |(pace, due_s): &(Arc<Pace>, f64)| pace.is_over(*due_s);
@@ -1022,6 +1075,12 @@ impl Job {
         }))
     }
 
+    /// The text of [`Job::start`] alone.
+    #[cfg(test)]
+    pub fn begin(self, text: Vec<u8>) -> Step<Option<Text>> {
+        self.start(text).map(|told| told.text)
+    }
+
     /// Orders the reading of its sound at the desk; `None` when there is none that is open, no sound, or it would come too late.
     fn ask(&self, text: &[u8]) -> Option<Asked> {
         let (sound, desk) = (self.clip.as_ref()?, self.reader.desk.as_ref()?);
@@ -1036,6 +1095,11 @@ impl Job {
     /// The reader with what it knows about conversations in the language of this one.
     fn knows(&self) -> &SecondReader {
         self.reader.speaking(self.is_foreign.get())
+    }
+
+    /// What its conversation knows about the spaces of a callsign ([`SecondReader::call_spaces`]).
+    fn call_spaces(&self) -> Option<super::glued::Talk<'_>> {
+        self.reader.call_spaces(self.is_foreign.get())
     }
 
     /// Another reading is made.
@@ -1078,21 +1142,22 @@ impl Job {
 
     /// The text and where it ends after the reading in the other language. What the words tell is that of the first one, or the two could
     /// change the language in turns.
-    fn tell_again(&self, text: &[u8], reading: Reading, tongue: Tongue) -> Option<Text> {
+    fn tell_again(&self, text: &[u8], reading: Reading, tongue: Tongue) -> Told {
         let (found, tail) = self.outcome(text, Some(reading));
         self.tell((found, Tail { tongue, ..tail }))
     }
 
     /// Tells the next stretch where the text ends; without a next one nobody listens.
-    fn tell(&self, (found, tail): (Option<Text>, Tail)) -> Option<Text> {
+    fn tell(&self, (found, tail): (Told, Tail)) -> Told {
         let _ = self.tell.send(tail);
         found
     }
 
     /// The text of the second opinion once the sound was read (`None` = it was not), and where it ends.
-    fn outcome(&self, text: &[u8], reading: Option<Reading>) -> (Option<Text>, Tail) {
+    fn outcome(&self, text: &[u8], reading: Option<Reading>) -> (Told, Tail) {
         let told = reading.as_ref().and_then(station_of);
         let apart_hz = reading.as_ref().and_then(|r| r.apart_hz);
+        let evidence = self.evidence(reading.as_ref());
         let again = reading.and_then(|reading| self.again(text, &reading));
         let was_read = again.is_some();
         let (found, mut tail) = match again {
@@ -1110,8 +1175,14 @@ impl Job {
                 }
             }
         };
+        let found = match was_read {
+            true => found,
+            false => self.with_call_spaces(found, text),
+        };
         tail.station = self.station(told.filter(|_| was_read));
         tail.apart_hz = apart_hz;
+        let [begin_hz, end_hz] = self.station_hz(apart_hz);
+        (tail.open, tail.end_hz) = (None, end_hz);
         // when nothing is left of a text, it stands between the words before it and after it
         let now = found.as_ref().map_or(text, |f| &f.tokens);
         tail.word = last_word(now).to_vec();
@@ -1134,23 +1205,219 @@ impl Job {
             found
         };
         let found = self.with_breaks(found, text);
+        let found = self.with_known_start(found, text);
+        let found = self.with_whole_calls(found, text, was_read, &tail);
+        let evidence = evidence.as_deref().filter(|_| was_read);
+        // the words tell about the language what they told without the rule for the callsigns of a slow hand
+        let mut as_heard = None;
+        let (mut found, mut border) = (found, Border::default());
+        if self.reader.slow_calls().is_some() && self.has_tongue() {
+            let was = found.as_ref().map_or(text, |f| &f.tokens).to_vec();
+            let was_times = match &found {
+                Some(f) if was_read => f.times.clone(),
+                _ => self.letter_times(&was),
+            };
+            (found, border.joined) =
+                self.with_slow_calls(found, text, was_read, evidence, &tail, begin_hz);
+            as_heard = Some((was, was_times));
+        }
+        let times_of = |found: &Option<Text>| match found {
+            Some(f) if was_read => f.times.clone(),
+            Some(f) => self.letter_times(&f.tokens),
+            None => self.letter_times(text),
+        };
+        let opened = self.opened(
+            found.as_ref().map_or(text, |f| &f.tokens),
+            &times_of(&found),
+            evidence,
+            tail.written_s,
+        );
+        if opened.as_ref().is_some_and(|o| o.spaced) {
+            let mut left = found.unwrap_or_else(|| self.with_spaces(text));
+            left.tokens.pop();
+            left.times.truncate(left.tokens.len());
+            found = Some(left);
+        }
         let now = found.as_ref().map_or(text, |f| &f.tokens);
-        let read = found.as_ref().filter(|_| was_read);
-        let times = read.map_or_else(|| self.letter_times(now), |f| f.times.clone());
+        if self.call_spaces().is_some() || as_heard.is_some() {
+            tail.word = last_word(now).to_vec();
+        }
+        let times = times_of(&found);
+        if self.gives_calls() {
+            let (was, was_times) = (as_heard.as_ref()).map_or((now, &times), |(t, s)| (t, s));
+            (tail.given, tail.least) = self.given(was, was_times, evidence, self.whole[1]);
+            // the last word is longer than without the joins: it is not given when it ends
+            let length = |before: &Tail, text: &[u8]| {
+                (self.word_after(before, text, &[])).map_or(0, |(word, _)| word.len())
+            };
+            if length(self.text_before(), now) > length(self.tail_before(), was) {
+                tail.least = 0.0;
+            }
+        }
+        // after that: a callsign that was put right is no new evidence
+        let heard = as_heard.as_ref().map(|(was, times)| (&was[..], &times[..]));
+        let heard = heard.unwrap_or((now, &times));
+        let right = self.with_right_copies(&found, text, heard, evidence, &opened, &mut tail);
+        let (found, times) = match right {
+            Some(right) if was_read => {
+                let times = right.times.clone();
+                (Some(right), times)
+            }
+            Some(right) => {
+                let times = self.letter_times(&right.tokens);
+                (Some(right), times)
+            }
+            None => (found, times),
+        };
+        let (mut found, mut times) = (found, times);
+        // a word that was put right is no piece of a callsign any more
+        let was_put_right = !tail.seen.as_read.is_empty();
+        if let Some(f) = (found.as_mut()).filter(|_| was_put_right) {
+            if opened.as_ref().is_some_and(|o| o.spaced) {
+                f.tokens.push(SPACE);
+                f.times.extend(f.times.last().copied());
+                times.extend(times.last().copied());
+                tail.word = Vec::new();
+            }
+        }
+        let opened = opened.filter(|_| !was_put_right);
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
         let (word, times) = self.full_word(now, &times).unzip();
         (tail.full_word, tail.times) = (word, times.unwrap_or_default());
+        if let Some(calls) = self.reader.slow_calls().filter(|_| !now.is_empty()) {
+            tail.is_call_likely = self.is_call_likely(calls, now);
+        }
+        let silence = opened.as_ref().filter(|_| self.end == End::Silence);
+        border.open_s = silence.map(|o| o.until_s);
+        // an empty text inside a transmission hands on what it was left itself
+        let handed = (self.tail_before().open.clone()).filter(|_| self.hands_on(now));
+        let own = opened.filter(|o| o.spaced).map(|_| Open {
+            word: tail.full_word.take().unwrap_or_default(),
+            times: std::mem::take(&mut tail.times),
+        });
+        tail.open = own.or(handed);
+        if tail.open.is_some() {
+            tail.word = Vec::new();
+            (tail.full_word, tail.times) = (Some(Vec::new()), Vec::new());
+            tail.least = f64::INFINITY;
+        }
         if self.has_tongue() {
             tail.tongue = self.tongue_before();
             let now = found.as_ref().map_or(text, |f| &f.tokens);
+            let now = match &as_heard {
+                Some((was, _)) if was.len() != now.len() => was,
+                _ => now,
+            };
             // a word that began before a silence goes on only when the text does not
             tail.tongue.hear(now, !matches!(self.end, End::Inside(_)));
         }
-        (found, tail)
+        let told = Told {
+            text: found,
+            border,
+        };
+        (told, tail)
+    }
+
+    /// Whether callsigns that the text of the conversation has given are likely to come again (T67.60).
+    fn gives_calls(&self) -> bool {
+        let cfg = &self.reader.cfg;
+        self.has_tongue() && cfg.by_hand && cfg.given > 0.0
+    }
+
+    /// The callsigns that the conversation has given before; it waits for the job of the text before.
+    fn given_before(&self) -> &[u32] {
+        match self.gives_calls() && self.keeps_tongue {
+            true => &self.tail_before().given,
+            false => &[],
+        }
+    }
+
+    /// The chances of the callsigns: those of [`SecondReader::expect`], and more for the ones that the conversation has given. `None` = all the same.
+    fn chances(&self) -> Option<&Chances> {
+        let with_given = || {
+            let (given, calls) = (self.given_before(), &self.reader.calls);
+            if given.is_empty() {
+                return self.heard_calls.clone();
+            }
+            let each = self.reader.cfg.given * calls.len() as f64 / given.len() as f64;
+            let heard = self.heard_calls.as_ref().map_or(&[][..], Chances::more);
+            let given = given.iter().map(|k| (*k, each));
+            Some(calls.chances(heard.iter().copied().chain(given)))
+        };
+        self.chances.get_or_init(with_given).as_ref()
+    }
+
+    /// When the network would have written the letters of a reading (s), and their evidence (nats).
+    fn evidence(&self, reading: Option<&Reading>) -> Option<Vec<(f64, f64)>> {
+        let (reading, sound) = (reading?, self.clip.as_ref()?);
+        let clip_s = clip_time(sound.first);
+        let of = |c: &SecondChar| (clip_s + c.end_s + WRITTEN_DOTS * dot_s(c), c.evidence);
+        Some(reading.chars.iter().map(of).collect())
+    }
+
+    /// The last callsigns of the conversation after the text `now` with its `times`, and the least evidence in the word that may go on. `evidence` = that of the letters
+    /// of a reading; without one those of a sure network are certain, and the others tell nothing. Only whole words count; `ends` = whether the last one is.
+    /// `now` is the text with the spaces that [`Job::with_slow_calls`] takes away: a callsign that is put together is not given, or a later reading would hear its letters.
+    fn given(
+        &self,
+        now: &[u8],
+        times: &[f64],
+        evidence: Option<&[(f64, f64)]>,
+        ends: bool,
+    ) -> (Vec<u32>, f64) {
+        let (cfg, calls) = (&self.reader.cfg, &self.reader.calls);
+        let mut given = self.given_before().to_vec();
+        let before = self.tail_before();
+        let begins_line = !self.was_cut && !self.goes_on && !self.same_line;
+        // the first word may have begun in the text before
+        let (mut word, mut least) = match &before.full_word {
+            _ if self.was_cut => (None, 0.0),
+            _ if begins_line => (Some(Vec::new()), f64::INFINITY),
+            Some(word) if word.is_empty() => (Some(Vec::new()), f64::INFINITY),
+            word => (word.clone(), before.least),
+        };
+        let mut is_over = |word: Option<Vec<u8>>, least: f64| {
+            let word = word.filter(|w| least >= cfg.given_evidence && calls.is_call(w));
+            if let Some(k) = word.and_then(|w| calls.node_of(&w)) {
+                given.retain(|x| *x != k);
+                given.push(k);
+                given.drain(..given.len().saturating_sub(GIVEN_CALLS));
+            }
+        };
+        if begins_line && self.keeps_tongue {
+            // the last word of the line before did not go on
+            is_over(before.full_word.clone(), before.least);
+        }
+        let of = |i: usize| match evidence {
+            Some(all) => (times.get(i))
+                .and_then(|t| all.iter().find(|x| (x.0 - t).abs() < 1e-6))
+                .map_or(0.0, |x| x.1),
+            None if self.sure => f64::INFINITY,
+            None => 0.0,
+        };
+        for (i, t) in now.iter().enumerate() {
+            if *t == SPACE {
+                is_over(word.replace(Vec::new()), least);
+                least = f64::INFINITY;
+            } else if let Some(word) = &mut word {
+                word.push(*t);
+                least = least.min(of(i));
+            }
+        }
+        if ends {
+            is_over(word, least);
+        }
+        (given, least)
     }
 
     /// The last word of the line that ends with the text `now`, from its start on, with its `times`; `None` when nobody knows where it
     /// starts. It waits for the job of the text before.
     fn full_word(&self, now: &[u8], times: &[f64]) -> Option<(Vec<u8>, Vec<f64>)> {
+        self.word_after(self.text_before(), now, times)
+    }
+
+    /// The same where the text before ends as `before` tells.
+    fn word_after(&self, before: &Tail, now: &[u8], times: &[f64]) -> Option<(Vec<u8>, Vec<f64>)> {
         let n = last_word(now).len();
         let own = times.get(times.len().saturating_sub(n)..);
         let own = own.filter(|_| times.len() == now.len()).unwrap_or_default();
@@ -1163,7 +1430,6 @@ impl Job {
         if !self.goes_on && !self.same_line && !now.is_empty() {
             return Some((now.to_vec(), own.to_vec()));
         }
-        let before = self.tail_before();
         let word = [before.full_word.as_ref()?, now].concat();
         (word.len() <= LONGEST_WORD).then(|| (word, [&before.times, own].concat()))
     }
@@ -1224,7 +1490,10 @@ impl Job {
         let most = own.iter().zip(letters).take_while(|x| is_there(*x)).count();
         (1..=most)
             .rev()
-            .find(|n| before.word.ends_with(&letters[..*n]))
+            .find(|n| {
+                let same = &letters[..*n];
+                before.word.ends_with(same) || before.seen.as_read.ends_with(same)
+            })
             .map_or(0, |n| from + n)
     }
 
@@ -1293,7 +1562,13 @@ impl Job {
         if first.is_empty() || !self.same_line {
             return false;
         }
-        self.reader.divides(&self.tail_before().word, first) && self.may_change()
+        let is_over = self.whole[1] || first.len() < now.len();
+        self.reader.divides(
+            &self.tail_before().word,
+            first,
+            is_over,
+            self.is_foreign.get(),
+        ) && self.may_change()
     }
 
     /// Whether a space is missing before the text `now` because of the silence before it. No callsign of the list lies across it, that of a
@@ -1438,6 +1713,21 @@ impl Job {
         })
     }
 
+    /// The same without the space that it has left to this one: the text as it stands on the screen.
+    fn text_before(&self) -> &Tail {
+        let before = self.tail_before();
+        let Some(open) = &before.open else {
+            return before;
+        };
+        self.real.get_or_init(|| Tail {
+            space: false,
+            word: open.word.clone(),
+            full_word: Some(open.word.clone()),
+            times: open.times.clone(),
+            ..before.clone()
+        })
+    }
+
     /// Where `text` ends, that of the network; [`Job::read`] puts in its last word.
     fn tail(&self, text: &[u8]) -> Tail {
         let space = text.last() == Some(&SPACE);
@@ -1456,9 +1746,8 @@ impl Job {
         }
     }
 
-    /// The text of the network, which nobody reads again, with a space between words that were written without one, and with its callsigns
-    /// put right when the network is sure of them; `None` = it stays as it is.
-    fn right(&self, text: &[u8]) -> Option<Text> {
+    /// Whether the first word of the text of the network begins in it, and whether the last one ends in it.
+    fn whole_words(&self) -> [bool; 2] {
         let mut whole = self.whole;
         if self.goes_on {
             // the text before may already have the start of the first word: a character that the network did not write, or one after
@@ -1467,13 +1756,383 @@ impl Job {
             whole[0] &=
                 (before.space || self.opens) && before.written_s <= self.before.written_s + 0.1;
         }
+        whole
+    }
+
+    /// Whether the last word is over in all that the reading hears.
+    fn is_heard(&self) -> bool {
+        self.whole[1] && !self.heard.as_ref().is_some_and(|h| h.1[1])
+    }
+
+    /// The text `found`, or `text` when there is none, in a conversation with a space beside its callsigns ([`super::glued::Talk`]); only for a text that no reading has
+    /// replaced.
+    fn with_call_spaces(&self, found: Option<Text>, text: &[u8]) -> Option<Text> {
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
+        let talk = self.call_spaces();
+        let Some(tokens) = talk.and_then(|t| t.divided(self.whole_words(), now)) else {
+            return found;
+        };
+        if !self.may_change() {
+            return found;
+        }
+        let mut out = found.unwrap_or_else(|| self.as_it_is(text));
+        if !out.times.is_empty() {
+            // a new space has the time of the token before it
+            let (mut old, mut last) = (out.tokens.iter().zip(&out.times).peekable(), 0.0);
+            let time = |t: &u8| {
+                if let Some((_, s)) = old.next_if(|x| x.0 == t) {
+                    last = *s;
+                }
+                last
+            };
+            out.times = tokens.iter().map(time).collect();
+        }
+        out.tokens = tokens;
+        Some(out)
+    }
+
+    /// The text `found`, or `text` when there is none, in a conversation with the spaces that are missing in its first word, which began in the text before: the
+    /// callsign in it may have begun there, too.
+    fn with_known_start(&self, found: Option<Text>, text: &[u8]) -> Option<Text> {
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
+        let Some(talk) = self.call_spaces().filter(|_| !now.is_empty()) else {
+            return found;
+        };
+        // behind a space at the border the word begins here: only a general call (T67.61) is still in one go there
+        let apart = usize::from(now[0] == SPACE);
+        let talk = super::glued::Talk {
+            call_spaces: talk.call_spaces && apart == 0,
+            ..talk
+        };
+        let before = self.tail_before();
+        let known = match &before.full_word {
+            _ if apart > 0 => &[][..],
+            Some(word) if self.goes_on && !self.was_cut && !before.space => word,
+            _ => return found,
+        };
+        let first = now[apart..].split(|t| *t == SPACE).next();
+        let first = first.unwrap_or_default();
+        let ends = self.whole[1] || apart + first.len() < now.len();
+        let mut places = talk.borders(&[known, first].concat(), [true, ends]);
+        places.retain(|at| *at > known.len());
+        if known.is_empty() && apart == 0 || places.is_empty() || !self.may_change() {
+            return found;
+        }
+        let mut out = found.unwrap_or_else(|| self.as_it_is(text));
+        for at in places.into_iter().rev() {
+            let at = apart + at - known.len();
+            out.tokens.insert(at, SPACE);
+            if let Some(s) = out.times.get(at - 1).copied() {
+                out.times.insert(at, s);
+            }
+        }
+        Some(out)
+    }
+
+    /// The text `found`, or `text` when there is none, in a conversation without the spaces that cut a callsign of the list, also the one between it and the text
+    /// before; not over a silence that ends a transmission. `tail` = where it ends, `was_read` as in [`Job::is_paused`].
+    fn with_whole_calls(
+        &self,
+        found: Option<Text>,
+        text: &[u8],
+        was_read: bool,
+        tail: &Tail,
+    ) -> Option<Text> {
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
+        let is_on = |t: &super::glued::Talk| t.call_spaces && now.contains(&SPACE);
+        let Some(talk) = self.call_spaces().filter(is_on) else {
+            return found;
+        };
+        let (known, begins) = self.known_start(now, self.tail_before());
+        let n = known.0.len();
+        let line = [known.0, now].concat();
+        let own = match &found {
+            Some(f) if was_read => f.times.clone(),
+            _ => self.letter_times(now),
+        };
+        let times = [known.1, &own].concat();
+        let ends = self.whole[1] || tail.owes_space;
+        // the letter after the space is written when it is over
+        let is_short = |at: usize| {
+            let (Some(k), Some(next)) = (at.checked_sub(1), line.get(at + 1)) else {
+                return false;
+            };
+            let has_times = times.len() == line.len();
+            has_times && times[at + 1] - times[k] - dots(*next) * tail.dot_s < SILENCE_S
+        };
+        let cuts = talk.cuts(&line, [begins, ends], |at| at >= n && is_short(at));
+        if cuts.is_empty() || !self.may_change() {
+            return found;
+        }
+        let mut out = found.unwrap_or_else(|| self.as_it_is(text));
+        for at in cuts.into_iter().rev() {
+            out.tokens.remove(at - n);
+            if !out.times.is_empty() {
+                out.times.remove(at - n);
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether the text `now` has nothing and leaves the space before it to the next one: it stands inside a transmission.
+    fn hands_on(&self, now: &[u8]) -> bool {
+        now.is_empty() && self.goes_on && matches!(self.end, End::Inside(_))
+    }
+
+    /// The text of the network when only its spaces change: nobody has judged its letters.
+    fn with_spaces(&self, text: &[u8]) -> Text {
+        Text {
+            tokens: text.to_vec(),
+            ..Text::default()
+        }
+    }
+
+    /// The tone of the station at the start and at the end of the stretch (Hz); `apart_hz` as in [`Tail`]. `None` = it is not known.
+    fn station_hz(&self, apart_hz: Option<[f64; 2]>) -> [Option<f64>; 2] {
+        let of = |c: &Clip| [c.other_hz.unwrap_or(c.tone_hz), c.tone_hz].map(Some);
+        match apart_hz {
+            Some([ours, _]) => [Some(ours); 2],
+            None => self.clip.as_ref().map_or([None; 2], of),
+        }
+    }
+
+    /// The text `found`, or `text` when there is none, without the spaces that cut a callsign of a slow hand (T67.74, [`slow::Slow`]), also the one between it and the text
+    /// before, and with the space that the text before has left to it. The second value tells that the first word belongs to the last one before a silence. `tail` = where
+    /// the text ends, `begin_hz` = the tone of the station at its start; `evidence` as in [`Job::given`].
+    fn with_slow_calls(
+        &self,
+        found: Option<Text>,
+        text: &[u8],
+        was_read: bool,
+        evidence: Option<&[(f64, f64)]>,
+        tail: &Tail,
+        begin_hz: Option<f64>,
+    ) -> (Option<Text>, bool) {
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
+        let is_left = self.tail_before().open.is_some() && now.first() != Some(&SPACE);
+        let Some(calls) = self.reader.slow_calls().filter(|_| has_letter(now)) else {
+            return match is_left && !self.hands_on(now) {
+                true => {
+                    let mut out = found.unwrap_or_else(|| self.with_spaces(text));
+                    out.begin_apart();
+                    (Some(out), false)
+                }
+                false => (found, false),
+            };
+        };
+        let before = self.text_before();
+        let is_moved = (before.end_hz.zip(begin_hz)).is_some_and(|(a, b)| (a - b).abs() > DRAWN_HZ);
+        let is_same = self.same_line && !self.was_cut && !is_moved;
+        // the last word of the text before, and whether it goes on without a gap
+        let known = (before.full_word.as_ref()).filter(|_| is_same && !before.space);
+        let goes_on = self.goes_on && !is_left && now[0] != SPACE;
+        let begins = match known {
+            Some(_) => true,
+            None => {
+                now[0] == SPACE || !self.was_cut && (before.space || is_left || !self.same_line)
+            }
+        };
+        let known: Timed = known.map_or((&[], &[]), |word| (word, &before.times));
+        // a silence between them is a gap also where no space was written
+        let has_gap = !known.0.is_empty() && !goes_on && now[0] != SPACE;
+        let gap = &[SPACE][..usize::from(has_gap)];
+        let own = match &found {
+            Some(f) if was_read => f.times.clone(),
+            _ => self.letter_times(now),
+        };
+        let tokens = [known.0, gap, now].concat();
+        let times = [known.1, &[0.0][..gap.len()], &own].concat();
+        let (border, n) = (known.0.len(), known.0.len() + gap.len());
+        let line = slow::Line {
+            tokens: &tokens,
+            times: &times,
+            whole: [begins, self.whole[1] || tail.owes_space],
+        };
+        let is_given = |at: usize, call: u32| {
+            let given = self.given(&now[..at.saturating_sub(n)], &own, evidence, false);
+            given.0.contains(&call)
+        };
+        let mut cuts = calls.cuts(&line, is_given);
+        // letters at two tones may be of two stations
+        let is_mixed = self.clip.as_ref().is_some_and(|c| c.other_hz.is_some());
+        if is_mixed && cuts.iter().any(|at| *at > border) || !cuts.is_empty() && !self.may_change()
+        {
+            cuts.clear();
+        }
+        let joined = border > 0 && !goes_on && cuts.contains(&border);
+        cuts.retain(|at| *at >= n);
+        let adds = is_left && !joined;
+        if cuts.is_empty() && !adds {
+            return (found, joined && !self.goes_on);
+        }
+        let mut out = found.unwrap_or_else(|| self.with_spaces(text));
+        let has_times = out.times.len() == out.tokens.len();
+        for at in cuts.iter().rev().map(|at| at - n) {
+            out.apart &= at > 0;
+            out.tokens.remove(at);
+            if has_times {
+                out.times.remove(at);
+            }
+        }
+        if adds {
+            out.begin_apart();
+        }
+        (Some(out), joined && !self.goes_on)
+    }
+
+    /// Whether the last word of the text `now` may be the first piece of a callsign of a slow hand that the next text goes on with; `None` = it is over. `times`, `evidence`
+    /// as in [`Job::given`], `written_s` = when the last letter was written.
+    fn opened(
+        &self,
+        now: &[u8],
+        times: &[f64],
+        evidence: Option<&[(f64, f64)]>,
+        written_s: f64,
+    ) -> Option<Opened> {
+        let calls = self.reader.slow_calls().filter(|_| self.has_tongue())?;
+        let spaced = now.last() == Some(&SPACE);
+        let (next, next_s) = match self.end {
+            End::Inside(Some((row, t))) if t != SPACE && spaced => (Some(t), out_time(row)),
+            End::Silence => (None, out_time(self.rows[1])),
+            _ => return None,
+        };
+        // a text that is only a space stays: one that is taken away whole ends a word on the screen
+        let text = &now[..now.len() - usize::from(spaced)];
+        if !has_letter(text) || text.last() == Some(&SPACE) {
+            return None;
+        }
+        let (word, word_times) =
+            self.full_word(text, times.get(..text.len()).unwrap_or_default())?;
+        let until_s = word_times.last().copied().unwrap_or(written_s) + LONGEST_GAP_S;
+        let given = || self.given(text, times, evidence, false).0;
+        // where no space was written none comes and goes on the screen
+        let is_digit = next.is_some_and(|t| decode(&[t]).bytes().all(|b| b.is_ascii_digit()));
+        let is_likely = !spaced || is_digit || self.is_call_likely(calls, text);
+        let goes_on = next_s <= until_s && calls.may_go_on(&word, next, &given(), is_likely);
+        (goes_on && self.may_change()).then_some(Opened { spaced, until_s })
+    }
+
+    /// Whether the word before the last one of the line that ends with `text` tells that a callsign comes ([`Slow::calls_follow`]); the last word is empty after a space.
+    fn is_call_likely(&self, calls: slow::Slow, text: &[u8]) -> bool {
+        let at = text.iter().rposition(|t| *t == SPACE);
+        let first = &text[..at.unwrap_or(0)];
+        if let Some(last) = first.iter().rposition(|t| *t != SPACE) {
+            let word = self.full_word(&first[..=last], &[]);
+            return word.is_some_and(|(word, _)| calls.calls_follow(&word));
+        }
+        if !self.same_line || self.was_cut {
+            return false;
+        }
+        let before = self.text_before();
+        match before.full_word.as_deref() {
+            // the last word began in the text before, or that one ended with a space
+            _ if at.is_none() && self.goes_on && !before.space => before.is_call_likely,
+            Some([]) => before.is_call_likely,
+            word => word.is_some_and(|word| calls.calls_follow(word)),
+        }
+    }
+
+    /// The start of the first word of the text `now` in the text before, with its times, and whether that word begins in one of the two. The last word of the text before
+    /// counts when no silence and no space lies after it. `before` = where that text ends.
+    fn known_start<'a>(&self, now: &[u8], before: &'a Tail) -> (Timed<'a>, bool) {
+        match (&before.full_word, self.goes_on) {
+            _ if before.space => ((&[], &[]), true),
+            (Some(word), true) if !self.was_cut => ((word, &before.times), true),
+            _ => {
+                let is_apart = now.first() == Some(&SPACE);
+                ((&[], &[]), is_apart || self.whole_words()[0])
+            }
+        }
+    }
+
+    /// The text `found`, or `text` when there is none, in a conversation with the wrong copies put right of the callsigns that it has given ([`copies`]); `None` = there is
+    /// none. `was`, `times`, `evidence` as in [`Job::given`]; `tail` = where the text ends, which gets the words that were seen.
+    fn with_right_copies(
+        &self,
+        found: &Option<Text>,
+        text: &[u8],
+        (was, times): Timed,
+        evidence: Option<&[(f64, f64)]>,
+        opened: &Option<Opened>,
+        tail: &mut Tail,
+    ) -> Option<Text> {
+        let copies = (self.reader.copies()).filter(|_| self.gives_calls())?;
+        let now = found.as_ref().map_or(text, |f| &f.tokens);
+        let before = self.text_before();
+        tail.seen = match self.keeps_tongue {
+            true => before.seen.clone(),
+            false => Seen::default(),
+        };
+        tail.seen.as_read.clear();
+        if now.is_empty() {
+            return None;
+        }
+        let (mut known, mut begins) = self.known_start(now, before);
+        let is_apart = before.space || now[0] == SPACE;
+        if known.0.is_empty() && !is_apart && self.same_line && !self.was_cut {
+            // a silence without a space: on the screen the word goes on
+            begins = before.full_word.is_some();
+            if let Some(word) = &before.full_word {
+                known = (word, &before.times);
+            }
+        }
+        if self.was_cut {
+            tail.seen.is_open = false;
+        } else if known.0.is_empty() && begins {
+            // the last word of the text before did not go on
+            copies.close(&mut tail.seen, before.full_word.as_deref());
+        }
+        let is_held = opened.as_ref().is_some_and(|o| o.spaced);
+        let line = copies::Line {
+            known: known.0,
+            now,
+            begins,
+            ends: self.over || tail.owes_space || is_held,
+            goes_on: self.end != End::Stream,
+        };
+        let edits = copies.edits(&line, &mut tail.seen, |to| {
+            // the same place in the text without the joins
+            let letters = now[..to].iter().filter(|t| **t != SPACE).count();
+            let mut places = (0..was.len()).filter(|i| was[*i] != SPACE);
+            let at = places.nth(letters).unwrap_or(was.len());
+            self.given(&was[..at], times, evidence, false).0
+        });
+        if edits.is_empty() || !self.may_change() {
+            return None;
+        }
+        let mut out = match found {
+            Some(f) => Text {
+                tokens: f.tokens.clone(),
+                times: f.times.clone(),
+                ..*f
+            },
+            None => self.as_it_is(text),
+        };
+        let word = last_word(now);
+        let last_from = now.len() - word.len();
+        if edits.iter().any(|e| e.at() >= last_from) {
+            // the letters of the reading, for one that the network writes late; and no evidence for the callsign
+            tail.seen.as_read = word.to_vec();
+            tail.least = 0.0;
+        }
+        for edit in edits.iter().rev() {
+            edit.make(&mut out.tokens, &mut out.times);
+        }
+        tail.word = last_word(&out.tokens).to_vec();
+        Some(out)
+    }
+
+    /// The text of the network, which nobody reads again, with a space between words that were written without one, and with its callsigns
+    /// put right when the network is sure of them; `None` = it stays as it is.
+    fn right(&self, text: &[u8]) -> Option<Text> {
+        let whole = self.whole_words();
         if !self.sure {
             return Some(Text {
                 tokens: self.reader.divided(text, whole)?,
                 ..Text::default()
             });
         }
-        let chances = self.chances.as_ref();
+        let chances = self.chances();
         let net = self.own_net();
         let tokens =
             self.knows()
@@ -1491,7 +2150,9 @@ impl Job {
         let first = self.clip.as_ref()?.first;
         let before = self.tail_before();
         let spaced = text.last() == Some(&SPACE);
-        let (mut found, tail) = self.part(&reading.chars, first, before, spaced);
+        let begins: Vec<bool> = reading.chars.iter().map(|c| c.starts_word).collect();
+        let (mut found, mut tail, later) =
+            self.part_with(&reading.chars, &begins, first, before, spaced);
         let is_better = match self.sure {
             // what the network has made of two stations tells nothing about ours
             _ if reading.apart_hz.is_some() => true,
@@ -1500,13 +2161,18 @@ impl Job {
         };
         let is_likely =
             self.is_moved(&reading.chars, first, before) || self.is_likely(text, &found.tokens);
+        // only its spaces change here, whatever was compared before
+        if let Some(talk) = self.call_spaces() {
+            let begins = talk.begins(&reading.chars, later, self.is_heard());
+            (found, tail, _) = self.part_with(&reading.chars, &begins, first, before, spaced);
+        }
         // an empty second opinion says that nobody has sent the letters
         found.second = !self.is_there(text, &found.tokens, &reading.chars, first, before);
         (is_better && is_likely).then_some((found, tail))
     }
 
     /// Whether nothing is left of `text` in the text `found` of a reading only because the text before, which ends at `before`, has all its letters:
-    /// they were sent, but the network wrote them late (T67.33e). `first` as in [`Job::part`].
+    /// they were sent, but the network wrote them late (T67.33e). `first` as in [`Job::part_with`].
     fn is_there(
         &self,
         text: &[u8],
@@ -1521,7 +2187,7 @@ impl Job {
     }
 
     /// Whether the text before, which ends at `before`, has a letter of a reading that the network writes in this stretch, or has left one to
-    /// it that the network wrote there: the stretch has other letters than its text then. `first` as in [`Job::part`].
+    /// it that the network wrote there: the stretch has other letters than its text then. `first` as in [`Job::part_with`].
     fn is_moved(&self, chars: &[SecondChar], first: u64, before: &Tail) -> bool {
         chars.iter().any(|c| {
             let [told, own] = [before, &self.before].map(|t| t.has(c, first));
@@ -1543,7 +2209,7 @@ impl Job {
         }
         let rows = &self.own_net()[self.from * VOCAB..];
         let heard = |t: &[u8]| f64::from(ctc_log_prob(rows, trimmed(t)));
-        let chances = self.chances.as_ref();
+        let chances = self.chances();
         heard(found) - heard(text) + self.knows().likelier(found, text, chances) >= LEAST_LIKELY
     }
 
@@ -1568,8 +2234,7 @@ impl Job {
         reading.class != MACHINE
             && 4 * missing(&letters, &reading.chars) <= letters.len() + 1
             && found.iter().filter(|t| **t != SPACE).count() + 1 >= letters.len()
-            && self.knows().likelier(found, text, self.chances.as_ref())
-                >= -self.reader.cfg.sure_loss
+            && self.knows().likelier(found, text, self.chances()) >= -self.reader.cfg.sure_loss
     }
 
     /// What the reading of the sound is made of; `text` is that of the network with its context.
@@ -1596,17 +2261,27 @@ impl Job {
                 .then(|| self.rows.map(|r| r.saturating_sub(sound.first) as usize)),
             tuned_hz: sound.tuned_hz,
             apart_hz: self.apart_before(),
-            chances: self.chances.as_ref().map(Cow::Borrowed),
+            chances: self.chances().map(Cow::Borrowed),
             station: self.station_before().filter(|_| self.short),
         }
     }
 
     /// The part of a reading that belongs to the stretch, and where it ends (without its last word). The clip of `chars` begins with the row `first`, the
-    /// text before the stretch ends at `before`; `spaced` = the text of the network with its context ends with a space.
+    /// text before the stretch ends at `before`; `begins` = whether a word begins with each of them; `spaced` = the text of the network with its context ends with a space.
     ///
     /// For the network a slow station is silent inside a transmission as well, because it writes a character when it is over.
     /// [`Job::with_care`] such a silence loses no space, and the start of a character that goes on after it is left to the next stretch.
-    fn part(&self, chars: &[SecondChar], first: u64, before: &Tail, spaced: bool) -> (Text, Tail) {
+    ///
+    /// A space stands before those characters for which `begins` holds; which of them belong to the stretch does not depend on it. The last value is the number of
+    /// the first one after the stretch.
+    fn part_with(
+        &self,
+        chars: &[SecondChar],
+        begins: &[bool],
+        first: u64,
+        before: &Tail,
+        spaced: bool,
+    ) -> (Text, Tail, Option<usize>) {
         let clip_s = clip_time(first);
         let by_hand = self.reader.cfg.by_hand;
         let with_care = self.with_care();
@@ -1630,7 +2305,7 @@ impl Job {
                 !by_hand && !self.goes_on && written_s <= self.done_s - due_s(dot_s, ends_word);
             let is_before = before.has(c, first) || is_due;
             if text.tokens.is_empty() && is_before {
-                earlier = Some(c);
+                earlier = Some(i);
                 continue;
             }
             // the character that the network writes next may be long over: a hand has longer gaps
@@ -1649,14 +2324,14 @@ impl Job {
                         && self.is_later(mid_s, written_s, dot_s, true)
                 });
             if is_next || is_open || self.is_later(mid_s, written_s, dot_s, ends_word) {
-                later = Some(c);
+                later = Some(i);
                 break;
             }
             let starts_word = match (text.tokens.is_empty(), self.goes_on, earlier) {
-                (false, _, _) => c.starts_word,
+                (false, _, _) => begins[i],
                 (true, false, _) => self.opens && !(with_care && before.space),
                 (true, true, _) if before.space => false,
-                (true, true, Some(_)) => c.starts_word,
+                (true, true, Some(_)) => begins[i],
                 // the reading does not know what is before it
                 (true, true, None) => {
                     let gap_s = clip_s + c.start_s - before.written_s + WRITTEN_DOTS * dot_s;
@@ -1670,7 +2345,7 @@ impl Job {
             text.push(c.token, written_s);
             (tail.written_s, tail.space, tail.dot_s) = (written_s, false, dot_s);
         }
-        let gap = later.map(|c| c.starts_word);
+        let gap = later.map(|i| begins[i]);
         let space = match self.end {
             // the network writes it at the start of the next stretch
             End::Inside(Some((_, SPACE))) => false,
@@ -1697,7 +2372,7 @@ impl Job {
             text.push(SPACE, at.unwrap_or(out_time(self.rows[0])));
             tail.space = true;
         }
-        (text, tail)
+        (text, tail, later)
     }
 
     /// Whether a character of a reading comes after the stretch: the middle of its sound, when the network would have written it, and
@@ -1965,6 +2640,21 @@ mod tests {
         job.reader.make(&job.order(sound, text)).unwrap()
     }
 
+    impl Job {
+        /// [`Job::part_with`] with the words of the characters themselves.
+        fn part(
+            &self,
+            chars: &[SecondChar],
+            first: u64,
+            before: &Tail,
+            spaced: bool,
+        ) -> (Text, Tail) {
+            let begins: Vec<bool> = chars.iter().map(|c| c.starts_word).collect();
+            let (text, tail, _) = self.part_with(chars, &begins, first, before, spaced);
+            (text, tail)
+        }
+    }
+
     /// The tokens of a text, with the spaces at its ends.
     fn row_of(text: &str) -> Vec<u8> {
         let token = |c: char| match c {
@@ -2113,6 +2803,18 @@ mod tests {
         cuts: &[usize],
         end: End,
     ) -> Vec<String> {
+        told_of(parts, reader, sound, rows, cuts, end).0
+    }
+
+    /// The same, and where the last text ends.
+    fn told_of(
+        parts: bool,
+        reader: &Arc<SecondReader>,
+        sound: &[f32],
+        rows: &[Vec<f32>],
+        cuts: &[usize],
+        end: End,
+    ) -> (Vec<String>, Tail) {
         let mut s = Sound::new(Arc::clone(reader), HeardCalls::default(), 1.0);
         s.in_segments(true);
         s.in_parts(parts);
@@ -2136,7 +2838,8 @@ mod tests {
             out.push(decode(&read.map_or(network, |t| t.tokens)));
             from = to;
         }
-        out
+        let told = s.told.unwrap().recv().unwrap();
+        (out, told)
     }
 
     #[test]
@@ -2196,6 +2899,1063 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A reader of conversations with the rule for the spaces of a callsign (T67.59), or without it.
+    fn talking(call_spaces: bool, calls: &[&str]) -> Arc<SecondReader> {
+        let cfg = SecondConfig {
+            call_spaces,
+            ..SecondConfig::talk()
+        };
+        let table = Arc::new(cw_lang::CharTable::every_letter());
+        let words = ["DEAR", "DESK", "DESPITE", "ON", "THE"];
+        let words = super::super::WordTree::new(words, &table, 0.5);
+        Arc::new(reader(cfg, calls).with_talk(table, Arc::new(words)))
+    }
+
+    /// [`talking`] with the rule for the callsigns that the conversation has given (T67.60): `given` and `given_evidence`.
+    fn giving(given: f64, given_evidence: f64, calls: &[&str]) -> Arc<SecondReader> {
+        let mut r = Arc::into_inner(talking(true, calls)).unwrap();
+        (r.cfg.given, r.cfg.given_evidence) = (given, given_evidence);
+        Arc::new(r)
+    }
+
+    #[test]
+    fn a_conversation_remembers_the_callsigns_that_it_has_read_with_evidence() {
+        let text = "K DE SP9XYZ K1ABC K";
+        let sound = [audio(text, 0.05), audio("", 0.05)].concat();
+        let rows = written(text);
+        let given = |r: &Arc<SecondReader>, cuts: &[usize], parts: bool| {
+            let (texts, tail) = told_of(parts, r, &sound, &rows, cuts, End::Stream);
+            assert_eq!(texts.concat(), text, "{cuts:?}");
+            tail.given
+        };
+        // one of them stands outside the list
+        let on = giving(1.0, 60.0, &["SP9XYZ", "SP9XYS"]);
+        let known = on.calls.node_of(&encode("SP9XYZ").unwrap()).unwrap();
+        for &cut in &gaps(&rows) {
+            // also when the border of two parts cuts it
+            assert_eq!(given(&on, &[cut], true), [known], "{cut}");
+        }
+        assert_eq!(given(&on, &[], true), [known]);
+        // the network is sure of a text that nobody can read again, or not
+        let sure: Vec<Vec<f32>> = rows.iter().map(|r| row(token(r), 0.99)).collect();
+        let unread = |rows: &[Vec<f32>]| told_of(true, &on, &[], rows, &[], End::Stream).1.given;
+        assert_eq!(unread(&sure), [known]);
+        assert!(unread(&rows).is_empty());
+        // too little evidence, the rule is off, and it is no conversation
+        assert!(given(&giving(1.0, 2000.0, &["SP9XYZ"]), &[], true).is_empty());
+        assert!(given(&giving(0.0, 60.0, &["SP9XYZ"]), &[], true).is_empty());
+        assert!(given(&on, &[], false).is_empty());
+    }
+
+    #[test]
+    fn a_conversation_forgets_the_oldest_callsigns_and_those_of_another_one() {
+        let names: Vec<String> = (1..9).map(|n| format!("SP{n}XYZ")).collect();
+        let calls: Vec<&str> = names.iter().map(String::as_str).collect();
+        let reader = giving(0.3, 25.0, &calls);
+        let node = |n: usize| reader.calls.node_of(&encode(calls[n]).unwrap()).unwrap();
+        let sure = |text: &str| -> Vec<Vec<f32>> {
+            let rows = written(text);
+            rows.iter().map(|r| row(token(r), 0.99)).collect()
+        };
+        let given = |rows: &[Vec<f32>], cuts: &[usize]| {
+            told_of(true, &reader, &[], rows, cuts, End::Stream).1.given
+        };
+        // seven of them, and the third one again
+        let text = [&calls[..7], &[calls[2]]].concat().join(" ");
+        assert_eq!(given(&sure(&text), &[]), [1, 3, 4, 5, 6, 2].map(node));
+        // a silence that ends the conversation, and a shorter one
+        let two = |silence_s: f64| {
+            let silence = vec![row(BLANK, 1.0); (silence_s / 0.016) as usize];
+            let first = sure(calls[0]);
+            let cuts = [first.len(), first.len() + silence.len()];
+            given(&[first, silence, sure(calls[1])].concat(), &cuts)
+        };
+        assert_eq!(two(5.0), [0, 1].map(node));
+        assert_eq!(two(130.0), [1].map(node));
+    }
+
+    #[test]
+    fn a_callsign_that_the_conversation_has_given_wins_where_the_sound_is_poor() {
+        let letters = || "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars();
+        let name = |a, b| letters().map(move |c| format!("SP9{a}{b}{c}"));
+        let names: Vec<String> = letters()
+            .flat_map(|a| letters().flat_map(move |b| name(a, b)))
+            .collect();
+        let calls: Vec<&str> = names.iter().map(String::as_str).collect();
+        let first = "K DE SP9XYZ K";
+        // `sent`, the last mark of whose callsign has the level `level`, while the network writes `text`
+        let clip = |sent: &str, level: f32, text: &str| {
+            let (key, marks) = keyed(sent, 25);
+            let mark = marks[marks.len() - 4];
+            let mut x = super::super::tests::sound(&key, 0.0, 1);
+            x[mark.0 * 16..mark.1 * 16]
+                .iter_mut()
+                .for_each(|x| *x *= level);
+            let noise = cw_testkit::noise(0.1, x.len(), 1);
+            x.iter_mut().zip(noise).for_each(|(x, n)| *x += n);
+            let mut rows = written(text);
+            rows.resize(x.len() / 128, row(BLANK, 1.0));
+            (x, rows)
+        };
+        let read = |given: f64, second: (Vec<f32>, Vec<Vec<f32>>)| {
+            let one = clip(first, 1.0, first);
+            let n = one.1.len();
+            let sound = [one.0, second.0, audio("", 0.05)].concat();
+            let rows = [one.1, second.1].concat();
+            let reader = giving(given, 60.0, &calls);
+            let texts = texts_of(true, &reader, &sound, &rows, &[n], End::Stream);
+            assert_eq!(texts[0].trim(), first);
+            texts[1].trim().to_string()
+        };
+        let other = "K DE SP9XYG K";
+        // the last dot of the "Z" is hardly there, and the network writes a "G"
+        assert_eq!(read(0.0, clip(first, 0.2, other)), other);
+        assert_eq!(read(0.5, clip(first, 0.2, other)), first);
+        // another station that is heard well keeps its callsign
+        assert_eq!(read(0.5, clip(other, 1.0, other)), other);
+    }
+
+    /// [`giving`] with the rule for the wrong copies of these callsigns (T67.73), or without it.
+    fn mending(given_copies: bool, calls: &[&str]) -> Arc<SecondReader> {
+        let mut r = Arc::into_inner(giving(0.3, 25.0, calls)).unwrap();
+        r.cfg.given_copies = given_copies;
+        Arc::new(r)
+    }
+
+    /// The rows of a network that is sure of its text.
+    fn sure(text: &str) -> Vec<Vec<f32>> {
+        let rows = written(text);
+        rows.iter().map(|r| row(token(r), 0.99)).collect()
+    }
+
+    #[test]
+    fn a_wrong_copy_of_a_callsign_that_was_given_is_put_right_wherever_the_text_is_cut() {
+        let text = "K DE SP9XYZ SP9XYS K";
+        let calls = ["SP9XYZ"];
+        let loud = [audio(text, 0.05), audio("", 0.05)].concat();
+        let [on, off] = [true, false].map(|on| mending(on, &calls));
+        let whole = "K DE SP9XYZ SP9XYZ K";
+        for (sound, rows) in [(&loud[..], written(text)), (&[], sure(text))] {
+            let read =
+                |r, cuts: &[usize]| texts_of(true, r, sound, &rows, cuts, End::Stream).concat();
+            assert_eq!([read(&off, &[]), read(&on, &[])], [text, whole]);
+            // the start of the word stands on the screen, and is that of the callsign; the last letter is wrong
+            for &cut in &gaps(&rows) {
+                assert_eq!(
+                    [read(&off, &[cut]), read(&on, &[cut])],
+                    [text, whole],
+                    "{cut}"
+                );
+            }
+        }
+        // no conversation at one station
+        let rows = sure(text);
+        assert_eq!(texts_of(false, &on, &[], &rows, &[], End::Stream), [text]);
+        let mut none = Arc::into_inner(mending(true, &calls)).unwrap();
+        none.cfg.given = 0.0;
+        assert_eq!(
+            texts_of(true, &Arc::new(none), &[], &rows, &[], End::Stream),
+            [text]
+        );
+    }
+
+    /// `SP9XYMI` is `SP9XYZ` with a gap too many: one conversation in two parts, wherever the border lies.
+    #[test]
+    fn a_wrong_copy_near_in_its_elements_is_put_right_over_two_parts() {
+        let text = "K DE SP9XYZ SP9XYMI K";
+        let rows = sure(text);
+        let [on, off] = [true, false].map(|on| mending(on, &["SP9XYZ"]));
+        for (i, &cut) in gaps(&rows).iter().enumerate() {
+            let read = |r| texts_of(true, r, &[], &rows, &[cut], End::Stream).concat();
+            // behind the "M", which "SP9XYZ" does not have, and before the end of the word
+            let new = if i == 17 {
+                text
+            } else {
+                "K DE SP9XYZ SP9XYZ K"
+            };
+            assert_eq!([read(&off), read(&on)], [text, new], "{i}");
+        }
+        let read = texts_of(true, &on, &[], &rows, &[], End::Stream);
+        assert_eq!(read, ["K DE SP9XYZ SP9XYZ K"]);
+    }
+
+    #[test]
+    fn the_start_of_a_word_that_stands_on_the_screen_stays_when_it_is_wrong() {
+        let text = "K DE SP9XYZ SP8XYZ K";
+        let rows = sure(text);
+        let on = mending(true, &["SP9XYZ"]);
+        for (i, &cut) in gaps(&rows).iter().enumerate() {
+            let read = texts_of(true, &on, &[], &rows, &[cut], End::Stream).concat();
+            // behind the wrong digit and before the end of the word: nobody knew yet that the word is over
+            let is_known = (14..=16).contains(&i);
+            let new = if is_known {
+                text
+            } else {
+                "K DE SP9XYZ SP9XYZ K"
+            };
+            assert_eq!(read, new, "{i}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_copy_that_comes_again_is_another_station_over_parts_and_silences() {
+        let on = mending(true, &["SP9XYZ"]);
+        let silence = |s: f64| vec![row(BLANK, 1.0); (s / 0.016) as usize];
+        let read = |silence_s: f64| {
+            let mut rows: Vec<Vec<f32>> = Vec::new();
+            let mut cuts = Vec::new();
+            for text in ["DE SP9XYZ K", "DE SP9XYS K", "DE SP9XYS K", "DE SP9XYS K"] {
+                rows.extend(sure(text));
+                cuts.push(rows.len());
+                rows.extend(silence(silence_s));
+                cuts.push(rows.len());
+            }
+            let texts = texts_of(true, &on, &[], &rows, &cuts, End::Stream);
+            texts
+                .iter()
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        assert_eq!(read(5.0), "DE SP9XYZ K|DE SP9XYZ K|DE SP9XYS K|DE SP9XYS K");
+        // another conversation: neither the callsign nor the words are known
+        assert_eq!(
+            read(130.0),
+            "DE SP9XYZ K|DE SP9XYS K|DE SP9XYS K|DE SP9XYS K"
+        );
+        // twice in one part
+        let text = "DE SP9XYZ SP9XYS SP9XYS K";
+        assert_eq!(
+            texts_of(true, &on, &[], &sure(text), &[], End::Stream),
+            [text]
+        );
+        // the first time as the last word of a part, which does not go on
+        let mut rows = sure("DE SP9XYZ SP9XYS");
+        let mut cuts = vec![rows.len()];
+        rows.extend(silence(5.0));
+        cuts.push(rows.len());
+        rows.extend(sure("SP9XYS K"));
+        let texts = texts_of(true, &on, &[], &rows, &cuts, End::Stream);
+        assert_eq!(texts.concat().trim_start(), "DE SP9XYZ SP9XYSSP9XYS K");
+    }
+
+    /// The last word before the silence that ends a transmission is over, but that of a slow station may go on.
+    #[test]
+    fn a_wrong_copy_at_the_end_of_a_transmission_is_put_right() {
+        let on = mending(true, &["SP9XYZ"]);
+        let text = "DE SP9XYZ SP9XYS";
+        let read = |rows: &[Vec<f32>]| {
+            let mut s = Sound::new(Arc::clone(&on), HeardCalls::default(), 1.0);
+            s.in_segments(true);
+            s.in_parts(true);
+            let last = rows.len() as u64 - 1;
+            let job = s.stretch(&rows.concat(), 0, last, End::Silence, &[]);
+            job.read(&row_of(text)).map(|t| decode(&t.tokens))
+        };
+        assert_eq!(read(&sure(text)).as_deref(), Some("DE SP9XYZ SP9XYZ"));
+        assert_eq!(read(&written_slowly(text, 60)), None);
+        // a silence inside the word, which began before it
+        let rows: Vec<Vec<f32>> = written_slowly("DE SP9XYZ SP9XYS K", 60);
+        let mut at = (0..rows.len()).filter(|j| token(&rows[*j]) != BLANK);
+        let digit = at.nth("DE SP9XYZ SP9".len() - 1).unwrap();
+        let cuts = [digit + 1 + END_BLANK_FRAMES as usize];
+        assert!(at.next().unwrap() > cuts[0]);
+        let texts = texts_of(true, &on, &[], &rows, &cuts, End::Stream);
+        assert_eq!(texts, ["DE SP9XYZ SP9", "XYZ K"]);
+        // the same when the silence lies before the last letter, or behind the first one: nothing is lost
+        for n in [5, 1] {
+            let text = "DE SP9XYZ SP9XYZ K";
+            let mut rows = sure(text);
+            let mut at = (0..rows.len()).filter(|j| token(&rows[*j]) != BLANK);
+            let sign = at.nth("DE SP9XYZ ".len() + n - 1).unwrap();
+            rows.splice(sign + 1..sign + 1, vec![row(BLANK, 1.0); 100]);
+            let cuts = [sign + 101];
+            let off = mending(false, &["SP9XYZ"]);
+            let read = |r| texts_of(true, r, &[], &rows, &cuts, End::Stream);
+            assert_eq!(read(&on), read(&off), "{n}");
+        }
+    }
+
+    /// Conversations drawn by chance, with wrong copies, other stations and borders anywhere: with the rule only words change that are one letter off a callsign of the list
+    /// that stands before them, or whose dots and dashes are at most one element off those of such a callsign.
+    #[test]
+    fn only_wrong_copies_of_given_callsigns_change() {
+        let calls = ["SP9XYZ", "K1ABC", "DL2QRS", "OK1VWX", "G4JKL"];
+        let others = [
+            "599", "5NN14", "100W", "THE", "RIG", "K", "BK", "73", "SP5AAA", "ON4UN/P",
+        ];
+        let [on, off] = [true, false].map(|on| mending(on, &calls));
+        let mut rng = cw_core::rng::Rng::from_seed(6773);
+        let mut pick = |n: usize| (rng.f64() * n as f64) as usize;
+        let (mut changed, mut texts, mut far) = (0, 0, 0);
+        for _ in 0..150 {
+            let mut words = Vec::new();
+            for _ in 0..14 {
+                let mut word = calls[pick(2)].to_string();
+                match pick(7) {
+                    0 | 1 => {}
+                    2 => {
+                        let at = pick(word.len());
+                        word.replace_range(at..=at, ["E", "5", "V", "T"][pick(4)]);
+                    }
+                    3 => drop(word.remove(pick(word.len()))),
+                    4 => word.insert(pick(word.len() + 1), 'E'),
+                    // letters that have fallen into two, or run into one
+                    5 => {
+                        let broken = [("Z", "MI"), ("C", "NN"), ("Q", "MA"), ("J", "AM")];
+                        for (one, two) in broken {
+                            word = word.replace(one, two);
+                        }
+                        word = word.replace("SP", "SAE");
+                    }
+                    _ => word = others[pick(others.len())].to_string(),
+                }
+                words.push(word);
+            }
+            let rows = sure(&words.join(" "));
+            let gaps = gaps(&rows);
+            let mut cuts: Vec<usize> = (0..3).map(|_| gaps[pick(gaps.len())]).collect();
+            cuts.sort_unstable();
+            cuts.dedup();
+            let read = |r| texts_of(true, r, &[], &rows, &cuts, End::Stream).concat();
+            let (old, new) = (read(&off), read(&on));
+            texts += usize::from(old != new);
+            let mut new = new.split(' ');
+            let mut given: Vec<&str> = Vec::new();
+            for word in old.split(' ') {
+                let mut now = new.next().unwrap().to_string();
+                if now.len() < word.len() && !given.contains(&word) && word != now {
+                    // a letter at an end that was set apart, or one that is gone
+                    let apart = [&word[..word.len() - 1], &word[1..]];
+                    let is_apart = apart.iter().any(|w| given.contains(w));
+                    if is_apart {
+                        now += new.next().unwrap();
+                        assert_eq!(now, word, "{old}");
+                        changed += 1;
+                        continue;
+                    }
+                }
+                if now != word {
+                    changed += 1;
+                    let tokens = [word, now.as_str()].map(|w| encode(w).unwrap());
+                    assert!(given.contains(&now.as_str()), "{word} {now}: {old}");
+                    // one letter off, or else at most one dot or dash
+                    if !super::super::glued::is_near(&tokens[0], &tokens[1]) {
+                        far += 1;
+                        let [a, b] = tokens.map(|w| {
+                            w.iter()
+                                .map(|t| cw_core::morse::pattern(*t).unwrap())
+                                .collect::<String>()
+                        });
+                        let (a, b) = (a.as_bytes(), b.as_bytes());
+                        assert!(
+                            a == b || super::super::glued::is_near(a, b),
+                            "{word} {now}: {old}"
+                        );
+                    }
+                    assert!(!calls.contains(&word), "{word} {now}: {old}");
+                }
+                given.extend(calls.iter().filter(|c| **c == word));
+            }
+            assert_eq!(new.next(), None, "{old}");
+        }
+        assert!(
+            changed > 300 && texts > 100 && far > 20,
+            "{changed} {texts} {far}"
+        );
+    }
+
+    /// A callsign that was put right does not count as given once more, wherever the text is cut: with six others behind it, it is forgotten.
+    #[test]
+    fn a_callsign_that_was_put_right_is_no_new_evidence() {
+        let names: Vec<String> = (1..8).map(|n| format!("SP{n}XYZ")).collect();
+        let calls: Vec<&str> = names.iter().map(String::as_str).collect();
+        let reader = mending(true, &calls);
+        let given = |rows: &[Vec<f32>], cuts: &[usize]| {
+            told_of(true, &reader, &[], rows, cuts, End::Stream).1.given
+        };
+        let node = |n: usize| reader.calls.node_of(&encode(calls[n]).unwrap()).unwrap();
+        // one letter off the first callsign alone
+        let rows = sure("SP1XYZ SP2XYZ SP1XYS");
+        assert_eq!(given(&rows, &[]), [0, 1].map(node));
+        for &cut in &gaps(&rows) {
+            assert_eq!(given(&rows, &[cut]), [0, 1].map(node), "{cut}");
+        }
+    }
+
+    /// The reading has taken the last letter of a word, and the network writes it with the next part: it comes once, although the word was put right.
+    #[test]
+    fn a_letter_that_the_network_writes_late_comes_once_behind_a_word_that_was_put_right() {
+        let [_, mut late] = two_parts("SP9XYS TU", 4, true, true);
+        // the reading has the letter at the time at which the network writes it
+        let before = Tail {
+            written_s: late.letters[0].1,
+            dot_s: 0.048,
+            word: row_of("SP9XYZ"),
+            ..late.before.clone()
+        };
+        let text = row_of("S TU");
+        let twice = |job: &mut Job, as_read: &str| {
+            let mut tail = before.clone();
+            tail.seen.as_read = row_of(as_read);
+            job.known = OnceCell::from(tail);
+            job.twice(&text)
+        };
+        assert_eq!(twice(&mut late, ""), 0);
+        assert_eq!(twice(&mut late, "SP9XYS"), 1);
+    }
+
+    /// [`mending`] with the rule for the callsigns of a slow hand (T67.74), or without it: `active` are on the air these weeks, all of `calls` are in the list.
+    fn joining(slow_calls: bool, active: &[&str], calls: &[&str]) -> Arc<SecondReader> {
+        let mut r = Arc::into_inner(mending(true, calls)).unwrap();
+        // the rule for short gaps (T67.59) would take a part of them away
+        (r.cfg.slow_calls, r.cfg.call_spaces) = (slow_calls, false);
+        let tree = super::super::CallTree::new(calls.iter().copied());
+        r.calls = Arc::new(tree.with_active(active.iter().copied()));
+        Arc::new(r)
+    }
+
+    /// The rows of a network that is sure of a slow hand: each word with the time from the last letter of the one before to its first one (s), and between them a space.
+    fn typed_by(words: &[(f64, &str)]) -> Vec<Vec<f32>> {
+        let mut rows = vec![row(BLANK, 1.0); 40];
+        let blank = |n: usize| vec![row(BLANK, 1.0); n];
+        for (k, (gap_s, word)) in words.iter().enumerate() {
+            if k > 0 {
+                let gap = (gap_s / 0.016).round() as usize;
+                rows.extend(blank(19));
+                rows.push(row(SPACE, 0.99));
+                rows.extend(blank(gap - 21));
+            }
+            for (i, t) in row_of(word).into_iter().enumerate() {
+                rows.extend(blank(if i > 0 { 24 } else { 0 }));
+                rows.push(row(t, 0.99));
+            }
+        }
+        rows.extend(blank(60));
+        rows
+    }
+
+    /// The texts of a channel whose rows are cut at `cuts` and by every silence that ends a transmission, and what they tell about their borders.
+    fn overs_of(
+        reader: &Arc<SecondReader>,
+        sound: &[f32],
+        rows: &[Vec<f32>],
+        cuts: &[usize],
+    ) -> Vec<(String, Border)> {
+        let mut s = Sound::new(Arc::clone(reader), HeardCalls::default(), 1.0);
+        s.in_segments(true);
+        s.in_parts(true);
+        s.push(sound, 600.0, Some(0));
+        overs_with(s, rows, cuts)
+    }
+
+    /// The same for a channel that has its sound.
+    fn overs_with(mut s: Sound, rows: &[Vec<f32>], cuts: &[usize]) -> Vec<(String, Border)> {
+        let is_blank = |j: usize| token(&rows[j]) == BLANK;
+        let (mut out, mut from) = (Vec::new(), None);
+        let mut blanks = 0;
+        for j in 0..rows.len() {
+            blanks = if is_blank(j) { blanks + 1 } else { 0 };
+            let Some(first) = from else {
+                match blanks {
+                    0 => from = Some(j),
+                    _ => s.keep(&rows[j], j as u64),
+                }
+                continue;
+            };
+            let end = if j + 1 == rows.len() {
+                End::Stream
+            } else if blanks as u64 >= END_BLANK_FRAMES {
+                End::Silence
+            } else if cuts.contains(&(j + 1)) {
+                let next = (j + 1..rows.len()).find(|k| !is_blank(*k)).unwrap();
+                End::Inside(Some((next as u64, token(&rows[next]))))
+            } else {
+                continue;
+            };
+            let part = rows[first..=j].concat();
+            let later = match end {
+                End::Inside(_) => rows[j + 1..(j + 41).min(rows.len())].concat(),
+                _ => Vec::new(),
+            };
+            let job = s.stretch(&part, first as u64, j as u64, end, &later);
+            let network: Vec<u8> = (super::written(&part, 0, 1.0).iter())
+                .map(|c| c.token)
+                .collect();
+            let told = job.read_now(&network);
+            let text = told.text.map_or(network, |t| t.tokens);
+            out.push((decode(&text), told.border));
+            from = matches!(end, End::Inside(_)).then_some(j + 1);
+        }
+        out
+    }
+
+    /// The same as one text.
+    fn whole_of(reader: &Arc<SecondReader>, rows: &[Vec<f32>], cuts: &[usize]) -> String {
+        let texts = overs_of(reader, &[], rows, cuts);
+        texts.iter().map(|t| t.0.as_str()).collect()
+    }
+
+    /// Whether the callsign `pieces` of `text` is put together when the text is cut behind its sign `i`: not when the space inside is given before all pieces have come, also
+    /// by itself between that border and a silence (`silent` = one comes between the pieces); a border right before a silence does not occur.
+    fn is_in_time(text: &str, pieces: &str, silent: bool, i: usize) -> bool {
+        let from = text.find(pieces).unwrap();
+        let second = from + pieces.find(' ').unwrap() + 1;
+        !(second..from + pieces.len() - 1).contains(&i)
+            && !(silent && i < second && i + 2 >= second)
+    }
+
+    #[test]
+    fn a_callsign_that_a_slow_hand_cuts_is_whole_in_one_text_and_over_every_border() {
+        let calls = ["SP9XYZ"];
+        let [on, off] = [true, false].map(|on| joining(on, &calls, &calls));
+        for (cut_up, pieces) in [
+            ("SP 9XYZ", &["SP", "9XYZ"][..]),
+            ("SP9 XYZ", &["SP9", "XYZ"]),
+            ("S P 9 XYZ", &["S", "P", "9", "XYZ"]),
+            ("SP9XY Z", &["SP9XY", "Z"]),
+        ] {
+            // the space comes 0.3 s after the letter, and the silence begins there: from 1.8 s on it ends the transmission
+            for gap_s in [0.9, 1.4, 1.9] {
+                let mut words = vec![(0.0, "K"), (0.9, "DE")];
+                words.extend(pieces.iter().map(|w| (gap_s, *w)));
+                words.push((0.9, "K"));
+                let rows = typed_by(&words);
+                let was = format!("K DE {cut_up} K");
+                assert_eq!(whole_of(&off, &rows, &[]), was);
+                // over two silences the first space stands on the screen before the last piece comes
+                let is_late = gap_s > 1.8 && pieces.len() > 2;
+                let whole = if is_late { &was } else { "K DE SP9XYZ K" };
+                assert_eq!(whole_of(&on, &rows, &[]), whole, "{was} {gap_s}");
+                for (i, cut) in gaps(&rows).into_iter().enumerate() {
+                    assert_eq!(whole_of(&off, &rows, &[cut]), was);
+                    let read = whole_of(&on, &rows, &[cut]);
+                    let want = match is_in_time(&was, cut_up, gap_s > 1.8, i) {
+                        true => whole,
+                        false => &was,
+                    };
+                    assert_eq!(read, want, "{gap_s} {i}");
+                }
+            }
+        }
+    }
+
+    /// `K DE SP 9XYZ K` at 24 WPM with `more` steps of 2 ms between the pieces: the steps of the key, where the second piece begins, and the rows of the network.
+    fn keyed_in_pieces(more: usize) -> (Vec<bool>, usize, Vec<Vec<f32>>) {
+        let (mut key, mut marks) = (Vec::new(), Vec::<(usize, usize)>::new());
+        let mut second = 0;
+        for word in ["K DE", "SP", "9XYZ", "K"] {
+            let (own, m) = keyed(word, 25);
+            let from = m[0].0;
+            let gap = if word == "9XYZ" { more } else { 7 * 25 };
+            let begin = marks.last().map_or(from, |last| last.1 + gap);
+            if word == "9XYZ" {
+                second = begin;
+            }
+            key.resize(begin, false);
+            key.extend(&own[from..m[m.len() - 1].1]);
+            marks.extend(m.iter().map(|x| (x.0 - from + begin, x.1 - from + begin)));
+        }
+        key.resize(key.len() + 600, false);
+        let rows = written_after("K DE SP 9XYZ K", &marks, 25, [3.1, 3.1, 6.0]);
+        (key, second, rows)
+    }
+
+    #[test]
+    fn a_reading_puts_a_callsign_that_a_slow_hand_cuts_together() {
+        let calls = ["SP9XYZ"];
+        let [on, off] = [true, false].map(|on| joining(on, &calls, &calls));
+        // from the one letter to the other as the network writes them it is 0.85 s more
+        for more in [300, 500] {
+            let (key, _, rows) = keyed_in_pieces(more);
+            let sound = sound_of(&key, 0.03, 21);
+            let read = |r: &Arc<SecondReader>, cuts: &[usize]| {
+                let texts = overs_of(r, &sound, &rows, cuts);
+                texts.iter().map(|t| t.0.as_str()).collect::<String>()
+            };
+            assert_eq!(read(&off, &[]), "K DE SP 9XYZ K", "{more}");
+            assert_eq!(read(&on, &[]), "K DE SP9XYZ K", "{more}");
+            for (i, cut) in gaps(&rows).into_iter().enumerate() {
+                let read = read(&on, &[cut]);
+                match is_in_time("K DE SP 9XYZ K", "SP 9XYZ", more > 400, i) {
+                    true => assert_eq!(read, "K DE SP9XYZ K", "{more} {i}"),
+                    false => assert_eq!(read.replace(' ', ""), "KDESP9XYZK", "{more} {i}"),
+                }
+            }
+        }
+    }
+
+    /// A station that comes at another tone goes on with no word of the one before.
+    #[test]
+    fn a_piece_at_another_tone_is_of_another_station() {
+        let on = joining(true, &["SP9XYZ"], &["SP9XYZ"]);
+        let (key, second, rows) = keyed_in_pieces(500);
+        for (hz, want) in [(603.0, "K DE SP9XYZ K"), (620.0, "K DE SP 9XYZ K")] {
+            let mut s = Sound::new(Arc::clone(&on), HeardCalls::default(), 1.0);
+            s.in_segments(true);
+            s.in_parts(true);
+            let sound = |part: &[bool], hz: f64, seed: u64| -> Vec<f32> {
+                let n = part.len() * 16;
+                let noise = cw_testkit::noise(0.03, n, seed);
+                let tone = cw_testkit::tone(hz, 0.1, n);
+                (noise.iter().zip(tone).enumerate())
+                    .map(|(i, (n, t))| n + if part[i / 16] { t } else { 0.0 })
+                    .collect()
+            };
+            let at = second - 50;
+            s.push(&sound(&key[..at], 600.0, 1), 600.0, Some(0));
+            s.push(&sound(&key[at..], hz, 2), hz, Some(0));
+            let texts = overs_with(s, &rows, &[]);
+            let text: String = texts.iter().map(|t| t.0.as_str()).collect();
+            assert_eq!(text, want, "{hz}");
+        }
+    }
+
+    /// Each of these texts stays as it is, wherever it is cut, and none loses a space.
+    #[test]
+    fn other_words_of_a_slow_hand_stay_apart() {
+        let calls = [
+            "SP9XYZ", "SP9X", "K1ABC", "TU5QRS", "ON4THE", "DE4ON", "SM7IN", "G4JKL", "OK73DX",
+        ];
+        let active = [
+            "SP9X", "K1ABC", "TU5QRS", "ON4THE", "DE4ON", "SM7IN", "OK73DX",
+        ];
+        let on = joining(true, &active, &calls);
+        for text in [
+            // only in the list, and not given before
+            "K DE SP9 XYZ K",
+            "K DE G4 JKL K",
+            // four signs
+            "K DE SP 9X K",
+            // a word that is sent beside a callsign
+            "K TU 5QRS K",
+            "K DE 4ON K",
+            "K OK 73 DX K",
+            // ordinary words and numbers alone
+            "K ON 4 THE K",
+            // no callsign of the list
+            "K DE SM7 ABC K",
+            // more than four pieces
+            "K O K7 3 D X K",
+        ] {
+            let words: Vec<(f64, &str)> = text.split(' ').map(|w| (1.2, w)).collect();
+            let rows = typed_by(&words);
+            assert_eq!(whole_of(&on, &rows, &[]), text);
+            for cut in gaps(&rows) {
+                assert_eq!(whole_of(&on, &rows, &[cut]), text, "{cut}");
+            }
+            let words: Vec<(f64, &str)> = text.split(' ').map(|w| (1.9, w)).collect();
+            assert_eq!(whole_of(&on, &typed_by(&words), &[]), text);
+        }
+        // a piece that is a callsign itself
+        let calls = ["K1ABC", "K1ABCD"];
+        let on = joining(true, &calls, &calls);
+        for gap_s in [1.2, 1.9] {
+            let rows = typed_by(&[(0.0, "DE"), (gap_s, "K1ABC"), (gap_s, "D"), (gap_s, "K")]);
+            assert_eq!(whole_of(&on, &rows, &[]), "DE K1ABC D K");
+        }
+    }
+
+    /// A callsign that is not on the air these weeks counts when the conversation has given it.
+    #[test]
+    fn a_callsign_that_was_given_before_is_put_together() {
+        let calls = ["SP9XYZ", "SP9ABC"];
+        let [on, off] = [true, false].map(|on| joining(on, &[], &calls));
+        for gap_s in [1.2, 1.9] {
+            let read = |r: &Arc<SecondReader>, words: &[&str], cut: Option<usize>| {
+                let words: Vec<(f64, &str)> = words.iter().map(|w| (gap_s, *w)).collect();
+                let rows = typed_by(&words);
+                let cuts: Vec<usize> = cut.iter().map(|k| gaps(&rows)[*k]).collect();
+                whole_of(r, &rows, &cuts)
+            };
+            let words = ["DE", "SP9XYZ", "SP9", "XYZ", "K"];
+            for cut in std::iter::once(None).chain((0..16).map(Some)) {
+                assert_eq!(read(&off, &words, cut), "DE SP9XYZ SP9 XYZ K");
+                let is_whole =
+                    cut.is_none_or(|i| is_in_time(&words.join(" "), "SP9 XYZ", gap_s > 1.8, i));
+                let want = match is_whole {
+                    true => "DE SP9XYZ SP9XYZ K",
+                    false => "DE SP9XYZ SP9 XYZ K",
+                };
+                assert_eq!(read(&on, &words, cut), want, "{cut:?}");
+                // another one
+                let words = ["DE", "SP9XYZ", "SP9", "ABC", "K"];
+                assert_eq!(read(&on, &words, cut), "DE SP9XYZ SP9 ABC K");
+            }
+            // it is given only later
+            let words = ["DE", "SP9", "XYZ", "SP9XYZ", "K"];
+            assert_eq!(read(&on, &words, None), "DE SP9 XYZ SP9XYZ K");
+        }
+    }
+
+    /// `I`, `A` or `5` at a border keeps its space, which would come and go on the screen in every other sentence, but where a callsign is likely.
+    #[test]
+    fn an_ordinary_word_at_a_border_goes_on_only_where_a_callsign_is_likely() {
+        let calls = ["ON4XYZ", "ONA4XYZ", "K1ABC"];
+        let [on, off] = [true, false].map(|on| joining(on, &calls, &calls));
+        for (before, rest, is_likely) in [
+            ("DE", "A4XYZ", true),
+            ("K1ABC", "A4XYZ", true),
+            ("HR", "A4XYZ", false),
+            ("K", "A4XYZ", false),
+            // a digit comes next, which nobody knows before a silence
+            ("HR", "4XYZ", true),
+        ] {
+            let words = ["K", before, "ON", rest, "K"];
+            for gap_s in [1.2, 1.9] {
+                let rows = typed_by(&words.map(|w| (gap_s, w)));
+                let text = words.join(" ");
+                let whole = format!("K {before} ON{rest} K");
+                assert_eq!(whole_of(&off, &rows, &[]), text);
+                // in one text it is one, over a border or a silence where it is likely
+                let is_one = gap_s < 1.8 || is_likely && before != "HR";
+                assert_eq!(
+                    whole_of(&on, &rows, &[]),
+                    if is_one { whole.clone() } else { text.clone() }
+                );
+                // right after the space, and right before it
+                let space = text.find(&format!(" {rest}")).unwrap();
+                for at in [space - 1, space] {
+                    let read = whole_of(&on, &rows, &[gaps(&rows)[at]]);
+                    if gap_s < 1.8 {
+                        let is_one = is_likely || at < space;
+                        assert_eq!(
+                            read,
+                            if is_one { whole.clone() } else { text.clone() },
+                            "{text} {at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two seconds from letter to letter are the longest; a new line, a cut of the sound and another station keep the words apart.
+    #[test]
+    fn a_long_gap_a_new_line_and_another_station_keep_the_pieces_apart() {
+        let calls = ["SP9XYZ"];
+        let on = joining(true, &calls, &calls);
+        let texts = |gap_s: f64| {
+            let rows = typed_by(&[(0.0, "K"), (0.9, "DE"), (0.9, "SP"), (gap_s, "9XYZ")]);
+            overs_of(&on, &[], &rows, &[])
+        };
+        let all = |t: &[(String, Border)]| t.iter().map(|t| t.0.as_str()).collect::<String>();
+        assert_eq!(all(&texts(1.98)), "K DE SP9XYZ");
+        let late = texts(2.1);
+        assert_eq!(late.len(), 2);
+        assert_eq!(all(&late), "K DE SP 9XYZ");
+        assert!(!late[1].1.joined);
+        assert_eq!(all(&texts(4.0)), "K DE SP 9XYZ");
+        // the same border, with what lies between the texts changed
+        let rows = typed_by(&[(0.0, "DE"), (0.9, "SP"), (1.9, "9XYZ"), (0.9, "K")]);
+        let read = |change: &dyn Fn(&mut Job)| {
+            let mut s = Sound::new(Arc::clone(&on), HeardCalls::default(), 1.0);
+            s.in_segments(true);
+            s.in_parts(true);
+            let at: Vec<usize> = (0..rows.len())
+                .filter(|j| token(&rows[*j]) != BLANK)
+                .collect();
+            let (last, next) = (at[5] + END_BLANK_FRAMES as usize, at[6]);
+            assert_eq!(token(&rows[at[5]]), SPACE);
+            let mut out = Vec::new();
+            for (k, [a, b], end) in [
+                (0, [0, last], End::Silence),
+                (1, [next, rows.len() - 1], End::Stream),
+            ] {
+                let part = rows[a..=b].concat();
+                let network: Vec<u8> = (super::written(&part, 0, 1.0).iter())
+                    .map(|c| c.token)
+                    .collect();
+                let mut job = s.stretch(&part, a as u64, b as u64, end, &[]);
+                if k == 1 {
+                    change(&mut job);
+                }
+                let told = job.read_now(&network);
+                let text = told.text.map_or(network, |t| t.tokens);
+                out.push((decode(&text), told.border));
+            }
+            out
+        };
+        let same = read(&|_| ());
+        assert_eq!(all(&same), "DE SP9XYZ K");
+        assert!(same[0].1.open_s.is_some() && same[1].1.joined);
+        let apart: [&dyn Fn(&mut Job); 2] =
+            [&|job| job.same_line = false, &|job| job.was_cut = true];
+        for (k, change) in apart.into_iter().enumerate() {
+            let read = read(change);
+            assert_eq!(all(&read), "DE SP 9XYZ K", "{k}");
+            assert!(!read[1].1.joined);
+        }
+    }
+
+    /// Only a conversation at one station has the rule, with the spaces of callsigns or without them.
+    #[test]
+    fn the_callsigns_of_a_slow_hand_are_of_a_conversation_alone() {
+        let calls = ["SP9XYZ"];
+        let rows = typed_by(&[(0.0, "DE"), (1.2, "SP"), (1.2, "9XYZ"), (1.2, "K")]);
+        let on = joining(true, &calls, &calls);
+        assert_eq!(
+            texts_of(false, &on, &[], &rows, &[], End::Stream),
+            ["DE SP 9XYZ K"]
+        );
+        let with = |change: &dyn Fn(&mut SecondReader)| {
+            let mut r = Arc::into_inner(joining(true, &calls, &calls)).unwrap();
+            change(&mut r);
+            whole_of(&Arc::new(r), &rows, &[])
+        };
+        assert_eq!(with(&|r| r.cfg.call_spaces = true), "DE SP9XYZ K");
+        assert_eq!(with(&|r| r.cfg.given = 0.0), "DE SP9XYZ K");
+        assert_eq!(with(&|r| r.cfg.by_hand = false), "DE SP 9XYZ K");
+        assert_eq!(with(&|r| r.talk = None), "DE SP 9XYZ K");
+    }
+
+    /// The pieces are no wrong copies of the callsign, and a callsign that was put together is not given: no letter changes for it.
+    #[test]
+    fn the_pieces_of_a_callsign_are_no_wrong_copies_of_it() {
+        let calls = ["SP9XYZ"];
+        let on = joining(true, &calls, &calls);
+        let words = ["DE", "SP9XYZ", "SP9", "XYZ", "SP9XYS", "SP9XY", "Z", "K"];
+        for gap_s in [1.2, 1.9] {
+            let rows = typed_by(&["DE", "SP9", "XYZ", "SP9XYS", "K"].map(|w| (gap_s, w)));
+            for cut in std::iter::once(None).chain(gaps(&rows).into_iter().map(Some)) {
+                let read = whole_of(&on, &rows, cut.as_slice());
+                assert!(read.ends_with(" SP9XYS K"), "{read}");
+            }
+            let words: Vec<(f64, &str)> = words.iter().map(|w| (gap_s, *w)).collect();
+            let rows = typed_by(&words);
+            let want = "DE SP9XYZ SP9XYZ SP9XYZ SP9XYZ K";
+            assert_eq!(whole_of(&on, &rows, &[]), want);
+            for (i, cut) in gaps(&rows).into_iter().enumerate() {
+                let text = "DE SP9XYZ SP9 XYZ SP9XYS SP9XY Z K";
+                if ["SP9 XYZ", "SP9XY Z"]
+                    .iter()
+                    .all(|p| is_in_time(text, p, gap_s > 1.8, i))
+                {
+                    assert_eq!(whole_of(&on, &rows, &[cut]), want, "{i}");
+                }
+            }
+        }
+    }
+
+    /// Conversations drawn by chance, cut anywhere: with the rule the texts without their spaces are the same, no space is new, and each one that is gone stood in a callsign
+    /// of the list.
+    #[test]
+    fn a_slow_hand_loses_only_spaces_inside_callsigns() {
+        let calls = ["SP9XYZ", "K1ABC", "DL2QRS", "OK1VWX", "G4JKL", "SP9XY"];
+        let [on, off] = [true, false].map(|on| joining(on, &calls[..4], &calls));
+        let words = ["DE", "K", "UR", "RST", "599", "THE", "ON", "TU", "E", "5"];
+        let mut rng = cw_core::rng::Rng::from_seed(6774);
+        let (mut joined, mut texts, mut doubled) = (0, 0, 0);
+        for _ in 0..400 {
+            let mut line: Vec<(f64, String)> = Vec::new();
+            for _ in 0..4 {
+                let gap_s = 0.6 + 2.0 * rng.f64();
+                if rng.f64() < 0.5 {
+                    let word = words[(rng.f64() * words.len() as f64) as usize];
+                    line.push((gap_s, word.to_string()));
+                    continue;
+                }
+                let call = calls[(rng.f64() * calls.len() as f64) as usize];
+                let at = 1 + (rng.f64() * (call.len() - 1) as f64) as usize;
+                line.push((gap_s, call[..at].to_string()));
+                line.push((0.6 + 1.6 * rng.f64(), call[at..].to_string()));
+            }
+            let line: Vec<(f64, &str)> = line.iter().map(|w| (w.0, w.1.as_str())).collect();
+            let rows = typed_by(&line);
+            let gaps = gaps(&rows);
+            let cuts: Vec<usize> = gaps.into_iter().filter(|_| rng.f64() < 0.15).collect();
+            let [with, without] = [&on, &off].map(|r| whole_of(r, &rows, &cuts));
+            if with.replace(' ', "") != without.replace(' ', "") {
+                // T67.73 alone has completed a piece whose last letter came in the next text, and written that letter twice
+                let sent: String = line.iter().map(|w| w.1).collect();
+                assert_eq!(with.replace(' ', ""), sent, "{cuts:?} {without}");
+                doubled += 1;
+                continue;
+            }
+            // each word of the one is a word of the other, or some of its words that are a callsign together
+            let mut own = without.split(' ').filter(|w| !w.is_empty());
+            for word in with.split(' ').filter(|w| !w.is_empty()) {
+                let (mut pieces, mut n) = (String::new(), 0);
+                while pieces.len() < word.len() {
+                    pieces += own.next().unwrap();
+                    n += 1;
+                }
+                assert_eq!(pieces, word, "{with} | {without}");
+                assert!(n == 1 || calls.contains(&word), "{with} | {without}");
+                joined += usize::from(n > 1);
+            }
+            texts += usize::from(with != without);
+        }
+        assert!(joined > 200 && texts > 150, "{joined} {texts}");
+        assert!(doubled <= 2, "{doubled}");
+    }
+
+    #[test]
+    fn a_callsign_that_the_border_of_two_parts_cuts_gets_its_space() {
+        let text = "K 73DESP9XYZ K";
+        let sound = [audio(text, 0.05), audio("", 0.05)].concat();
+        let rows = written(text);
+        let [with, without] = [true, false].map(|on| talking(on, &["SP9XYZ"]));
+        for (k, &cut) in gaps(&rows).iter().enumerate() {
+            let read = |r: &Arc<SecondReader>| {
+                texts_of(true, r, &sound, &rows, &[cut], End::Stream).concat()
+            };
+            let (new, old) = (read(&with), read(&without));
+            // only spaces change
+            assert_eq!(new.replace(' ', ""), old.replace(' ', ""), "{k}");
+            // the first part ends inside the callsign: after "DES" and "DESP", which may be the start of "DESPITE", nobody knows yet
+            let [had, has] = match k {
+                6 | 7 => [text, text],
+                8 | 9 => [text, "K 73 DE SP9XYZ K"],
+                _ => ["K 73DE SP9XYZ K"; 2],
+            };
+            assert_eq!([old.as_str(), new.as_str()], [had, has], "{k}");
+        }
+    }
+
+    /// In the mode of many channels the text of a conversation gets the spaces of a general call (T67.61), but no callsign is put together that a
+    /// slow hand has cut (T67.74): that needs one station to be heard.
+    #[test]
+    fn one_of_many_channels_divides_a_glued_call_and_leaves_a_cut_callsign() {
+        let reader = joining(true, &["SP9XYZ"], &["SP9XYZ"]);
+        let rows = typed_by(&[(0.0, "CQCQCQDE"), (0.8, "SP"), (1.3, "9XYZ")]);
+        for (many, want) in [(false, "CQ CQ CQ DE SP9XYZ"), (true, "CQ CQ CQ DE SP 9XYZ")] {
+            let mut s = Sound::new(Arc::clone(&reader), HeardCalls::default(), 1.0);
+            s.in_segments(true);
+            s.in_parts(true);
+            s.one_of_many(many);
+            let texts = overs_with(s, &rows, &[]);
+            let text: String = texts.iter().map(|t| t.0.as_str()).collect();
+            assert_eq!(text, want, "{many}");
+        }
+    }
+
+    /// A general call in one go (T67.61), also when the border of two parts cuts it: only spaces change.
+    #[test]
+    fn a_general_call_that_was_sent_in_one_go_gets_its_spaces_wherever_the_text_is_cut() {
+        let text = "CQCQCQDE K";
+        let sound = [audio(text, 0.05), audio("", 0.05)].concat();
+        let rows = written(text);
+        // the network is sure of its text, and nobody has its sound
+        let sure: Vec<_> = rows.iter().map(|r| row(token(r), 0.99)).collect();
+        let [with, without] = [true, false].map(|on| {
+            let mut r = Arc::into_inner(talking(true, &["SP9XYZ"])).unwrap();
+            r.cfg.general_calls = on;
+            Arc::new(r)
+        });
+        for (sound, rows) in [(&sound[..], &rows), (&[], &sure)] {
+            for (k, &cut) in gaps(rows).iter().enumerate() {
+                let read = |r| texts_of(true, r, sound, rows, &[cut], End::Stream).concat();
+                assert_eq!(read(&without), text, "{k}");
+                assert_eq!(read(&with), "CQ CQ CQ DE K", "{k}");
+            }
+        }
+    }
+
+    /// The list of ordinary words is English: in another language a cut word that begins with `DE` is no callsign without its digit.
+    #[test]
+    fn a_foreign_word_that_the_border_of_two_parts_cuts_stays_whole() {
+        let read = |knows_foreign: bool, text: &str, cut: &str| {
+            // the network is sure of its text, and nobody has its sound
+            let mut rows = written(text);
+            for r in &mut rows {
+                *r = row(token(r), 0.99);
+            }
+            let r = talking(true, &["K1ABC"]);
+            if knows_foreign {
+                let table = Arc::new(cw_lang::CharTable::every_letter());
+                assert!(r.learn_foreign(table).unwrap());
+            }
+            // behind the last space, and behind its end
+            let at = [cut.rfind(' ').unwrap(), cut.len() - 1];
+            let cuts = at.map(|n| gaps(&rows)[n]);
+            texts_of(true, &r, &[], &rows, &cuts, End::Stream).concat()
+        };
+        let text = "DZIEN DOBRY DZIEN DOBRY DEKUJI K";
+        let cut = "DZIEN DOBRY DZIEN DOBRY DEK";
+        assert_eq!(read(true, text, cut), text);
+        // the same text while the language is not known: it is read as an English one
+        assert_eq!(read(false, text, cut), text.replace("DEKUJI", "DE KUJI"));
+        let text = "DZIEN DOBRY DZIEN DOBRY DEK1ABC K";
+        let cut = "DZIEN DOBRY DZIEN DOBRY DEK1";
+        assert_eq!(read(true, text, cut), text.replace("DEK1", "DE K1"));
+    }
+
+    #[test]
+    fn a_word_that_the_borders_of_the_parts_cut_twice_gets_its_spaces() {
+        let text = "K SP9XYZDEK1ABCDEK1ABC K";
+        // the network is sure of its text, and nobody has its sound: so no reading hears the start of the word again
+        let mut rows = written(text);
+        for r in &mut rows {
+            *r = row(token(r), 0.99);
+        }
+        let [with, without] = [true, false].map(|on| talking(on, &["SP9XYZ", "K1ABC"]));
+        let gaps = gaps(&rows);
+        let (mut n, mut free, mut before) = (0, 0, 0);
+        for (i, &one) in gaps.iter().enumerate() {
+            for &two in &gaps[i + 1..] {
+                let read = |r| texts_of(true, r, &[], &rows, &[one, two], End::Stream).concat();
+                let (new, old) = (read(&with), read(&without));
+                assert_eq!(new.replace(' ', ""), old.replace(' ', ""));
+                let is_free = |t: &str| t == "K SP9XYZ DE K1ABC DE K1ABC K";
+                n += 1;
+                free += usize::from(is_free(&new));
+                before += usize::from(is_free(&old));
+            }
+        }
+        // a border right behind the first letters of a piece stays without its space: nobody knew yet what they were
+        assert!(before < n / 20 && free > n / 2, "{before} {free} {n}");
+    }
+
+    #[test]
+    fn a_callsign_that_a_space_has_cut_is_whole_also_over_the_border_of_two_parts() {
+        // the network is sure of its text, and nobody has its sound
+        let read = |on: bool, text: &str, pause: usize, before_space: bool| {
+            let mut rows = written_with(text, 0.24);
+            for r in &mut rows {
+                *r = row(token(r), 0.99);
+            }
+            let space = rows.iter().rposition(|r| token(r) == SPACE).unwrap();
+            let cut = if before_space { space - 1 } else { space + 1 };
+            rows.splice(space + 1..space + 1, vec![row(BLANK, 1.0); pause]);
+            texts_of(
+                true,
+                &talking(on, &["SP9XYZ"]),
+                &[],
+                &rows,
+                &[cut],
+                End::Stream,
+            )
+        };
+        assert_eq!(read(true, "DE SP9 XYZ", 0, true), ["DE SP9", "XYZ"]);
+        assert_eq!(read(false, "DE SP9 XYZ", 0, true), ["DE SP9", " XYZ"]);
+        // the space stands in the text before: it stays
+        assert_eq!(read(true, "DE SP9 XYZ", 0, false), ["DE SP9 ", "XYZ"]);
+        // no callsign of the list, and a silence that ends a transmission
+        assert_eq!(read(true, "DE SP9 XYA", 0, true), ["DE SP9", " XYA"]);
+        assert_eq!(read(true, "DE SP9 XYZ", 100, true), ["DE SP9", " XYZ"]);
+        // within one part
+        let whole = |on: bool, text: &str| {
+            let mut rows = written_with(text, 0.24);
+            for r in &mut rows {
+                *r = row(token(r), 0.99);
+            }
+            texts_of(
+                true,
+                &talking(on, &["SP9XYZ"]),
+                &[],
+                &rows,
+                &[],
+                End::Stream,
+            )
+            .concat()
+        };
+        assert_eq!(whole(true, "DE SP 9XYZ K"), "DE SP9XYZ K");
+        assert_eq!(whole(false, "DE SP 9XYZ K"), "DE SP 9XYZ K");
+        assert_eq!(whole(true, "BK?DESP9XYZ K"), "BK? DE SP9XYZ K");
     }
 
     #[test]

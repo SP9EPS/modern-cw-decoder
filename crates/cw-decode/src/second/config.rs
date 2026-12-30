@@ -80,6 +80,16 @@ pub struct SecondConfig {
     pub heard: f64,
     /// and the last ones of the same channel.
     pub heard_here: f64,
+    /// How many times as likely the next callsign of a conversation is one of the last ones that its own text has as any other one of the list (T67.60; 0 = the rule is
+    /// off). Only [`SecondConfig::by_hand`],
+    pub given: f64,
+    /// and only callsigns of which every letter has at least this evidence (nats).
+    pub given_evidence: f64,
+    /// Whether a word that is one sign off such a callsign becomes it (T67.73), a wrong copy of what the station has sent before. Only with [`SecondConfig::given`].
+    pub given_copies: bool,
+    /// Whether a callsign that a slow hand has cut by long gaps is put together (T67.74), also over a silence; it does not depend on `call_spaces`. Only
+    /// [`SecondConfig::by_hand`].
+    pub slow_calls: bool,
     /// Cost of a sign that lost its start (nats) at the start of a transmission,
     pub cut: f64,
     /// and how much more it costs in any other word.
@@ -88,6 +98,11 @@ pub struct SecondConfig {
     pub cut_share: f64,
     /// Whether a callsign and what is sent next to it, written as one word, become words of their own.
     pub divide: bool,
+    /// Whether a conversation knows more about the spaces beside a callsign and inside it (T67.59): of a word that the border of two parts cuts, too. Only
+    /// [`SecondConfig::by_hand`]. Off also in [`SecondConfig::talk`]: its gain on recordings was too small.
+    pub call_spaces: bool,
+    /// Whether a conversation divides a general call that was sent in one go, `CQCQDE`, although no callsign is in it (T67.61). Only [`SecondConfig::by_hand`].
+    pub general_calls: bool,
     /// Whether a long silence between two transmissions gets a space that nobody has written (T67.23).
     pub silence_space: bool,
     /// Whether a segment or a part of a conversation ([`SecondConfig::by_hand`]) is read when two seconds of the sound after it have come (T74.1b; SPEC §35,
@@ -143,6 +158,10 @@ pub struct SecondConfig {
     pub talk_rep: f64,
     /// Chance that a word of a conversation is one of the list of ordinary words.
     pub p_word: f64,
+    /// In a foreign conversation only (T74.6c, each 0 = never): the share of the model of the English ones in a word that is in no list,
+    pub p_english: f64,
+    /// and the chance that a word is the one before it once more.
+    pub p_twice: f64,
     /// How much of the character model is in the chances of these words: 0 = all are equally likely, 1 = the model alone tells them.
     pub word_power: f64,
     /// Weight of the network's evidence for a character.
@@ -177,6 +196,9 @@ pub struct SecondConfig {
     pub faint: f64,
     /// One or two characters at either end this far (dB) below their neighbour are dropped.
     pub ghost: f64,
+    /// Evidence (nats) that a word of one letter with one or two marks needs when the network does not hear it (T67.58); 0 = the rule is off, as it is
+    /// everywhere: with 60 the errors in weak signals grew a little (`docs/results/t6758-reguly.md`).
+    pub stray: f64,
 }
 
 impl Default for SecondConfig {
@@ -212,10 +234,16 @@ impl Default for SecondConfig {
             marks_per_s: 1e6,
             heard: 2.0,
             heard_here: 0.1,
+            given: 0.0,
+            given_evidence: 8.0,
+            given_copies: false,
+            slow_calls: false,
             cut: 4.6,
             cut_word: 2.5,
             cut_share: 0.7,
             divide: true,
+            call_spaces: false,
+            general_calls: false,
             silence_space: true,
             later_sound: false,
             hist: 4,
@@ -241,6 +269,8 @@ impl Default for SecondConfig {
             talk_list: 0.12,
             talk_rep: 0.03,
             p_word: 0.2,
+            p_english: 0.0,
+            p_twice: 0.0,
             word_power: 0.5,
             w_net: 0.25,
             w_space: 0.25,
@@ -267,6 +297,7 @@ impl Default for SecondConfig {
             lone_rate: 12.0,
             faint: 10.0,
             ghost: 12.0,
+            stray: 0.0,
         }
     }
 }
@@ -279,8 +310,15 @@ impl SecondConfig {
             ahead: 12.0,
             hist: 8,
             by_hand: true,
+            call_spaces: false,
+            general_calls: true,
+            given: 0.3,
+            given_copies: true,
+            slow_calls: true,
             restart_loss: 8.0,
             others_behind: 3,
+            p_english: 0.2,
+            p_twice: 0.03,
             ..SecondConfig::default()
         }
     }
@@ -321,6 +359,8 @@ impl SecondConfig {
             ("marks_per_s", self.marks_per_s, (1.0, 1e30)),
             ("heard", self.heard, (0.0, 1e3)),
             ("heard_here", self.heard_here, (0.0, 1e3)),
+            ("given", self.given, (0.0, 1e3)),
+            ("given_evidence", self.given_evidence, nats),
             ("cut", self.cut, nats),
             ("cut_word", self.cut_word, nats),
             ("cut_share", self.cut_share, chance),
@@ -348,6 +388,16 @@ impl SecondConfig {
             ("talk_list", self.talk_list, (0.0, 0.5)),
             ("talk_rep", self.talk_rep, (0.0, 0.2)),
             ("p_word", self.p_word, (0.0, 0.29)),
+            ("p_english", self.p_english, chance),
+            // something has to be left for all other words
+            (
+                "p_twice",
+                self.p_twice,
+                (
+                    0.0,
+                    (0.995 - self.talk_list - self.talk_rep - self.p_word).min(0.05),
+                ),
+            ),
             ("word_power", self.word_power, chance),
             ("w_net", self.w_net, (0.0, 10.0)),
             ("w_space", self.w_space, (0.0, 10.0)),
@@ -367,6 +417,7 @@ impl SecondConfig {
             ("lone_rate", self.lone_rate, nats),
             ("faint", self.faint, nats),
             ("ghost", self.ghost, nats),
+            ("stray", self.stray, nats),
         ];
         let restarts = self
             .restarts_wpm
@@ -408,6 +459,13 @@ mod tests {
     }
 
     #[test]
+    fn only_a_conversation_knows_the_rules_of_the_foreign_ones() {
+        let of = |c: SecondConfig| [c.p_english, c.p_twice].map(|p| (p * 100.0).round() as u32);
+        assert_eq!(of(SecondConfig::default()), [0, 0]);
+        assert_eq!(of(SecondConfig::talk()), [20, 3]);
+    }
+
+    #[test]
     fn a_setting_out_of_its_range_is_named() {
         let bad = |set: fn(&mut SecondConfig)| {
             let mut c = SecondConfig::default();
@@ -418,6 +476,13 @@ mod tests {
         assert!(bad(|c| c.hist = 0).contains("hist"));
         assert!(bad(|c| c.p_talk = 1.1).contains("p_talk"));
         assert!(bad(|c| c.p_word = 0.3).contains("p_word"));
+        assert!(bad(|c| c.p_english = 1.1).contains("p_english"));
+        assert!(bad(|c| c.p_twice = 0.06).contains("p_twice"));
+        let mut c = SecondConfig::default();
+        (c.talk_list, c.talk_rep, c.p_word) = (0.5, 0.2, 0.29);
+        assert!(c.check().is_ok());
+        c.p_twice = 0.05;
+        assert!(c.check().unwrap_err().to_string().contains("p_twice"));
         assert!(bad(|c| c.p_jump = 0.0).contains("p_jump"));
         assert!(bad(|c| c.wpm_hi = 9.0).contains("wpm_hi"));
         assert!(bad(|c| c.restarts_wpm.push(70.0)).contains("restarts_wpm"));

@@ -41,6 +41,7 @@ export class SdrPump {
       return;
     }
     this.port = port;
+    port.postMessage({ receiver: true }); // words go to the logger when they are over (T44.43); no answer comes to it
     this.leaving = false;
     port.onmessage = () => {
       this.inflight = false;
@@ -65,6 +66,8 @@ export class SdrPump {
     this.counter += 1;
     const clock = this.queue.takePoints(BLOCK);
     if (clock.length > 0) this.port.postMessage({ clock }); // the hours change in this block (an outage of the receiver); no answer comes to it
+    const holes = this.queue.takeHoles(BLOCK);
+    if (holes.length > 0) this.port.postMessage({ holes }); // sound is missing in this block (T44.43); no answer comes to it
     this.queue.fill(block.subarray(HEADER));
     this.inflight = true;
     this.port.postMessage(block.buffer, [block.buffer]);

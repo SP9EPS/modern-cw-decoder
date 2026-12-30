@@ -753,6 +753,57 @@ fn a_pause_over_three_seconds_gives_a_new_paragraph_with_its_clock() {
     );
 }
 
+/// T44.43: the receiver of the bridge goes away in the middle of a callsign: the letters stay, the piece is no callsign, and the logger does not get it. The
+/// place in the block does not matter.
+#[test]
+fn a_callsign_that_a_hole_cut_is_none_on_the_page_either() {
+    let clip = clip8k_at("TEST SP9ABC TEST DE DL1XYZ TEST", 25.0, 600.0);
+    let assets = model_assets("models/cw-v1-s-v7");
+    let config = r#"{"mode":"fixed","freq_hz":600,"sample_rate":8000,"tnc":true}"#;
+    // SP9ABC is sent from 2.3 s to 5.8 s: the end of its B and the C are lost
+    let at = (4.75 * 8000.0) as usize;
+    let mut sound = clip[..at].to_vec();
+    sound.extend(std::iter::repeat_n(0.0, 24_000));
+    sound.extend(&clip[(6.0 * 8000.0) as usize..]);
+    let run = |told: bool, block: usize| {
+        let mut s = Session::new(&parse_config(config).unwrap(), &assets).unwrap();
+        s.set_receiver(told);
+        let (mut json, mut bytes) = (Vec::new(), Vec::new());
+        for (k, b) in sound.chunks(block).enumerate() {
+            if told && (k * block..k * block + b.len()).contains(&at) {
+                s.sound_hole(at - k * block, 3.0);
+            }
+            json.push(s.push_audio(b));
+            bytes.extend(s.take_tnc_bytes());
+        }
+        json.push(s.finish());
+        bytes.extend(s.take_tnc_bytes());
+        let objs = objects(&json);
+        let calls: Vec<String> = (objs.iter().filter(|o| o["type"] == "words"))
+            .flat_map(|o| o["words"].as_array().unwrap().clone())
+            .filter(|w| w["kind"] == "call")
+            .map(|w| w["text"].as_str().unwrap().into())
+            .collect();
+        (text_of(&objs), calls, String::from_utf8(bytes).unwrap())
+    };
+    let (text, calls, tnc) = run(false, 2048);
+    assert!(
+        calls.len() == 2 && calls[0].starts_with("SP9A"),
+        "{calls:?} {text}"
+    );
+    assert!(tnc.contains(&calls[0]));
+    for block in [2048, 1000] {
+        let told = run(true, block);
+        assert_eq!(told.0, text, "the text stays");
+        assert_eq!(told.1, ["DL1XYZ"]);
+        assert!(
+            told.2.contains("DL1XYZ") && !told.2.contains("SP9"),
+            "{}",
+            told.2
+        );
+    }
+}
+
 /// T44.41: the receiver of the bridge was away for 40 s: what was read before keeps its hour, the paragraph and the journal after it have the hour of
 /// the receiver.
 #[test]

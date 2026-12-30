@@ -393,8 +393,8 @@ models_dir | Dossier des modèles
 context_files | Fichiers de contexte
 lm_path | Modèle de langue
 scp_path | Base d’indicatifs (MASTER.SCP)
-active_calls | Indicatifs du trafic ordinaire : {} ({}). Ils aident en CW hors des zones Contest et DX.
-active_calls_one | Indicatifs du trafic ordinaire : {} ({}). Ils aident en CW à la réception d’une seule station, hors des zones Contest et DX.
+active_calls | Le décodeur connaît aussi des indicatifs du trafic ordinaire : {} ({}). Il les utilise en CW hors des zones Contest et DX.
+active_calls_one | Le décodeur connaît aussi des indicatifs du trafic ordinaire : {} ({}). Il les utilise en CW avec une seule station, hors des zones Contest et DX.
 active_calls_bad | {} est inutilisable : le décodeur fonctionne sans les indicatifs du trafic ordinaire.
 cty_path | Pays et zones (cty.dat)
 lm_weight | Poids du modèle de langue
@@ -866,7 +866,8 @@ retry_load | Réessayer
 sc_wf_speed | + / − vitesse de la cascade
 sc_wf_zoom | Ctrl+↑/↓ agrandir / réduire la cascade
 sc_wf_move | Ctrl+←/→ déplacer la cascade agrandie
-sc_wf_back | Ctrl+Origine cascade dans la plage choisie
+app:sc_wf_back | Ctrl+Origine cascade dans la plage choisie, en mode « Bande » toute la bande
+web:sc_wf_back | Ctrl+Origine cascade dans la plage choisie
 wf_speed_label | Vitesse
 wf_speed_unit | lignes/s
 wf_speed_tip | + et − changent la vitesse tant que la cascade est affichée
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Les paires de tonalités espacées de 170 Hz (mark = la tonalité
 band_centre | Fréquence centrale (kHz)
 band_centre_tip | Le centre du flux que couvre le récepteur. À 96 kS/s on voit des signaux jusqu’à environ 45 kHz de chaque côté.
 band_status | {} trouvés · {} décodés
+band_seen | visible : {}–{} kHz, largeur {} kHz
+band_back_to | Retour à {} kHz
 band_listening | Écoute : {} kHz
 band_listen_stop | Arrêter
 band_click_tip | Cliquez sur l’image ou sur un signal du tableau pour l’écouter.

@@ -331,7 +331,7 @@ pub struct DChar {
     /// The character is later than the channel's "settled up to" time (T48.5): the context may still change it;
     /// set when the paragraph is built, only while "revise as it goes" is on.
     pub unsettled: bool,
-    /// Heard around a fast turn of the dial (T39.36): a word with it has not the look of a callsign; set when the paragraph is built.
+    /// Heard around a fast turn of the dial (T39.36), or of a word whose beginning is missing (T67.69): a word with it has not the look of a callsign; set when the paragraph is built.
     pub turned: bool,
     /// The picture of a contest text begins a new line with it (T67.45); set when the paragraph is built for the screen, no copy or file reads it.
     pub begins: bool,

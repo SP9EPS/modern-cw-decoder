@@ -265,12 +265,33 @@ struct Feed {
     end: WordEnd,
     /// Only a space ends its words ([`ChannelWords::end_with_spaces`]).
     spaced: bool,
+    /// The open word is cut ([`DecodedChar::word_cut`]): it is no word, but for one of [`WHOLE_ANYWAY`].
+    cut: bool,
+    /// The word before was a cut one that is no end of a `CQ`, so most likely the end of a callsign ([`rest_of_cq`]).
+    after_cut_call: bool,
 }
+
+/// Whether a cut word can be what is left of a `CQ`: its Q with or without a part of the C, or the last elements of the Q (`-.-`, `.-`, `-`).
+fn rest_of_cq(cut: &str) -> bool {
+    matches!(cut, "K" | "A" | "T") || cut.len() <= 2 && cut.ends_with('Q')
+}
+
+/// Words that a cut word may be read as (T67.69): they name nobody and say that a station calls, whatever was sent before their first letter.
+const WHOLE_ANYWAY: [&str; 2] = ["CQ", "TEST"];
 
 impl Feed {
     fn take(&mut self) -> Option<Word> {
         self.end.end_word();
+        let cut = std::mem::take(&mut self.cut);
         if self.text.is_empty() {
+            return None;
+        }
+        // the `TEST` after a callsign ends a call: without its callsign it would seem to begin one, and the station that answers would be the one that calls
+        let ends_call = std::mem::take(&mut self.after_cut_call) && self.text == "TEST";
+        if ends_call || cut && !WHOLE_ANYWAY.contains(&self.text.as_str()) {
+            self.after_cut_call = !ends_call && !rest_of_cq(&self.text);
+            self.text.clear();
+            self.masked.clear();
             return None;
         }
         let w = Word {
@@ -306,7 +327,7 @@ impl ChannelWords {
         let f = self.feeds.entry(channel).or_default();
         let mut out = Vec::new();
         if ch.is_word_cut() {
-            let _ = f.take();
+            f.cut = !f.text.is_empty();
             return out;
         }
         if ch.token == SPACE {
@@ -389,7 +410,9 @@ impl ChannelWords {
     /// The channel closed: finishes its word.
     pub fn end_channel(&mut self, channel: u32) -> Option<Word> {
         self.key_silence.remove(&channel);
-        self.feeds.remove(&channel).and_then(|mut f| f.take())
+        // (the end of a cut word is missing: nobody knows what it was)
+        let feed = self.feeds.remove(&channel).filter(|f| !f.cut);
+        feed.and_then(|mut f| f.take())
     }
 }
 
@@ -419,6 +442,35 @@ pub(crate) mod tests {
 
     fn texts(v: &[Word]) -> Vec<&str> {
         v.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    /// T67.69: a first word without its beginning, marked after every letter, is no word; a `TEST` that may have been whole still says that a station calls.
+    #[test]
+    fn a_cut_word_is_none_but_for_the_ones_that_name_nobody() {
+        for (cut, next, want) in [
+            ("L1ABC", " DL1XYZ ", &["DL1XYZ"][..]),
+            ("NN", " 14 ", &["14"]),
+            ("TEST", " DL1XYZ ", &["TEST", "DL1XYZ"]),
+            ("L1ABC", " TEST DL1XYZ TEST ", &["DL1XYZ", "TEST"]),
+            ("TH", " TEST DL1XYZ TEST ", &["DL1XYZ", "TEST"]),
+            ("Q", " TEST DL1XYZ ", &["TEST", "DL1XYZ"]),
+        ] {
+            let mark = DecodedChar::word_cut(1.0);
+            let mut w = ChannelWords::new();
+            for c in cut.chars() {
+                feed(&mut w, 0, 1.0, &c.to_string());
+                w.push(0, &mark);
+            }
+            let mut got = w.push(0, &DecodedChar::new(SPACE, 1.5, 0.9));
+            got.extend(feed(&mut w, 0, 2.0, next.trim_start()));
+            assert_eq!(texts(&got), want);
+            // a channel that closes with the cut word: its end is missing
+            for c in cut.chars() {
+                feed(&mut w, 0, 3.0, &c.to_string());
+            }
+            w.push(0, &mark);
+            assert!(w.end_channel(0).is_none());
+        }
     }
 
     #[test]

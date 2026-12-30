@@ -55,6 +55,14 @@ impl AudioSource for TapSource {
     fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        self.inner.take_discontinuity()
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        self.inner.take_hole()
+    }
 }
 
 /// A place the sound is played on (the output device; a test double in the tests).

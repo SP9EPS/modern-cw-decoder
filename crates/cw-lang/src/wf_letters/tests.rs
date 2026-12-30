@@ -1156,3 +1156,148 @@ fn a_prosign_is_one_wide_letter() {
     let gap = x(&words[1], 0) - x(&words[0], 1);
     assert!(gap >= (2.5 + WORD_GAP) * W - 1e-9, "{gap}");
 }
+
+/// T67.69: a first word without its beginning is no callsign, also after a revision that gives it other letters; the next word is one. Nothing else of
+/// the picture is different.
+#[test]
+fn a_first_word_without_its_beginning_is_no_callsign() {
+    let read = |cut: bool, revised: bool| {
+        let mut log = LetterLog::new();
+        log.on_opened(3, Stamp::AfterEnd);
+        for (i, token) in encode("1ABC DL1XYZ K").unwrap().into_iter().enumerate() {
+            let t = 1.0 + 0.4 * i as f64;
+            log.on_char(3, &DecodedChar::new(token, t, 0.9), 600.0);
+            if cut && i < 4 {
+                let before = log.version();
+                log.word_cut(3, t, true);
+                assert!(log.version() > before);
+            }
+        }
+        if revised {
+            log.on_revision(3, 1.0, 2.6, &encode("K1ABC ").unwrap(), true);
+        }
+        let view = LetterView {
+            letter_cols: 0.2,
+            ..view()
+        };
+        log.layout(&view, &[], 0.0)
+    };
+    for revised in [false, true] {
+        let (mut whole, cut) = (read(false, revised), read(true, revised));
+        let looks = |w: &[PictureWord]| w.iter().map(|w| w.kind).collect::<Vec<_>>();
+        use LetterKind::{Call, Plain};
+        assert_eq!(looks(&whole), [Call, Call, Plain]);
+        assert_eq!(looks(&cut), [Plain, Call, Plain]);
+        whole[0].kind = Plain;
+        assert_eq!(whole, cut);
+    }
+    // a channel that is not on the picture
+    let mut log = LetterLog::new();
+    log.word_cut(0, 1.0, true);
+    assert_eq!(log.version(), 0);
+}
+
+/// The kinds of the words of channel 3 in the horizontal picture and in the vertical one.
+fn kinds_in_both(log: &mut LetterLog) -> [Vec<LetterKind>; 2] {
+    let lines = LineView {
+        letter_w: 7.2,
+        row_h: 1.0,
+        width: 900.0,
+        lo_hz: 300.0,
+        hi_hz: 1200.0,
+        uncertain_below: 0.6,
+        unreadable_below: None,
+        revised: true,
+        front: Vec::new(),
+    };
+    let across = LetterView {
+        letter_cols: 0.2,
+        ..view()
+    };
+    let across = log.layout(&across, &[], 0.0);
+    let mut lines = log.lines(&lines, &[], 0.0);
+    lines.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+    [
+        across.iter().map(|w| w.kind).collect(),
+        lines
+            .iter()
+            .flat_map(|l| l.words.iter().map(|w| w.kind))
+            .collect(),
+    ]
+}
+
+/// Reads `text` on channel 3, a letter every 0.4 s from `t0`.
+fn read_on_3(log: &mut LetterLog, t0: f64, text: &str) {
+    for (i, c) in text.chars().enumerate() {
+        let token = match c {
+            ' ' => SPACE,
+            c => encode(&c.to_string()).unwrap()[0],
+        };
+        log.on_char(3, &DecodedChar::new(token, t0 + 0.4 * i as f64, 0.9), 600.0);
+    }
+}
+
+/// T44.43: the first word after a hole in the sound has no beginning; the callsigns that the station sent before it stay.
+#[test]
+fn a_word_without_its_beginning_after_a_hole_leaves_the_earlier_callsigns() {
+    use LetterKind::{Call, Plain};
+    let mut log = LetterLog::new();
+    log.on_opened(3, Stamp::AfterEnd);
+    read_on_3(&mut log, 1.0, "K1ABC DL1XYZ K ");
+    // as the engine tells it: before the first letter of the word and after each
+    log.word_cut(3, 7.0, true);
+    for (i, c) in "1ABC".chars().enumerate() {
+        read_on_3(&mut log, 7.0 + 0.4 * i as f64, &c.to_string());
+        log.word_cut(3, 7.0 + 0.4 * i as f64, true);
+    }
+    read_on_3(&mut log, 8.6, " ");
+    for kinds in kinds_in_both(&mut log) {
+        assert_eq!(kinds, [Call, Call, Plain, Plain]);
+    }
+}
+
+/// T44.43: a word that lost its end is no callsign, also when the event comes with a later time than the stamp of its last letter (the classic decoder
+/// stamps a letter with its beginning).
+#[test]
+fn a_word_without_its_end_is_no_callsign() {
+    use LetterKind::{Call, Plain};
+    for (stamp, later_s) in [(Stamp::AfterEnd, 0.0), (Stamp::Start, 0.3)] {
+        let mut log = LetterLog::new();
+        log.on_opened(3, stamp);
+        read_on_3(&mut log, 1.0, "K1ABC DL1A");
+        let before = (log.version(), log.line_version());
+        log.word_cut(3, 1.0 + 0.4 * 9.0 + later_s, false);
+        assert!(log.version() > before.0 && log.line_version() > before.1);
+        read_on_3(&mut log, 1.0 + 0.4 * 10.0, " ");
+        for kinds in kinds_in_both(&mut log) {
+            assert_eq!(kinds, [Call, Plain], "{stamp:?}");
+        }
+    }
+    // nothing was read: nothing is cut
+    let mut log = LetterLog::new();
+    log.on_opened(3, Stamp::AfterEnd);
+    let before = log.version();
+    log.word_cut(3, 1.0, false);
+    assert_eq!(log.version(), before);
+}
+
+/// T44.43: a whole callsign that the decoder glued to the cut word and a revision parts from it has its look.
+#[test]
+fn a_callsign_that_a_revision_parts_from_a_cut_word_has_its_look() {
+    use LetterKind::{Call, Plain};
+    let mut log = LetterLog::new();
+    log.on_opened(3, Stamp::AfterEnd);
+    read_on_3(&mut log, 0.0, "SP9XYZ ");
+    for (i, c) in "9ABCDL1XYZ".chars().enumerate() {
+        read_on_3(&mut log, 3.0 + 0.4 * i as f64, &c.to_string());
+        if i < 4 {
+            log.word_cut(3, 3.0 + 0.4 * i as f64, true);
+        }
+    }
+    read_on_3(&mut log, 7.0, " ");
+    log.on_revision(3, 3.0, 6.6, &encode("K1ABC DL1XYZ").unwrap(), true);
+    // (the vertical picture: the word was not on it before the revision)
+    for kinds in kinds_in_both(&mut log) {
+        assert_eq!(kinds, [Call, Plain, Call]);
+    }
+}

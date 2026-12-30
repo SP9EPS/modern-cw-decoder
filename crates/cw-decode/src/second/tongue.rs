@@ -27,12 +27,15 @@ impl SecondReader {
         };
         let words = Arc::new(talk.words.in_model(&table, self.cfg.word_power));
         let calls = Arc::clone(&self.calls);
-        let other = SecondReader::new(self.cfg.clone(), Arc::clone(&self.table), calls)?;
-        Ok(self
-            .foreign
-            .reader
-            .set(Box::new(other.with_talk(table, words)))
-            .is_ok())
+        // one letter is a word in many languages, and nobody knows here which (T67.58: the Italian "E")
+        let mut cfg = self.cfg.clone();
+        cfg.stray = 0.0;
+        let other = SecondReader::new(cfg, Arc::clone(&self.table), calls)?;
+        let mut other = other.with_talk(table, words);
+        if let Some(t) = &mut other.talk {
+            t.english = Some(Arc::clone(&talk.table));
+        }
+        Ok(self.foreign.reader.set(Box::new(other)).is_ok())
     }
 
     /// Whether it knows foreign conversations ([`SecondReader::learn_foreign`]).
@@ -85,6 +88,11 @@ mod tests {
         assert!(!talk.wants_foreign() && talk.knows_foreign());
         assert!(std::ptr::eq(talk.speaking(false), &talk));
         assert!(!std::ptr::eq(talk.speaking(true), &talk));
+        // only the reader for the foreign ones has the model of the English ones beside its own
+        let english = |r: &SecondReader| r.talk.as_ref().unwrap().english.clone();
+        let own = &talk.talk.as_ref().unwrap().table;
+        assert!(Arc::ptr_eq(&english(talk.speaking(true)).unwrap(), own));
+        assert!(english(&talk).is_none());
         assert!(!talk.learn_foreign(table()).unwrap(), "it has them");
     }
 

@@ -183,7 +183,14 @@ struct Station {
     open: bool,
     /// Its tone now, Hz.
     tone_hz: Option<f64>,
+    /// Its first word has no beginning ([`LetterLog::word_cut`]): the stamp of the last letter of it that is known.
+    cut_start_s: Option<f64>,
+    /// The stamps of letters of the other words that are cut (a hole in the sound, T44.43), oldest first.
+    cuts: VecDeque<f64>,
 }
+
+/// The most stamps of cut words kept of a station.
+const CUTS_KEPT: usize = 128;
 
 /// The length of a dot of one station, measured on the distances between its letters (also for the film of a contact, `crate::replay`).
 #[derive(Clone, Debug, Default)]
@@ -539,6 +546,63 @@ impl LetterLog {
         }
     }
 
+    /// The word that is sent on `channel` is cut (`EngineEvent::WordCut`): it has no beginning (`start`, its letters are known up to the stamp
+    /// `time_s`) or no end. It is no callsign, also after a revision: it has the look of any other word. Its place, and which words make room for which,
+    /// stay as they were for its letters. The first word of a station is cut by the stamps up to `time_s` (T67.69), a later one by the stamp of one of
+    /// its letters (T44.43), so a whole word that the decoder glued to it and a revision parts from it keeps its look.
+    pub fn word_cut(&mut self, channel: u32, time_s: f64, start: bool) {
+        let Some(st) = self.stations.get_mut(&channel).filter(|st| st.open) else {
+            return;
+        };
+        let gap = |it: &Item| matches!(it, Item::Gap(_));
+        let open_from = st.items.iter().rposition(gap).map_or(0, |i| i + 1);
+        if start && st.items.iter().take(open_from).all(gap) {
+            st.cut_start_s = Some(time_s);
+        } else {
+            // (without an end: the classic decoder stamps a letter with its beginning, the event carries its end)
+            let letter = |it: &Item| match it {
+                Item::Letter(l) => Some(l.time_s),
+                Item::Gap(_) => None,
+            };
+            let last = || st.items.iter().rev().find_map(letter);
+            let Some(stamp_s) = (if start { Some(time_s) } else { last() }) else {
+                return;
+            };
+            st.cuts.push_back(stamp_s);
+            if st.cuts.len() > CUTS_KEPT {
+                st.cuts.pop_front();
+            }
+            if !start {
+                // the vertical picture may have shown the word already
+                self.line_version += 1;
+            }
+        }
+        // (a beginning alone does not change `line_version`: the vertical picture shows a word when it has ended, and that comes after this)
+        self.version += 1;
+    }
+
+    /// The look of a word of `channel` whose letters have these `stamps`: `kind`, but no callsign for a word that is cut.
+    fn look(
+        &self,
+        channel: u32,
+        mut stamps: impl Iterator<Item = f64>,
+        kind: LetterKind,
+    ) -> LetterKind {
+        if kind != LetterKind::Call {
+            return kind;
+        }
+        let Some(st) = self.stations.get(&channel) else {
+            return kind;
+        };
+        let cut_at = |t: f64| st.cuts.iter().any(|c| (c - t).abs() <= EPS_S);
+        let first = stamps.next();
+        let from_cut_start = |t: f64| st.cut_start_s.is_some_and(|upto| t <= upto + EPS_S);
+        match first.is_some_and(from_cut_start) || first.into_iter().chain(stamps).any(cut_at) {
+            true => LetterKind::Plain,
+            false => kind,
+        }
+    }
+
     /// The letters of `channel` up to now are whole words.
     fn word_ended(&mut self, channel: u32) {
         let last = self.stations.get(&channel).and_then(|st| {
@@ -735,6 +799,7 @@ impl LetterLog {
                 st.items.pop_front();
             }
             st.revised.retain(|r| r.t_end >= limit);
+            st.cuts.retain(|t| *t >= limit);
             while st.ended.front().is_some_and(|e| e.stamp_s < limit) {
                 st.ended.pop_front();
             }
@@ -798,7 +863,7 @@ impl LetterLog {
                     x,
                     word: PictureWord {
                         channel,
-                        kind: word.kind,
+                        kind: self.look(channel, word.letters.iter().map(|l| l.time_s), word.kind),
                         hz,
                         y,
                         at_s,

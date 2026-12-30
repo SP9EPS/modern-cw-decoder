@@ -49,17 +49,22 @@ Most titles lead to the description in the manual.
 
 - **[Zoom the waterfall](guide/features.md#zooming-the-waterfall).** Hold Ctrl and turn the wheel over two stations that are
   close together, or spread two fingers on a phone: each gets a trace of its own, down to a view 100 Hz wide. Drag the
-  picture to move along the band.
-- **[Callsigns of ordinary traffic](guide/how-it-reads.md#on-ordinary-traffic).** Outside contests about half of the stations are
+  picture to move along the band. In the desktop app the picture of the whole band from an SDR zooms the same way.
+- **[Callsigns in ordinary contacts](guide/how-it-reads.md#on-ordinary-traffic).** Outside contests about half of the stations are
   not in the list of callsigns that contest programs use. The decoder now knows 11,230 callsigns more, and how often each of them
-  is on the air. On real recordings that it had never seen, the callsign of the station was right in **76.0%** of the places
-  instead of 70.4%.
+  is on the air. It also remembers the callsigns given in the conversation: a bad copy becomes the callsign that was given, and
+  `SP 9XYZ`, cut by a slow hand, is one word again. On seven days of real traffic that we had not used to build this, the callsign of
+  the station was right in **79.5%** of the places instead of 67.4%.
+- **No callsigns without their beginning.** When you press Start or change from One to All in the middle of a callsign, the piece
+  that was heard (`P9XYZ` of `SP9XYZ`) stays in the text, but it no longer gets on the list, on the cards and into the spots.
 - **[Two stations close together](guide/how-it-reads.md#on-simulated-signals).** The second opinion takes the other station out of
   the sound before it reads. At 8 to 35 Hz from yours a quarter of the wrong characters are left, at 35 to 150 Hz a little
-  more than a third (simulated).
+  more than a third (simulated). In All each channel now stays with its own station: 36% fewer wrong characters when another
+  one sends 15 to 60 Hz beside it.
 - **Start, Stop and files no longer hold the window** (Windows). The decoder is made in the background, and a receiver opens there, too.
 - **A receiver that goes away and comes back.** After a break of the cable the reception goes on by itself, now on the page as
-  well, and the hours beside the text stay true.
+  well, and the hours beside the text stay true. A callsign that the break cut in two no longer
+  counts as a callsign, and a station that calls right after the return is read from its first letter.
 - **[New names and a new order in the packages for Windows](#desktop-app-for-windows).** Unpack each version into a folder of its own.
 
 **New in version 0.0.6**
@@ -211,9 +216,9 @@ counted yet.
 | Junk characters, per hour of one signal | 477 | **402** |
 | Callsigns that no list knows, per hour of one signal | 86.9 | 87.0 |
 
-Version 0.0.7 also knows the callsigns of ordinary traffic. On 581 recordings of one station each, 17 hours from two other
-days, the callsign of this station was right in **76.0%** of the places where it stands in the text, whole or damaged. With the
-shorter list of version 0.0.6 it was 70.4%.
+Version 0.0.7 also knows the callsigns of ordinary traffic and remembers those given in the conversation. On 1967 recordings of one
+station each, 59 hours from seven other days without contests, the callsign of this station was right in **79.5%** of the places
+where it stands in the text, whole or damaged. In version 0.0.6 it was 67.4%.
 
 ### On simulated signals
 
@@ -254,6 +259,7 @@ value before. For mistakes and for time a minus is the gain.
 | | callsigns from the list that neither the logs nor the Reverse Beacon Network confirm: 330&nbsp;→&nbsp;**196** | −41% | real recordings |
 | **Glued words.** `OK1XYZ5NN14` is split into `OK1XYZ 5NN14`. | calling stations read, of 2890: 2094&nbsp;→&nbsp;**2100** | +0.3% | real recordings |
 | **Callsigns of ordinary traffic.** 11,230 callsigns that contest programs do not know, and how often each of them is on the air. | places with the callsign of the station right: 70.4%&nbsp;→&nbsp;**76.0%** | +5.6&nbsp;points | real recordings |
+| **Callsigns given in the conversation.** One that comes again is more likely, a bad copy of it becomes the callsign that was given, and one that a slow hand has cut (`SP 9XYZ`) is one word again. | places with the callsign of the station right: 76.5%&nbsp;→&nbsp;**79.5%** | +3.0&nbsp;points | real recordings |
 | **A station close beside yours** is taken out of the sound before the second opinion reads. | wrong characters where both send at once, 8 to 35 Hz apart: 5921&nbsp;→&nbsp;**1460** | −75% | simulated |
 | **Second opinion in conversations.** It knows how radio amateurs talk, and it also reads what was sent with a straight key or a bug, where the spaces are often wrong. | wrong characters, sent by hand: 8.44%&nbsp;→&nbsp;**2.43%** | −71% | simulated |
 | | wrong characters, sent with a keyer: 2.24%&nbsp;→&nbsp;**0.29%** | −87% | simulated |

@@ -15,7 +15,9 @@ use crate::CommandAnswer;
 use crate::{
     Command, CountersSnapshot, Frame, LinkState, MarkKind, Monitor, Piece, Receiver, Settings,
 };
+use cw_engine::hole::SHORT_HOLE_S;
 use cw_engine::AudioSource;
+use cw_iq::band_level::BandLevel;
 use cw_iq::listen::Agc;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -59,6 +61,22 @@ const WINDOW_STOP_HZ: f64 = 2150.0;
 const WINDOW_ATTEN_DB: f64 = 80.0;
 /// Longest gap that is filled with silence (seconds); a longer or unknown loss only restarts the filters.
 const MAX_FILL_S: f64 = 5.0;
+/// After a reopening the frames wait until there are so many seconds of them, to measure the noise of the band (T44.46d) ...
+const BACK_LOOK_S: f64 = 0.25;
+/// ... and at least so many.
+const BACK_LOOK_FRAMES: usize = 4096;
+/// When they are let go earlier, with fewer than so many nothing is compared.
+const BACK_LEAST_FRAMES: usize = 2048;
+/// A level of the band within so many dB of the one before changes nothing.
+const BACK_SAME_DB: f64 = 3.0;
+/// A difference beyond so many dB is no measurement (e.g. a receiver that hands out zeros, or nearly, in its first moments).
+const BACK_MOST_DB: f64 = 40.0;
+
+/// The frames of a reopened receiver that wait to be measured, and the level of the band before.
+struct Waiting {
+    before: f64,
+    frames: Vec<Frame>,
+}
 
 /// Errors of the converter set-up.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -87,6 +105,9 @@ pub struct SsbConverter {
     taps: Vec<f32>,
     hist: Vec<Frame>,
     agc: Option<Agc>,
+    /// The noise of the whole band, kept with the automatic gain (T44.46d).
+    band: Option<BandLevel>,
+    waiting: Option<Waiting>,
     gain: f32,
     rot: (f64, f64),
     step: (f64, f64),
@@ -123,6 +144,9 @@ impl SsbConverter {
             .collect(),
             hist: Vec::new(),
             agc: agc.then(Agc::new),
+            // (a rate that has a decimator has a spectrum too)
+            band: agc.then(|| BandLevel::new(in_rate).ok()).flatten(),
+            waiting: None,
             gain,
             rot: (1.0, 0.0),
             step: (1.0, 0.0),
@@ -181,6 +205,7 @@ impl SsbConverter {
             self.center_hz = old;
             return Err(e);
         }
+        self.moved_from(old);
         self.restart();
         Ok(())
     }
@@ -196,6 +221,7 @@ impl SsbConverter {
             self.tune_hz = old_t;
             return Err(e);
         }
+        self.moved_from(old_c);
         self.restart();
         Ok(())
     }
@@ -209,6 +235,64 @@ impl SsbConverter {
         self.hist.clear();
     }
 
+    /// The centre of the stream is no longer `old`: the noise measured there says nothing of the new one.
+    fn moved_from(&mut self, old: f64) {
+        #[allow(clippy::float_cmp)]
+        if self.center_hz != old {
+            if let Some(band) = self.band.as_mut() {
+                band.forget();
+            }
+        }
+    }
+
+    /// The receiver was opened again (T44.46d): with a level of the band from before, the next frames wait to be measured against it.
+    fn came_back(&mut self) {
+        if let Some(before) = self.band.as_ref().and_then(BandLevel::usual) {
+            self.waiting = Some(Waiting {
+                before,
+                frames: Vec::new(),
+            });
+        }
+    }
+
+    /// Lets frames that wait after a reopening go, into `out` (before anything else happens to the stream). Without any it goes on waiting.
+    pub fn flush(&mut self, out: &mut Vec<f32>) {
+        if self.waiting.as_ref().is_some_and(|w| !w.frames.is_empty()) {
+            self.release(out);
+        }
+    }
+
+    /// Compares the band of the waiting frames (of the first [`SsbConverter::look_frames`] of them) with the level before, takes the automatic
+    /// gain to the new level and converts them all.
+    fn release(&mut self, out: &mut Vec<f32>) {
+        let Some(w) = self.waiting.take() else {
+            return;
+        };
+        let part = &w.frames[..w.frames.len().min(self.look_frames())];
+        if let Some(band) = self.band.as_mut() {
+            if part.len() >= BACK_LEAST_FRAMES {
+                if let Some(now) = band.of(part) {
+                    // zero, not a number or an absurd difference is no measurement: the gain stays
+                    let ratio = now / w.before;
+                    let db = 10.0 * ratio.log10();
+                    let measured = now > 0.0 && w.before > 0.0 && db.abs() <= BACK_MOST_DB;
+                    if measured && db.abs() > BACK_SAME_DB {
+                        band.scale(ratio);
+                        if let Some(agc) = self.agc.as_mut() {
+                            agc.scale(ratio.sqrt());
+                        }
+                    }
+                }
+            }
+        }
+        self.convert(&w.frames, out);
+    }
+
+    /// The frames that wait after a reopening before they are measured.
+    fn look_frames(&self) -> usize {
+        ((BACK_LOOK_S * f64::from(self.in_rate)).ceil() as usize).max(BACK_LOOK_FRAMES)
+    }
+
     /// The ratio of the input rate to the audio rate.
     pub fn ratio(&self) -> u32 {
         self.dec.ratio()
@@ -220,8 +304,24 @@ impl SsbConverter {
             + (self.taps.len() as f64 - 1.0) / 2.0 * f64::from(self.in_rate / AUDIO_RATE)
     }
 
-    /// Feeds frames and appends the audio they complete to `out`.
+    /// Feeds frames and appends the audio they complete to `out`. Frames of a reopened receiver wait for at most [`BACK_LOOK_S`] (T44.46d).
     pub fn process(&mut self, input: &[Frame], out: &mut Vec<f32>) {
+        let need = self.look_frames();
+        match self.waiting.as_mut() {
+            Some(w) => {
+                w.frames.extend_from_slice(input);
+                if w.frames.len() >= need {
+                    self.release(out);
+                }
+            }
+            None => self.convert(input, out),
+        }
+    }
+
+    fn convert(&mut self, input: &[Frame], out: &mut Vec<f32>) {
+        if let Some(band) = self.band.as_mut() {
+            band.hear(input);
+        }
         self.mixed.clear();
         self.mixed.reserve(input.len());
         for &(i, q) in input {
@@ -305,7 +405,8 @@ pub const OVERLOAD_HOLD: Duration = Duration::from_secs(2);
 /// Frames lost this soon after a receiver began to deliver (again) belong to its opening and light no overload.
 const OPENING_LOSS: Duration = Duration::from_secs(1);
 /// Silence put into the sound when the receiver is back after an outage, seconds: the decoders, the second opinion and the cards end there what
-/// was being sent, as after any long pause.
+/// was being sent, as after any long pause. It is what the place gets in all: the silence that stands for frames lost right before the return counts
+/// into it (T44.43c: a stall says both, and two silences of 3 s made the decoders read noise as a key).
 pub const BACK_SILENCE_S: f64 = 3.0;
 /// The sound dies away into that silence and comes back out of it over so many samples (10 ms): cut off at once, a tone would click through the whole
 /// spectrum, and a letter could come of it.
@@ -327,7 +428,7 @@ pub struct AxisChange {
 }
 
 /// The receiver came back after an outage: at this sample of the sound it was this hour (T44.41). The sample lies in the middle of the silence
-/// of [`BACK_SILENCE_S`], so that nothing that was sent is near it.
+/// at that place ([`BACK_SILENCE_S`], or longer lost frames), so that nothing that was sent is near it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClockPoint {
     /// Index (8 kHz samples since the start of the audio).
@@ -605,6 +706,13 @@ pub struct SdrAudioSource {
     rec: Arc<Mutex<Option<Option<Recorder>>>>,
     recorder: Option<Recorder>,
     fault: Arc<Mutex<String>>,
+    /// The holes in the audio that are not read yet: the index of the first sample after each, and the seconds of silence that it begins with.
+    holes: VecDeque<(u64, f64)>,
+    /// The one before the samples of the last `read`.
+    hole: Option<f64>,
+    /// The silence that stands for lost frames at the end of what was made so far: the index after it, and its samples. Sound after it moves the
+    /// end on, and it is not the end any more.
+    filled: (u64, u64),
 }
 
 impl SdrAudioSource {
@@ -636,6 +744,9 @@ impl SdrAudioSource {
             rec: Arc::new(Mutex::new(None)),
             recorder: None,
             fault: Arc::new(Mutex::new(String::new())),
+            holes: VecDeque::new(),
+            hole: None,
+            filled: (0, 0),
         })
     }
 
@@ -765,107 +876,154 @@ impl SdrAudioSource {
         let mut back: Vec<ClockPoint> = Vec::new();
         let recorder = &self.recorder;
         let (last, rising) = (&self.last, &mut self.rising);
+        let (holes, gap) = (&mut self.holes, &mut self.filled);
         let (conv, audio, scratch, error) = (
             &mut self.conv,
             &mut self.audio,
             &mut self.scratch,
             &mut self.error,
         );
-        let mut sink = |p: Piece<'_>| match p {
-            Piece::Frames(f) => {
-                if let Some(r) = recorder {
-                    r.frames(f);
+        // the audio of the converter goes on, softly after an outage
+        let add =
+            |sound: &mut Vec<f32>, audio: &mut Vec<f32>, rising: &mut usize, produced: &mut u64| {
+                for x in sound.iter_mut().take(*rising) {
+                    *rising -= 1;
+                    *x *= edge_gain(*rising);
                 }
-                if error.is_none() {
-                    scratch.clear();
-                    conv.process(f, scratch);
-                    for x in scratch.iter_mut().take(*rising) {
-                        *rising -= 1;
-                        *x *= edge_gain(*rising);
-                    }
-                    audio.extend_from_slice(scratch);
-                    produced += scratch.len() as u64;
-                }
+                audio.extend_from_slice(sound);
+                *produced += sound.len() as u64;
+                sound.clear();
+            };
+        let mut sink = |p: Piece<'_>| {
+            // frames that wait after a reopening go on before anything that a mark does to the stream
+            if matches!(p, Piece::Mark(_)) {
+                conv.flush(scratch);
+                add(scratch, audio, rising, &mut produced);
             }
-            Piece::Mark(m) => match m.kind {
-                MarkKind::Gap { lost } => {
+            match p {
+                Piece::Frames(f) => {
                     if let Some(r) = recorder {
-                        r.gap(lost);
+                        r.frames(f);
                     }
-                    conv.restart();
-                    let max = (MAX_FILL_S * f64::from(AUDIO_RATE)) as u64;
-                    if let Some(l) = lost {
-                        let n = l / u64::from(conv.ratio());
-                        if n <= max {
-                            audio.extend(std::iter::repeat_n(0.0, n as usize));
-                            produced += n;
-                        }
+                    if error.is_none() {
+                        conv.process(f, scratch);
+                        add(scratch, audio, rising, &mut produced);
                     }
                 }
-                MarkKind::Retune { center_hz } => {
-                    if let Some(r) = recorder {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs_f64())
-                            .ok();
-                        r.retune(center_hz, now);
+                Piece::Mark(m) => match m.kind {
+                    MarkKind::Gap { lost } => {
+                        if let Some(r) = recorder {
+                            r.gap(lost);
+                        }
+                        conv.restart();
+                        let max = (MAX_FILL_S * f64::from(AUDIO_RATE)) as u64;
+                        let gone = lost.map(|l| l / u64::from(conv.ratio()));
+                        let filled = gone.filter(|&n| n <= max).unwrap_or(0);
+                        if gone.is_none_or(|n| n as f64 > SHORT_HOLE_S * f64::from(AUDIO_RATE)) {
+                            holes.push_back((produced, filled as f64 / f64::from(AUDIO_RATE)));
+                        }
+                        audio.extend(std::iter::repeat_n(0.0, filled as usize));
+                        let before = if gap.0 == produced { gap.1 } else { 0 };
+                        produced += filled;
+                        *gap = (produced, before + filled);
                     }
-                    // the dial asked for may already be past this retune (two quick jumps): then the dial this centre was chosen for
-                    // stands until the next mark brings the centre of the later jump
-                    let wanted = wanted_dial.get();
-                    let fitted = conv.set_center_tune(center_hz, wanted).or_else(|_| {
-                        conv.set_center_tune(center_hz, center_hz + CENTER_BELOW_DIAL_HZ)
-                    });
-                    match fitted {
-                        Ok(()) => {
-                            if settled {
-                                // e.g. a retune carried out after it had been given up: the dial is the one received
-                                wanted_dial.replace(wanted, conv.tune_hz());
+                    MarkKind::Retune { center_hz } => {
+                        if let Some(r) = recorder {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs_f64())
+                                .ok();
+                            r.retune(center_hz, now);
+                        }
+                        // the dial asked for may already be past this retune (two quick jumps): then the dial this centre was chosen for
+                        // stands until the next mark brings the centre of the later jump
+                        let wanted = wanted_dial.get();
+                        let fitted = conv.set_center_tune(center_hz, wanted).or_else(|_| {
+                            conv.set_center_tune(center_hz, center_hz + CENTER_BELOW_DIAL_HZ)
+                        });
+                        match fitted {
+                            Ok(()) => {
+                                if settled {
+                                    // e.g. a retune carried out after it had been given up: the dial is the one received
+                                    wanted_dial.replace(wanted, conv.tune_hz());
+                                }
+                                changes.push(AxisChange {
+                                    audio_index: produced,
+                                    dial_hz: conv.tune_hz(),
+                                    center_hz,
+                                });
                             }
-                            changes.push(AxisChange {
-                                audio_index: produced,
-                                dial_hz: conv.tune_hz(),
-                                center_hz,
-                            });
+                            Err(e) => *error = Some(e.to_string()),
                         }
-                        Err(e) => *error = Some(e.to_string()),
                     }
-                }
-                MarkKind::Rate { sample_rate } => {
-                    let (c, t) = (conv.center_hz, conv.tune_hz());
-                    match SsbConverter::new(sample_rate, c, t, conv.agc.is_some(), conv.gain) {
-                        Ok(n) => {
-                            *conv = n;
-                            changes.push(AxisChange {
+                    // told at every start of the receiver, also when it is opened again: the gain goes on (T44.46b)
+                    MarkKind::Rate { sample_rate } => {
+                        let (c, t) = (conv.center_hz, conv.tune_hz());
+                        let change = if sample_rate == conv.in_rate {
+                            conv.restart();
+                            conv.came_back();
+                            Ok(())
+                        } else {
+                            SsbConverter::new(sample_rate, c, t, conv.agc.is_some(), conv.gain).map(
+                                |mut n| {
+                                    // (the audio has the same rate, so the state of the gain holds)
+                                    n.agc = conv.agc.take();
+                                    if let (Some(new), Some(old)) =
+                                        (n.band.as_mut(), conv.band.as_ref())
+                                    {
+                                        new.take_over(old);
+                                    }
+                                    n.came_back();
+                                    *conv = n;
+                                },
+                            )
+                        };
+                        match change {
+                            Ok(()) => changes.push(AxisChange {
                                 audio_index: produced,
                                 dial_hz: t,
                                 center_hz: c,
-                            });
+                            }),
+                            Err(e) => *error = Some(e.to_string()),
                         }
-                        Err(e) => *error = Some(e.to_string()),
                     }
-                }
-                MarkKind::State(_) => {}
-                MarkKind::Back { unix_s } => {
-                    let n = (BACK_SILENCE_S * f64::from(AUDIO_RATE)) as u64;
-                    let from = audio.len();
-                    let need = SOFT_EDGE.saturating_sub(from).min(last.len());
-                    let end = [
-                        &last[last.len() - need..],
-                        &audio[from.saturating_sub(SOFT_EDGE)..],
-                    ];
-                    audio.extend(dying_away(&end.concat()));
-                    audio.resize(from + n as usize, 0.0);
-                    *rising = SOFT_EDGE;
-                    back.push(ClockPoint {
-                        audio_index: produced + n / 2,
-                        unix_s: unix_s - BACK_SILENCE_S / 2.0,
-                    });
-                    produced += n;
-                }
-            },
+                    MarkKind::State(_) => {}
+                    MarkKind::Back { unix_s } => {
+                        // the silence of frames lost right before is a part of the one that the return brings
+                        let before = if gap.0 == produced { gap.1 } else { 0 };
+                        let n = ((BACK_SILENCE_S * f64::from(AUDIO_RATE)) as u64)
+                            .saturating_sub(before);
+                        let from = audio.len();
+                        if before == 0 {
+                            let need = SOFT_EDGE.saturating_sub(from).min(last.len());
+                            let end = [
+                                &last[last.len() - need..],
+                                &audio[from.saturating_sub(SOFT_EDGE)..],
+                            ];
+                            audio.extend(dying_away(&end.concat()));
+                        }
+                        audio.resize(from + n as usize, 0.0);
+                        *rising = SOFT_EDGE;
+                        if n > 0 {
+                            holes.push_back((produced, n as f64 / f64::from(AUDIO_RATE)));
+                        }
+                        let half = (before + n) / 2;
+                        back.push(ClockPoint {
+                            audio_index: produced + n - half,
+                            unix_s: unix_s - half as f64 / f64::from(AUDIO_RATE),
+                        });
+                        produced += n;
+                        *gap = (produced, before + n);
+                    }
+                },
+            }
         };
         let n = self.rx.drain(1 << 16, &mut sink);
+        let ended = n == 0 && self.rx.link_state() == LinkState::Ended;
+        if ended {
+            conv.flush(scratch);
+            add(scratch, audio, rising, &mut produced);
+        }
         self.produced = produced;
         if let (Some(e), Ok(mut f)) = (&self.error, self.fault.lock()) {
             if f.is_empty() {
@@ -884,7 +1042,7 @@ impl SdrAudioSource {
                 log.drain(..drop);
             }
         }
-        if n == 0 && self.rx.link_state() == LinkState::Ended {
+        if ended {
             self.drained_end = true;
         }
         n
@@ -902,18 +1060,36 @@ impl AudioSource for SdrAudioSource {
             self.head = 0;
             self.pump();
         }
-        let n = buf.len().min(self.audio.len() - self.head);
+        // up to the next hole; two at one place are told as one
+        let at = self.produced - (self.audio.len() - self.head) as u64;
+        while let Some((_, filled_s)) = self.holes.pop_front_if(|h| h.0 <= at) {
+            self.hole = Some(self.hole.map_or(filled_s, |h| h.max(filled_s)));
+        }
+        let next = self
+            .holes
+            .front()
+            .map_or(usize::MAX, |h| (h.0 - at) as usize);
+        let n = buf.len().min(self.audio.len() - self.head).min(next);
         buf[..n].copy_from_slice(&self.audio[self.head..self.head + n]);
         self.head += n;
         n
     }
 
+    fn take_hole(&mut self) -> Option<f64> {
+        self.hole.take()
+    }
+
     fn is_finished(&self) -> bool {
         self.error.is_some() || (self.drained_end && self.head >= self.audio.len())
+    }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use LinkState::{NotResponding, Reconnecting, Running};
@@ -942,5 +1118,303 @@ mod tests {
         assert!(!look(9000, Running, 0.1, 500), "back: what the outage cost");
         assert!(!look(9250, Running, 0.1, 600));
         assert!(look(9500, Running, 0.95, 600), "a peak needs no second");
+    }
+
+    use crate::{DeviceError, DeviceInfo, Frame, IqDevice, ReceiverConfig, Settings};
+    use std::f64::consts::TAU;
+
+    const RATE: u32 = 96_000;
+    const CENTER: f64 = 7_010_000.0;
+
+    /// `s` seconds of white noise at `level` times 0.001, with `stations` keyed carriers 40 dB over it in the audio window.
+    fn sound(s: f64, level: f64, stations: usize, seed: u64) -> Vec<Frame> {
+        let mut rng = cw_core::rng::Rng::from_seed(seed);
+        (0..(s * f64::from(RATE)) as usize)
+            .map(|k| {
+                let t = k as f64 / f64::from(RATE);
+                let (mut i, mut q) = (0.001 * rng.normal(), 0.001 * rng.normal());
+                for n in 0..stations {
+                    // dots and gaps with edges of 5 ms, as a transmitter has them (hard edges click over the whole band)
+                    let dot = 0.04 + 0.006 * n as f64;
+                    let at = t % (2.0 * dot);
+                    let key = (at.min(dot - at) / 0.005).clamp(0.0, 1.0);
+                    if key > 0.0 {
+                        let a = 0.05 * (1.0 - (std::f64::consts::PI * key).cos());
+                        let f = 200.0 + 170.0 * n as f64;
+                        let (sin, cos) = (TAU * (f * t).fract()).sin_cos();
+                        i += a * cos;
+                        q += a * sin;
+                    }
+                }
+                ((level * i) as f32, (level * q) as f32)
+            })
+            .collect()
+    }
+
+    /// A converter with the automatic gain; `off`: without the measure of the band, which is T44.46b.
+    fn converter(off: bool) -> SsbConverter {
+        let mut c = SsbConverter::new(RATE, CENTER, CENTER - 300.0, true, 1.0).unwrap();
+        if off {
+            c.band = None;
+        }
+        c
+    }
+
+    /// The audio of `before`, a reopening and `after`, given in pieces of `piece` frames.
+    fn reopened(off: bool, before: &[Frame], after: &[Frame], piece: usize) -> Vec<f32> {
+        let mut c = converter(off);
+        let mut out = Vec::new();
+        c.process(before, &mut out);
+        c.restart();
+        c.came_back();
+        after.chunks(piece).for_each(|p| c.process(p, &mut out));
+        c.flush(&mut out);
+        out
+    }
+
+    #[test]
+    fn at_the_same_level_every_sample_is_as_without_the_measure() {
+        for stations in [0, 1, 8] {
+            let (before, after) = (sound(3.0, 1.0, stations, 1), sound(2.0, 1.0, stations, 2));
+            let same = reopened(true, &before, &after, 4096);
+            for piece in [1000, 24_000, 65_536] {
+                assert_eq!(reopened(false, &before, &after, piece), same, "{stations}");
+            }
+        }
+        // a pile-up that starts with the return is not a louder noise
+        let (before, after) = (sound(3.0, 1.0, 0, 1), sound(2.0, 1.0, 8, 2));
+        assert_eq!(
+            reopened(false, &before, &after, 4096),
+            reopened(true, &before, &after, 4096)
+        );
+    }
+
+    #[test]
+    fn with_less_than_a_second_before_nothing_waits_and_nothing_changes() {
+        let (before, after) = (sound(0.99, 1.0, 0, 1), sound(1.0, 10.0, 0, 2));
+        assert_eq!(
+            reopened(false, &before, &after, 4096),
+            reopened(true, &before, &after, 4096)
+        );
+    }
+
+    /// Zeros in the first moments of a return, or before the outage, and a difference beyond 40 dB are no measurement.
+    #[test]
+    fn zeros_are_no_measurement_and_neither_is_a_difference_beyond_40_db() {
+        let zeros = vec![(0.0, 0.0); RATE as usize / 4];
+        let quiet = sound(2.0, 1.0, 0, 1);
+        for after in [
+            [zeros.clone(), sound(1.0, 1.0, 0, 2)].concat(),
+            sound(1.0, 200.0, 0, 2),
+            sound(1.0, 0.005, 0, 2),
+        ] {
+            assert_eq!(
+                reopened(false, &quiet, &after, 4096),
+                reopened(true, &quiet, &after, 4096)
+            );
+        }
+        let before = [
+            zeros.clone(),
+            zeros.clone(),
+            zeros.clone(),
+            zeros.clone(),
+            zeros,
+        ]
+        .concat();
+        let after = sound(1.0, 1.0, 0, 2);
+        assert_eq!(
+            reopened(false, &before, &after, 4096),
+            reopened(true, &before, &after, 4096)
+        );
+    }
+
+    #[test]
+    fn the_frames_wait_a_quarter_of_a_second_and_then_come_all() {
+        let mut c = converter(false);
+        let mut out = Vec::new();
+        c.process(&sound(2.0, 1.0, 0, 1), &mut out);
+        c.restart();
+        c.came_back();
+        let after = sound(1.0, 1.0, 0, 2);
+        out.clear();
+        c.process(&after[..23_999], &mut out);
+        assert!(out.is_empty());
+        c.process(&after[23_999..24_000], &mut out);
+        let mut at_once = converter(true);
+        let mut all = Vec::new();
+        at_once.process(&after[..24_000], &mut all);
+        assert_eq!(out.len(), all.len());
+        // another centre: what was measured says nothing of it
+        c.set_center(CENTER + 500.0).unwrap();
+        c.came_back();
+        out.clear();
+        c.process(&after[..2400], &mut out);
+        assert!(!out.is_empty());
+    }
+
+    enum Step {
+        Frames(Vec<Frame>),
+        Lost(u64),
+    }
+
+    struct Script {
+        steps: VecDeque<Step>,
+        at: usize,
+        /// Whether it is lost after its last step, or the sound is over.
+        goes: bool,
+    }
+
+    impl IqDevice for Script {
+        fn describe(&self) -> DeviceInfo {
+            DeviceInfo {
+                name: "a script".into(),
+                sample_rates: vec![RATE],
+                center_range_hz: (0.0, 30e6),
+            }
+        }
+        fn start(&mut self, settings: &Settings) -> Result<Settings, DeviceError> {
+            Ok(settings.clone())
+        }
+        fn read(&mut self, out: &mut [Frame]) -> Result<usize, DeviceError> {
+            match self.steps.pop_front() {
+                Some(Step::Frames(x)) => {
+                    let n = out.len().min(x.len() - self.at);
+                    out[..n].copy_from_slice(&x[self.at..self.at + n]);
+                    self.at += n;
+                    if self.at < x.len() {
+                        self.steps.push_front(Step::Frames(x));
+                    } else {
+                        self.at = 0;
+                    }
+                    Ok(n)
+                }
+                Some(Step::Lost(n)) => Err(DeviceError::Overflow { lost: Some(n) }),
+                None if self.goes => Err(DeviceError::Disconnected),
+                None => Err(DeviceError::EndOfStream),
+            }
+        }
+        fn apply(&mut self, _: &Command) -> Result<Settings, DeviceError> {
+            Err(DeviceError::Refused("a script".into()))
+        }
+        fn stop(&mut self) {}
+    }
+
+    type Heard = (Vec<f32>, Vec<(usize, f64)>, Vec<u64>, Vec<AxisChange>);
+
+    /// What the source hands out for openings of a receiver: the audio, its holes, the places of the clock and the axis.
+    fn source(off: bool, openings: &[Vec<(f64, f64, u64)>]) -> Heard {
+        // each step: seconds of sound and its level, or (with no seconds) so many frames lost
+        let openings: Vec<Vec<(f64, f64, u64)>> = openings.to_vec();
+        let mut opened = 0;
+        let factory: crate::DeviceFactory = Box::new(move || {
+            let k = opened.min(openings.len() - 1);
+            opened += 1;
+            let steps = openings[k]
+                .iter()
+                .enumerate()
+                .map(|(i, &(s, level, lost))| {
+                    if s > 0.0 {
+                        Step::Frames(sound(s, level, 1, (10 * k + i) as u64))
+                    } else {
+                        Step::Lost(lost)
+                    }
+                });
+            Ok(Box::new(Script {
+                steps: steps.collect(),
+                at: 0,
+                goes: opened < openings.len(),
+            }))
+        });
+        let settings = Settings {
+            center_hz: CENTER,
+            sample_rate: RATE,
+            gain_db: None,
+            agc: false,
+            antenna: None,
+        };
+        let cfg = ReceiverConfig {
+            reconnect_min: Duration::from_millis(1),
+            reconnect_max: Duration::from_millis(1),
+            lossless: true,
+            ..ReceiverConfig::default()
+        };
+        let rx = Receiver::spawn(factory, settings, cfg).unwrap();
+        let mut src = SdrAudioSource::new(rx, CENTER - 300.0, true).unwrap();
+        if off {
+            src.conv.band = None;
+        }
+        let (mut audio, mut holes, mut buf) = (Vec::new(), Vec::new(), vec![0.0f32; 1024]);
+        let t0 = Instant::now();
+        while !src.is_finished() && t0.elapsed() < Duration::from_secs(20) {
+            let got = src.read(&mut buf);
+            holes.extend(src.take_hole().map(|s| (audio.len(), s)));
+            if got == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            audio.extend_from_slice(&buf[..got]);
+        }
+        // two holes at one place are one for the engine; a read may give them as one or as two
+        holes.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 = a.1.max(b.1);
+            }
+            same
+        });
+        let handle = src.handle();
+        let clock = handle
+            .clock_after(0)
+            .iter()
+            .map(|c| c.audio_index)
+            .collect();
+        (audio, holes, clock, handle.axis_log())
+    }
+
+    /// Lost frames, a second return and the end of the stream while the frames of a reopening wait: none is lost or heard twice, and the
+    /// places are as without waiting.
+    #[test]
+    fn marks_and_the_end_let_the_waiting_frames_go_in_their_places() {
+        let first = vec![(2.0, 1.0, 0)];
+        let part = |frames: usize| (frames as f64 / f64::from(RATE), 1.0, 0);
+        for frames in [0, 1000, 3000, 12_000] {
+            let head = |then: (f64, f64, u64)| {
+                let mut v = vec![then];
+                if frames > 0 {
+                    v.insert(0, part(frames));
+                }
+                v
+            };
+            let mut lost = head((0.0, 0.0, 24_000));
+            lost.push((0.5, 1.0, 0));
+            let cases = [
+                vec![first.clone(), lost],
+                vec![first.clone(), head((0.01, 1.0, 0)), vec![(0.5, 1.0, 0)]],
+                vec![first.clone(), head((0.005, 1.0, 0))],
+            ];
+            for (k, openings) in cases.iter().enumerate() {
+                let (with, without) = (source(false, openings), source(true, openings));
+                assert!(!without.1.is_empty() && !without.2.is_empty());
+                assert_eq!(
+                    with.1, without.1,
+                    "holes, case {k}, {frames} frames {:?} {:?}",
+                    with.1, without.1
+                );
+                assert_eq!(with.2, without.2, "clock, case {k}, {frames} frames");
+                assert_eq!(with.3, without.3, "axis, case {k}, {frames} frames");
+                assert_eq!(
+                    with.0.len(),
+                    without.0.len(),
+                    "length, case {k}, {frames} frames"
+                );
+                assert_eq!(with.0, without.0, "audio, case {k}, {frames} frames");
+            }
+        }
+    }
+
+    /// With fewer than 2048 frames nothing is compared, however loud they are.
+    #[test]
+    fn a_return_too_short_to_be_measured_is_left_as_it_is() {
+        let openings = [vec![(2.0, 1.0, 0)], vec![(0.02, 10.0, 0)]];
+        assert_eq!(source(false, &openings), source(true, &openings));
     }
 }

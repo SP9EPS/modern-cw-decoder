@@ -121,7 +121,7 @@ pub struct Args {
     pub wf_orient: Option<String>,
     /// `--wf-span full|wide|cw`: the span of the waterfall (T39.61, for the screenshots).
     pub wf_span: Option<String>,
-    /// `--wf-view LO:HI`: a zoomed view of the waterfall, Hz (FUNC8, for the screenshots).
+    /// `--wf-view LO:HI`: a zoomed view of the waterfall, Hz, with `--band` of the picture of the band, radio Hz (FUNC8, for the screenshots).
     pub wf_view: Option<(f64, f64)>,
     /// `--tone-hz F`: the tuning of the one-signal view (T39.61, for the screenshots).
     pub tone_hz: Option<f64>,
@@ -652,6 +652,14 @@ impl AudioSource for DemoSource {
 
     fn is_finished(&self) -> bool {
         false
+    }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
     }
 }
 

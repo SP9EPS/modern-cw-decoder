@@ -260,6 +260,45 @@ fn the_spots_wait_for_the_second_opinion() {
     }
 }
 
+/// T67.69: the first word without its beginning is no spot; the same callsign heard whole is one.
+#[test]
+fn a_first_word_without_its_beginning_is_no_spot() {
+    let st = state(7_010_000.0);
+    let map = RfMap {
+        state: &st,
+        conv: &CONV,
+    };
+    for cut in [false, true] {
+        let mut feed = SpotsFeed::new("SP0XXX", 0.0);
+        let mut events = vec![status(5.0)];
+        for (channel, t0) in [(1, 10.0), (2, 30.0)] {
+            for (i, e) in chars(channel, "L1ABC CQ TEST DL1XYZ DL1XYZ ", t0)
+                .into_iter()
+                .enumerate()
+            {
+                events.push(e);
+                if cut && i < 5 {
+                    events.push(EngineEvent::WordCut {
+                        channel,
+                        time_s: t0,
+                        start: true,
+                    });
+                }
+            }
+            events.push(status(t0 + 15.0));
+        }
+        events.push(status(60.0));
+        let mut out = Vec::new();
+        for e in &events {
+            out.extend(feed.event(e, Some(&map), |_| false));
+        }
+        let heard = out.iter().filter(|f| f.line.call == "L1ABC").count();
+        let calls: Vec<&str> = out.iter().map(|f| f.line.call.as_str()).collect();
+        assert!(calls.contains(&"DL1XYZ"), "{calls:?}");
+        assert_eq!(heard > 0, !cut, "{calls:?}");
+    }
+}
+
 /// T67.50 nr 3: a callsign that the program cut in the middle is no spot; the words before it are.
 #[test]
 fn a_word_that_the_program_cut_is_no_spot() {
@@ -279,7 +318,11 @@ fn a_word_that_the_program_cut_is_no_spot() {
             ));
             let time_s = t0 + 13.0;
             if cut {
-                events.push(EngineEvent::WordCut { channel, time_s });
+                events.push(EngineEvent::WordCut {
+                    channel,
+                    time_s,
+                    start: false,
+                });
             }
             events.push(EngineEvent::ChannelClosed { channel, time_s });
             events.push(status(t0 + 15.0));

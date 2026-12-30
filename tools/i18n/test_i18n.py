@@ -69,9 +69,9 @@ def test_the_cjk_fonts_and_their_licence_are_small_and_present():
 
 # The texts that really differ between the editions (the program says "window", the page "page"; the page has no TNC port of the
 # system and no SDR: `cq_here_sdr`, FUNC4.3, docs/web.md; on a phone the page shows the first reading on a tap: `second_opinion_hint`,
-# `tut_marks_orange`, T67.30, `tut_marks_noise`, T67.33a). Every other text is one text in both: a new split key must be added here on purpose (L5-8). T39.56 left six exceptions.
+# `tut_marks_orange`, T67.30, `tut_marks_noise`, T67.33a; the page has no Band mode: `sc_wf_back`, FUNC8.4). Every other text is one text in both: a new split key must be added here on purpose (L5-8). T39.56 left six exceptions.
 SPLIT_OK = {
-    'compact_tip', 'cq_here_sdr', 'drop_hint', 'second_opinion_hint', 'tnc_connect', 'tnc_help', 'tut_marks_noise', 'tut_marks_orange', 'tut_where', 'ws_tip',
+    'compact_tip', 'cq_here_sdr', 'drop_hint', 'sc_wf_back', 'second_opinion_hint', 'tnc_connect', 'tnc_help', 'tut_marks_noise', 'tut_marks_orange', 'tut_where', 'ws_tip',
 }
 
 

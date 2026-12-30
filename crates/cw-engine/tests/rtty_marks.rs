@@ -238,6 +238,14 @@ fn set_receiver_rebuilds_once_with_the_receiver_and_its_context() {
         fn is_finished(&self) -> bool {
             self.0 == 0
         }
+
+        fn take_discontinuity(&mut self) -> bool {
+            false
+        }
+
+        fn take_hole(&mut self) -> Option<f64> {
+            None
+        }
     }
     let missing = cw_testkit::temp_dir().join("cw-rtty-marks-worker-no-such-book.scp");
     let (worker, events) = Worker::spawn(rtty_cfg(None), Box::new(Silence(80_000))).unwrap();

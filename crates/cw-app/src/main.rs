@@ -8,6 +8,7 @@ mod alert_ui;
 mod app;
 mod band;
 mod band_ui;
+mod band_zoom;
 mod bardata;
 mod bookinfo;
 mod callpanel;

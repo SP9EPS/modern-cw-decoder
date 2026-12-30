@@ -49,8 +49,6 @@ const TICK_GAP_V: f64 = 58.0;
 const TICK_GAP_H: f64 = 18.0;
 /// The room between two labels of an axis in the radio's kHz, points.
 const KHZ_GAP: f64 = 6.0;
-/// How long the tooltip of the picture is shown in one visit of the pointer, s.
-const PICTURE_TIP_S: f64 = 4.0;
 
 /// A label to place: the line's x, the side it wants, the full text, the short text, the channel it belongs to, the ground of the
 /// chosen station.
@@ -1090,7 +1088,7 @@ impl CwApp {
 
     /// The tooltip and the pointer over the picture: over a sign at the edge a hand and where a click goes back to, else what a click does while every signal
     /// is decoded, and how the picture is zoomed and moved. That one covers the row under the panel and the pointer rests on the picture all the time, so it
-    /// is shown for `PICTURE_TIP_S` and then not again until the pointer has left the picture.
+    /// is shown for a few seconds ([`crate::wf_zoom::ViewState::tip_left`]) and then not again until the pointer has left the picture.
     fn wf_hover(
         &mut self,
         resp: &egui::Response,
@@ -1113,20 +1111,15 @@ impl CwApp {
             return;
         }
         let now = resp.ctx.input(|i| i.time);
-        let left = PICTURE_TIP_S - self.wf_view.tip_since.map_or(0.0, |since| now - since);
-        if left <= 0.0 {
+        let Some(left) = self.wf_view.tip_left(now) else {
             return;
-        }
+        };
         let resp = if single {
             resp.on_hover_text(txt().wf_view_tip)
         } else {
             resp.on_hover_text(format!("{}\n{}", txt().click_listen_tip, txt().wf_view_tip))
         };
-        if resp.is_tooltip_open() {
-            self.wf_view.tip_since.get_or_insert(now);
-            let left = std::time::Duration::from_secs_f64(left);
-            resp.ctx.request_repaint_after(left);
-        }
+        self.wf_view.tip_runs(&resp, now, left);
     }
 
     /// A label of a line at `x` on a dark backing, `LABEL_GAP` from the line, at the axis under the picture (FUNC6.4): on its `floor`, counted from the
@@ -1210,7 +1203,7 @@ impl CwApp {
         }
         self.wf_view.on_screen = true;
         self.wf_view.signs.clear();
-        self.zoom_follows_tone();
+        self.zoom_follows_tone(ui.input(|i| i.time));
         self.refresh_waterfall_texture(ui);
         if self.extra.wf_smooth_scroll && self.worker.is_some() {
             // the rows slide between the engine's steps: a frame each time (only with the smooth scrolling)

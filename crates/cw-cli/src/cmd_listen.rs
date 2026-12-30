@@ -401,6 +401,14 @@ impl<F: FnMut(&mut [f32]) -> usize + Send> AudioSource for FnSource<F> {
     fn is_finished(&self) -> bool {
         false
     }
+
+    fn take_discontinuity(&mut self) -> bool {
+        false
+    }
+
+    fn take_hole(&mut self) -> Option<f64> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +474,14 @@ mod tests {
         }
         fn is_finished(&self) -> bool {
             false
+        }
+
+        fn take_discontinuity(&mut self) -> bool {
+            false
+        }
+
+        fn take_hole(&mut self) -> Option<f64> {
+            None
         }
     }
 

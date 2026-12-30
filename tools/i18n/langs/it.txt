@@ -393,8 +393,8 @@ models_dir | Cartella dei modelli
 context_files | File di contesto
 lm_path | Modello linguistico
 scp_path | Database nominativi (MASTER.SCP)
-active_calls | Nominativi del traffico ordinario: {} ({}). Aiutano in CW fuori dalle aree Contest e DX.
-active_calls_one | Nominativi del traffico ordinario: {} ({}). Aiutano in CW nella ricezione di una sola stazione, fuori dalle aree Contest e DX.
+active_calls | Il decoder conosce anche i nominativi del traffico ordinario: {} ({}). Li usa in CW fuori dalle aree Contest e DX.
+active_calls_one | Il decoder conosce anche i nominativi del traffico ordinario: {} ({}). Li usa in CW con una sola stazione, fuori dalle aree Contest e DX.
 active_calls_bad | {} non è utilizzabile: il decoder funziona senza i nominativi del traffico ordinario.
 cty_path | Paesi e zone (cty.dat)
 lm_weight | Peso del modello linguistico
@@ -866,7 +866,8 @@ retry_load | Riprova
 sc_wf_speed | + / − velocità della cascata
 sc_wf_zoom | Ctrl+↑/↓ ingrandisci / riduci la cascata
 sc_wf_move | Ctrl+←/→ sposta la cascata ingrandita
-sc_wf_back | Ctrl+Home cascata nell’intervallo scelto
+app:sc_wf_back | Ctrl+Home cascata nell’intervallo scelto, nel modo «Banda» tutta la banda
+web:sc_wf_back | Ctrl+Home cascata nell’intervallo scelto
 wf_speed_label | Velocità
 wf_speed_unit | righe/s
 wf_speed_tip | + e − cambiano la velocità mentre la cascata è visibile
@@ -1030,6 +1031,8 @@ sdr_rtty_tip | Le coppie di toni distanti 170 Hz (mark = il tono alto, senza inv
 band_centre | Centro (kHz)
 band_centre_tip | Il centro del flusso coperto dal ricevitore. A 96 kS/s si vedono segnali fino a circa 45 kHz per lato.
 band_status | {} trovati · {} decodificati
+band_seen | visibile: {}–{} kHz, larghezza {} kHz
+band_back_to | Torna a {} kHz
 band_listening | In ascolto: {} kHz
 band_listen_stop | Ferma
 band_click_tip | Fai clic sull’immagine o su un segnale della tabella per ascoltarlo.

@@ -4,6 +4,7 @@ use crate::revision::{display_chars_from, end_from, AppliedRevision, DChar, Seco
 use crate::state::ChannelView;
 use crate::strings::{fill, s as txt};
 use crate::theme::Theme;
+use crate::transcript::CutWords;
 use cw_engine::waterfall::TUNE_BAND_HZ;
 use cw_lang::owncall::OwnCallKind;
 use cw_lang::words::{classify_masked, mask_low_confidence, WordKind, CALL_MIN_CONF};
@@ -326,9 +327,11 @@ fn row_chars(c: &ChannelView, revised: bool, letters: usize, whole: bool) -> Vec
         let (revs, marks) = (&c.revisions, &c.zone_marks);
         let mut out: Vec<DChar> = Vec::new();
         let mut before = f64::INFINITY;
-        for (t, d) in
+        let mut cut = CutWords::of(c);
+        for (t, mut d) in
             display_chars_from(&c.chars[from..], revs, revised, marks, c.settled_t, from_t)
         {
+            cut.look(t, &mut d);
             // (a cell has one tooltip for all of its text: a sign could not say what is gone there, it would only be a riddle)
             if d.gone().is_some() {
                 continue;
@@ -1864,6 +1867,8 @@ mod tests {
             tuned_out: false,
             word_open: false,
             cut: false,
+            cut_start_s: None,
+            cuts: Vec::new(),
         }
     }
 
@@ -2432,6 +2437,26 @@ mod tests {
             );
             out.textures_delta.clear();
             assert_eq!(got, Some(expect), "{chars_free} characters free");
+        }
+    }
+
+    /// T67.69: the table of the channels gives a first word without its beginning no look of a callsign; the next word has it.
+    #[test]
+    fn a_row_of_the_table_leaves_the_cut_first_word_plain() {
+        for (upto, want) in [(None, &["L1ABC", "DL1XYZ"][..]), (Some(4), &["DL1XYZ"])] {
+            let mut v = view(
+                0,
+                600.0,
+                &cw_core::token::encode("L1ABC DL1XYZ 5NN").unwrap(),
+            );
+            v.cut_start_s = upto.map(|i: usize| v.chars[i].time_s);
+            let policy = Policy::default();
+            let row = table_rows(&[v], &|t| 5.0 - t, &policy, true, false, "", 60).remove(0);
+            let calls: Vec<&str> = (row.spans.iter())
+                .filter(|s| s.kind == WordKind::Call)
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(calls, want);
         }
     }
 }

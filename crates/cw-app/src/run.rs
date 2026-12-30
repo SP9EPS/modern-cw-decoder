@@ -323,6 +323,7 @@ impl CwApp {
         let e = self.tnc.sync(wanted.as_deref());
         self.tnc_report(e);
         self.tnc_clear_error();
+        self.tnc.hold_words(self.sdr_receiving());
         if let Some(rx) = self.events.take() {
             while let Ok(ev) = rx.try_recv() {
                 self.apply_event(ev);
