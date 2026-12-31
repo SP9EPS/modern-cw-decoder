@@ -217,8 +217,15 @@ impl CwApp {
         }
         self.magnify.open = true;
         if self.magnify.sel.is_none() {
-            if let Some(v) = self.monitor.as_ref().map(|m| m.view()) {
-                let mut sel = Selection::default_around(v.head_s, self.freq_hz);
+            // the newest edge of the picture that is seen: the selection of a stopped one is of the past (FUNC8.5). Of a picture older
+            // than the kept sound there is none: it would stand somewhere else than what is looked at.
+            let kept = self
+                .monitor
+                .as_ref()
+                .map(|m| m.view())
+                .map(|v| (self.seen_head_s(v.head_s), v));
+            if let Some((head, v)) = kept.filter(|(head, v)| *head > v.oldest_s) {
+                let mut sel = Selection::default_around(head, self.freq_hz);
                 sel.start_not_before(v.oldest_s, v.head_s);
                 self.magnify.sel = Some(sel);
             }

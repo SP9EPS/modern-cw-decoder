@@ -154,6 +154,46 @@ fn the_band_mode_decodes_every_signal_of_a_recording() {
 }
 
 #[test]
+fn the_rtty_band_prints_decoded_words_without_a_cw_model() {
+    let d = tmp("rtty-band");
+    let path = d.join("rtty.wav");
+    let mut scene = cw_sim::rtty::RttyScenario::clean(&"CQ TEST DL1ABC ".repeat(12), 17);
+    scene.tx.center_hz = 2000.0;
+    scene.tx.reverse = true;
+    scene.snr_db = Some(25.0);
+    let (audio, _) = cw_sim::rtty::render(&scene).unwrap();
+    let frames: Vec<_> = audio
+        .windows(2)
+        .flat_map(|x| (0..3).map(move |i| (x[0] + (x[1] - x[0]) * i as f32 / 3.0, 0.0)))
+        .collect();
+    let spec = IqHeader {
+        sample_rate: 24_000,
+        format: SampleFormat::F32,
+        center_hz: Some(14_100_000.0),
+        start_unix: None,
+    };
+    let mut writer = IqWriter::create(&path, &spec, BTreeMap::new()).unwrap();
+    writer.write(&frames).unwrap();
+    writer.finish().unwrap();
+    let out = ok(&[
+        "sdr",
+        "decode",
+        "--device",
+        &format!("file:{}", path.display()),
+        "--mode",
+        "band",
+        "--rtty",
+        "--model",
+        d.join("missing-model").to_str().unwrap(),
+    ]);
+    assert!(
+        out.lines().any(|line| line.ends_with(" RTTY DL1ABC")),
+        "{out}"
+    );
+    std::fs::remove_dir_all(d).ok();
+}
+
+#[test]
 fn the_receiver_mode_decodes_the_signal_at_the_dial() {
     let d = tmp("rx");
     let p = scene_file(&d);

@@ -67,7 +67,12 @@ impl ActiveCalls {
                 continue;
             }
             let (call, weight) = line.split_once(' ').ok_or_else(wrong)?;
-            let weight = weight.parse().ok().filter(|w| (1..=MAX_WEIGHT).contains(w));
+            // 0 is for the line `*` alone: a callsign that the list does not have is then not expected ([`CallBook::expected`](crate::CallBook::expected))
+            let least = u32::from(call != "*");
+            let weight = weight
+                .parse()
+                .ok()
+                .filter(|w| (least..=MAX_WEIGHT).contains(w));
             let weight: u32 = weight.ok_or_else(wrong)?;
             if call == "*" {
                 if rest.replace(weight).is_some() {
@@ -96,7 +101,7 @@ impl ActiveCalls {
         self.calls.iter().map(|(c, w)| (c.as_str(), *w))
     }
 
-    /// The weight of a callsign that the list does not have.
+    /// The weight of a callsign that the list does not have; 0 = such a callsign is not expected.
     pub fn rest(&self) -> u32 {
         self.rest
     }
@@ -167,6 +172,14 @@ mod tests {
     }
 
     #[test]
+    fn the_line_of_the_others_may_say_that_they_are_not_expected() {
+        let a = ActiveCalls::from_bytes(b"* 0\nK1ABC 3\n").unwrap();
+        assert_eq!((a.rest(), a.len()), (0, 1));
+        // a callsign with a line was heard
+        assert!(ActiveCalls::from_bytes(b"* 0\nK1ABC 0\n").is_err());
+    }
+
+    #[test]
     fn the_days_may_be_of_two_years_and_other_words_are_no_days() {
         let two = days_of(" 20 December 2026 to 5 January 2027.").unwrap();
         assert_eq!(two, ["2026-12-20", "2027-01-05"]);
@@ -225,7 +238,11 @@ mod tests {
     fn the_file_in_databases_is_such_a_list() {
         let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../databases/active-calls.txt");
         let a = ActiveCalls::load(&f).unwrap();
-        assert_eq!((a.len(), a.rest()), (20_235, 20));
-        assert_eq!(a.days(), Some(["2026-10-15", "2026-11-25"]));
+        assert_eq!((a.len(), a.rest()), (64_139, 0));
+        assert_eq!(a.days(), Some(["2025-12-14", "2026-11-25"]));
+        // callsigns with a stroke (T67.81)
+        let text = std::fs::read_to_string(&f).unwrap();
+        let strokes = (text.lines()).filter(|l| l.contains('/') && !l.starts_with('#'));
+        assert_eq!(strokes.count(), 6110);
     }
 }

@@ -33,6 +33,7 @@ later_sound_needs | nejdřív zapněte „Opravovat průběžně“ a „Druhý 
 second_opinion_band | Pásmo se dekóduje s nastavením, s nímž bylo spuštěno. Změna začne platit po novém spuštění pásma.
 band_profile_old | Pásmo se dekóduje s oblastí a závodem, s nimiž bylo spuštěno. Změna začne platit po Stop a Start.
 band_rtty_contest | Je vybrán závod RTTY, ale režim Pásmo teď čte jen CW. RTTY se zapíná po Stop na kartě SDR.
+band_no_both | Volba „Dekódovat i RTTY“ už není: režim Pásmo čte CW, nebo RTTY. RTTY se zapíná po Stop na kartě SDR.
 second_opinion_band_hint | Druhý dekodér čte nejistý text ještě jednou ze zvuku a po konci vysílání ho opraví v tabulce. Značka, která není v databázi, se může změnit v podobnou z databáze. Spoty na tuto opravu čekají. Na pomalém počítači ho vypněte.
 context_missing_file | {} chybí vedle programu i v pracovní složce
 tnc_port | Port TNC
@@ -477,7 +478,7 @@ about_scp_label | Databáze volacích značek
 about_scp_release | , vydání {}
 about_scp_missing | , nenačtena
 about_data_label | Poděkování
-about_rbn | Při vývoji dekodéru byla použita data sítě Reverse Beacon Network ({}). Seznam značek z běžného provozu vznikl z jejích spotů od 15. října do 25. listopadu 2026.
+about_rbn | Při vývoji dekodéru byla použita data sítě Reverse Beacon Network ({}). Seznam značek z běžného provozu vznikl z jejích spotů od 14. prosince 2025 do 25. listopadu 2026.
 record_tip | Nahraje vstupní zvuk nyní do souboru WAV (na požádání). Automatický archiv relací na disku se zapíná v nastavení na kartě Relace.
 card_seen | slyšeno {}×
 record_page_tip | Nahraje vstupní zvuk nyní do souboru WAV (na požádání).
@@ -865,6 +866,8 @@ stream_permission | chybí oprávnění; zkontrolujte nastavení mikrofonu v sys
 retry_load | Zkusit znovu
 sc_wf_speed | + / − rychlost vodopádu
 sc_wf_zoom | Ctrl+↑/↓ přiblížit / oddálit vodopád
+sc_wf_stop | T zastavit vodopád a podívat se zpět / znovu živě
+sc_wf_step | Shift+↑/↓ vodopád o krok dříve / později
 sc_wf_move | Ctrl+←/→ posunout přiblížený vodopád
 app:sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu, v režimu „Pásmo“ celé pásmo
 web:sc_wf_back | Ctrl+Home vodopád ve zvoleném rozsahu
@@ -873,6 +876,17 @@ wf_speed_unit | řádk./s
 wf_speed_tip | + a − mění rychlost, dokud je vidět vodopád
 wf_seen | vidět tón {}–{} Hz, šířka {} Hz
 wf_view_tip | Ctrl+kolečko: zoom. Tažení: posun.
+wf_back_pause | Zastavit obraz a podívat se zpět (T); dekódování běží dál
+wf_back_older | Dříve
+wf_back_newer | Později
+wf_back_live | Živě
+wf_back_mark | obraz stojí, konec před {}
+wf_back_then | tehdy na {} kHz
+wf_back_still | obraz stojí
+wf_back_sr_still | Obraz waterfallu stojí.
+wf_back_sr_stopped | Obraz stojí; dekódování běží dál
+wf_back_sr_live | Obraz zase běží živě
+wf_back_tip | Tažení podél času: zpět.
 wf_back_to | Zpět na {} Hz
 card_swap | Prohodit
 card_swap_tip | Prohodí stanici CQ (run) a volajícího v této výměně (klávesa X)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | neodpovídá
 sdr_link_reconnecting | zařízení ztraceno, otevírám znovu
 sdr_link_ended | ukončeno
 sdr_opening | Otevírám přijímač SDR. Může to trvat několik sekund; Stop to přeruší.
-sdr_lost | ztracené rámce: {}
+sdr_lost | ztracený zvuk: {} s
+sdr_lost_min | ztracený zvuk: {} min
+sdr_lost_tip | ztracené rámce: {}
+sdr_lossy | přijímač ztrácí zvuk, proto se některé značky do seznamu nedostanou
 sdr_rf | Tón {} Hz = VF {} kHz
 sdr_rec | Nahrát IQ
 sdr_rec_stop | Zastavit IQ
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | Přijímač (jeden signál)
 sdr_mode_band | Pásmo (všechny signály)
 sdr_mode_tip | Přijímač dekóduje jeden signál na nastaveném kmitočtu jako rádio. Pásmo prohledává celý proud, najde signály a dekóduje každý; kliknutím na signál ho uslyšíte.
 sdr_max_tracks | Současně dekódovaných signálů
-sdr_rtty | Dekódovat i RTTY
-sdr_rtty_tip | Dvojice tónů vzdálené 170 Hz (mark = vyšší tón, bez automatického obrácení) se dekódují jako RTTY (45,45, 50, 75 Bd) místo CW a jejich spoty uvádějí RTTY. Platí od dalšího startu; vyžaduje trochu víc výkonu.
+sdr_max_tracks_tip | Auto: {} na tomto počítači (záleží na počtu jader procesoru). Nejvýše {}. Každý dekodér zatěžuje procesor; když program nestíhá, jejich počet sám sníží.
 band_centre | Střed (kHz)
 band_centre_tip | Střed proudu, který přijímač pokrývá. Při 96 kS/s jsou vidět signály přibližně do 45 kHz na každou stranu.
 band_status | nalezeno {} · dekódováno {}
+band_slow | počítač nestíhá: dekodérů nejvýše {}
+band_slow_tip | Příjem se opožďoval, proto program snížil počet dekodérů z {} na {}. Až zase bude stíhat, přidá je zpět. Pokud se to opakuje, stiskněte Stop a na kartě SDR zvolte méně dekodérů nebo nižší vzorkovací kmitočet.
 band_seen | vidět {}–{} kHz, šířka {} kHz
 band_back_to | Zpět na {} kHz
 band_listening | Posloucháte: {} kHz
 band_listen_stop | Zastavit
+band_moved | stanice je teď na {} kHz
+band_follow | Sledovat
+band_away | bez přijímače {} s
 band_click_tip | Kliknutím na obrázek nebo na signál v tabulce ho uslyšíte.
 band_volume | Hlasitost
 band_empty | Zatím žádné signály. Signál se objeví v seznamu, až je několik sekund klíčován.
@@ -1047,7 +1068,6 @@ band_col_text | Dekódovaný text
 band_state_decoding | dekóduje se
 band_state_ended | skončil
 band_state_skipped | není volný dekodér
-band_state_shed | nahrazen
 band_state_broken | přerušen
 sdr_page_use | Příjem ze SDR přes most
 sdr_page_tip | Přijímač SDR na tomto počítači; stránka čte jeho zvuk z mostu `cw-cli bridge --sdr` a sama nic neotevírá.

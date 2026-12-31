@@ -4,6 +4,9 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+/// A reading that has taken longer (s) shows a machine on which the next stretch would come too late for a word that waits (T67.79): none waits then.
+const SLOW_S: f64 = 1.0;
+
 /// The clock of a channel (s): that of the machine where the readings are made on threads, because a file may run faster than on the air; that of the
 /// sound where another worker makes them, because there the sound waits for nothing.
 #[derive(Debug)]
@@ -69,8 +72,19 @@ impl Pace {
     /// Whether a reading for that text is worth to begin: it will be there in time when it takes as long as the last one. The newest stretch is tried in
     /// any case. Without this rule a slow machine would begin every reading too late and end none.
     pub fn is_worth(&self, due_s: f64) -> bool {
-        let left_s = due_s - self.now_s();
+        self.is_worth_by(due_s, due_s)
+    }
+
+    /// [`Pace::is_worth`] for a text that has to come until `by_s` already, earlier than its stretch alone asks (`due_s`), which tells whether it is the
+    /// newest one.
+    pub fn is_worth_by(&self, due_s: f64, by_s: f64) -> bool {
+        let left_s = by_s - self.now_s();
         left_s > 0.0 && self.with(|t| due_s >= t.newest_s || left_s >= t.took_s)
+    }
+
+    /// Whether the last reading took so long that no word should wait for the next stretch ([`SLOW_S`]).
+    pub fn is_slow(&self) -> bool {
+        self.with(|t| t.took_s > SLOW_S)
     }
 
     /// A reading that began at `from_s` is over, or was `left` out.
@@ -111,6 +125,22 @@ mod tests {
         assert!(!pace.is_worth(second));
         pace.took(16.0, false);
         assert!(pace.is_worth(second));
+    }
+
+    #[test]
+    fn a_text_that_is_due_early_needs_the_time_until_then_and_a_slow_reading_is_told() {
+        let pace = Pace::new(false);
+        pace.sound(10.0);
+        let (first, newest) = (pace.stretch(6.0), pace.stretch(8.0));
+        assert!(!pace.is_slow());
+        // due 4 s early, before now
+        assert!(pace.is_worth(newest) && !pace.is_worth_by(newest, 9.0));
+        pace.took(7.0, false);
+        assert!(pace.is_slow(), "3 s");
+        // the newest stretch is told by the time without the word: it is tried although less than 3 s are left
+        assert!(pace.is_worth_by(newest, 11.0) && !pace.is_worth_by(first, 11.0));
+        pace.took(9.5, false);
+        assert!(!pace.is_slow(), "0.5 s");
     }
 
     #[test]

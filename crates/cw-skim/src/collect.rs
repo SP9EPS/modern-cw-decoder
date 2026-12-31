@@ -256,6 +256,7 @@ impl Collector {
             r.t_first = first;
             r.t_last = last.max(first);
             r.rf_hz = corrected_hz(r.rf_hz, b.ppm);
+            r.rtty |= r.track >= cw_iq::rttyband::RTTY_ID_BASE;
             self.book.add(band, &r);
             b.stream.push_reading(r);
         }
@@ -376,6 +377,21 @@ mod tests {
         let spots = c.take_spots();
         assert_eq!(spots.len(), 1);
         assert!((spots[0].1.rf_hz - 14_000_040.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_transmission_of_an_rtty_track_keeps_its_emission() {
+        let mut c = collector(0.0);
+        let id = cw_iq::rttyband::RTTY_ID_BASE;
+        let mut ev = vec![opened(id, 14_105_000.0)];
+        ev.extend(said(id, 1.0, "CQ CQ DE SP9ABC SP9ABC K"));
+        c.events(&ev, |_, _| None);
+        c.advance(0, 12.0);
+        c.events(&said(id, 15.0, "CQ CQ DE DL1XYZ DL1XYZ K"), |_, _| None);
+        c.finish();
+        let spots = c.take_spots();
+        assert_eq!(spots.len(), 2);
+        assert!(spots.iter().all(|(_, spot)| spot.rtty));
     }
 
     #[test]

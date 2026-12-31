@@ -623,7 +623,9 @@ pub fn run(a: &DecodeArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_core::token::encode;
+    use cw_core::token::{decode, encode, SPACE};
+    use cw_lang::over::RowTracker;
+    use cw_lang::wf_letters::Stamp;
 
     fn ch(token: u8, t: f64) -> DecodedChar {
         DecodedChar::new(token, t, 1.0)
@@ -740,5 +742,146 @@ mod tests {
         };
         assert_eq!(c.text(false), "B");
         assert_eq!(c.text(true), "8");
+    }
+
+    /// T67.84: over many made-up channels the parts of a divided revision are the whole of it: every raw letter and every revised one once and in order, no
+    /// row begins inside a part, the program and the page find each part among the characters, and the text has the same letters as with the whole revision.
+    #[test]
+    fn the_parts_of_a_revision_over_rows_are_the_whole_of_it() {
+        use cw_core::rng::Rng;
+        use cw_lang::revised::{divide, place, stretch};
+        let letters =
+            |tokens: &[u8]| -> Vec<u8> { tokens.iter().copied().filter(|&t| t != SPACE).collect() };
+        let alphabet = encode("ETKR0K2XYZ").unwrap();
+        let (mut divided, mut moved, mut kept) = (0, 0, 0);
+        for seed in 0..4000 {
+            let mut rng = Rng::from_seed(seed);
+            let mut chars: Vec<DecodedChar> = Vec::new();
+            let mut time = 1.0;
+            for word in 0..rng.int_range(2, 7) {
+                if word > 0 {
+                    let pause = *rng.pick(&[0.3, 0.6, 1.6, 3.5, 6.0]);
+                    // the network writes the space after the word, or with the time of the next letter, or not at all
+                    match rng.int_range(0, 3) {
+                        0 => chars.push(ch(SPACE, time + 0.05)),
+                        1 => chars.push(ch(SPACE, time + pause)),
+                        _ => {}
+                    }
+                    time += pause;
+                }
+                for i in 0..rng.int_range(1, 5) {
+                    time += if i > 0 { 0.2 } else { 0.0 };
+                    chars.push(ch(*rng.pick(&alphabet), time));
+                }
+            }
+            let mut rows = RowTracker::new(Some(Stamp::AfterEnd));
+            let begins: Vec<bool> = chars.iter().map(|c| rows.on_char(c)).collect();
+            // a revision of a stretch of the channel, which does not end at a space
+            let from = rng.int_range(0, chars.len() as i64 - 1) as usize;
+            let mut to = rng.int_range(from as i64 + 1, chars.len() as i64 + 1) as usize;
+            let mut at = from;
+            while at < to && chars[at].token == SPACE {
+                at += 1;
+            }
+            while to > at && chars[to - 1].token == SPACE {
+                to -= 1;
+            }
+            if at == to {
+                continue;
+            }
+            let (t_start, t_end) = (chars[at].time_s, chars[to - 1].time_s);
+            let mut raw: Vec<u8> = chars[at..to].iter().map(|c| c.token).collect();
+            if rng.bool(0.3) {
+                raw.insert(0, SPACE);
+            }
+            // (a space with the time of the first letter is found as the revision's own, or left alone)
+            let found = stretch(&chars, t_start, t_end);
+            if place(&chars, t_start, t_end, &raw, &[]).is_none() {
+                continue;
+            }
+            let (mut ctx, mut times) = (Vec::new(), Vec::new());
+            let all_gone = rng.bool(0.1);
+            let mut last: f64 = t_start - 0.5;
+            for i in found.clone() {
+                let c = &chars[i];
+                if all_gone || rng.bool(0.15) {
+                    continue;
+                }
+                last = last.max(c.time_s + rng.range(-0.1, 0.1));
+                ctx.push(if rng.bool(0.15) {
+                    *rng.pick(&alphabet)
+                } else {
+                    c.token
+                });
+                times.push(last);
+                while rng.bool(0.15) {
+                    last += rng.range(0.0, 2.0);
+                    ctx.push(if rng.bool(0.4) {
+                        SPACE
+                    } else {
+                        *rng.pick(&alphabet)
+                    });
+                    times.push(last);
+                }
+            }
+            if rng.bool(0.3) {
+                times.clear();
+            }
+            let parts = divide(&chars, &begins, (t_start, t_end), &raw, &ctx, &times);
+            let inside = found
+                .clone()
+                .skip_while(|&i| chars[i].token == SPACE)
+                .skip(1);
+            let has_row = inside.into_iter().any(|i| begins[i]);
+            let Some(parts) = parts else {
+                assert!(!has_row, "seed {seed}");
+                kept += 1;
+                continue;
+            };
+            assert!(has_row && parts.len() > 1, "seed {seed}");
+            divided += 1;
+            let (mut raw_of_parts, mut ctx_of_parts, mut revs) =
+                (Vec::new(), Vec::new(), Vec::new());
+            for p in &parts {
+                let (raw, ctx) = (&raw[p.raw.clone()], &ctx[p.ctx.clone()]);
+                raw_of_parts.extend(letters(raw));
+                ctx_of_parts.extend(letters(ctx));
+                moved += usize::from(p.moved);
+                assert!(!p.moved || letters(ctx).is_empty(), "seed {seed}");
+                let here = stretch(&chars, p.t_start, p.t_end);
+                let own = here.clone().filter(|&i| chars[i].token != SPACE);
+                assert!(own.skip(1).all(|i| !begins[i]), "seed {seed}");
+                assert!(
+                    place(&chars, p.t_start, p.t_end, raw, ctx).is_some(),
+                    "seed {seed}"
+                );
+                revs.push((p.t_start, p.t_end, decode(raw), ctx.to_vec()));
+            }
+            assert_eq!(raw_of_parts, letters(&raw), "seed {seed}");
+            assert_eq!(ctx_of_parts, letters(&ctx), "seed {seed}");
+            assert!(parts.windows(2).all(|w| w[0].t_end < w[1].t_start
+                && w[0].ctx.end <= w[1].ctx.start
+                && w[0].raw.end <= w[1].raw.start));
+            let out = |t_start, t_end, raw: String, ctx_tokens: Vec<u8>| RevOut {
+                t_start,
+                t_end,
+                raw,
+                ctx: decode(&ctx_tokens),
+                alternatives: Vec::new(),
+                ctx_tokens,
+            };
+            let whole = out(t_start, t_end, decode(&raw), ctx.clone());
+            let revs: Vec<RevOut> = revs.into_iter().map(|r| out(r.0, r.1, r.2, r.3)).collect();
+            let revs: Vec<&RevOut> = revs.iter().collect();
+            assert_eq!(
+                letters(&revised_tokens(&chars, &revs)),
+                letters(&revised_tokens(&chars, &[&whole])),
+                "seed {seed}"
+            );
+        }
+        assert!(
+            divided > 500 && moved > 50 && kept > 500,
+            "{divided} {moved} {kept}"
+        );
     }
 }

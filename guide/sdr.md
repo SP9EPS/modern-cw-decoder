@@ -14,7 +14,7 @@ transmits.
 | the program with another receiver, for example a HackRF | `modern-cw-decoder-<version>-windows-x64.zip` | [SoapySDR and the driver](#installing-soapysdr-yourself-windows) |
 | the web version with an RTL-SDR, Airspy, Airspy HF+, SDRplay or RX888 | `modern-cw-decoder-<version>-windows-x64-web-bridge.zip` | as in the second line |
 
-`<version>` is the number of the release, for example 0.0.7. In every package the programs lie in the main folder and everything for the SDR in
+`<version>` is the number of the release, for example 0.0.8. In every package the programs lie in the main folder and everything for the SDR in
 the folder `sdr`. The names and this layout are new since 0.0.7; you can replace an old folder with the new one, because your settings are not in
 it (only the firmware file of an RX888 is: [move it first](../tools/windows-sdr.md#rx888-and-rx888-mkii)).
 
@@ -27,7 +27,9 @@ tried with a real receiver yet.
   (the window is 150 to 3850 Hz above the dial). The normal decoder reads that tone, as it does for sound-card audio. It is
   cheap (a few per cent of one core) and the right choice for tuning to one station.
 - **Band.** The program finds every CW signal in the receiver's bandwidth (up to a few hundred kHz) and decodes each one
-  separately, up to 32 at once. At 96 kS/s it costs about 20% of one core. Clicking the picture or a row of the table
+  separately, up to 512 at once. By itself the program uses 32, 128 or 256 decoders, depending on the number of processor cores
+  (up to 3, 4 to 7, 8 or more); by hand (Settings, **SDR**) you can set up to twice as many.
+  You choose what is read: CW or RTTY. The more signals, the more it costs; when the computer cannot keep up, the program lowers the number and says so. Clicking the picture or a row of the table
   listens to that signal (a 600 Hz tone) on the selected sound output.
 - **In the background**, beside your radio. You go on decoding the sound of the radio, and the SDR tells you what else is on the band:
   see [An SDR beside your radio](#an-sdr-beside-your-radio).
@@ -187,10 +189,10 @@ measured yet; if sound is lost, the status bar says how many seconds.
 
 ## RTTY in Band mode
 
-The option **Also decode RTTY** (Band mode, Settings, **SDR**; off by default; takes effect at the next Start) adds RTTY signals beside CW. A
-pair of tones 170 Hz apart is decoded as RTTY (45.45, 50 or 75 Bd, mark is the upper tone, no automatic reverse polarity)
-instead of as CW. A spot of such a signal says `RTTY` instead of `CW` and has no speed. In a simulated band this version
-reads 41 of 94 RTTY stations at least once; earlier versions took the wrong tone for the mark and read none.
+In Band mode you choose what is decoded: **CW** or **RTTY** (Settings, **SDR**; CW by default; takes effect at the next Start). Earlier versions
+had an option **Also decode RTTY** that read both; after the update Band mode starts with CW. With **RTTY** a pair of tones 170 Hz apart is
+decoded (45.45, 50 or 75 Bd, mark is the upper tone, no automatic reverse polarity) and no CW model is needed. A spot of such a signal says
+`RTTY` instead of `CW` and has no speed.
 
 ## Troubleshooting
 
@@ -199,11 +201,11 @@ reads 41 of 94 RTTY stations at least once; earlier versions took the wrong tone
 | `cw-sdr-soapy --version` says "stub" | A stub was built (without the `soapy` feature). It receives nothing. |
 | `cw-cli sdr list --device helper:...` shows no devices | With an SDR package: does Windows have a USB driver for the receiver, and does the RX888 have its firmware file, and the SDRplay the API of its manufacturer? With SoapySDR of your own: does `SoapySDRUtil --find` see it? Is the manufacturer's driver installed? Is the module for it in the list of `SoapySDRUtil --info`? |
 | "The receiver ... could not be opened" | Another program has it, or its driver refused; the words in brackets are the driver's. Close the other program and press Start again. |
-| Lost frames (`lost` in `watch`) | USB 3 instead of a hub, a lower sample rate, close programs that load USB. In Band mode watch for the message that the weakest tracks are being closed. |
+| Lost frames (`lost` in `watch`) | USB 3 instead of a hub, a lower sample rate, close programs that load USB. In Band mode watch for the note "computer too slow" in the bar of the band: the program then works with fewer decoders. |
 | `frequency ... is out of range (RTL-SDR tuners ...)` | A plain RTL-SDR and an Airspy R2 / Mini do not receive HF without a converter. Set the dial in the tuning range (for example 144.050 MHz), or use an RTL-SDR Blog V3 or V4, or an Airspy HF+. "not recognised as an RTL-SDR Blog V3 or V4" on a Blog dongle means the driver did not report "Blog V3/V4" about the hardware (look at the `device:` and `profile:` lines of `--self-check`; use the driver of the "Blog" release). |
 | `direct sampling (direct_samp=2) was refused by the driver` | The SoapySDR module has no `direct_samp` setting (an older `soapyrtlsdr`): install the module of the "Blog" release. |
 | Sample rate in the SDR bar differs from the chosen one | Intended for RTL-SDR and Airspy (see above). |
 | Tracks vanish when the centre frequency changes | Intended: a new centre ends all tracks and detection starts again. |
 | Receiver mode is silent | Is the signal within 150 to 3850 Hz above the dial? Is the dial on the right frequency (`--tune`)? Is the level too low? |
 | The SDR in the background does not start | Is the radio connected through Hamlib or flrig? Is a real receiver chosen (**Refresh**)? Is the SDR already the main source in Settings, **SDR**? The line below the switch names the reason. |
-| Memory grows after a long run | In Band mode tracks are decoded in pieces of 300 seconds; a 30 minute run stayed under 147 MB with 32 tracks. |
+| Memory grows after a long run | In Band mode the memory goes with the number of decoders: on a crowded band the whole program took about 0.9 GB with 128; with 256 the decoders alone took up to 1.3 GB, with 512 up to 2.3 GB (measured on Linux). Choose fewer in Settings, **SDR**, when that is too much. |

@@ -10,12 +10,16 @@
 //! [`ContextBuf::in_parts`] it reads a transmission in short parts while that goes on, so that its text comes soon (T67.29).
 
 use crate::jobs::{AfterJobs, Step, MAX_PENDING};
-use crate::second::{dots, Border, End, HeardCalls, Job, SecondReader, Sound, Trust};
+use crate::neural::WORD_OVER_QUIET_FRAMES;
+use crate::second::{
+    before_thanks, dots, Border, End, HeardCalls, Job, SecondReader, Sound, Trust,
+};
 use cw_core::consts::VOCAB;
 use cw_core::decoder::{ChannelMemory, Revision, Transmission};
 use cw_core::score::callsign_shaped;
 use cw_core::timing::out_time;
 use cw_core::token::{decode, BLANK, SPACE};
+use cw_lang::revised::match_map;
 use cw_lang::{beam_search, ctc_log_prob, ctc_places, CallBook, MemoryScorer, Scorer};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -25,6 +29,9 @@ use std::sync::Arc;
 const OUT_FPS: f64 = 62.5;
 /// A transmission ends after this many frames without a non-blank token (1.5 s).
 pub const END_BLANK_FRAMES: u64 = 94;
+
+/// Output frames without a character (3 s) after which a transmission ends also while the key is still heard ([`Sound::is_keyed`], T67.79).
+pub const KEYED_BLANK_FRAMES: u64 = 188;
 /// A transmission longer than this (60 s) is cut at the next blank frame ...
 pub const MAX_FRAMES: usize = 3750;
 /// ... and in any case after this many frames (8 s more), which bounds the memory.
@@ -116,6 +123,8 @@ struct Held {
     end: End,
     /// Whether it is only a part of a segment ([`Sound::is_early`]).
     early: bool,
+    /// Whether it is a part after which the segment goes on (T67.79).
+    part_ends: bool,
 }
 
 /// Buffer of the current transmission and the revisions made so far.
@@ -157,6 +166,8 @@ pub struct ContextBuf {
     done_frames: usize,
     /// Segments of the current transmission handed to a search so far.
     seg_no: usize,
+    /// The last word that the network wrote in the transmissions before the one that goes on (T67.80).
+    word_before: Vec<u8>,
     /// Trailing rows of `rows` that are blank (argmax) according to the `blank_run` of the caller.
     tail_blank: usize,
     /// Number of the current transmission (group of segments).
@@ -200,6 +211,11 @@ pub struct ContextBuf {
     earlier: Vec<f32>,
     /// The first row after the last cut of the sound.
     earlier_from: u64,
+    /// The row where the word began that the last cut lies inside, and the rows that the segment counts of a word that it has taken over (T67.79).
+    inside_from: Option<u64>,
+    taken_frames: usize,
+    /// The rows since the key was down ([`ContextBuf::heard_key`]).
+    key_quiet: u64,
 }
 
 /// Whether the word before the end of a transmission is over there ([`ContextBuf::word_end`]).
@@ -299,6 +315,7 @@ impl ContextBuf {
             wpm: None,
             done_frames: 0,
             seg_no: 0,
+            word_before: Vec::new(),
             tail_blank: 0,
             group: 0,
             group_scorer: None,
@@ -321,6 +338,9 @@ impl ContextBuf {
             held: VecDeque::new(),
             earlier: Vec::new(),
             earlier_from: 0,
+            inside_from: None,
+            taken_frames: 0,
+            key_quiet: u64::MAX,
         }
     }
 
@@ -586,6 +606,28 @@ impl ContextBuf {
         self
     }
 
+    /// The rows since the key head heard the key, the row that comes next included (0 = it hears it there). Call it before every
+    /// [`ContextBuf::frame`]; a buffer that is never told takes the key as silent.
+    pub fn heard_key(&mut self, quiet: u64) {
+        self.key_quiet = quiet;
+    }
+
+    /// Whether a transmission ends at a row with `blank_run` rows without a character up to it (0 = a character): after [`END_BLANK_FRAMES`] of
+    /// them, or, where [`Sound::is_keyed`], only once the key has been silent for [`WORD_OVER_QUIET_FRAMES`] rows too, and in any case after
+    /// [`KEYED_BLANK_FRAMES`].
+    pub fn ends_at(&self, blank_run: u64) -> bool {
+        let keyed = blank_run < KEYED_BLANK_FRAMES
+            && self.key_quiet < WORD_OVER_QUIET_FRAMES
+            && self.sound.as_ref().is_some_and(Sound::is_keyed);
+        blank_run >= END_BLANK_FRAMES && !keyed
+    }
+
+    /// Whether the searches run on the calling thread.
+    #[cfg(test)]
+    pub(crate) fn is_inline(&self) -> bool {
+        self.jobs.is_inline()
+    }
+
     /// Feeds one output frame. `blank_run` is the number of blank frames up to and including this
     /// one (0 when the frame's best token is not blank).
     pub fn frame(&mut self, index: u64, logits: &[f32], blank_run: u64) {
@@ -606,7 +648,7 @@ impl ContextBuf {
         let frames = self.rows.len() / VOCAB;
         // a long transmission is cut at a blank (so no character is split), or at the hard limit
         let cut = frames >= HARD_MAX_FRAMES || (frames >= MAX_FRAMES && blank_run > 0);
-        if blank_run >= END_BLANK_FRAMES {
+        if self.ends_at(blank_run) {
             self.end_transmission(End::Silence);
         } else if cut {
             self.end_transmission(End::Inside(None));
@@ -626,6 +668,7 @@ impl ContextBuf {
         let rows = std::mem::take(&mut self.rows);
         let (start, last) = (self.start, self.last);
         let again = self.again(&rows, start, last, end, &[]);
+        let before = self.take_word_before(&rows);
         let scorer = self.scorer_for(out_time(last));
         let (beam, n_best) = (self.beam, self.n_best);
         if self.keep_rows {
@@ -642,9 +685,26 @@ impl ContextBuf {
         let tag = self.tag(None, [start, last]);
         let done = self.jobs.submit_steps(tag, move || {
             let own = 0..rows.len() / VOCAB;
-            search(&rows, own, scorer.as_ref(), [start, last], width, again)
+            search(
+                &rows,
+                own,
+                &before,
+                scorer.as_ref(),
+                [start, last],
+                width,
+                again,
+            )
         });
         self.collect(done);
+    }
+
+    /// The word that the network wrote before `rows`, those of the next transmission, whose own last word it remembers (T67.80).
+    fn take_word_before(&mut self, rows: &[f32]) -> Vec<u8> {
+        let written = greedy_tokens(rows);
+        match written.split(|t| *t == SPACE).rfind(|w| !w.is_empty()) {
+            Some(word) => std::mem::replace(&mut self.word_before, word.to_vec()),
+            None => self.word_before.clone(),
+        }
     }
 
     /// The tag of the next search, of the rows from `start` to `last`.
@@ -765,6 +825,8 @@ impl ContextBuf {
     fn release(&mut self, tag: Tag, rev: Option<Revision>, border: Border) {
         self.finished.insert(tag.seq, (rev, tag.t_end, border));
         while let Some((rev, t_end, border)) = self.finished.remove(&self.out_seq) {
+            // the word at its end may wait for the next one (T67.79)
+            let t_end = border.left_s.unwrap_or(t_end);
             self.out_seq += 1;
             self.ends.release(t_end, border);
             self.revisions.extend(rev);
@@ -875,7 +937,7 @@ impl ContextBuf {
         let seg = self.rows.len() / VOCAB;
         let whole = self.done_frames + seg;
         // the limits of the whole transmission are the ones of the buffer without `rolling`
-        if blank_run >= END_BLANK_FRAMES {
+        if self.ends_at(blank_run) {
             self.end_rolling(End::Silence);
             return;
         }
@@ -883,7 +945,7 @@ impl ContextBuf {
             self.end_rolling(End::Inside(None));
             return;
         }
-        let segment = self.early_frames + seg;
+        let segment = self.early_frames + self.taken_frames + seg;
         let less = if self.later { LATER_HARD_LESS } else { 0 };
         if in_segments
             && (segment + less >= ROLL_FORCE_FRAMES
@@ -958,7 +1020,7 @@ impl ContextBuf {
         }
         let cut = n - run + run.div_ceil(2);
         let less = if self.later { LATER_TARGET_LESS } else { 0 };
-        if self.early_frames + cut + less < ROLL_TARGET_FRAMES {
+        if self.early_frames + self.taken_frames + cut + less < ROLL_TARGET_FRAMES {
             return None;
         }
         let rows = self.rows.as_chunks::<VOCAB>().0;
@@ -978,6 +1040,17 @@ impl ContextBuf {
     /// the next one. `next` = the frame that comes after the run of blanks in which it is cut, and its token.
     /// `early` = only a part of the segment ends, which goes on.
     fn cut_segment(&mut self, cut: usize, next: Option<(u64, u8)>, early: bool) {
+        let in_a_run = self.tail_blank > 0;
+        if let Some(most) = self.sound.as_ref().and_then(Sound::carries) {
+            let inside = self.is_inside_word(cut, next, in_a_run);
+            self.inside_from = self.word_from(cut).filter(|_| inside);
+            // after a part the count of the segment has the word already
+            if !early {
+                let end = self.start + cut as u64;
+                let rows = self.inside_from.map_or(0, |from| end - from);
+                self.taken_frames = (rows as usize).min(most);
+            }
+        }
         let rest = self.rows.split_off(cut * VOCAB);
         let rows = std::mem::replace(&mut self.rows, rest);
         // within a transmission every output frame is stored and the caller numbers them one by
@@ -1000,8 +1073,35 @@ impl ContextBuf {
             last,
             end: End::Inside(next),
             early: is_part,
+            part_ends: early,
         });
         self.release_held(!self.later);
+    }
+
+    /// Whether a cut after the first `cut` rows lies inside a word (T67.79): the network has written a space neither at `next`, the token after the run of blanks,
+    /// nor before that run; without a run (`in_a_run`) nothing tells that the word is over.
+    fn is_inside_word(&self, cut: usize, next: Option<(u64, u8)>, in_a_run: bool) -> bool {
+        let Some((_, token)) = next else {
+            return !in_a_run;
+        };
+        let rows = self.rows.as_chunks::<VOCAB>().0;
+        let tokens = rows.iter().take(cut).rev().map(|r| argmax(r) as u8);
+        let before = tokens.clone().find(|t| *t != BLANK);
+        token != SPACE && before != Some(SPACE)
+    }
+
+    /// The row of the first letter of the last word of the first `cut` rows: after the last space of the network, or where that word began before them.
+    fn word_from(&self, cut: usize) -> Option<u64> {
+        let rows = self.rows.as_chunks::<VOCAB>().0;
+        let tokens: Vec<u8> = rows.iter().take(cut).map(|r| argmax(r) as u8).collect();
+        let from = match tokens.iter().rposition(|t| *t == SPACE) {
+            Some(i) => i + 1,
+            None if self.inside_from.is_some() => return self.inside_from,
+            None => 0,
+        };
+        let letter = |t: &u8| *t != BLANK && *t != SPACE;
+        let at = tokens.get(from..)?.iter().position(letter)?;
+        Some(self.start + (from + at) as u64)
     }
 
     /// Searches the stretches after which [`LATER_FRAMES`] rows have come, or `all` that wait.
@@ -1035,10 +1135,12 @@ impl ContextBuf {
                 last,
                 end,
                 early: self.early_frames > 0,
+                part_ends: false,
             });
         }
         self.earlier.clear();
         self.early_frames = 0;
+        (self.inside_from, self.taken_frames) = (None, 0);
         let (id, total) = (self.group, self.seg_no);
         self.group += 1;
         self.seg_no = 0;
@@ -1060,9 +1162,11 @@ impl ContextBuf {
             last,
             end,
             early,
+            part_ends,
         } = held;
         if let Some(sound) = &mut self.sound {
             sound.is_early(early);
+            sound.part_ends(part_ends);
         }
         let seg = self.seg_no;
         let tag = self.tag(Some((self.group, seg)), [start, last]);
@@ -1078,6 +1182,7 @@ impl ContextBuf {
             later.truncate(LATER_FRAMES * VOCAB);
         }
         let again = self.again(&rows, start, last, end, &later);
+        let before = self.take_word_before(&rows);
         // the search hears more than the stretch, too, and gives the text of its own rows only
         let from = self.earlier.len();
         let own = from / VOCAB..(from + rows.len()) / VOCAB;
@@ -1118,7 +1223,15 @@ impl ContextBuf {
         let width = (beam, n_best);
         let done = self.jobs.submit_steps(tag, move || {
             let heard = if heard.is_empty() { &rows } else { &heard };
-            search(heard, own, scorer.as_ref(), [start, last], width, again)
+            search(
+                heard,
+                own,
+                &before,
+                scorer.as_ref(),
+                [start, last],
+                width,
+                again,
+            )
         });
         self.collect(done);
     }
@@ -1208,24 +1321,26 @@ impl Scorer for WithMemory {
 fn search(
     rows: &[f32],
     own: Range<usize>,
+    before: &[u8],
     scorer: &dyn Scorer,
     [start, last]: [u64; 2],
     width: (usize, usize),
     again: Option<Job>,
 ) -> Step<Outcome> {
-    let (rev, all) = revise(rows, &own, scorer, [start, last], width);
+    let (rev, all) = revise(rows, &own, before, scorer, [start, last], width);
     let raw = greedy_tokens(&rows[own.start * VOCAB..own.end * VOCAB]);
     let rev = match again {
         Some(mut job) => {
             job.set_heard(all, [own.start > 0, own.end < rows.len() / VOCAB]);
             second_text(raw.clone(), start, last, rev, job)
         }
-        None => Step::Done((rev, Border::default())),
+        None => Step::Done((rev, Border::default(), None)),
     };
-    rev.map(move |(rev, border)| {
+    rev.map(move |(rev, border, left)| {
         let text = match &rev {
             Some(r) => r.ctx.clone(),
-            None => decode(&raw),
+            // nothing is left of a stretch that has given its word to the next one
+            None => left.unwrap_or_else(|| decode(&raw)),
         };
         let t = Transmission {
             t_start: out_time(start),
@@ -1238,24 +1353,45 @@ fn search(
 
 /// The revision with the text of the second reading in place of the one of the context (`rev`), which becomes the first
 /// alternative; also when it is the greedy text, which is then confirmed. When there is no second text, `rev` stays, or gets only spaces. With what the text tells
-/// about the words at its borders.
+/// about the words at its borders. Where a word waits or has waited (T67.79), the revision has the raw characters and the times of the text, not of the stretch; with
+/// nothing on either side there is none, and the last value is the text of the stretch in its place.
 fn second_text(
     raw_tokens: Vec<u8>,
     start: u64,
     last: u64,
     rev: Option<Revision>,
     job: Job,
-) -> Step<(Option<Revision>, Border)> {
+) -> Step<(Option<Revision>, Border, Option<String>)> {
     let now = (rev.as_ref()).map_or_else(|| raw_tokens.clone(), |r| r.ctx_tokens.clone());
     let first = decode(&now);
     job.start(now).map(move |told| {
         let Some(read) = told.text else {
-            return (rev, told.border);
+            return (rev, told.border, None);
         };
+        let has_span = told.span.is_some();
+        let ([t_start, t_end], raw_tokens, others, first) = match told.span {
+            // the other hypotheses are of the rows of the stretch, and so are no texts of this revision; that of the network is made for it
+            Some(s) => (
+                [s.start_s, s.end_s],
+                s.raw_tokens,
+                None,
+                Some(decode(&s.network)),
+            ),
+            None => (
+                [out_time(start), out_time(last)],
+                raw_tokens,
+                rev.as_ref(),
+                Some(first),
+            ),
+        };
+        let has_letter = read.tokens.iter().any(|t| *t != SPACE);
+        if has_span && raw_tokens.is_empty() && !has_letter {
+            return (None, told.border, Some(String::new()));
+        }
         let (raw, ctx) = (decode(&raw_tokens), decode(&read.tokens));
         let mut alternatives: Vec<String> = Vec::new();
-        let others = rev.iter().flat_map(|r| r.alternatives.iter().cloned());
-        for t in std::iter::once(first).chain(others) {
+        let others = others.iter().flat_map(|r| r.alternatives.iter().cloned());
+        for t in first.into_iter().chain(others) {
             // a space at an end makes no other text
             let is_new = |of: &String| of.trim() != t.trim();
             if !t.trim().is_empty() && [&ctx, &raw].into_iter().chain(&alternatives).all(is_new) {
@@ -1263,8 +1399,8 @@ fn second_text(
             }
         }
         let rev = Revision {
-            t_start: out_time(start),
-            t_end: out_time(last),
+            t_start,
+            t_end,
             raw,
             ctx,
             alternatives,
@@ -1274,7 +1410,7 @@ fn second_text(
             second: read.second,
             apart: read.apart,
         };
-        (Some(rev), told.border)
+        (Some(rev), told.border, None)
     })
 }
 
@@ -1283,6 +1419,7 @@ fn second_text(
 fn revise(
     rows: &[f32],
     own: &Range<usize>,
+    before: &[u8],
     scorer: &dyn Scorer,
     [start, last]: [u64; 2],
     (beam, n_best): (usize, usize),
@@ -1301,9 +1438,17 @@ fn revise(
         return (None, all_raw);
     }
     let raw_tokens = greedy_tokens(&rows[own.start * VOCAB..own.end * VOCAB]);
-    let ctx_tokens = within(rows, &best.tokens, own);
+    let mut ctx_tokens = within(rows, &best.tokens, own);
+    // what the next segment goes on with agrees with what is on the screen
+    let mut all = best.tokens.clone();
+    keep_thanks(&raw_tokens, &mut ctx_tokens);
+    keep_thanks(&all_raw, &mut all);
+    keep_leading_thanks(before, &raw_tokens, &mut ctx_tokens);
+    if own.start == 0 {
+        keep_leading_thanks(before, &all_raw, &mut all);
+    }
     if ctx_tokens == raw_tokens {
-        return (None, best.tokens.clone());
+        return (None, all);
     }
     let ctx = decode(&ctx_tokens);
     let mut alternatives: Vec<String> = Vec::new();
@@ -1325,7 +1470,65 @@ fn revise(
         second: false,
         apart: false,
     };
-    (Some(rev), best.tokens.clone())
+    (Some(rev), all)
+}
+
+/// Gives a word of `text` that is a number and `TU` its space back (T67.80; `5NN 14TU` = `5NN 14 TU`) when the network has written these letters with a space there: in `raw`,
+/// its own text of the same rows, the number and `TU` are two words side by side. The place in `raw` is found by the letters without spaces that the two texts have in
+/// common ([`match_map`]), so a letter that the context has changed elsewhere does not matter, and a word that the network has written in one piece is never divided.
+fn keep_thanks(raw: &[u8], text: &mut Vec<u8>) {
+    if !text
+        .split(|t| *t == SPACE)
+        .any(|w| before_thanks(w).is_some())
+    {
+        return;
+    }
+    // the letters of the network, and whether a word begins at each of them; and behind the last one
+    let (mut letters, mut begins, mut is_apart) = (Vec::new(), Vec::new(), true);
+    for t in raw {
+        if *t == SPACE {
+            is_apart = true;
+        } else {
+            letters.push(*t);
+            begins.push(std::mem::take(&mut is_apart));
+        }
+    }
+    begins.push(true);
+    let own: Vec<u8> = text.iter().copied().filter(|t| *t != SPACE).collect();
+    let map = match_map(&letters, &own);
+    // the places in `text` that get a space, and how many letters stand before the word
+    let (mut at, mut before, mut spaces) = (0, 0, Vec::new());
+    for word in text.split(|t| *t == SPACE) {
+        if let Some(k) = before_thanks(word) {
+            let n = word.len();
+            let is_there = map[before].is_some_and(|q| {
+                (0..n).all(|i| map[before + i] == Some(q + i))
+                    && (0..=n).all(|i| begins[q + i] == (i == 0 || i == k || i == n))
+            });
+            if is_there {
+                spaces.push(at + k);
+            }
+        }
+        at += word.len() + 1;
+        before += word.len();
+    }
+    for place in spaces.into_iter().rev() {
+        text.insert(place, SPACE);
+    }
+}
+
+/// The same for a number that ends the transmission before (`before`, the last word that the network wrote there) and a `TU` that begins this one (T67.80). The
+/// language model of the context may take away the space with which the text of a transmission begins, and then the two stand glued on the screen.
+fn keep_leading_thanks(before: &[u8], raw: &[u8], text: &mut Vec<u8>) {
+    let Some(rest) = raw.strip_prefix(&[SPACE]) else {
+        return;
+    };
+    let first = text.split(|t| *t == SPACE).next().unwrap_or_default();
+    if rest.split(|t| *t == SPACE).next() == Some(first)
+        && before_thanks(&[before, first].concat()) == Some(before.len())
+    {
+        text.insert(0, SPACE);
+    }
 }
 
 /// The tokens of `tokens`, a text of `rows`, that begin in the rows `own`.
@@ -1392,6 +1595,12 @@ mod tests {
 
     pub(super) fn tok(s: &str) -> Vec<u8> {
         encode(s).unwrap()
+    }
+
+    /// The same with the token of a space, whatever `encode` does with more of them.
+    fn tok_spaced(s: &str) -> Vec<u8> {
+        let words: Vec<Vec<u8>> = s.split(' ').map(tok).collect();
+        words.join(&SPACE)
     }
 
     /// Log-probability rows: a certain token (0.98) with a little blank, or a given split.
@@ -1548,6 +1757,180 @@ mod tests {
         buf.wait();
         buf.take(&mut again);
         assert!(again.is_empty());
+    }
+
+    /// The rows of a network that writes `text`: sure of each letter, and hardly sure of a space.
+    fn typed(text: &str) -> Vec<f32> {
+        let mut rows = Vec::new();
+        for c in text.chars() {
+            let r = match c {
+                ' ' => row(&[(SPACE, 0.55)]),
+                c => row(&[(tok(&c.to_string())[0], 0.98)]),
+            };
+            rows.extend(r.clone());
+            rows.extend(r);
+            rows.extend(row(&[]));
+        }
+        rows
+    }
+
+    /// A scorer for which `14TU` and `SP9A8C` are callsigns, so that the context takes a space away.
+    fn gluing() -> Arc<dyn Scorer> {
+        Arc::new(CallScorer {
+            book: CallBook::from_calls(["14TU", "SP9A8C"].map(String::from)),
+            bonus: 3.0,
+        })
+    }
+
+    /// The text, the revisions and the text that the next segment goes on with.
+    fn glued_by_context(rows: &[f32]) -> (Option<Revision>, String) {
+        let own = 0..rows.len() / VOCAB;
+        let (rev, all) = revise(rows, &own, &[], &*gluing(), [0, own.end as u64], (16, 3));
+        (rev, decode(&all))
+    }
+
+    #[test]
+    fn a_number_and_tu_that_the_context_glues_keep_their_space() {
+        // the scorer does glue them when nothing gives the space back
+        let hyps = beam_search(&typed("5NN 14 TU K1ABC"), 16, 3, &*gluing());
+        assert_eq!(decode(&hyps[0].tokens), "5NN 14TU K1ABC");
+        // that was the only change: no revision
+        let (rev, all) = glued_by_context(&typed("5NN 14 TU K1ABC"));
+        assert_eq!((rev, all.as_str()), (None, "5NN 14 TU K1ABC"));
+        // with another change before them the revision keeps the space
+        let mut rows = typed("SP9A");
+        let [b, eight] = [tok("B")[0], tok("8")[0]];
+        let doubt = row(&[(b, 0.54), (eight, 0.44)]);
+        rows.extend(doubt.clone().into_iter().chain(doubt).chain(row(&[])));
+        rows.extend(typed("C 14 TU"));
+        let (rev, all) = glued_by_context(&rows);
+        let rev = rev.unwrap();
+        assert_eq!(
+            (rev.raw.as_str(), rev.ctx.as_str()),
+            ("SP9ABC 14 TU", "SP9A8C 14 TU")
+        );
+        assert_eq!(rev.ctx_tokens, tok_spaced("SP9A8C 14 TU"));
+        assert_eq!(all, "SP9A8C 14 TU");
+        // a word that the network itself has written in one piece stays one
+        let (rev, all) = glued_by_context(&typed("5NN 14TU K"));
+        assert_eq!((rev, all.as_str()), (None, "5NN 14TU K"));
+        let (rev, all) = glued_by_context(&typed("14 TU 14TU"));
+        assert_eq!((rev, all.as_str()), (None, "14 TU 14TU"));
+    }
+
+    #[test]
+    fn the_buffer_keeps_the_space_in_whole_transmissions_and_in_segments() {
+        for rolling in [false, true] {
+            let mut buf = ContextBuf::new(gluing()).inline(true).rolling(rolling);
+            let rows = typed("5NN 14 TU K1ABC");
+            let mut blanks = 0;
+            let end = (0..END_BLANK_FRAMES + 2).flat_map(|_| row(&[]));
+            let rows: Vec<f32> = rows.into_iter().chain(end).collect();
+            for (j, r) in rows.as_chunks::<VOCAB>().0.iter().enumerate() {
+                blanks = if argmax(r) == usize::from(BLANK) {
+                    blanks + 1
+                } else {
+                    0
+                };
+                buf.frame(j as u64, r, blanks);
+            }
+            buf.finish();
+            let (mut revs, mut texts) = (Vec::new(), Vec::new());
+            buf.take(&mut revs);
+            buf.take_transmissions(&mut texts);
+            let texts: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(texts, ["5NN 14 TU K1ABC"], "{rolling}");
+            assert!(revs.is_empty(), "{revs:?}");
+        }
+    }
+
+    /// As the language model may, this scorer does not let a text begin with a space.
+    struct Unspaced(Arc<dyn Scorer>);
+
+    impl Scorer for Unspaced {
+        fn extend(&self, prefix: &[u8], next: u8) -> f32 {
+            let first = prefix.is_empty() && next == SPACE;
+            self.0.extend(prefix, next) - if first { 20.0 } else { 0.0 }
+        }
+
+        fn finish(&self, prefix: &[u8]) -> f32 {
+            self.0.finish(prefix)
+        }
+    }
+
+    #[test]
+    fn a_tu_that_begins_a_transmission_stays_apart_from_the_number_before() {
+        let first = typed(" TU K1ABC");
+        let scorer = || Arc::new(Unspaced(gluing()));
+        let hyps = beam_search(&first, 16, 3, &*scorer());
+        assert_eq!(decode(&hyps[0].tokens), "TU K1ABC");
+        let own = 0..first.len() / VOCAB;
+        let read = |before: &str| {
+            let before = tok_spaced(before);
+            let span = [0, own.end as u64];
+            let (rev, all) = revise(&first, &own, &before, &*scorer(), span, (16, 3));
+            (rev.map(|r| r.ctx), decode(&all))
+        };
+        for before in ["14", "599", "5NN14"] {
+            assert_eq!(read(before), (None, " TU K1ABC".to_string()), "{before}");
+        }
+        // behind anything else the text of the context stays as it was
+        for before in ["", "TEST", "K1", "12345"] {
+            assert_eq!(read(before).0.as_deref(), Some("TU K1ABC"), "{before}");
+        }
+        // and the buffer remembers the number over the silence
+        let end = || (0..END_BLANK_FRAMES + 2).flat_map(|_| row(&[]));
+        let rows: Vec<f32> = typed("5NN 14")
+            .into_iter()
+            .chain(end())
+            .chain(typed(" TU K1ABC"))
+            .chain(end())
+            .collect();
+        let mut buf = ContextBuf::new(scorer()).inline(true);
+        let mut blanks = 0;
+        for (j, r) in rows.as_chunks::<VOCAB>().0.iter().enumerate() {
+            blanks = if argmax(r) == usize::from(BLANK) {
+                blanks + 1
+            } else {
+                0
+            };
+            buf.frame(j as u64, r, blanks);
+        }
+        buf.finish();
+        let (mut revs, mut texts) = (Vec::new(), Vec::new());
+        buf.take(&mut revs);
+        buf.take_transmissions(&mut texts);
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(revs.is_empty(), "{revs:?}");
+    }
+
+    #[test]
+    fn the_place_of_the_space_is_that_of_the_same_letters() {
+        let kept = |raw: &str, text: &str| {
+            let mut out = tok_spaced(text);
+            keep_thanks(&tok_spaced(raw), &mut out);
+            decode(&out)
+        };
+        for (raw, text, want) in [
+            ("14 TU", "14TU", "14 TU"),
+            ("5NN14 TU K", "5NN14TU K", "5NN14 TU K"),
+            ("R 599 TU", "R 599TU", "R 599 TU"),
+            // other letters before and behind do not matter
+            ("K1ABC 5 TU E", "K1ABD 5TU T", "K1ABD 5 TU T"),
+            // written in one piece by the network, also beside the same words written apart
+            ("14TU 14 TU", "14TU 14TU", "14TU 14 TU"),
+            ("14 TU 14TU", "14TU 14TU", "14 TU 14TU"),
+            ("I4TU 14 TU", "14TU 14TU", "14TU 14 TU"),
+            // not these letters, not two words, or not a number
+            ("1A TU", "14TU", "14TU"),
+            ("1 4 TU", "14TU", "14TU"),
+            ("14 T U", "14TU", "14TU"),
+            ("14 TUX", "14TU", "14TU"),
+            ("K14 TU", "14TU", "14TU"),
+            ("9A4 TU", "9A4TU", "9A4TU"),
+        ] {
+            assert_eq!(kept(raw, text), want, "{raw} | {text}");
+        }
     }
 
     #[test]
@@ -2760,10 +3143,12 @@ mod rolling_tests {
         let open = |until_s: f64| Border {
             open_s: Some(until_s),
             joined: false,
+            left_s: None,
         };
         let joined = Border {
             open_s: None,
             joined: true,
+            left_s: None,
         };
         let begin = |buf: &mut ContextBuf, s: f64| buf.ends.begins.push_back(s);
         // the first text ends at 10 s, and its last word may go on until 10.4 s
@@ -3073,6 +3458,38 @@ mod second_tests {
         let r = reader(SecondConfig::default(), &["K1ABC", "DL2XYZ"]);
         let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer));
         buf.second(Arc::new(r), HeardCalls::default(), 1.0)
+    }
+
+    /// T67.80 with the second opinion of a contest: the context glues a number and `TU`, and the final text has them apart.
+    #[test]
+    fn a_number_and_tu_stay_apart_in_the_final_text_with_the_second_opinion() {
+        let text = "5NN 14 TU K1ABC";
+        let sound = [audio(text, 0.05), audio("", 0.05)].concat();
+        let scorer: Arc<dyn Scorer> = Arc::new(cw_lang::CallScorer {
+            book: cw_lang::CallBook::from_calls(["14TU", "K1ABC"].map(String::from)),
+            bonus: 3.0,
+        });
+        // a space of which the network is hardly sure
+        let weak = |p: f64| {
+            let mut chars = written(text, text, 0.0, p);
+            chars
+                .iter_mut()
+                .filter(|c| c.1 == SPACE)
+                .for_each(|c| c.2 = 0.55);
+            chars
+        };
+        for p in [0.9, 0.99] {
+            let r = reader(SecondConfig::default(), &["K1ABC"]);
+            let buf = ContextBuf::new(Arc::clone(&scorer)).second(
+                Arc::new(r),
+                HeardCalls::default(),
+                1.0,
+            );
+            let (revs, txs) = channel(buf, &sound, &weak(p), None);
+            let last = txs.iter().map(|t| t.text.as_str()).collect::<Vec<_>>();
+            assert_eq!(last, [text], "{p}");
+            assert!(revs.iter().all(|r| r.ctx == text), "{revs:?}");
+        }
     }
 
     #[test]
@@ -3921,5 +4338,526 @@ mod second_tests {
         let texts: Vec<&str> = got.1.iter().map(|t| t.text.trim()).collect();
         let [a, b] = ["CQ K1ABC", "DL2XYZ K"];
         assert_eq!(texts, ["CQ K1AEC", "DL2XYE K", a, b, a, b]);
+    }
+}
+
+/// T67.79: a word that the border of two stretches cuts.
+#[cfg(test)]
+mod carry_tests {
+    use super::rolling_tests::{blank, collect, row};
+    use super::tests::tok;
+    use super::*;
+    use crate::second::tests::{audio, keyed, reader};
+    use crate::second::{Desk, SecondConfig, WordTree};
+    use cw_core::decoder::DecodedChar;
+
+    const TEXT: &str = "TU 73 DE SP9XYZ PSE K";
+
+    /// A reader of conversations with this limit for a word that waits (0 = never).
+    fn talking(carry_s: f64) -> SecondReader {
+        with(SecondConfig {
+            carry_s,
+            ..SecondConfig::talk()
+        })
+    }
+
+    fn with(cfg: SecondConfig) -> SecondReader {
+        let table = Arc::new(cw_lang::CharTable::every_letter());
+        let words = Arc::new(WordTree::new(["DEAR", "THE"], &table, 0.5));
+        reader(cfg, &["SP9XYZ"]).with_talk(table, words)
+    }
+
+    /// The sound of `text` and the network's letters, each with its row.
+    fn sent(text: &str, p: f64) -> (Vec<f32>, Vec<(u64, u8, f64)>) {
+        let (_, marks) = keyed(text, 25);
+        let mut ends = marks.iter().map(|m| m.1 as f64 / 500.0);
+        let mut out: Vec<(u64, u8, f64)> = Vec::new();
+        for t in tok(text) {
+            let at = match t {
+                SPACE => out[out.len() - 1].0 + 6,
+                _ => {
+                    let n = cw_core::morse::pattern(t).unwrap().len();
+                    let end_s = ends.by_ref().take(n).last().unwrap();
+                    ((end_s + 0.15) * OUT_FPS) as u64
+                }
+            };
+            out.push((at, t, p));
+        }
+        ([audio(text, 0.05), audio("", 0.05)].concat(), out)
+    }
+
+    /// What a channel has given: its revisions, its transmissions, the settled time after each block with the number of revisions before it,
+    /// and the first row of every stretch.
+    #[derive(Debug, Default)]
+    struct Run {
+        revs: Vec<Revision>,
+        txs: Vec<Transmission>,
+        settled: Vec<(f64, usize)>,
+        starts: Vec<u64>,
+    }
+
+    /// What is done to the buffer before the row of a letter is given to it.
+    #[derive(Clone, Copy, Default)]
+    struct Cuts<'a> {
+        /// The letters (their numbers) before which the stretch is cut in the middle of the run of blanks.
+        before: &'a [usize],
+        /// The cut tells no token after it.
+        unknown: bool,
+        /// The sound is cut right after the first one: the next stretch is not read.
+        sound: bool,
+        /// The key head hears the key at every row.
+        heard: bool,
+    }
+
+    /// Runs a buffer with this sound and network; `after` is called after every block of the sound.
+    fn run(
+        mut buf: ContextBuf,
+        (sound, chars): &(Vec<f32>, Vec<(u64, u8, f64)>),
+        cuts: Cuts,
+        mut after: impl FnMut(usize),
+    ) -> Run {
+        let (mut out, mut blanks, mut j) = (Run::default(), 0, 0u64);
+        for (k, chunk) in sound.chunks(256).enumerate() {
+            buf.push_sound(chunk, 600.0);
+            while 128 * j as usize + 3920 <= k * 256 + chunk.len() {
+                let now = chars.iter().position(|c| c.0 == j);
+                if now.is_some_and(|i| cuts.before.contains(&i)) {
+                    let n = buf.rows.len() / VOCAB;
+                    let cut = n - buf.tail_blank + buf.tail_blank.div_ceil(2);
+                    let next = (!cuts.unknown).then(|| (j, chars[now.unwrap()].1));
+                    buf.cut_segment(cut, next, true);
+                    if cuts.sound && now == cuts.before.first().copied() {
+                        buf.sound_cut();
+                    }
+                }
+                blanks = if now.is_some() { 0 } else { blanks + 1 };
+                let r = now.map_or_else(blank, |i| row(&[(chars[i].1, chars[i].2)]));
+                if cuts.heard {
+                    buf.heard_key(0);
+                }
+                buf.frame(j, &r, blanks);
+                if !out.starts.contains(&buf.start) && !buf.rows.is_empty() {
+                    out.starts.push(buf.start);
+                }
+                j += 1;
+            }
+            buf.take(&mut out.revs);
+            if let Some(t) = buf.take_judged() {
+                out.settled.push((t, out.revs.len()));
+            }
+            after(k);
+        }
+        buf.finish();
+        let (revs, txs) = collect(&mut buf);
+        out.revs.extend(revs);
+        out.txs = txs;
+        out
+    }
+
+    fn buffer(r: SecondReader) -> ContextBuf {
+        let buf = ContextBuf::new(Arc::new(cw_lang::NullScorer)).rolling(true);
+        buf.second(Arc::new(r), HeardCalls::default(), 1.0)
+            .in_parts(true)
+            .inline(true)
+    }
+
+    /// The number of the letter `c` of [`TEXT`], the `n`th from 0.
+    fn at(c: &str, n: usize) -> usize {
+        let t = tok(c)[0];
+        let all = tok(TEXT);
+        (0..all.len()).filter(|i| all[*i] == t).nth(n).unwrap()
+    }
+
+    /// Every raw letter is in one revision and in their order (a stretch of a space alone has none), the revisions do not overlap, each finds its raw text
+    /// among the characters of the channel, and the text of the transmission is that of the revisions.
+    fn check(out: &Run, chars: &[(u64, u8, f64)]) {
+        let letters = |t: &[u8]| {
+            t.iter()
+                .copied()
+                .filter(|t| *t != SPACE)
+                .collect::<Vec<_>>()
+        };
+        let raw: Vec<u8> = out.revs.iter().flat_map(|r| r.raw_tokens.clone()).collect();
+        assert_eq!(letters(&raw), letters(&tok(TEXT)), "{:?}", out.revs);
+        for w in out.revs.windows(2) {
+            assert!(w[1].t_start > w[0].t_end, "{:?}", out.revs);
+        }
+        let channel: Vec<DecodedChar> = chars
+            .iter()
+            .map(|c| DecodedChar::new(c.1, out_time(c.0), 1.0))
+            .collect();
+        for r in &out.revs {
+            assert!(r.t_start <= r.t_end, "{r:?}");
+            let place = cw_lang::revised::place;
+            let got = place(&channel, r.t_start, r.t_end, &r.raw_tokens, &r.ctx_tokens);
+            assert!(got.is_some(), "{r:?}");
+        }
+        let text: String = out.revs.iter().map(|r| r.ctx.as_str()).collect();
+        assert_eq!(out.txs.len(), 1);
+        assert_eq!(out.txs[0].text.replace(' ', ""), text.replace(' ', ""));
+        assert_eq!(out.txs[0].text.replace(' ', ""), TEXT.replace(' ', ""));
+    }
+
+    #[test]
+    fn a_callsign_that_a_border_cuts_comes_whole_with_the_next_stretch() {
+        let s = sent(TEXT, 0.9);
+        {
+            let cut = [at("X", 0)];
+            let cuts = Cuts {
+                before: &cut,
+                ..Cuts::default()
+            };
+            let out = run(buffer(talking(5.0)), &s, cuts, |_| ());
+            check(&out, &s.1);
+            assert!(out.revs.len() >= 2, "{:?}", out.revs);
+            assert_eq!(out.revs[0].ctx, "TU 73 DE ");
+            assert!(out.revs[1].ctx.starts_with("SP9XYZ"), "{:?}", out.revs);
+            let words = out.revs.iter().filter(|r| r.ctx.contains("SP")).count();
+            assert_eq!(words, 1, "{:?}", out.revs);
+            // the settled time does not pass the first letter of the word while it waits
+            let first_s = out_time(s.1[at("S", 0)].0);
+            assert!((out.revs[1].t_start - first_s).abs() < 1e-9);
+            let waiting = out.settled.iter().filter(|x| x.1 < 2);
+            assert!(waiting.clone().count() > 0, "{:?}", out.settled);
+            assert!(waiting.clone().all(|x| x.0 < first_s), "{:?}", out.settled);
+        }
+    }
+
+    #[test]
+    fn a_word_that_is_a_whole_stretch_or_lies_over_three_comes_once_at_its_end() {
+        let s = sent(TEXT, 0.9);
+        let cut = [at("9", 0), at("Y", 0)];
+        let cuts = Cuts {
+            before: &cut,
+            ..Cuts::default()
+        };
+        let out = run(buffer(talking(5.0)), &s, cuts, |_| ());
+        check(&out, &s.1);
+        // the second stretch has nothing left of its own: no revision, and the third brings the word
+        let pieces = out
+            .revs
+            .iter()
+            .filter(|r| r.ctx.contains('9') || r.ctx.contains('Y'));
+        assert_eq!(pieces.count(), 1, "{:?}", out.revs);
+        assert_eq!(out.revs[0].ctx, "TU 73 DE ");
+        assert!(out.revs[1].ctx.starts_with("SP9XYZ"), "{:?}", out.revs);
+    }
+
+    #[test]
+    fn a_word_whose_next_stretch_is_not_read_comes_once_as_it_was_read() {
+        let s = sent(TEXT, 0.9);
+        let cut = [at("X", 0)];
+        let cuts = Cuts {
+            before: &cut,
+            sound: true,
+            ..Cuts::default()
+        };
+        let out = run(buffer(talking(5.0)), &s, cuts, |_| ());
+        check(&out, &s.1);
+        let pieces = out
+            .revs
+            .iter()
+            .filter(|r| r.ctx.contains('9') || r.ctx.contains('Y'));
+        assert_eq!(pieces.count(), 1, "{:?}", out.revs);
+        // "SP9" as the first reading had it, and the rest as the network has it
+        assert_eq!(out.revs[0].ctx, "TU 73 DE ");
+        assert!(out.revs[1].ctx.starts_with("SP9XYZ"), "{:?}", out.revs);
+        assert!((out.revs[1].t_start - out_time(s.1[at("S", 0)].0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_word_that_is_too_old_or_whose_end_or_beginning_nobody_knows_is_left_as_today() {
+        let s = sent(TEXT, 0.9);
+        let (one, two) = ([at("X", 0)], [at("9", 0), at("Y", 0)]);
+        let of = |carry_s, cuts: Cuts| run(buffer(talking(carry_s)), &s, cuts, |_| ());
+        // it began more than the limit before the end
+        let cuts = Cuts {
+            before: &one,
+            ..Cuts::default()
+        };
+        // nothing tells what follows the cut: also the next stretch does not know where its first word began
+        let unknown = Cuts {
+            before: &two,
+            unknown: true,
+            ..Cuts::default()
+        };
+        for (limit_s, cuts) in [(0.5, cuts), (5.0, unknown)] {
+            let (got, want) = (of(limit_s, cuts), of(0.0, cuts));
+            assert_eq!(format!("{:?}", got.revs), format!("{:?}", want.revs));
+            assert_eq!(format!("{:?}", got.txs), format!("{:?}", want.txs));
+        }
+        assert_ne!(
+            format!("{:?}", of(5.0, cuts).revs),
+            format!("{:?}", of(0.0, cuts).revs)
+        );
+    }
+
+    #[test]
+    fn outside_a_conversation_and_with_later_sound_no_word_waits() {
+        let s = sent(TEXT, 0.9);
+        let cut = [at("X", 0)];
+        let cuts = Cuts {
+            before: &cut,
+            ..Cuts::default()
+        };
+        assert_eq!(SecondConfig::default().carry_s.to_bits(), 0.0f64.to_bits());
+        // many channels, no knowledge of conversations, and "wait longer"
+        let many = |on| buffer(talking(on)).one_of_many(true);
+        let contest = |on| {
+            let cfg = SecondConfig {
+                carry_s: on,
+                ..SecondConfig::default()
+            };
+            buffer(reader(cfg, &["SP9XYZ"]))
+        };
+        let later = |on| {
+            let cfg = SecondConfig {
+                carry_s: on,
+                later_sound: true,
+                ..SecondConfig::talk()
+            };
+            let table = Arc::new(cw_lang::CharTable::every_letter());
+            let words = Arc::new(WordTree::new(["THE"], &table, 0.5));
+            buffer(reader(cfg, &["SP9XYZ"]).with_talk(table, words))
+        };
+        for build in [&many as &dyn Fn(f64) -> ContextBuf, &contest, &later] {
+            let [got, want] = [5.0, 0.0].map(|on| run(build(on), &s, cuts, |_| ()));
+            assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        }
+    }
+
+    #[test]
+    fn the_word_that_waits_is_the_same_wherever_and_whenever_the_readings_are_made() {
+        let s = sent(TEXT, 0.9);
+        let cut = [at("X", 0)];
+        let cuts = Cuts {
+            before: &cut,
+            ..Cuts::default()
+        };
+        {
+            let want = run(buffer(talking(5.0)), &s, cuts, |_| ());
+            assert_eq!(want.revs[0].ctx, "TU 73 DE ", "the word waits");
+            let there = talking(5.0);
+            let same = |got: Run| {
+                assert_eq!(format!("{:?}", got.revs), format!("{:?}", want.revs));
+                assert_eq!(format!("{:?}", got.txs), format!("{:?}", want.txs));
+            };
+            same(run(buffer(talking(5.0)).inline(false), &s, cuts, |_| ()));
+            // (20 blocks are 0.64 s: still no slow machine)
+            for late in [1, 20] {
+                let desk = Arc::new(Desk::default());
+                desk.set_open(true);
+                let buf = buffer(talking(5.0).with_desk(Arc::clone(&desk)));
+                let mut made = 0;
+                same(run(buf, &s, cuts, |k| {
+                    if k % late == 0 {
+                        if let Some(order) = desk.take() {
+                            desk.answer(there.answer(&order));
+                            made += 1;
+                        }
+                    }
+                }));
+                assert!(made >= 1, "{made}");
+            }
+        }
+        // after an answer that took longer than a second no word waits: the next stretch would come too late
+        let desk = Arc::new(Desk::default());
+        desk.set_open(true);
+        let there = talking(5.0);
+        let buf = buffer(talking(5.0).with_desk(Arc::clone(&desk)));
+        let slow = run(buf, &s, cuts, |k| {
+            if k % 40 == 0 {
+                if let Some(order) = desk.take() {
+                    desk.answer(there.answer(&order));
+                }
+            }
+        });
+        assert!(slow.revs[0].ctx.contains("SP9"), "{:?}", slow.revs);
+    }
+
+    /// A network that is sure of a letter in every 25 rows and writes a space after every `spaced`th one, cut where `cuts` says (row, early): the first row
+    /// of every stretch and what the segment counts of a word it has taken over, after each cut.
+    fn counted(carry_s: f64, spaced: u64, cuts: &[(u64, bool)]) -> (Vec<u64>, Vec<usize>) {
+        let mut buf = buffer(talking(carry_s));
+        let (mut starts, mut taken, mut blanks) = (vec![0], Vec::new(), 0);
+        for j in 0..1900u64 {
+            let space = spaced > 0 && j % (25 * spaced) == 25 * spaced - 12;
+            if let Some(&(_, early)) = cuts.iter().find(|c| c.0 == j) {
+                let n = buf.rows.len() / VOCAB;
+                let at = n - buf.tail_blank + buf.tail_blank.div_ceil(2);
+                buf.cut_segment(at, Some((j, tok("E")[0])), early);
+            }
+            let r = match j % 25 {
+                0 => row(&[(tok("E")[0], 0.99)]),
+                _ if space => row(&[(SPACE, 0.99)]),
+                _ => blank(),
+            };
+            blanks = if j % 25 == 0 || space { 0 } else { blanks + 1 };
+            buf.frame(j, &r, blanks);
+            if starts[starts.len() - 1] != buf.start {
+                starts.push(buf.start);
+                taken.push(buf.taken_frames);
+            }
+        }
+        buf.finish();
+        taken.push(buf.taken_frames);
+        (starts, taken)
+    }
+
+    #[test]
+    fn a_segment_that_takes_over_a_word_counts_from_the_start_of_that_word() {
+        // no space at all, a segment that is cut inside the word which runs from the first row
+        let (starts, taken) = counted(5.0, 0, &[(550, false)]);
+        assert_eq!(taken[0], 312, "{taken:?}");
+        // the next segment ends so much sooner: its oldest letter is not older than that of a stretch of today at its longest
+        let rows = starts[2] - starts[1];
+        assert!(rows + 312 <= ROLL_FORCE_FRAMES as u64, "{starts:?}");
+        assert_eq!(
+            taken.last(),
+            Some(&0),
+            "the transmission is over: {taken:?}"
+        );
+        // without the rule the next segment is long
+        let (today, _) = counted(0.0, 0, &[(550, false)]);
+        assert!(today[2] - today[1] > 500, "{today:?}");
+        // a cut beside a space leaves nothing to count
+        let (_, taken) = counted(5.0, 1, &[(150, false)]);
+        assert_eq!(taken[0], 0, "{taken:?}");
+        // a short word counts from its first letter, and a part leaves the count as it is
+        let (_, taken) = counted(5.0, 0, &[(150, false), (300, true)]);
+        assert_eq!(taken[..2], [138, 138], "{taken:?}");
+    }
+
+    #[test]
+    fn after_a_part_a_word_waits_also_past_a_space_that_nobody_hears() {
+        let mut s = sent(TEXT, 0.9);
+        let x = at("X", 0);
+        s.1.insert(x, ((s.1[x - 1].0 + s.1[x].0) / 2, SPACE, 0.9));
+        let cut = [x + 1];
+        let cuts = Cuts {
+            before: &cut,
+            ..Cuts::default()
+        };
+        let out = run(buffer(talking(5.0)), &s, cuts, |_| ());
+        assert_eq!(out.revs[0].ctx, "TU 73 DE ", "{:?}", out.revs);
+        assert!(out.revs[1].ctx.starts_with("SP9XYZ"), "{:?}", out.revs);
+    }
+
+    #[test]
+    fn a_revision_with_its_own_span_keeps_the_text_of_the_network_as_an_alternative() {
+        /// A context that takes the "S" after "XY" away.
+        struct NoS;
+        impl Scorer for NoS {
+            fn extend(&self, prefix: &[u8], next: u8) -> f32 {
+                match next == tok("S")[0] && prefix.ends_with(&tok("XY")) {
+                    true => -20.0,
+                    false => 0.0,
+                }
+            }
+            fn finish(&self, _: &[u8]) -> f32 {
+                0.0
+            }
+        }
+        let mut s = sent(TEXT, 0.9);
+        let z = at("Z", 0);
+        s.1[z] = (s.1[z].0, tok("S")[0], 0.55);
+        let cut = [at("X", 0)];
+        let cuts = Cuts {
+            before: &cut,
+            ..Cuts::default()
+        };
+        let buf = ContextBuf::new(Arc::new(NoS)).rolling(true);
+        let buf = buf.second(Arc::new(talking(5.0)), HeardCalls::default(), 1.0);
+        let out = run(buf.in_parts(true).inline(true), &s, cuts, |_| ());
+        let word = out.revs.iter().find(|r| r.ctx.contains("SP9XYZ"));
+        let word = word.unwrap_or_else(|| panic!("{:?}", out.revs));
+        let first = word.alternatives.first().map(String::as_str);
+        // the raw characters, and the text of the network with its context, which has lost the letter
+        assert!(word.raw.starts_with("SP9XYS"), "{word:?}");
+        assert!(first.is_some_and(|a| a.starts_with("SP9XY ")), "{word:?}");
+    }
+    /// A buffer is given a letter at the row 0, and at the row `again`; the key is heard up to the row `heard` (`None`: the buffer is never told).
+    /// The row at which the transmission ends.
+    fn end_row(mut buf: ContextBuf, heard: Option<u64>, again: Option<u64>) -> u64 {
+        let (mut blanks, mut quiet) = (0, 0);
+        for j in 0..600 {
+            let is_letter = j == 0 || Some(j) == again;
+            blanks = if is_letter { 0 } else { blanks + 1 };
+            if let Some(upto) = heard {
+                quiet = if j <= upto { 0 } else { quiet + 1 };
+                buf.heard_key(quiet);
+            }
+            let r = match is_letter {
+                true => row(&[(tok("E")[0], 0.99)]),
+                false => blank(),
+            };
+            buf.frame(j, &r, blanks);
+            if !buf.is_open() {
+                return j;
+            }
+        }
+        panic!("still open");
+    }
+
+    #[test]
+    fn in_a_talk_read_in_parts_a_transmission_goes_on_while_the_key_is_heard() {
+        let (usual, most) = (END_BLANK_FRAMES, KEYED_BLANK_FRAMES);
+        let of = |heard, again| end_row(buffer(talking(5.0)), heard, again);
+        // never told, or silent long enough before the usual end: as without the rule
+        assert_eq!((of(None, None), of(Some(10), None)), (usual, usual));
+        // it ends at the row at which the key has been silent for so long, and at the latest after the most
+        let quiet = WORD_OVER_QUIET_FRAMES;
+        assert_eq!(of(Some(40), None), 40 + quiet);
+        assert_eq!(of(Some(100), None), 100 + quiet);
+        assert_eq!(of(Some(600), None), most);
+        // a letter that comes later belongs to the same transmission
+        assert_eq!(of(Some(600), Some(150)), 150 + most);
+        // the word that waits has its own setting
+        assert_eq!(end_row(buffer(talking(0.0)), Some(600), None), most);
+        // not without the setting, with many stations, without parts or with later sound
+        let off = with(SecondConfig {
+            keyed: false,
+            ..SecondConfig::talk()
+        });
+        let later = with(SecondConfig {
+            later_sound: true,
+            ..SecondConfig::talk()
+        });
+        for buf in [
+            buffer(off),
+            buffer(talking(5.0)).one_of_many(true),
+            buffer(talking(5.0)).in_parts(false),
+            buffer(later),
+        ] {
+            assert_eq!(end_row(buf, Some(600), None), usual);
+        }
+    }
+
+    #[test]
+    fn a_conversation_with_a_hole_in_which_the_key_is_heard_is_one_transmission() {
+        // two halves of the text; the network writes nothing for more than the usual time between them
+        let (first, mut chars) = sent("TU 73 DE SP9", 0.9);
+        let (second, later) = sent("XYZ PSE K", 0.9);
+        // the second half comes 130 rows after the first
+        let gap = 130;
+        assert!((END_BLANK_FRAMES + 1..KEYED_BLANK_FRAMES).contains(&gap));
+        let shift = chars[chars.len() - 1].0 + gap - later[0].0;
+        chars.extend(later.iter().map(|c| (c.0 + shift, c.1, c.2)));
+        let mut sound = first;
+        sound.resize(shift as usize * 128, 0.0);
+        sound.extend(second);
+        let s = (sound, chars);
+        let cuts = Cuts {
+            heard: true,
+            ..Cuts::default()
+        };
+        let [here, there] =
+            [true, false].map(|on| run(buffer(talking(5.0)).inline(on), &s, cuts, |_| ()));
+        check(&here, &s.1);
+        assert_eq!(format!("{:?}", here.revs), format!("{:?}", there.revs));
+        assert_eq!(format!("{:?}", here.txs), format!("{:?}", there.txs));
+        // without the key the hole ends a transmission
+        let silent = run(buffer(talking(5.0)), &s, Cuts::default(), |_| ());
+        assert_eq!(silent.txs.len(), 2, "{:?}", silent.txs);
     }
 }

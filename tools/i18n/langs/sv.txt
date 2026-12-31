@@ -33,6 +33,7 @@ later_sound_needs | slå på ”Rätta fortlöpande” och ”Andra åsikt” f�
 second_opinion_band | Bandet avkodas med inställningen från starten. En ändring gäller när bandet startas på nytt.
 band_profile_old | Bandet avkodas med området och tävlingen från starten. En ändring gäller efter Stopp och Start.
 band_rtty_contest | En RTTY-tävling är vald, men läget Band läser nu bara CW. RTTY slås på på fliken SDR efter Stopp.
+band_no_both | Alternativet ”Avkoda även RTTY” finns inte längre: läget Band läser CW eller RTTY. RTTY slås på på fliken SDR efter Stopp.
 second_opinion_band_hint | En andra avkodare läser osäker text en gång till från ljudet och rättar den i tabellen när sändningen är slut. En anropssignal som inte finns i databasen kan bli en liknande som finns där. Spotsen väntar på rättelsen. Stäng av den på en långsam dator.
 context_missing_file | {} saknas bredvid programmet och i arbetsmappen
 tnc_port | TNC-port
@@ -477,7 +478,7 @@ about_scp_label | Anropssignaldatabas
 about_scp_release | , version {}
 about_scp_missing | , inte inläst
 about_data_label | Tack
-about_rbn | Vid utvecklingen av avkodaren har data från Reverse Beacon Network ({}) använts. Listan över anropssignaler från vanlig trafik gjordes av nätverkets spottar från 15 oktober till 25 november 2026.
+about_rbn | Vid utvecklingen av avkodaren har data från Reverse Beacon Network ({}) använts. Listan över anropssignaler från vanlig trafik gjordes av nätverkets spottar från 14 december 2025 till 25 november 2026.
 record_tip | Spela in ingångsljudet till en WAV-fil nu (vid behov). Det automatiska sessionsarkivet på disk slås på i inställningarna, på fliken Session.
 card_seen | hörd {}×
 record_page_tip | Spela in ingångsljudet till en WAV-fil nu (vid behov).
@@ -865,6 +866,8 @@ stream_permission | ingen behörighet; kontrollera systemets mikrofoninställnin
 retry_load | Försök igen
 sc_wf_speed | + / − vattenfallets hastighet
 sc_wf_zoom | Ctrl+↑/↓ zooma vattenfallet in / ut
+sc_wf_stop | T stoppa vattenfallet och titta bakåt / direkt igen
+sc_wf_step | Shift+↑/↓ vattenfallet ett steg tidigare / senare
 sc_wf_move | Ctrl+←/→ flytta det inzoomade vattenfallet
 app:sc_wf_back | Ctrl+Home vattenfallet i valt område, i läget ”Band” hela bandet
 web:sc_wf_back | Ctrl+Home vattenfallet i valt område
@@ -873,6 +876,17 @@ wf_speed_unit | rader/s
 wf_speed_tip | + och − ändrar hastigheten medan vattenfallet syns
 wf_seen | visar ton {}–{} Hz, bredd {} Hz
 wf_view_tip | Ctrl+hjul: zooma. Dra: flytta.
+wf_back_pause | Stoppa bilden och titta bakåt (T); avkodningen fortsätter
+wf_back_older | Tidigare
+wf_back_newer | Senare
+wf_back_live | Direkt
+wf_back_mark | bilden står, slutar för {} sedan
+wf_back_then | då på {} kHz
+wf_back_still | bilden står
+wf_back_sr_still | Vattenfallsbilden står.
+wf_back_sr_stopped | Bilden står; avkodningen fortsätter
+wf_back_sr_live | Bilden går direkt igen
+wf_back_tip | Dra längs tiden: titta bakåt.
 wf_back_to | Tillbaka till {} Hz
 card_swap | Byt
 card_swap_tip | Byter plats på CQ-stationen (run) och den som ropar i detta utbyte (tangent X)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | svarar inte
 sdr_link_reconnecting | enheten förlorad, öppnar igen
 sdr_link_ended | avslutad
 sdr_opening | Öppnar SDR-mottagaren. Det kan ta några sekunder; Stopp avbryter.
-sdr_lost | förlorade ramar: {}
+sdr_lost | förlorat ljud: {} s
+sdr_lost_min | förlorat ljud: {} min
+sdr_lost_tip | förlorade ramar: {}
+sdr_lossy | mottagaren tappar ljud, så vissa anropssignaler kommer inte med i listan
 sdr_rf | Ton {} Hz = RF {} kHz
 sdr_rec | Spela in IQ
 sdr_rec_stop | Stoppa IQ
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | Mottagare (en signal)
 sdr_mode_band | Band (alla signaler)
 sdr_mode_tip | Mottagare avkodar en signal på den inställda frekvensen, som en radio. Band söker igenom hela strömmen, hittar signalerna och avkodar varje; klicka på en för att lyssna.
 sdr_max_tracks | Samtidigt avkodade signaler
-sdr_rtty | Avkoda även RTTY
-sdr_rtty_tip | Tonpar med 170 Hz avstånd (mark = den högre tonen, ingen automatisk omvändning) avkodas som RTTY (45,45, 50, 75 Bd) i stället för CW, och deras spots anger RTTY. Gäller från nästa start; kräver lite mer beräkning.
+sdr_max_tracks_tip | Auto: {} på den här datorn (beror på antalet processorkärnor). Högst {}. Varje avkodare belastar processorn; när programmet inte hinner med minskar det själv antalet.
 band_centre | Mittfrekvens (kHz)
 band_centre_tip | Mitten av strömmen som mottagaren täcker. Vid 96 kS/s syns signaler upp till cirka 45 kHz på var sida.
 band_status | hittade: {} · avkodas: {}
+band_slow | datorn hinner inte: högst {} avkodare
+band_slow_tip | Mottagningen släpade efter, så programmet gick ner från {} avkodare till {}. När datorn hinner med igen lägger det till dem. Om det händer ofta, tryck på Stopp och välj färre avkodare eller lägre samplingsfrekvens på fliken SDR.
 band_seen | visar {}–{} kHz, bredd {} kHz
 band_back_to | Tillbaka till {} kHz
 band_listening | Lyssnar: {} kHz
 band_listen_stop | Stopp
+band_moved | stationen ligger nu på {} kHz
+band_follow | Följ
+band_away | utan mottagare {} s
 band_click_tip | Klicka på bilden eller på en signal i tabellen för att lyssna.
 band_volume | Volym
 band_empty | Inga signaler än. En signal visas när den har nycklats några sekunder.
@@ -1047,7 +1068,6 @@ band_col_text | Avkodad text
 band_state_decoding | avkodas
 band_state_ended | avslutad
 band_state_skipped | ingen ledig avkodare
-band_state_shed | ersatt
 band_state_broken | avbruten
 sdr_page_use | Mottagning från SDR via bryggan
 sdr_page_tip | En SDR-mottagare på den här datorn; sidan läser dess ljud från bryggan `cw-cli bridge --sdr` och öppnar inget själv.

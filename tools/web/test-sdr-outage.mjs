@@ -55,7 +55,9 @@ try {
     return route.fulfill({ status: 200, headers: cors, json: { opening: true } });
   });
   let clock = null; // the header, once the outage is made
+  let fetched = 0; // the sample that the page asks for: it has all before it
   await page.route(`${url}/api/sdr/audio*`, async (route) => {
+    fetched = Number(new URL(route.request().url()).searchParams.get('since') ?? fetched);
     if (held !== null) {
       const none = Buffer.alloc(16);
       none.writeBigUInt64LE(BigInt(new URL(route.request().url()).searchParams.get('since') ?? 0), 0);
@@ -118,6 +120,19 @@ try {
   const last = hour.exec(all.at(-1))?.[0] ?? '';
   check('with the hour of the clock', near(last, here + AWAY) < 30 && near(last, here) > 15, `${last} ${here}`);
   check('the hours of before stay', hour.exec(old[0])[0] === hour.exec(all[0])[0], `${old[0]} | ${all[0]}`);
+
+  // T44.45 l: once more, and now the bridge tells the hour of a sample that the page has fetched already, as it does for the middle of a silence.
+  // The line says the hour 1.5 s after that sample, wherever the page had to put the hour.
+  const [told, wasAt] = clock.split(' ').map(Number);
+  const from = Date.now();
+  while (fetched < told + 24000 && Date.now() - from < 20000) await page.waitForTimeout(100);
+  const sample = fetched - 16000;
+  const backAt = (wasAt + (sample - told) / 8000 + 2).toFixed(3); // 2 s more without a receiver, so that the ages on the card stay in seconds
+  clock = `${sample} ${backAt}`;
+  const again = await until(page, () => document.querySelectorAll('.divider-line').length === 2);
+  const line = again ? await page.locator('.divider-line').last().textContent() : '';
+  const back = new Date((Number(backAt) + 1.5) * 1000).toISOString().slice(11, 19);
+  check('the hour of the line is that of the sample that the bridge told', /\d\d:\d\d:\d\d/.exec(line)?.[0] === back, `${line} ${back} ${await rows()}`);
 
   // the receiver is away once more and the operator presses Stop: nothing on the card gets younger by it
   await until(page, () => Number(/(\d+) s temu/.exec(document.getElementById('dx-listens').innerText)?.[1] ?? 0) < 20, null, 40000);

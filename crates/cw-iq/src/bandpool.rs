@@ -10,7 +10,7 @@
 
 use crate::error::IqError;
 use crate::live::{Frame, LiveBand, LiveEvent};
-use crate::trackjob::{Plan, Tools, TrackJob};
+use crate::trackjob::{Job, Plan, Tools};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -117,7 +117,7 @@ struct Waiting {
     size: u64,
     band: usize,
     index: usize,
-    job: TrackJob,
+    job: Job,
 }
 
 impl Waiting {
@@ -153,7 +153,7 @@ struct Queue {
     /// Bands a thread is looking at now: they may still bring jobs.
     open: usize,
     jobs: BinaryHeap<Waiting>,
-    done: Vec<(usize, usize, TrackJob)>,
+    done: Vec<(usize, usize, Job)>,
 }
 
 enum Task {

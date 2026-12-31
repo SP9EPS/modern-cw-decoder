@@ -93,7 +93,7 @@ try {
   for (const lang of ['en', 'pl']) {
     const real = await open(undefined, { lang });
     const said = await line(real.page);
-    const want = fill(STRINGS[lang][many ? 'active_calls' : 'active_calls_one'], count, '2026-10-15 – 2026-11-25');
+    const want = fill(STRINGS[lang][many ? 'active_calls' : 'active_calls_one'], count, '2025-12-14 – 2026-11-25');
     check(`${lang}: the settings say what is loaded`, said?.text === want && !said.warn && !said.wide, JSON.stringify(said));
     check(`${lang}: the file is fetched once`, real.asked.length === 1, String(real.asked.length));
     await real.close();

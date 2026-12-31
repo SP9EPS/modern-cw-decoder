@@ -93,8 +93,11 @@ pub struct EarsView {
     pub error: Option<Fault>,
     /// The input is overdriven.
     pub overload: bool,
-    /// Frames that were lost.
+    /// Frames that were lost, at `rate` frames a second.
     pub lost: u64,
+    pub rate: u32,
+    /// Holes come so often that callsigns are missing ([`crate::lost`]).
+    pub lossy: bool,
     /// The last look.
     pub heard: Option<Heard>,
     /// What the receiver said last when its link does not run.
@@ -285,6 +288,7 @@ fn run(
     let mut overload_until: Option<Instant> = None;
     let mut sent: Option<Instant> = None;
     let (mut feed, mut feed_tx) = (QuietFeed::default(), false);
+    let mut lost_watch = crate::lost::LostWatch::default();
     while !quit.load(Ordering::Relaxed) {
         while let Ok(c) = cmds.try_recv() {
             // a refusal shows in what the runner says of itself: the stations are placed by the centre it really has
@@ -354,6 +358,8 @@ fn run(
                 v.link = Some(link);
                 v.why = why;
                 v.lost = c.lost_frames + c.ring_drops;
+                v.rate = settings.sample_rate;
+                v.lossy = lost_watch.look(c.overflows + c.ring_drops, runner.band().time_s());
                 v.overload = link == LinkState::Running && overload_until.is_some_and(|t| now < t);
                 if heard.is_some() {
                     v.heard = heard;
@@ -960,7 +966,13 @@ impl CwApp {
         let n = fill(txt().ears_signals, &[&h.signals.to_string()]);
         let mut text = format!("{short} · {n}");
         if v.lost > 0 {
-            text = format!("{text} · {}", fill(txt().sdr_lost, &[&v.lost.to_string()]));
+            let comma = crate::strings::lang().decimal_comma();
+            let lost = crate::lost::lost_text(v.lost, v.rate, comma);
+            let frames = fill(txt().sdr_lost_tip, &[&v.lost.to_string()]);
+            text = format!("{text} · {lost} ({frames})");
+            if v.lossy {
+                text = format!("{text} · {}", txt().sdr_lossy);
+            }
         }
         Some(EarsState {
             text,

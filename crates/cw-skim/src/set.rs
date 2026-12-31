@@ -1,9 +1,9 @@
-use crate::budget::share_budget;
+use crate::budget::share_capped;
 use crate::config::SkimSetConfig;
 use crate::error::SkimError;
-use crate::governor::Governor;
 use cw_decode::Model;
 use cw_iq::bandpool::{rank_bands, BandPool, BandStep};
+use cw_iq::governor::Governor;
 use cw_iq::live::{Frame, LiveBand, LiveConfig, LiveEvent};
 use cw_iq::IqError;
 use std::collections::VecDeque;
@@ -18,7 +18,7 @@ pub const LATE_AFTER_S: f64 = 0.3;
 /// In [`SkimSet::step_live`]: a band without data this long has its tracks ended and its decoders returned to the budget.
 pub const SILENT_AFTER_S: f64 = 3.0;
 /// Most hits kept per track for its median frequency: exact for the first 8.7 minutes of a track, bounded after.
-pub const HITS_KEPT: usize = 4096;
+pub const HITS_KEPT: usize = cw_iq::live::CONTINUOUS_HITS_KEPT;
 /// Tolerance of the comparisons of the caller's times, s.
 const TIME_EPS_S: f64 = 1e-6;
 
@@ -149,6 +149,7 @@ impl Stream {
 /// Decoders of several streams with one budget; see the [crate documentation](crate).
 pub struct SkimSet {
     max_tracks: usize,
+    per_band_max: usize,
     streams: Vec<Stream>,
     pool: BandPool,
     governor: Governor,
@@ -159,11 +160,22 @@ pub struct SkimSet {
 impl SkimSet {
     /// A set for the streams of `cfg`, each from frame 0.
     pub fn new(cfg: SkimSetConfig, model: Arc<Model>) -> Result<SkimSet, SkimError> {
+        Self::build(cfg, Some(model))
+    }
+
+    /// Opens an RTTY-only set without a CW model.
+    pub fn new_rtty(mut cfg: SkimSetConfig) -> Result<SkimSet, SkimError> {
+        cfg.rtty = true;
+        Self::build(cfg, None)
+    }
+
+    fn build(cfg: SkimSetConfig, model: Option<Arc<Model>>) -> Result<SkimSet, SkimError> {
         cfg.validate()?;
         let mut streams = Vec::with_capacity(cfg.bands.len());
         for b in &cfg.bands {
             let mut live = LiveConfig::new(b.sample_rate, Some(b.center_hz));
             live.max_tracks = 0;
+            live.rtty_only = cfg.rtty;
             live.hits_kept = Some(HITS_KEPT);
             live.min_snr_db = cfg.min_snr_db;
             live.context = cfg.context.clone();
@@ -173,7 +185,14 @@ impl SkimSet {
             let block = (b.sample_rate / BLOCKS_PER_S) as usize;
             streams.push(Stream {
                 name: b.name.clone(),
-                band: LiveBand::new(live, model.clone())?,
+                band: if cfg.rtty {
+                    LiveBand::new_rtty(live)?
+                } else {
+                    let model = model.as_ref().ok_or_else(|| {
+                        SkimError::Config("CW skimmer requires a CW model".into())
+                    })?;
+                    LiveBand::new(live, model.clone())?
+                },
                 rate: b.sample_rate,
                 block,
                 queue: VecDeque::new(),
@@ -192,6 +211,7 @@ impl SkimSet {
         }
         Ok(SkimSet {
             max_tracks: cfg.max_tracks,
+            per_band_max: cfg.per_band_max.unwrap_or(cfg.max_tracks),
             streams,
             pool: BandPool::new(cfg.workers),
             governor: Governor::new(cfg.max_tracks),
@@ -363,7 +383,7 @@ impl SkimSet {
         } else {
             working.clone()
         };
-        let caps = share_budget(&rank_bands(tracks), &free_to, budget);
+        let caps = share_capped(&rank_bands(tracks), &free_to, budget, self.per_band_max);
 
         let mut events: Vec<(usize, LiveEvent)> = Vec::new();
         let mut index = Vec::new();

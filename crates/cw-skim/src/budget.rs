@@ -7,33 +7,55 @@
 /// bands when none is marked), so that a track that appears in this step can be opened at once. The sum of the result is never
 /// above `budget`, and equals it unless there are no bands.
 pub fn share_budget(ranked: &[usize], free_to: &[bool], budget: usize) -> Vec<usize> {
+    share_capped(ranked, free_to, budget, budget)
+}
+
+pub(crate) fn share_capped(
+    ranked: &[usize],
+    free_to: &[bool],
+    budget: usize,
+    ceiling: usize,
+) -> Vec<usize> {
     let n = free_to.len();
     let mut cap = vec![0usize; n];
     if n == 0 {
         return cap;
     }
-    let minimum = budget / (2 * n);
-    let mut taken = 0usize;
+    let minimum = (budget / (2 * n)).min(ceiling);
+    let mut free = budget;
     let mut rest = Vec::new();
     for &band in ranked {
         match cap.get_mut(band) {
             Some(c) if *c < minimum => {
                 *c += 1;
-                taken += 1;
+                free -= 1;
             }
             Some(_) => rest.push(band),
             None => {}
         }
     }
-    for band in rest.into_iter().take(budget.saturating_sub(taken)) {
-        cap[band] += 1;
-        taken += 1;
+    for band in rest {
+        if free == 0 {
+            break;
+        }
+        if cap[band] < ceiling {
+            cap[band] += 1;
+            free -= 1;
+        }
     }
-    let free = budget.saturating_sub(taken);
     let all = !free_to.iter().any(|&f| f);
-    let takers: Vec<usize> = (0..n).filter(|&k| all || free_to[k]).collect();
-    for (i, &k) in takers.iter().enumerate() {
-        cap[k] += free / takers.len() + usize::from(i < free % takers.len());
+    let mut takers: Vec<_> = (0..n).filter(|&k| all || free_to[k]).collect();
+    while free > 0 {
+        takers.retain(|&k| cap[k] < ceiling);
+        if takers.is_empty() {
+            break;
+        }
+        let (each, extra) = (free / takers.len(), free % takers.len());
+        for (i, &k) in takers.iter().enumerate() {
+            let give = (each + usize::from(i < extra)).min(ceiling - cap[k]);
+            cap[k] += give;
+            free -= give;
+        }
     }
     cap
 }
@@ -76,6 +98,13 @@ mod tests {
         // one band: all the budget, whatever it has
         assert_eq!(share_budget(&[0, 0, 0], &[true], 226), [226]);
         assert_eq!(share_budget(&[0; 300], &[true], 226), [226]);
+    }
+
+    #[test]
+    fn a_full_band_leaves_its_excess_for_other_bands() {
+        let ranked = [vec![0; 600], vec![1; 400]].concat();
+        assert_eq!(share_capped(&ranked, &[true; 2], 1024, 512), [512, 512]);
+        assert_eq!(share_capped(&ranked, &[true; 2], 1024, 384), [384, 384]);
     }
 
     #[test]

@@ -1426,18 +1426,18 @@ impl Settings {
         Some(cw_engine::rolling_context(base, lm, words, abbrev))
     }
 
-    /// The context configuration of the mode "Band" (live SDR, T67.7): that of an IQ file with the live limit of second readings
-    /// when the context and the second opinion are both on, else `None` (no context at all, as before).
+    /// The context configuration of the mode "Band" (live SDR, T67.7): that of an IQ file when the context and the second opinion
+    /// are both on, else `None` (no context at all, as before). The second readings have no limit of their own (`at_once: 0`,
+    /// T44.36): the searches of a live band run in place on the threads of its pool, so those threads are the limit. A limit
+    /// below their number made a thread wait (the whole step of the band waited with it) and then left the reading out, so the
+    /// events depended on the time.
     pub fn context_config_band(&self, exe_dir: Option<&Path>, cwd: &Path) -> Option<ContextConfig> {
         if !self.second_opinion {
             return None;
         }
         let base = self.context_config_plain(exe_dir, cwd)?;
         base.second.as_ref()?;
-        Some(ContextConfig {
-            second: self.second_opinion_for(live_second_readings(), exe_dir, cwd),
-            ..base
-        })
+        Some(base)
     }
 
     /// The context configuration of the RTTY receiver: the callsign book (looked up as for the CW context), so that the callsign
@@ -1546,7 +1546,8 @@ pub fn settings_path() -> PathBuf {
     }
 }
 
-/// How many second readings of the live engine may run at the same time: half of `threads`, at least 1 (T67.7).
+/// How many second readings of the live engine may run at the same time: half of `threads`, at least 1 (T67.7). The band mode
+/// does not use it: its readings run on the threads of the band's pool ([`Settings::context_config_band`]).
 pub fn second_readings_for(threads: usize) -> usize {
     (threads / 2).max(1)
 }

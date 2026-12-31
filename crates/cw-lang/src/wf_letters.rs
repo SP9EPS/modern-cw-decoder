@@ -486,6 +486,8 @@ pub struct LetterLog {
     stations: BTreeMap<u32, Station>,
     ends: WordEnds,
     speed: SpeedMap,
+    /// The stretch of stream time of a stopped picture ([`LetterLog::hold`]).
+    held: Option<(f64, f64)>,
     newest_s: f64,
     /// The tones of the signals heard now, read or not, Hz.
     heard_hz: Vec<f64>,
@@ -493,6 +495,8 @@ pub struct LetterLog {
     turns: TextTurns,
     /// Where the words of the vertical picture stand.
     board: lines::Board,
+    /// Where they stand on the stopped picture (FUNC8.5), and the stretch of time it holds (the bits of its two ends).
+    past: ([u64; 2], lines::Board),
     version: u64,
     line_version: u64,
 }
@@ -791,21 +795,26 @@ impl LetterLog {
         };
     }
 
+    /// Keeps what was said from `range.0` to `range.1` (stream seconds) however old it gets: the words of a stopped picture (FUNC8.5).
+    /// `None` gives it up again.
+    pub fn hold(&mut self, range: Option<(f64, f64)>) {
+        self.held = range;
+    }
+
     fn forget_old(&mut self, now_s: f64) {
         self.newest_s = self.newest_s.max(now_s);
         let limit = self.newest_s - KEEP_S;
+        let held = self.held;
+        let keep = |t: f64| t >= limit || held.is_some_and(|(a, b)| (a..=b).contains(&t));
         self.stations.retain(|_, st| {
-            while st.items.front().is_some_and(|it| it.time_s() < limit) {
-                st.items.pop_front();
-            }
-            st.revised.retain(|r| r.t_end >= limit);
-            st.cuts.retain(|t| *t >= limit);
-            while st.ended.front().is_some_and(|e| e.stamp_s < limit) {
-                st.ended.pop_front();
-            }
+            st.items.retain(|it| keep(it.time_s()));
+            st.revised.retain(|r| keep(r.t_end));
+            st.cuts.retain(|t| keep(*t));
+            st.ended.retain(|e| keep(e.stamp_s));
             st.open || !st.items.is_empty()
         });
-        self.speed.forget_before(limit);
+        self.speed
+            .forget_before(held.map_or(limit, |(a, _)| limit.min(a)));
     }
 
     /// The words on the picture `view` whose left edge is at the stream time `from_s`, by station and time. `highlights` are the marks
@@ -815,6 +824,17 @@ impl LetterLog {
         view: &LetterView,
         highlights: &[Highlight],
         from_s: f64,
+    ) -> Vec<PictureWord> {
+        self.layout_until(view, highlights, from_s, f64::INFINITY)
+    }
+
+    /// As [`LetterLog::layout`], for a stopped picture that ends at the stream time `to_s` (FUNC8.5): a word that begins after it is not there.
+    pub fn layout_until(
+        &self,
+        view: &LetterView,
+        highlights: &[Highlight],
+        from_s: f64,
+        to_s: f64,
     ) -> Vec<PictureWord> {
         if !(view.letter_cols.is_finite() && view.letter_cols > 0.0) {
             return Vec::new();
@@ -850,6 +870,9 @@ impl LetterLog {
                 let half = view.letter_cols / 2.0;
                 let x = (first.x - first.width * half, last.x + last.width * half);
                 let at_s = word.letters[0].at_s;
+                if at_s > to_s {
+                    continue;
+                }
                 let at = self.speed.column(at_s);
                 let hz = word.letters[0].freq_hz;
                 let Some(y) = view.height_of(hz) else {

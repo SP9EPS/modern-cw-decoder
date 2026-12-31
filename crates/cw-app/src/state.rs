@@ -176,6 +176,8 @@ pub struct AppState {
     pub waterfall: WfHistory,
     /// The sound of the waterfall and the finer picture of a zoomed view (FUNC8).
     pub zoomed: crate::wf_zoom::ZoomPicture,
+    /// The stopped picture of the waterfall moved back in time (FUNC8.5); `None` while the live one is seen.
+    pub past: Option<Box<crate::wf_back::Past>>,
     /// How long nothing is heard on the frequency of the radio (FUNC4.3), from the same rows.
     pub cq_here: cw_lang::cqplace::QuietHere,
     /// Where the confirmed tracks are, from the same spectrum rows: a click in the waterfall snaps to one (T39.67).
@@ -3978,5 +3980,145 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// T67.84: a correction whose raw text reaches over a pause after which a row begins comes in parts (`cw_lang::revised::divide`, as the engine
+    /// tells it), and each row of the text has its own; the whole revision stood in the row of its first letter.
+    #[test]
+    fn a_correction_over_the_beginning_of_a_row_stands_in_two_rows() {
+        use cw_lang::wf_letters::Stamp;
+        let token = |c: char| match c {
+            ' ' => SPACE,
+            c => cw_core::token::encode(&c.to_string()).unwrap()[0],
+        };
+        let heard = [('K', 1.0), (' ', 1.2), ('O', 4.6), ('K', 4.8), ('2', 5.0)];
+        // the callsign goes on after the correction
+        let later = [('X', 5.4), ('Y', 5.6), ('Z', 5.8)];
+        let rows = |divided: bool, after: bool, revised: bool| -> Vec<String> {
+            let mut s = AppState {
+                letter_stamp: Some(Stamp::AfterEnd),
+                ..AppState::default()
+            };
+            s.apply(opened(0));
+            let type_all = |s: &mut AppState, all: &[(char, f64)]| {
+                for &(c, t) in all {
+                    s.apply(EngineEvent::Char {
+                        channel: 0,
+                        ch: ch(token(c), t),
+                    });
+                }
+            };
+            type_all(&mut s, &heard);
+            if !after {
+                type_all(&mut s, &later);
+            }
+            let tokens = |t: &str| -> Vec<u8> { t.chars().map(token).collect() };
+            let (raw, ctx) = (tokens("K OK2"), tokens("K 0K2"));
+            let tell = |s: &mut AppState, (t_start, t_end): (f64, f64), raw: &[u8], ctx: &[u8]| {
+                s.apply(EngineEvent::Revision {
+                    channel: 0,
+                    t_start,
+                    t_end,
+                    raw: cw_core::token::decode(raw),
+                    ctx: cw_core::token::decode(ctx),
+                    alternatives: Vec::new(),
+                    raw_tokens: raw.to_vec(),
+                    ctx_tokens: ctx.to_vec(),
+                    ctx_times: Vec::new(),
+                    second: true,
+                    apart: false,
+                });
+            };
+            if divided {
+                let chars = &s.channels[0].chars;
+                let mut tracker = cw_lang::over::RowTracker::new(Some(Stamp::AfterEnd));
+                let begins: Vec<bool> = chars.iter().map(|c| tracker.on_char(c)).collect();
+                let parts =
+                    cw_lang::revised::divide(chars, &begins, (1.0, 5.0), &raw, &ctx, &[]).unwrap();
+                for p in parts {
+                    let (raw, ctx) = (&raw[p.raw.clone()], &ctx[p.ctx.clone()]);
+                    tell(&mut s, (p.t_start, p.t_end), raw, ctx);
+                }
+            } else {
+                tell(&mut s, (1.0, 5.0), &raw, &ctx);
+            }
+            if after {
+                type_all(&mut s, &later);
+            }
+            let view = &s.channels[0];
+            let paras = crate::transcript::paragraphs(&s.channels, None);
+            let paras: Vec<_> = paras.iter().collect();
+            let turns = cw_lang::turns::FastTurns::default();
+            let texts = crate::transcript::paragraph_chars(view, &paras, revised, &[], &turns);
+            let text = |row: &Vec<crate::revision::DChar>| -> String {
+                let all: String = row.iter().map(|c| c.text.as_str()).collect();
+                all.trim().to_string()
+            };
+            texts.iter().map(text).collect()
+        };
+        for after in [false, true] {
+            assert_eq!(rows(true, after, true), ["K", "0K2XYZ"], "{after}");
+            assert_eq!(rows(true, after, false), ["K", "OK2XYZ"], "{after}");
+        }
+        // told whole, it went into the first row with the beginning of the callsign
+        assert_eq!(rows(false, true, true), ["K 0K2", "XYZ"]);
+    }
+
+    /// T67.84: a word that goes over the beginning of a row leaves the earlier one without a letter: its part takes the letter away without a sign
+    /// (`second` off), and the row is not drawn and has no line in the copy.
+    #[test]
+    fn a_row_that_a_moved_word_leaves_empty_has_no_sign_and_no_line() {
+        let k = |c: char| cw_core::token::encode(&c.to_string()).unwrap()[0];
+        let mut s = AppState::default();
+        s.apply(opened(0));
+        for (c, t) in [('O', 1.0), ('K', 4.6), ('2', 4.8), ('X', 5.0)] {
+            s.apply(EngineEvent::Char {
+                channel: 0,
+                ch: ch(k(c), t),
+            });
+        }
+        let chars = &s.channels[0].chars;
+        let mut tracker = cw_lang::over::RowTracker::new(None);
+        let begins: Vec<bool> = chars.iter().map(|c| tracker.on_char(c)).collect();
+        let raw = [k('O'), SPACE, k('K'), k('2'), k('X')];
+        // the network wrote no space: it is gone with the space before the text
+        let raw: Vec<u8> = raw.into_iter().filter(|&t| t != SPACE).collect();
+        let ctx = [k('O'), k('K'), k('2'), k('X')];
+        let parts = cw_lang::revised::divide(chars, &begins, (1.0, 5.0), &raw, &ctx, &[]).unwrap();
+        assert_eq!(
+            parts.iter().map(|p| p.moved).collect::<Vec<_>>(),
+            [true, false]
+        );
+        for p in parts {
+            let (raw, ctx) = (&raw[p.raw.clone()], &ctx[p.ctx.clone()]);
+            s.apply(EngineEvent::Revision {
+                channel: 0,
+                t_start: p.t_start,
+                t_end: p.t_end,
+                raw: cw_core::token::decode(raw),
+                ctx: cw_core::token::decode(ctx),
+                alternatives: Vec::new(),
+                raw_tokens: raw.to_vec(),
+                ctx_tokens: ctx.to_vec(),
+                ctx_times: Vec::new(),
+                second: !p.moved,
+                apart: false,
+            });
+        }
+        let paras = crate::transcript::paragraphs(&s.channels, None);
+        let of: Vec<_> = paras.iter().collect();
+        let turns = cw_lang::turns::FastTurns::default();
+        let texts = crate::transcript::paragraph_chars(&s.channels[0], &of, true, &[], &turns);
+        assert!(
+            texts[0].is_empty(),
+            "no letter and no sign: {:?}",
+            texts[0].len()
+        );
+        let policy = crate::textpanel::Policy::default();
+        let copy = crate::transcript::copy_text(&s.channels, None, &policy, true, &[]);
+        assert!(
+            copy.lines().count() == 1 && copy.ends_with("OK2X\n"),
+            "{copy}"
+        );
     }
 }

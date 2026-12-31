@@ -33,6 +33,7 @@ later_sound_needs | 先に「リアルタイムで補正」と「セカンドオ
 second_opinion_band | バンドは開始したときの設定でデコードされます。変更はバンドを開始し直すと有効になります。
 band_profile_old | バンドは開始したときのエリアとコンテストでデコードされます。変更は停止して開始し直すと有効になります。
 band_rtty_contest | RTTYのコンテストが選ばれていますが、「バンド」モードは今CWだけを読みます。RTTYは停止した後にSDRタブでオンにします。
+band_no_both | 「RTTYもデコード」の設定はなくなりました：「バンド」モードはCWかRTTYのどちらかを読みます。RTTYは停止した後にSDRタブでオンにします。
 second_opinion_band_hint | 2つ目のデコーダーが、不確かなテキストを音声からもう一度読み、送信が終わった後に表の中で直します。データベースにないコールサインは、近い別のものに変わることがあります。スポットはこの修正を待ちます。遅いコンピューターではオフにしてください。
 context_missing_file | {} がプログラムの隣にも作業フォルダーにもありません
 tnc_port | TNCポート
@@ -477,7 +478,7 @@ about_scp_label | コールサインデータベース
 about_scp_release | 、リリース {}
 about_scp_missing | 、未読み込み
 about_data_label | 謝辞
-about_rbn | デコーダーの開発には Reverse Beacon Network（{}）のデータを使用しました。通常の交信のコールサイン一覧は、2026年10月15日から11月25日までの同ネットワークのスポットから作成しました。
+about_rbn | デコーダーの開発には Reverse Beacon Network（{}）のデータを使用しました。通常の交信のコールサイン一覧は、2025年12月14日から2026年11月25日までの同ネットワークのスポットから作成しました。
 record_tip | 入力音声を今すぐWAVファイルに録音します（必要時）。ディスクへの自動セッション保存は、設定の「セッション」タブでオンにします。
 card_seen | {}回受信
 record_page_tip | 入力音声を今すぐWAVファイルに録音します（必要時）。
@@ -865,6 +866,8 @@ stream_permission | 権限がありません。システムのマイク設定を
 retry_load | 再試行
 sc_wf_speed | + / − ウォーターフォールの速度
 sc_wf_zoom | Ctrl+↑/↓ ウォーターフォールを拡大 / 縮小
+sc_wf_stop | T ウォーターフォールを止めて過去を表示 / ライブに戻る
+sc_wf_step | Shift+↑/↓ ウォーターフォールを一段階前へ / 後へ
 sc_wf_move | Ctrl+←/→ 拡大したウォーターフォールを移動
 app:sc_wf_back | Ctrl+Home 選んだ範囲のウォーターフォールに戻る（「バンド」モードではバンド全体）
 web:sc_wf_back | Ctrl+Home 選んだ範囲のウォーターフォールに戻る
@@ -873,6 +876,17 @@ wf_speed_unit | 行/秒
 wf_speed_tip | ウォーターフォールの表示中、+ と − で速度を変更
 wf_seen | 表示 トーン {}–{} Hz、幅 {} Hz
 wf_view_tip | Ctrl+ホイール: ズーム。ドラッグ: 移動。
+wf_back_pause | 画像を止めて過去を見る (T)。デコードは続きます
+wf_back_older | 前へ
+wf_back_newer | 後へ
+wf_back_live | ライブ
+wf_back_mark | 画像停止中、終端は {} 前
+wf_back_then | 当時は {} kHz
+wf_back_still | 画像停止中
+wf_back_sr_still | ウォーターフォールの画像は停止中です。
+wf_back_sr_stopped | 画像は停止中。デコードは続いています
+wf_back_sr_live | 画像はライブに戻りました
+wf_back_tip | 時間方向にドラッグ: 過去を見る。
 wf_back_to | {} Hzに戻る
 card_swap | 入れ替え
 card_swap_tip | このエクスチェンジで CQ局と呼び出し局を入れ替えます（キー X）
@@ -1013,7 +1027,10 @@ sdr_link_stuck | 応答なし
 sdr_link_reconnecting | デバイス喪失、再オープン中
 sdr_link_ended | 終了
 sdr_opening | SDR受信機を開いています。数秒かかることがあります。「停止」で中断します。
-sdr_lost | 欠落フレーム: {}
+sdr_lost | 失われた音声: {} 秒
+sdr_lost_min | 失われた音声: {} 分
+sdr_lost_tip | 欠落フレーム: {}
+sdr_lossy | 受信機で音声が欠けているため、一覧に載らないコールサインがあります
 sdr_rf | トーン {} Hz = RF {} kHz
 sdr_rec | IQ録音
 sdr_rec_stop | IQ停止
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | 受信機（1つの信号）
 sdr_mode_band | バンド（すべての信号）
 sdr_mode_tip | 受信機は設定した周波数の信号を1つデコードします。バンドはストリーム全体を調べ、見つけた信号をそれぞれデコードします。信号をクリックすると聴けます。
 sdr_max_tracks | 同時にデコードする信号数
-sdr_rtty | RTTYもデコード
-sdr_rtty_tip | 170 Hz差の2つのトーン（Markは高い方、リバースなし）はCWではなくRTTY（45.45、50、75ボー）としてデコードされ、スポットにもRTTYと付きます。次の開始から有効。処理が少し増えます。
+sdr_max_tracks_tip | このコンピュータの自動は{}個です（プロセッサのコア数によります）。最大{}個。デコーダはそれぞれプロセッサを使います。プログラムが追いつかないと、自動で数を減らします。
 band_centre | 中心（kHz）
 band_centre_tip | 受信機がカバーするストリームの中心です。96 kS/sでは両側約45 kHzまでの信号が見えます。
 band_status | {} 件検出 · {} 件デコード中
+band_slow | コンピュータが追いつきません: デコーダは最大{}個
+band_slow_tip | 受信が遅れていたため、デコーダ数を{}個から{}個に減らしました。追いつけるようになると、また増やします。これが繰り返される場合は、停止してから SDR タブでデコーダ数かサンプルレートを下げてください。
 band_seen | 表示 {}–{} kHz、幅 {} kHz
 band_back_to | {} kHzに戻る
 band_listening | 受信中: {} kHz
 band_listen_stop | 停止
+band_moved | 局は現在 {} kHz にいます
+band_follow | 追従
+band_away | 受信機なし {} 秒
 band_click_tip | 画像または表の信号をクリックすると聴けます。
 band_volume | 音量
 band_empty | まだ信号がありません。数秒間キーイングされると一覧に表示されます。
@@ -1047,7 +1068,6 @@ band_col_text | デコード結果
 band_state_decoding | デコード中
 band_state_ended | 終了
 band_state_skipped | 空きデコーダーなし
-band_state_shed | 置き換え
 band_state_broken | 中断
 sdr_page_use | ブリッジ経由のSDR受信
 sdr_page_tip | このコンピューターのSDR受信機。ページはブリッジ `cw-cli bridge --sdr` から音声を読み、自分では何も開きません。

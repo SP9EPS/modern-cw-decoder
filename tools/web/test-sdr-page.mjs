@@ -221,6 +221,17 @@ try {
   await page.route('**/api/sdr/state', async (r) => { const a = await r.fetch(); r.fulfill({ response: a, json: { ...(await a.json()), ended: true, link: 'ended', error: 'helper: end of stream' } }); });
   check('a fault of the helper is said in the language of the page', await until(page, () => /Pomocnik SDR nie działa\. .*SDR\.md \(end of stream\)$/.test(document.getElementById('sdr-status').textContent)), await page.textContent('#sdr-status'));
   await page.unrouteAll({ behavior: 'wait' });
+  // T44.45: lost sound is said in seconds, the frames in the tooltip; holes that come often add the sentence, under the bar while the SDR is received
+  let lost = 0;
+  await page.route('**/api/sdr/state', async (r) => { const a = await r.fetch(); lost += 1; r.fulfill({ response: a, json: { ...(await a.json()), lost_frames: 501120, holes: lost, audio_end: 8000 * 3 * lost } }); });
+  check('the status says the lost sound in seconds, not in frames', await until(page, () => document.getElementById('sdr-status').textContent.includes('utracony dźwięk: 5,2 s') && document.getElementById('sdr-status').title === 'utracone ramki: 501120'), await page.textContent('#sdr-status'));
+  check('holes that come often say that callsigns are missing', await until(page, () => document.getElementById('sdr-status').textContent.includes('część znaków nie trafia na listę'), null, 20000), await page.textContent('#sdr-status'));
+  await closeSettings(page);
+  await page.click('#run-btn');
+  check('the strip under the bar says both', await until(page, () => document.getElementById('sdr-strip-lost').textContent === 'utracony dźwięk: 5,2 s' && document.getElementById('sdr-strip-lost').title === 'utracone ramki: 501120' && document.getElementById('sdr-strip-lossy').textContent === 'odbiornik gubi dźwięk, więc część znaków nie trafia na listę', null, 20000), `${await page.textContent('#sdr-strip-lost')} | ${await page.textContent('#sdr-strip-lossy')}`);
+  await page.click('#run-btn');
+  await openSettings(page, 'audio');
+  await page.unrouteAll({ behavior: 'wait' });
   await page.uncheck('#sdr-use');
   check('the switch off hides the fields and the status', !(await page.isVisible('#sdr-dial')) && (await page.textContent('#sdr-status')) === '');
   await page.context().close();

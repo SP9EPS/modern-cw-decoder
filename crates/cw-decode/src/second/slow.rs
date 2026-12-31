@@ -1,5 +1,5 @@
 //! A callsign that a slow hand cuts by long gaps (SPEC §35, "Znak rozcięty przez wolną stację"): `SP 9XYZ`, also over the border of two texts and over a silence that has
-//! ended a transmission. Only spaces change, never a letter.
+//! ended a transmission; and a callsign with a stroke that was written apart ("Znak z ukośnikiem"): `SP9XYZ /P`. Only spaces change, never a letter.
 
 use super::calls::{CallTree, LEAST_CUT};
 use super::words::WordTree;
@@ -10,6 +10,10 @@ use cw_core::token::{decode, SPACE};
 pub(super) const LONGEST_GAP_S: f64 = 2.0;
 /// Words that end an over and are no piece of a callsign, beside those of [`glued::is_beside`].
 const ENDINGS: [&str; 2] = ["KN", "BK"];
+/// What may stand behind the stroke of a callsign (T67.81): portable, mobile, maritime and aeronautical mobile, low power, alternative place. Beside these one digit, the call area.
+const STROKE_ENDINGS: [&str; 6] = ["P", "M", "MM", "AM", "QRP", "A"];
+/// The most signs of a prefix before the stroke (`DL/`, `4X4/`).
+const LONGEST_PREFIX: usize = 4;
 
 /// What tells a piece of a callsign from another word: the callsigns and the ordinary words.
 #[derive(Clone, Copy)]
@@ -33,6 +37,8 @@ pub(crate) struct Border {
     pub open_s: Option<f64>,
     /// Its first word belongs to the last one of the text before, over the silence between them.
     pub joined: bool,
+    /// The text ends here and not with the stretch (s): its last word waits for the next one (T67.79).
+    pub left_s: Option<f64>,
 }
 
 /// A line of text around the start of a stretch.
@@ -61,7 +67,7 @@ impl Slow<'_> {
         decode(word) == "DE" || self.calls.is_call(word)
     }
 
-    /// The spaces of a line that cut a callsign, as places in it. The callsign is on the air these weeks, or `is_given` before the word that begins at a place.
+    /// The spaces of a line that cut a callsign, as places in it. The callsign is heard in the year of the list, or `is_given` before the word that begins at a place.
     pub fn cuts(&self, line: &Line, is_given: impl Fn(usize, u32) -> bool) -> Vec<usize> {
         if line.times.len() != line.tokens.len() {
             return Vec::new();
@@ -85,6 +91,76 @@ impl Slow<'_> {
             is_gap,
             is_meant,
         )
+    }
+
+    /// Whether `before` and `after` together are a callsign with a stroke: one of the list with an ending, or a prefix with a callsign of the list.
+    fn is_stroked(&self, before: &[u8], after: &[u8]) -> bool {
+        let text = decode(after);
+        let is_ending = STROKE_ENDINGS.contains(&text.as_str())
+            || text.len() == 1 && text.bytes().all(|b| b.is_ascii_digit());
+        if self.calls.is_call(before) && is_ending {
+            return true;
+        }
+        let prefix = decode(before);
+        prefix.len() == before.len()
+            && (1..=LONGEST_PREFIX).contains(&before.len())
+            && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && prefix.bytes().any(|b| b.is_ascii_alphabetic())
+            && !self.calls.is_call(before)
+            && !self.is_known(before)
+            && Self::is_piece(before)
+            && self.calls.is_call(after)
+    }
+
+    /// The spaces of a line beside a stroke that cut a callsign (`SP9XYZ /P`, `DL/ SP9XYZ`, `SP9XYZ / P`), as places in it, in their order. The words on both sides are
+    /// whole and at most [`LONGEST_GAP_S`] lie between their letters. Without the times nothing is joined.
+    pub fn strokes(&self, line: &Line) -> Vec<usize> {
+        if line.times.len() != line.tokens.len() {
+            return Vec::new();
+        }
+        let [begins, ends] = line.whole;
+        let is_stroke = |t: &u8| decode(&[*t]) == "/";
+        let words: Vec<&[u8]> = line.tokens.split(|t| *t == SPACE).collect();
+        // where the space behind each word stands
+        let spaces: Vec<usize> = words
+            .iter()
+            .scan(0, |from, w| {
+                *from += w.len() + 1;
+                Some(*from - 1)
+            })
+            .collect();
+        let count = words.len();
+        let is_gap = |at: usize| line.times[at + 1] - line.times[at - 1] <= LONGEST_GAP_S;
+        let is_joined = |words: &[&[u8]], k: usize, n: usize| {
+            if k + n > count || (k == 0 && !begins) || (k + n == count && !ends) {
+                return false;
+            }
+            let own = &words[k..k + n];
+            let is_beside = match own {
+                [a, b] => a.last().is_some_and(is_stroke) || b.first().is_some_and(is_stroke),
+                [_, middle, _] => middle.len() == 1 && is_stroke(&middle[0]),
+                _ => false,
+            };
+            if !is_beside || own.iter().any(|w| w.is_empty()) {
+                return false;
+            }
+            let joined = own.concat();
+            let mut parts = joined.split(is_stroke);
+            let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next())
+            else {
+                return false;
+            };
+            spaces[k..k + n - 1].iter().all(|at| is_gap(*at)) && self.is_stroked(before, after)
+        };
+        let (mut out, mut k) = (Vec::new(), 0);
+        while k < count {
+            // the longer way first
+            let n = [3, 2].into_iter().find(|n| is_joined(&words, k, *n));
+            let n = n.unwrap_or(1);
+            out.extend_from_slice(&spaces[k..k + n - 1]);
+            k += n;
+        }
+        out
     }
 
     /// Whether `word`, whole so far, may be the first piece of a callsign that goes on, with the letter `next` where it is known. `given` = the callsigns that the
@@ -223,6 +299,118 @@ mod tests {
         // a callsign itself, and words that are no piece
         assert!(!goes_on("SP9X", None, &given));
         assert!(!goes_on("DE", None, &[]) && !goes_on("", None, &given));
+    }
+
+    /// `text` with the spaces that [`Slow::strokes`] takes away; each token comes `step_s` after the one before.
+    fn stroked(text: &str, step_s: f64, whole: [bool; 2]) -> String {
+        let (calls, words) = trees(&CALLS);
+        let mut tokens = encode(text).unwrap();
+        let times: Vec<f64> = (0..tokens.len()).map(|k| k as f64 * step_s).collect();
+        let slow = Slow {
+            calls: &calls,
+            words: &words,
+        };
+        let line = Line {
+            tokens: &tokens,
+            times: &times,
+            whole,
+        };
+        for at in slow.strokes(&line).into_iter().rev() {
+            tokens.remove(at);
+        }
+        decode(&tokens)
+    }
+
+    #[test]
+    fn a_callsign_with_a_stroke_that_was_written_apart_becomes_one() {
+        let on = |text| stroked(text, 0.9, [true; 2]);
+        for (apart, whole) in [
+            ("SP9XYZ /P", "SP9XYZ/P"),
+            ("SP9XYZ/ P", "SP9XYZ/P"),
+            ("SP9XYZ / P", "SP9XYZ/P"),
+            ("SP9XYZ /3", "SP9XYZ/3"),
+            ("SP9XYZ /MM", "SP9XYZ/MM"),
+            ("SP9XYZ /QRP", "SP9XYZ/QRP"),
+            ("SP9XYZ /AM", "SP9XYZ/AM"),
+            ("SP9XYZ /A", "SP9XYZ/A"),
+            ("SP9XYZ /M", "SP9XYZ/M"),
+            ("DL /SP9XYZ", "DL/SP9XYZ"),
+            ("F/ SP9XYZ", "F/SP9XYZ"),
+            ("DL / SP9XYZ", "DL/SP9XYZ"),
+            ("A5B4 /K1ABC", "A5B4/K1ABC"),
+            // beside other words, and twice
+            ("DE SP9XYZ /P K", "DE SP9XYZ/P K"),
+            ("DL /SP9XYZ /P", "DL/SP9XYZ /P"),
+            ("K1ABC /P SP9XYZ / M", "K1ABC/P SP9XYZ/M"),
+        ] {
+            assert_eq!(on(apart), whole, "{apart}");
+        }
+    }
+
+    #[test]
+    fn other_words_beside_a_stroke_stay_apart() {
+        for text in [
+            // an ordinary word, a word beside a callsign, a number, a callsign, too long, no letter
+            "THE /SP9XYZ",
+            "DE /SP9XYZ",
+            "KN /SP9XYZ",
+            "73 /SP9XYZ",
+            "5 /SP9XYZ",
+            "K1ABC /SP9XYZ",
+            // a callsign short enough to be a prefix
+            "SP9X /SP9XYZ",
+            "ABCDE /SP9XYZ",
+            "599 /SP9XYZ",
+            // no ending
+            "SP9XYZ /X",
+            "SP9XYZ /12",
+            "SP9XYZ /PP",
+            // not on the list
+            "SP9XYQ /P",
+            "DL /SP9XYQ",
+            // a second stroke, and no stroke at all
+            "SP9XYZ/P /P",
+            "SP9XYZ/ /P",
+            "DL/ SP9XYZ/P",
+            "SP9XYZ P",
+            "SP9XYZ /",
+            "/ SP9XYZ",
+        ] {
+            assert_eq!(stroked(text, 0.9, [true; 2]), text);
+        }
+    }
+
+    #[test]
+    fn a_stroke_joins_only_words_that_are_whole_and_near() {
+        // two seconds at most from letter to letter, over each space
+        for text in ["SP9XYZ /P", "SP9XYZ / P"] {
+            assert_eq!(stroked(text, 1.0, [true; 2]), "SP9XYZ/P");
+            assert_eq!(stroked(text, 1.01, [true; 2]), text);
+        }
+        // the first word began before the line, or the last one goes on
+        for (text, whole) in [
+            ("SP9XYZ /P", [false, true]),
+            ("SP9XYZ /P", [true, false]),
+            ("SP9XYZ / P", [true, false]),
+            ("DL /SP9XYZ", [false, true]),
+        ] {
+            assert_eq!(stroked(text, 0.9, whole), text);
+        }
+        // a word at an end of the line that is not the word at it
+        assert_eq!(stroked("K SP9XYZ /P K", 0.9, [false; 2]), "K SP9XYZ/P K");
+        // without the times nobody knows how long the gaps are
+        let (calls, words) = trees(&CALLS);
+        let tokens = encode("SP9XYZ /P").unwrap();
+        let line = Line {
+            tokens: &tokens,
+            times: &[],
+            whole: [true; 2],
+        };
+        let slow = Slow {
+            calls: &calls,
+            words: &words,
+        };
+        assert!(slow.strokes(&line).is_empty());
     }
 
     #[test]

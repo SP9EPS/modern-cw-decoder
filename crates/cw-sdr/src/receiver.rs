@@ -260,6 +260,7 @@ pub struct Receiver {
     asked: u64,
     shared: Arc<Shared>,
     popped: u64,
+    lossless: bool,
     join: Option<JoinHandle<()>>,
 }
 
@@ -595,6 +596,7 @@ impl Receiver {
                 "ring, block and marker queue sizes must be above 0".to_string(),
             ));
         }
+        let lossless = cfg.lossless;
         let (fp, fc) = rtrb::RingBuffer::new(cfg.ring_frames);
         let (mp, mc) = rtrb::RingBuffer::new(cfg.mark_capacity);
         let (cp, cc) = rtrb::RingBuffer::new(32);
@@ -613,7 +615,7 @@ impl Receiver {
             answers: ap,
             pushed: 0,
             shared: shared.clone(),
-            lossless: cfg.lossless,
+            lossless,
             last_state: None,
             ran: false,
             gap: None,
@@ -630,6 +632,7 @@ impl Receiver {
             asked: 0,
             shared,
             popped: 0,
+            lossless,
             join: Some(join),
         })
     }
@@ -703,6 +706,16 @@ impl Receiver {
     /// Frames handed over so far.
     pub fn stream_frame(&self) -> u64 {
         self.popped
+    }
+
+    /// Frames in the ring that [`Self::drain`] has not taken yet.
+    pub fn waiting_frames(&self) -> usize {
+        self.frames.slots()
+    }
+
+    /// Whether the source waits for its reader and loses nothing (a file): such a receiver is never late in real time.
+    pub fn is_lossless(&self) -> bool {
+        self.lossless
     }
 
     /// The state of the link.

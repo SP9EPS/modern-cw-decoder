@@ -161,6 +161,13 @@ Obraz całego pasma (odbiornik SDR w trybie „Pasmo”, program) przybliża si�
 
 <p align="center">Dwie stacje odległe o 50 Hz: w całym paśmie (u góry) i po <b>Przybliż tutaj</b> (na dole).</p>
 
+Przegapiony znak? Zatrzymaj obraz przyciskiem pauzy pod nim albo klawiszem **T** i cofnij się o około cztery minuty, przeciągając go wzdłuż czasu albo dwoma
+przyciskami, które mówią, o ile przesuwają, np. **−16 s** i **+16 s** (przytrzymany powtarza); dekoder pracuje dalej (obrazu całego pasma w trybie „Pasmo” nie da się zatrzymać). Ramka i napis mówią, że obraz stoi; **Na żywo**, **T**, Esc albo klik w obraz wracają. Przy synchronizacji z radiem zatrzymany obraz zachowuje kHz ze swojej chwili, a strojenie z niego znów znajduje stację.
+
+<p align="center"><img src="../assets/screenshots/web-back-light.png" alt="Zatrzymany waterfall z pięcioma stacjami w zawodach: ramka wokół obrazu, w rogu napis, że obraz kończy się 1:04 temu, przy każdym śladzie odczytane słowa, a pod spodem przyciski Na żywo, −8 s i +8 s" width="760"></p>
+
+<p align="center">Obraz zatrzymany i cofnięty o około minutę; <b>Na żywo</b> wraca.</p>
+
 ### Litery na waterfallu
 
 **Co daje.** Od razu widać, co nadaje która stacja: odczytane litery stoją na obrazie, przy sygnale, z którego
@@ -180,7 +187,7 @@ Oba widoki są na dwóch zrzutach na początku tego rozdziału.
 
 **Co daje.** Doświadczony operator czyta rytm i kontekst; dekoder też. Kilka sekund po pierwszym odczycie
 model językowy i baza znaków Super Check Partial (SCP) mogą poprawić tekst. **Zmienione litery i cyfry są
-podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.** Sam przesunięty odstęp nie ma oznaczenia.
+podkreślone, a pierwszy odczyt takiego słowa zobaczysz po najechaniu myszą.** Dodany, usunięty albo przesunięty odstęp nie ma oznaczenia.
 
 <p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Dwa znaki i numer poprawione po chwili: zmienione litery i cyfra są podkreślone, a pierwszy odczyt pokazuje się po najechaniu myszą" width="760"></p>
 
@@ -271,7 +278,8 @@ Do schowka trafia sam znak.
   tekst jest bardzo niepewny. Tak samo w trybie **Wiele**: na symulowanym paśmie znak stacji jest tam poprawiony po ok. 3 sekundach. Przy dekodowaniu całego pasma naraz (tryb **Pasmo**, plik IQ) czyta
   po końcu nadania: stację, która nadaje bez przerw, mniej więcej raz na minutę.
 - **Woli znaki, które zna.** Znak spoza bazy może zamienić się w podobny z bazy. W rozmowie znak może się też zamienić w
-  podobny, podany wcześniej, a czasem zostać rozcięty albo sklejony. Zanim wpiszesz do logu znak, którego się nie
+  podobny, podany wcześniej, także spoza bazy i wtedy źle odebrany, a czasem zostać rozcięty albo sklejony. Poza zawodami i DX
+  dekoder oczekuje tylko znaków słyszanych na pasmach w ostatnim roku, także przy własnym pliku MASTER.SCP. Zanim wpiszesz do logu znak, którego się nie
   spodziewasz, zobacz pierwszy odczyt.
 - **Kosztuje czas procesora:** około 0,12 s jednego rdzenia na nadanie długości 10 sekund, a w trybie **Wiele** tyle na każdą stację. Program oddaje jej najwyżej połowę
   procesora; kawałek, na który w ciągu pół sekundy (w trybie **Wiele**: 3 sekund) nie przyjdzie kolej, zostaje przy pierwszym odczycie, a tekst na żywo
@@ -834,7 +842,7 @@ radia niczego poza strojeniem, o które poprosiłeś.
 
 **Co daje.** Program potrafi dekodować IQ prosto z odbiornika SDR, w dwóch trybach: **Odbiornik**,
 który działa jak odbiornik SSB (ustawiasz częstotliwość jak w radiu i słuchasz jednej stacji), oraz
-**Pasmo**, który znajduje każdy sygnał CW w paśmie SDR i dekoduje każdy osobno (do 32 naraz).
+**Pasmo**, który znajduje każdy sygnał CW w paśmie SDR i dekoduje każdy osobno: do 512 naraz. Sam z siebie używa 32, 128 albo 256 dekoderów, zależnie od liczby rdzeni procesora; ręcznie (Ustawienia, **SDR**) można ustawić do dwóch razy więcej.
 Możesz też nagrywać strumień IQ.
 
 **Jak użyć** (program na komputer)
@@ -858,7 +866,7 @@ uruchomiono jeszcze na prawdziwym urządzeniu.
 
 <table>
   <tr>
-    <td width="50%"><img src="../assets/screenshots/app-settings-sdr-light.png" alt="Ustawienia, karta SDR w programie: źródło, tryb, odbiornik, częstotliwość i wzmocnienie"></td>
+    <td width="50%"><img src="../assets/screenshots/app-settings-sdr-light.png" alt="Ustawienia, karta SDR w programie: źródło, tryb „Pasmo”, liczba sygnałów dekodowanych naraz, CW albo RTTY, odbiornik, częstotliwość środkowa i wzmocnienie"></td>
     <td width="50%"><img src="../assets/screenshots/app-sdr-light.png" alt="Program z symulowanym odbiornikiem SDR: pasek z częstotliwością, przyciski pasm i Nagraj IQ, a pod nim tekst nastrojonej stacji"></td>
   </tr>
   <tr>
@@ -869,7 +877,7 @@ uruchomiono jeszcze na prawdziwym urządzeniu.
 
 **Warto wiedzieć.** Dźwięk z programu SDR
 przez wirtualny kabel audio działa jak każde inne wejście. Wersja w przeglądarce ma tylko tryb
-Odbiornik, przez lokalny most. Z włączonym **Dekoduj też RTTY** tryb **Pasmo** czyta też sygnały RTTY.
+Odbiornik, przez lokalny most. W trybie **Pasmo** wybierasz, co czytać: **CW** albo **RTTY**.
 
 ### SDR w tle
 
@@ -1051,7 +1059,9 @@ Skróty nie działają, gdy piszesz w polu tekstowym. Ta sama lista jest w Ustaw
 | + / − | Szybkość waterfalla |
 | Ctrl+↑/↓ | Przybliż / oddal waterfall |
 | Ctrl+←/→ | Przesuń przybliżony waterfall |
+| Shift+↑/↓ | Waterfall o krok wcześniej / później (na żywym obrazie Shift+↑ go zatrzymuje) |
 | Ctrl+Home | Waterfall w wybranym zakresie (program, tryb „Pasmo”: całe pasmo) |
+| T | Zatrzymaj waterfall i cofnij się w czasie; jeszcze raz: wróć do teraz |
 | Z | Magiczne zaznaczenie: zaznacz fragment waterfalla, odsłuchaj i odczytaj ponownie (strzałki przesuwają, Shift+strzałki zmieniają rozmiar, Enter, Spacja, S, Esc) |
 | [ / ] | Opóźnienie odsłaniania w Nauce |
 | R | Pokaż cały tekst w Nauce |

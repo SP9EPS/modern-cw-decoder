@@ -1,5 +1,5 @@
 // T44.12: web/sdr.js, the dial typed, the audio body and the link against stand-ins. usage: node tools/web/test-sdr-js.mjs
-import { parseDial, dialText, dialForClick, parseAudio, parseClock, parseHoles, unixAt, awayBetween, Outage, SdrLink, SdrQueue, MAX_BODY_BYTES } from '../../web/sdr.js';
+import { parseDial, dialText, dialForClick, parseAudio, parseClock, parseHoles, unixAt, awayBetween, Outage, SdrLink, SdrQueue, MAX_BODY_BYTES, lostText, LostWatch } from '../../web/sdr.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -131,6 +131,11 @@ w.take(clocked(0, 40000, 100, 700));
 w.take(part(40000, 16000));
 w.take(part(56000, 8000));
 check('sound that was lost here takes its time from the hour', JSON.stringify(w.takePoints(2048)) === JSON.stringify([{ offset: 0, unix: 700 + (40000 - 100) / 8000 }]), JSON.stringify(w.points));
+const m = new SdrQueue(0, 48000);
+m.take(part(0, 40000));
+m.take(clocked(40000, 4000, 24000, 900));
+check('an hour that comes after its sample was fetched says how far its place was moved', JSON.stringify(m.points) === JSON.stringify([{ at: 40000, unix: 902, late: 2 }]), JSON.stringify(m.points));
+check('and also after its sound was given up', JSON.stringify(m.takePoints(99999)) === JSON.stringify([{ offset: 40000, unix: 902, late: 2 }]));
 const n = new SdrQueue(80000, 48000);
 n.take(part(80000, 2048), 1000);
 n.take(part(0, 800), 2000);
@@ -149,6 +154,20 @@ check('a bridge that was started again: a silence, and the hour is now', n.waiti
   const step = (a, b) => all.subarray(a, b).reduce((m, x, i, v) => (i === 0 ? 0 : Math.max(m, Math.abs(x - v[i - 1]))), 0);
   const own = step(100, 1900);
   check('no step at the two edges of the silence', step(1900, 26200) <= 1.02 * own && all.subarray(2048 + 80, 2048 + 24000).every((x) => x === 0) && step(26200, 26848) > 0.9 * own, `${own} ${step(1900, 26200)}`);
+}
+
+// T44.45: lost sound in seconds, and the holes that make callsigns go missing
+{
+  const t = (k, v) => `${k} ${v}`;
+  const said = [1, 501120, 96000 * 10, 96000 * 119, 96000 * 180].map((f) => lostText(f, 96000, false, t));
+  check('lost sound in seconds and minutes', JSON.stringify(said) === JSON.stringify(['sdr_lost 0.1', 'sdr_lost 5.2', 'sdr_lost 10', 'sdr_lost 119', 'sdr_lost_min 3']), JSON.stringify(said));
+  check('with the decimal comma', lostText(501120, 96000, true, t) === 'sdr_lost 5,2');
+  const w = new LostWatch();
+  const one = [w.look(3, 10.1), w.look(40, 10.6), w.look(41, 20), w.look(42, 30), w.look(43, 40)];
+  check('one stall and three holes are not many', one.every((x) => x === false), JSON.stringify(one));
+  check('the fifth says so until a minute after the last one', w.look(44, 50) && w.look(44, 109.9) && !w.look(44, 110));
+  const far = new LostWatch();
+  check('holes far apart do not', Array.from({ length: 11 }, (_, i) => far.look(i + 1, 16 * (i + 1))).every((x) => !x));
 }
 
 console.log(failed === 0 ? 'ALL PASS (sdr-js)' : `${failed} FAILED (sdr-js)`);

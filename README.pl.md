@@ -45,6 +45,24 @@ Zobacz [Nauka](#nauka-ćwicz-czytanie-cw-na-żywym-paśmie).
 
 Większość tytułów prowadzi do opisu w podręczniku.
 
+**Nowe w wersji 0.0.8**
+
+- **[Znaki w zwykłych łącznościach](guide/how-it-reads.md#on-ordinary-traffic).** Lista znaków pochodzi teraz z całego roku raportów
+  odbioru: ma 41 018 znaków, których nie znają programy zawodnicze (było 11 230), w tym 6105 z ukośnikiem (`EA8/SP9XYZ`, `SP9XYZ/P`).
+  Znak, który wypada na granicy dwóch części tekstu, czeka, aż będzie słychać go w całości. Program pamięta też dobrze odczytany
+  znak, którego nie ma na żadnej liście. Na siedmiu kolejnych dniach prawdziwego ruchu, na których tego nie dostrajaliśmy, znak stacji
+  był dobry w **84,3%** miejsc zamiast 80,8%.
+- **[Cofanie w czasie na waterfallu](guide/features.pl.md#przybliżanie-waterfalla).** Znak uciekł? Zatrzymaj obraz przyciskiem pauzy
+  albo klawiszem T i przeciągnij go wstecz, do ok. czterech minut. Dekoder w tym czasie pracuje dalej, a jedno kliknięcie wraca do
+  „teraz”.
+- **[Dużo więcej sygnałów naraz](guide/sdr.md#three-ways-to-use-it)** (program, odbiornik SDR w trybie **Pasmo**). Zamiast 32 dekoderów
+  program sam używa teraz 32, 128 albo 256, zależnie od procesora, a ręcznie można wybrać do dwóch razy tyle (najwyżej 512).
+  Na nagraniu z pół godziny zatłoczonego pasma w zawodach CW 256 dekoderów odczytało 1,5 raza tyle różnych znaków co 32. Tak pełne pasmo
+  wymaga szybkiego procesora; gdy komputer nie nadąża, program zmniejsza tę liczbę i mówi o tym.
+- **CW albo RTTY w trybie Pasmo.** Wybierasz, co jest dekodowane. Przełącznika „Dekoduj też RTTY”, który czytał jedno i drugie naraz,
+  już nie ma.
+- **Spoty czekają na loggera.** Wszystko ponad 60 spotów na minutę było dotąd wyrzucane; teraz czekają na swoją kolej, do 300 na minutę.
+
 **Nowe w wersji 0.0.7**
 
 - **[Przybliżanie waterfalla](guide/features.pl.md#przybliżanie-waterfalla).** Przytrzymaj Ctrl i pokręć kółkiem nad dwiema stacjami
@@ -216,6 +234,9 @@ Wersja 0.0.7 zna też znaki ze zwykłego ruchu i pamięta te, które padły w ro
 59 godzin z siedmiu innych dni bez zawodów, znak tej stacji był dobry w **79,5%** miejsc, w których stoi w tekście cały albo
 uszkodzony. W wersji 0.0.6 było to 67,4%.
 
+Wersja 0.0.8 ma listę znaków z całego roku, przed przecięciem tekstu czeka na resztę słowa i pamięta znaki, których nie ma na żadnej
+liście. Siedem kolejnych dni, 1872 nagrania, 57 godzin: dobre **84,3%** miejsc, a z regułami wersji 0.0.7 80,8%.
+
 ### Na sygnałach symulowanych
 
 Jeden trudny test, taki sam dla wszystkich trzech: losowe teksty z zawodów z szumem, zanikami, trzaskami,
@@ -256,6 +277,7 @@ minus oznacza poprawę.
 | **Sklejone słowa.** `OK1XYZ5NN14` rozdziela się na `OK1XYZ 5NN14`. | odczytane stacje wołające, z&nbsp;2890: 2094&nbsp;→&nbsp;**2100** | +0,3% | prawdziwe nagrania |
 | **Znaki ze zwykłego ruchu.** 11 230 znaków, których nie znają programy zawodnicze, i to, jak często każdy nadaje. | miejsca, w których znak stacji jest dobry: 70,4%&nbsp;→&nbsp;**76,0%** | +5,6&nbsp;punktu | prawdziwe nagrania |
 | **Znaki podane w rozmowie.** Znak, który pada znowu, jest bardziej prawdopodobny, jego zła kopia staje się znakiem podanym wcześniej, a znak rozcięty przez wolną rękę (`SP 9XYZ`) jest znowu jednym słowem. | miejsca, w których znak stacji jest dobry: 76,5%&nbsp;→&nbsp;**79,5%** | +3,0&nbsp;punktu | prawdziwe nagrania |
+| **Znaki z całego roku i słowa słyszane w całości.** 41 018 znaków, których nie znają programy zawodnicze; ostatnie słowo części tekstu czeka na resztę; program pamięta też znak spoza list. | miejsca, w których znak stacji jest dobry: 80,8%&nbsp;→&nbsp;**84,3%** | +3,5&nbsp;punktu | prawdziwe nagrania |
 | **Stacja tuż obok Twojej** znika z dźwięku, zanim druga opinia zacznie czytać. | złe znaki, gdy nadają obie naraz, 8–35 Hz od siebie: 5921&nbsp;→&nbsp;**1460** | −75% | symulacja |
 | **Druga opinia w rozmowach.** Wie, jak rozmawiają krótkofalowcy, i czyta też to, co nadano kluczem sztorcowym albo bugiem, gdzie odstępy są często błędne. | błędne litery przy nadawaniu ręcznym: 8,44%&nbsp;→&nbsp;**2,43%** | −71% | symulacja |
 | | błędne litery przy kluczu elektronicznym: 2,24%&nbsp;→&nbsp;**0,29%** | −87% | symulacja |
@@ -353,7 +375,7 @@ też dekodować pliki WAV: przeciągnij plik na okno.
 archiwum jest program, narzędzie wiersza poleceń `cw-cli.exe`, model i pliki z danymi.
 Możesz też [zbudować go samodzielnie](guide/building.md).
 
-**Nie masz SDR? Weź `modern-cw-decoder-<wersja>-windows-x64.zip`** i pomiń tabelę (`<wersja>` to numer wydania, na przykład 0.0.7).
+**Nie masz SDR? Weź `modern-cw-decoder-<wersja>-windows-x64.zip`** i pomiń tabelę (`<wersja>` to numer wydania, na przykład 0.0.8).
 
 | Masz SDR i chcesz | Plik |
 |---|---|
@@ -689,7 +711,7 @@ Zobacz też [CONTRIBUTING.pl.md](CONTRIBUTING.pl.md), w tym jak poprawić tłuma
   budowaniu programu i nie należy do tego repozytorium.
 - **Reverse Beacon Network** ([reversebeacon.net](https://www.reversebeacon.net)): dane
   RBN posłużyły przy tworzeniu dekodera, do oceny i strojenia go na prawdziwych
-  nagraniach z pasma. Z jej spotów z okresu 15 października – 25 listopada 2026 powstała
+  nagraniach z pasma. Z jej spotów z okresu 14 grudnia 2025 – 25 listopada 2026 powstała
   lista znaków ze zwykłego ruchu (`databases/active-calls.txt`).
 - Pliki krajów **cty.dat** autorstwa AD1C (licencja w `databases/cty-LICENSE.txt`).
 - Lista angielskich słów **SCOWL** (poziomy do 60; Kevin Atkinson i źródła wymienione w licencji; zmieniona, zob. nagłówek) do premii za słowa w „Poprawiaj na bieżąco” (licencja w `databases/scowl-LICENSE.txt`, dołączana obok listy).

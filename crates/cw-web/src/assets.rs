@@ -231,6 +231,10 @@ mod tests {
             assert!(!a.set_active(bad) && !a.uses_active(&general, false));
             assert_eq!(a.book_for(&general, false), without);
         }
+        // a callsign with a stroke of the list is in the book whole (T67.81)
+        assert!(a.set_active(b"* 2\nDL/K1ABC 7\nSP9ABC/P 3\n"));
+        let b = a.book_for(&general, false).unwrap();
+        assert!(b.contains("DL/K1ABC") && b.contains("SP9ABC/P") && !b.contains("K1ABC"));
         // the list alone is no book
         a.scp = None;
         assert!(a.set_active(b"* 2\nK1ABC 7\n") && a.book_for(&general, false).is_none());

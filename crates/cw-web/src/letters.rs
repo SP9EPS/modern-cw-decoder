@@ -24,6 +24,9 @@ struct Ask {
     picture: Option<LetterView>,
     #[serde(default)]
     lines: Option<LineView>,
+    /// A stopped picture (FUNC8.5): the times of its left and newest edge, seconds on the clock of the picture.
+    #[serde(default)]
+    past: Option<(f64, f64)>,
 }
 
 /// What the page draws.
@@ -43,6 +46,8 @@ pub struct Letters {
     stamp: Option<Stamp>,
     /// `None`: the page wants no letters.
     view: Option<View>,
+    /// The edges of a stopped picture (FUNC8.5), seconds; `None`: the live one.
+    past: Option<(f64, f64)>,
     /// The start of the session on the clock of the picture, seconds.
     base_s: f64,
     /// The number of the session's channel 0 in the log, and the first number that no channel has yet.
@@ -184,6 +189,7 @@ impl Letters {
             self.log.set_picture_speed(self.now_s, a.columns_per_s);
         }
         let base = self.base_channel;
+        let past = ask.as_ref().and_then(|a| a.past);
         let mut view = ask.and_then(|a| {
             let letters = a.picture.map(View::Letters);
             letters.or(a.lines.map(View::Lines))
@@ -195,6 +201,13 @@ impl Letters {
         };
         for channel in front {
             *channel = base.saturating_add(*channel);
+        }
+        // (the page keeps its words when its picture stops, moves or runs again: it gets the list when that differs)
+        if past != self.past {
+            self.past = past;
+            // the words of a stopped picture are not forgotten while it stands (10 s: a word that begins left of it may reach in)
+            self.log.hold(past.map(|(from, to)| (from - 10.0, to)));
+            self.made_of = None;
         }
         if view != self.view {
             self.view = view;
@@ -218,12 +231,21 @@ impl Letters {
         }
         self.made_of = Some(version);
         let from_s = self.log.left_edge_s(self.now_s, ROWS + EDGE_COLUMNS);
-        let json = match &self.view {
-            Some(View::Letters(v)) => {
-                serde_json::to_string(&self.log.layout(v, &self.marks, from_s))
+        let marks = &self.marks;
+        let json = match (&self.view, self.past) {
+            (Some(View::Letters(v)), None) => {
+                serde_json::to_string(&self.log.layout(v, marks, from_s))
             }
-            Some(View::Lines(v)) => serde_json::to_string(&self.log.lines(v, &self.marks, from_s)),
-            None => Ok(NOTHING.to_string()),
+            (Some(View::Letters(v)), Some((from, to))) => {
+                serde_json::to_string(&self.log.layout_until(v, marks, from, to))
+            }
+            (Some(View::Lines(v)), None) => {
+                serde_json::to_string(&self.log.lines(v, marks, from_s))
+            }
+            (Some(View::Lines(v)), Some(edges)) => {
+                serde_json::to_string(&self.log.lines_past(v, marks, edges))
+            }
+            (None, _) => Ok(NOTHING.to_string()),
         }
         .ok()?;
         if json == self.json || (json == NOTHING && self.json.is_empty()) {

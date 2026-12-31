@@ -76,6 +76,10 @@ pub enum Action {
     WfZoom(i32),
     /// `Ctrl` with `Left`/`Right`: the view of the waterfall moves down (-1) or up (1) the band.
     WfMove(i32),
+    /// `T`: the waterfall stops where it is, or goes live again (FUNC8.5).
+    WfPause,
+    /// `Shift` with `Up`/`Down`: the waterfall one step earlier (1; a live one stops) or later (-1) (FUNC8.5).
+    WfStep(i32),
     /// `Ctrl+Home`: the waterfall is back at the span of the setting.
     WfBack,
     /// `Z`: "Magic selection" (M50, T50.7) opens with the last 6 s round the tuning, or closes. While it is open the arrows move the
@@ -108,7 +112,7 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const NONE: Modifiers = Modifiers::NONE;
 
 /// The shortcuts, in the order of the list. The page has the same table in `web/app.js`.
-pub const ENTRIES: [Entry; 43] = [
+pub const ENTRIES: [Entry; 45] = [
     Entry {
         press: (Key::Enter, Modifiers { shift: true, ..CMD }),
         action: Some(Action::StartStop),
@@ -332,6 +336,18 @@ pub const ENTRIES: [Entry; 43] = [
         keys: "Ctrl+←/→",
     },
     Entry {
+        press: (Key::T, Modifiers::NONE),
+        action: Some(Action::WfPause),
+        text: |s| s.sc_wf_stop,
+        keys: "T",
+    },
+    Entry {
+        press: (Key::ArrowUp, Modifiers::SHIFT),
+        action: Some(Action::WfStep(1)),
+        text: |s| s.sc_wf_step,
+        keys: "Shift+↑/↓",
+    },
+    Entry {
         press: (Key::Home, CMD),
         action: Some(Action::WfBack),
         text: |s| s.sc_wf_back,
@@ -430,6 +446,7 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
         Key::R if modifiers.command && !modifiers.alt && !modifiers.shift => Some(Action::TuneBack),
         Key::Period if modifiers.command => Some(Action::ToggleCompact),
         Key::T if modifiers.command => Some(Action::ToggleOnTop),
+        Key::T if modifiers.is_none() => Some(Action::WfPause),
         Key::M if modifiers.command => Some(Action::ToggleMode),
         Key::Y if modifiers.command => Some(Action::ToggleRtty),
         Key::End if !modifiers.command && !modifiers.alt => Some(Action::ToEnd),
@@ -448,6 +465,8 @@ pub fn action_for(key: Key, modifiers: Modifiers, text_edit_focused: bool) -> Op
         Key::ArrowLeft if view => Some(Action::WfMove(-1)),
         Key::ArrowRight if view => Some(Action::WfMove(1)),
         Key::Home if view => Some(Action::WfBack),
+        Key::ArrowUp if modifiers.shift && !area => Some(Action::WfStep(1)),
+        Key::ArrowDown if modifiers.shift && !area => Some(Action::WfStep(-1)),
         Key::OpenBracket if !modifiers.command && !modifiers.alt => Some(Action::LearnLag(-1)),
         Key::CloseBracket if !modifiers.command && !modifiers.alt => Some(Action::LearnLag(1)),
         Key::R if !modifiers.command && !modifiers.alt && !modifiers.shift => {

@@ -90,6 +90,22 @@ try {
   await wait(() => window.__cw.wavRun?.paused === false);
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
 
+  // a jump in the file (a button, the slider, its keys) brings the live picture of a stopped waterfall back
+  for (const [what, jump] of [
+    ['the button', () => page.click('#wav-back-btn')],
+    ['the slider', () => page.evaluate(() => {
+      const s = document.querySelector('#wav-progress');
+      s.value = '16000';
+      s.dispatchEvent(new Event('change'));
+    })],
+    ['a key on the slider', () => page.press('#wav-progress', 'ArrowRight')],
+  ]) {
+    await page.evaluate(() => window.__cw.wf.backStop());
+    const stood = await page.evaluate(() => window.__cw.wf.stopped);
+    await jump();
+    check(`FUNC8.5: a jump with ${what} brings the live picture back`, stood && !(await page.evaluate(() => window.__cw.wf.stopped)));
+  }
+
   // a jump of 10 s forward and back
   const before = (await bar()).value;
   await page.click('#wav-fwd-btn');

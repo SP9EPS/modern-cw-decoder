@@ -4,6 +4,7 @@ use crate::active::ActiveCalls;
 use crate::beam::Scorer;
 use crate::error::LangError;
 use cw_core::token::{token_str, SPACE};
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -90,12 +91,29 @@ impl CallBook {
         out
     }
 
+    /// The callsigns that the decoder expects: those with a weight above 0. A callsign of weight 0 (only `MASTER.SCP` has it and the list of
+    /// [`CallBook::joined`] says that nobody heard it) is unknown to everything that decides about the text; what only marks and shows takes the whole book.
+    /// The book itself, not a copy, when it has no weights or none of them is 0.
+    pub fn expected(&self) -> Cow<'_, CallBook> {
+        if self.weights.iter().all(|&w| w > 0) {
+            return Cow::Borrowed(self);
+        }
+        let mut out = CallBook::default();
+        let kept = self.calls.iter().zip(&self.weights).zip(&self.active);
+        for ((call, &weight), &active) in kept.filter(|((_, w), _)| **w > 0) {
+            out.calls.push(call.clone());
+            out.weights.push(weight);
+            out.active.push(active);
+        }
+        Cow::Owned(out)
+    }
+
     /// The weights of the callsigns, in the order of [`CallBook::iter`]; `None` for a book without weights.
     pub fn weights(&self) -> Option<&[u32]> {
         (!self.weights.is_empty()).then_some(&self.weights)
     }
 
-    /// The callsigns that have a weight of their own in the list of [`CallBook::joined`], in alphabetical order: they were on the air in these weeks. None for a
+    /// The callsigns that have a weight of their own in the list of [`CallBook::joined`], in alphabetical order: they were heard in the year of the list. None for a
     /// book without weights.
     pub fn active(&self) -> impl Iterator<Item = &str> {
         let marked = self.iter().zip(&self.active);
@@ -689,5 +707,23 @@ mod tests {
         let mut whole = " ".repeat(4000);
         whole.push_str("\n# Release 2026.12.04\n");
         assert_eq!(scp_release(whole.as_bytes()).as_deref(), Some("2026.12.04"));
+    }
+
+    #[test]
+    fn a_book_expects_the_callsigns_that_have_a_weight() {
+        let book = CallBook::from_calls(["K1ABC", "DL1XYZ"].map(String::from));
+        // without weights: the book itself
+        assert!(matches!(book.expected(), Cow::Borrowed(b) if b.len() == 2));
+        let list = ActiveCalls::from_bytes(b"* 0\nK1ABC 3\nSP9ABC 5\n").unwrap();
+        let joined = book.joined(&list);
+        assert!(joined.contains("DL1XYZ") && joined.len() == 3);
+        let expected = joined.expected();
+        assert_eq!(expected.iter().collect::<Vec<_>>(), ["K1ABC", "SP9ABC"]);
+        assert_eq!(expected.weights(), Some(&[3, 5][..]));
+        assert_eq!(expected.active().collect::<Vec<_>>(), ["K1ABC", "SP9ABC"]);
+        // with a weight for the others nothing is left out, and nothing is copied
+        let list = ActiveCalls::from_bytes(b"* 20\nK1ABC 3\n").unwrap();
+        let joined = book.joined(&list);
+        assert!(matches!(joined.expected(), Cow::Borrowed(b) if b.len() == 2));
     }
 }

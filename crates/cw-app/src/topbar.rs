@@ -504,6 +504,7 @@ impl CwApp {
     pub(crate) fn assisted_tag_shown(&self) -> bool {
         self.extra.workspace_kind() == crate::workspace::Workspace::Contest
             && self.every_signal()
+            && !self.contest_uses_rtty()
             && !self.decoder_forbidden()
     }
 
@@ -654,7 +655,13 @@ impl CwApp {
             let fixed = self.mode_is_fixed();
             // (the last table of the stopped band mode is one of every signal; a choice here takes it away)
             let table = self.band_shown();
-            let mode_now = if fixed || table {
+            // (where Start would open the band again, the lit button is what that Start reads, and a choice changes only that)
+            let next = self.band_is_next();
+            let mode_now = if next {
+                1 + usize::from(self.extra.sdr.band_rtty)
+            } else if table && self.band_ui.rtty {
+                2
+            } else if fixed || table {
                 1
             } else if self.extra.rtty_enabled {
                 2
@@ -663,7 +670,7 @@ impl CwApp {
             } else {
                 1
             };
-            let why = if band {
+            let why = if band || next {
                 // the reason, the place where the mode is chosen, and what the two modes are
                 format!(
                     "{} ({}, {}). {}",
@@ -680,9 +687,14 @@ impl CwApp {
                 (ModeChoice::Single, txt().mode_single),
                 (ModeChoice::Multi, txt().mode_multi),
             ] {
-                let enabled = !fixed || m == ModeChoice::Multi;
+                let off = next && m == ModeChoice::Single;
+                let enabled = !off && (!fixed || (m == ModeChoice::Multi && mode_now == 1));
                 // (the keys of the usual tooltip wait too)
-                let tip = if fixed { why.as_str() } else { txt().mode_tip };
+                let tip = if fixed || off {
+                    why.as_str()
+                } else {
+                    txt().mode_tip
+                };
                 let mut r = modes.button(ui, enabled, name).on_hover_text(tip);
                 if !enabled {
                     r = r.on_disabled_hover_text(why.clone());
@@ -714,26 +726,34 @@ impl CwApp {
             report(ui, "mode_rtty", r.rect);
             // the tutorial's step 7 marks this button (S-8)
             self.rtty_button_rect = r.rect;
-            let mut go_rtty = r.clicked() && (!self.extra.rtty_enabled || table);
+            let mut go_rtty = r.clicked() && mode_now != 2;
             // an arrow key on the chosen button moves the choice along One, All, RTTY
             let allowed = if fixed {
-                [false, true, false]
+                [false, mode_now == 1, false]
             } else {
-                [true; 3]
+                [!next, true, true]
             };
             match modes.arrow_choice(ui, &allowed) {
                 Some(0) => chosen_mode = Some(ModeChoice::Single),
                 Some(1) => chosen_mode = Some(ModeChoice::Multi),
-                Some(_) => go_rtty = !self.extra.rtty_enabled || table,
+                Some(_) => go_rtty = mode_now != 2,
                 None => {}
             }
-            if go_rtty {
+            if next {
+                // (also a click on the lit button is a choice)
+                if go_rtty || r.clicked() {
+                    self.choose_band_emission(true);
+                } else if chosen_mode == Some(ModeChoice::Multi) {
+                    self.choose_band_emission(false);
+                }
+                chosen_mode = None;
+            } else if go_rtty {
                 self.leave_stopped_band();
                 self.set_rtty(true);
             }
             // (a click on the lit button of a fixed mode changes nothing of what comes back after it)
             // (nor does one on the lit button over the last table of the band mode: the table stays)
-            let lit = table && chosen_mode == Some(ModeChoice::Multi);
+            let lit = table && mode_now == 1 && chosen_mode == Some(ModeChoice::Multi);
             if let Some(m) = chosen_mode.filter(|_| !fixed && !lit) {
                 self.set_mode(m);
             }
@@ -1860,6 +1880,133 @@ mod tests {
             a.toggle_rtty();
             assert_eq!(now(&a), (false, ModeChoice::Single, true));
         }
+    }
+
+    /// The window after a Stop of the band mode: the last table is there and Start would open the band again.
+    fn stopped_with_the_band_next(name: &str, rtty: bool) -> CwApp {
+        let mut a = app(name, Settings::default());
+        a.model = Some(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(cw_iq::trackdec::DEFAULT_MODEL_DIR),
+        );
+        a.extra.sdr.use_sdr = true;
+        a.extra.sdr.mode = crate::sdr::MODE_BAND.into();
+        a.extra.sdr.band_rtty = rtty;
+        a.band_ui.stopped = true;
+        a.band_ui.rtty = rtty;
+        a
+    }
+
+    /// What is as it was before a choice over the last table: the table, the mode and the receiver of one signal.
+    fn untouched(a: &CwApp) -> bool {
+        a.band_shown() && a.mode == ModeChoice::Multi && !a.extra.rtty_enabled
+    }
+
+    /// Start after the choice, and which decoders it built; then Stop.
+    fn started_rtty(a: &mut CwApp) -> bool {
+        a.start_band_with(true);
+        a.wait_for_start();
+        assert!(a.band.is_some(), "{:?}", a.ui_error);
+        let rtty = a.band_ui.rtty;
+        a.stop_band();
+        a.band_ui.stopped = true;
+        rtty
+    }
+
+    /// T44.36: over the last table of a band that Start opens again, All and RTTY of the bar choose what that Start reads and nothing else;
+    /// One is greyed out.
+    #[test]
+    fn a_click_over_the_last_table_chooses_what_start_reads() {
+        for rtty in [false, true] {
+            let mut a = stopped_with_the_band_next(&format!("next-click-{rtty}"), rtty);
+            a.mode = ModeChoice::Multi;
+            assert!(a.band_is_next());
+            let ctx = fresh_ctx();
+            let laid = lay_out(&mut a, &ctx, 1400.0);
+            let buttons = laid.rects.iter().filter(|(n, _)| n.starts_with("mode"));
+            let places: Vec<egui::Pos2> = buttons.map(|(_, r)| r.center()).collect();
+            assert_eq!(places.len(), 3, "{:?}", laid.rects);
+            // One: nothing
+            click(&mut a, &ctx, 1400.0, places[0]);
+            assert!(untouched(&a) && a.extra.sdr.band_rtty == rtty, "One");
+            for (button, want) in [(2, true), (1, false), (1, false), (2, true)] {
+                click(&mut a, &ctx, 1400.0, places[button]);
+                assert!(untouched(&a), "button {button}");
+                assert_eq!(a.extra.sdr.band_rtty, want, "button {button}");
+            }
+            assert!(started_rtty(&mut a));
+        }
+    }
+
+    /// T44.36: the same with the keys: the arrows move between All and RTTY, Ctrl+Y turns the choice round, Ctrl+M does nothing.
+    #[test]
+    fn the_keys_over_the_last_table_choose_what_start_reads() {
+        let mut a = stopped_with_the_band_next("next-keys", false);
+        a.mode = ModeChoice::Multi;
+        let ctx = fresh_ctx();
+        let press = |a: &mut CwApp, key: egui::Key, modifiers: egui::Modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 300.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                a.handle_shortcuts(ui.ctx());
+                let h = bar_height(ui.ctx());
+                egui::Panel::top("top")
+                    .exact_size(h)
+                    .show(ui, |ui| a.top_bar(ui));
+            });
+            out.textures_delta.clear();
+        };
+        let cmd = egui::Modifiers::COMMAND;
+        press(&mut a, egui::Key::Y, cmd);
+        assert!(untouched(&a) && a.extra.sdr.band_rtty, "Ctrl+Y");
+        press(&mut a, egui::Key::M, cmd);
+        assert!(untouched(&a) && a.extra.sdr.band_rtty, "Ctrl+M");
+        press(&mut a, egui::Key::Y, cmd);
+        assert!(untouched(&a) && !a.extra.sdr.band_rtty, "Ctrl+Y again");
+        // Tab to the lit button, All
+        let laid = lay_out(&mut a, &ctx, 1400.0);
+        let all = laid.rects.iter().filter(|(n, _)| n.starts_with("mode"));
+        let all = all.map(|(_, r)| r.center()).nth(1).expect("All");
+        let on_all = |ctx: &egui::Context| {
+            let id = ctx.memory(|m| m.focused());
+            let r = id.and_then(|id| ctx.read_response(id));
+            r.is_some_and(|r| r.rect.contains(all))
+        };
+        let none = egui::Modifiers::NONE;
+        for _ in 0..60 {
+            if on_all(&ctx) {
+                break;
+            }
+            press(&mut a, egui::Key::Tab, none);
+        }
+        assert!(on_all(&ctx), "All is reached with Tab");
+        for (key, want) in [
+            (egui::Key::ArrowRight, true),
+            (egui::Key::ArrowRight, false),
+            (egui::Key::ArrowLeft, true),
+            (egui::Key::ArrowLeft, false),
+            (egui::Key::End, true),
+            (egui::Key::Home, false),
+            (egui::Key::ArrowRight, true),
+        ] {
+            press(&mut a, key, none);
+            assert!(untouched(&a), "{key:?}");
+            assert_eq!(a.extra.sdr.band_rtty, want, "{key:?}");
+        }
+        assert!(started_rtty(&mut a));
     }
 
     /// T67.50c, c2: the word of the band mode stands whole in the place of the tone, in every language.

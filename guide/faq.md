@@ -226,7 +226,7 @@ keeps goes with it, also its copy for work without the internet.
 The program is not code-signed. If you downloaded it, compare its SHA-256 checksum with the one published next to
 the download (`Get-FileHash` in PowerShell). Releases built from 2026-12-20 on also carry a build provenance attestation,
 which shows that the package was built by this repository's release workflow from the tagged commit:
-`gh attestation verify modern-cw-decoder-0.0.7-windows-x64.zip --repo SP9EPS/modern-cw-decoder` (needs the GitHub CLI; put in the name of the file
+`gh attestation verify modern-cw-decoder-0.0.8-windows-x64.zip --repo SP9EPS/modern-cw-decoder` (needs the GitHub CLI; put in the name of the file
 that you downloaded).
 If the file is the right one, choose **More info** in the warning and then **Run anyway**.
 

@@ -32,6 +32,8 @@ B undo the last choice in the list (Contest)
 + / − waterfall speed
 Ctrl+↑/↓ zoom the waterfall in / out
 Ctrl+←/→ move the zoomed waterfall
+T stop the waterfall and look back / live again
+Shift+↑/↓ move the waterfall a step earlier / later
 Ctrl+Home waterfall back to the chosen span
 Z magic selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc)
 V Replay of the DX: the newest film of a contact

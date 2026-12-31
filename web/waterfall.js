@@ -4,10 +4,11 @@
 // a click and the wheel steps come from the decoder (see app.js).
 import { placeFloors, MAX_FLOORS } from './wflabel.js';
 import { ageFrac, timeAt } from './magnify.js';
-import { LevelHistory, ColumnTimes, ROWS, HALF_ROW_S, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
+import { LevelHistory, ColumnTimes, COLUMN_S, ROWS, HALF_ROW_S, timeTicks, timeStepS, speedGroup, columnSeconds, SPEED_MIN, SPEED_MAX, flashColours, FLASH_V_TOP } from './waterfall-levels.js';
 import { DEFAULT_STYLE } from './waterfall-looks.js';
 import { FinePicture, addGestures, stepAside, stepView, viewOnTone, wheelView } from './waterfall-zoom.js';
 import { Follower, SPAN_VIEWS, followFrom, holdTones, khzDecimals, tickStep, viewName, viewTicks } from './zoom.js';
+import { ColumnLog, STEP_PART, NARROW_MARK, DialLog, dialElsewhere, toneNow, ageClock, placeColumns, stoppedPicture } from './waterfall-back.js';
 import { LetterPainter, LINE_H, leftOfTrace, letterAsk, letterFont, letterInks, letterSpots, lineAsk, linePlaces, lineSpots, spotAt } from './wf-letters.js';
 
 const AXIS_H = 18;
@@ -257,7 +258,7 @@ export class Waterfall {
     this.offCtx.fillStyle = '#000';
     this.offCtx.fillRect(0, 0, this.off.width, this.off.height);
     // the dB rows of the decoder and the colours made from them (T39.3); the picture is drawn again when they change
-    this.history = new LevelHistory(geometry.cols);
+    this.history = new LevelHistory(geometry.cols); // that of the picture that is seen (`live` or the stopped one)
     this.auto = true; // the automatic level (Auto); the contrast is then an offset
     this.range = 45; // the contrast setting, dB
     this.picDirty = false;
@@ -291,6 +292,26 @@ export class Waterfall {
     this.engineRows = 0;
     this.pending = null; // the column being made: {g, v, count, startS}
     this.times = new ColumnTimes(ROWS); // when each column began (FUNC6.2): the letters find their place by it
+    // the picture stopped and moved back in time (FUNC8.5): rows go on into `live`; `past` is the stopped picture (waterfall-back.js) or null
+    this.live = { history: this.history, times: this.times };
+    this.past = null;
+    this.log = new ColumnLog();
+    this.newestRow = 0; // the number of the newest row of the sound
+    this.pastId = 0;
+    this.dragFrom = null; // the column a drag along time started from
+    this.dragBeganLive = false;
+    this.onPastAsk = () => {}; // ({id, columns}) => void: the columns of the past that the worker is to make
+    this.onBack = () => {}; // the picture stopped, moved or runs again
+    this.pastMarkText = (age) => age; // the words of the mark of a stopped picture (set by the page)
+    this.pastThenText = () => ''; // and where the radio was, when it has moved since
+    this.pastStillText = () => ''; // the mark while the decoder does not run
+    this.running = () => true; // whether the decoder runs (set by the page)
+    // how long the receiver was away, s, from the stream second `endsS` to now, an outage that goes on included (set by the page)
+    this.awayS = () => 0;
+    // the reading of the radio now, as the axis uses it: `{state, conv}`, null without one, undefined while a tuning from here waits (set by the page)
+    this.dialNow = () => null;
+    this.dialLog = new DialLog();
+    this.ageShown = '';
     // the letters on the traces (FUNC6.3) or the words beside them (FUNC6.4): the page says whether it wants them and with which settings, the picture asks
     // for its size
     this.lettersWanted = () => null; // () => {uncertain_below, unreadable_below, revised, front} or null
@@ -388,8 +409,10 @@ export class Waterfall {
         this.noClick = false;
         return;
       }
-      // a click on the label of a station chooses it (M66, T66.4); the tuning stays
-      const p = this.pointOf(e);
+      // a click on the label of a station chooses it (M66, T66.4); the tuning stays. A drag along time let go before it began is a click where
+      // it was pressed
+      const p = this.pressedAt ?? this.pointOf(e);
+      this.pressedAt = null;
       const sign = this.signAt(p, (e.pointerType || this.pressedWith) === 'touch');
       if (sign) {
         // back to the station of the sign; one of the queue is chosen too, as by its label in the picture
@@ -402,7 +425,9 @@ export class Waterfall {
         if (hit && this.onLabel(hit.channel)) return;
       }
       const at = this.viewFracAt(p);
-      if (at !== null && this.onClick) this.onClick(this.toImageFrac(at));
+      if (at === null) return;
+      this.onClick?.(this.toImageFrac(at));
+      this.backLive(); // a click in the picture tunes as always and brings the live one back
     });
     canvas.addEventListener('contextmenu', (e) => {
       if (!this.onContext) return;
@@ -430,7 +455,7 @@ export class Waterfall {
   /** The time and the frequency under a point of the page (`clamp`: a point outside the picture is taken at its edge); null outside the picture or without a clock. */
   tfAt(clientX, clientY, clamp = false) {
     const b = this.picBox;
-    const head = this.headS ? this.headS() : null;
+    const head = this.seenHeadS();
     if (!b || !Number.isFinite(head)) return null;
     const r = this.canvas.getBoundingClientRect();
     let x = clientX - r.left;
@@ -447,7 +472,7 @@ export class Waterfall {
   /** The point of the picture (CSS pixels, from the canvas corner) of a time and a frequency; null without a clock. */
   posOf(t, hz) {
     const b = this.picBox;
-    const head = this.headS ? this.headS() : null;
+    const head = this.seenHeadS();
     if (!b || !Number.isFinite(head)) return null;
     const age = ageFrac(head, t, this.columnsAcross() * this.columnS());
     const f = this.viewFracOfHz(hz);
@@ -481,6 +506,262 @@ export class Waterfall {
     this.select = sel;
     this.selectMode = selectMode;
     this.dirty = true;
+  }
+
+  /** Whether a stopped picture is seen (FUNC8.5). */
+  get stopped() {
+    return this.past !== null;
+  }
+
+  /** How old the newest edge of the stopped picture is, seconds; 0 for the live one. */
+  pastAgeS() {
+    return this.past ? Math.max(0, this.newestRow - this.past.row) * COLUMN_S : 0;
+  }
+
+  /**
+   * The age that is told of the stopped picture, seconds: that of `pastAgeS`, which is a place in the sound, plus the time that the receiver was away since
+   * its newest edge, as the sound stands still then. Without a stream time of the edge only the first.
+   */
+  pastToldS() {
+    if (!this.past) return 0;
+    const ends = this.past.endsS;
+    return this.pastAgeS() + (ends === Number.MAX_VALUE ? 0 : this.awayS(ends));
+  }
+
+  /** Draws the mark and the scale of a stopped picture again when the age that they tell has changed. */
+  tellAge() {
+    if (!this.past) return;
+    const age = ageClock(this.pastToldS());
+    if (age !== this.ageShown) {
+      this.dirty = true;
+      this.onBack(); // (the oldest column that can be made moves on with time)
+    }
+    this.ageShown = age;
+  }
+
+  /** The stream time at the newest edge of the picture that is seen; null without a clock. */
+  seenHeadS() {
+    const head = this.headS ? this.headS() : null;
+    return Number.isFinite(head) ? head - this.pastAgeS() : null;
+  }
+
+  /** Stops the picture as it is. */
+  backStop() {
+    if (!this.past && this.log.seq > 0) this.showPast(this.log.seq);
+  }
+
+  /** Whether a stopped picture can be moved further back. */
+  canGoBack() {
+    const oldest = this.log.oldestEnd(this.newestRow, this.columnsAcross());
+    return this.past !== null && oldest !== null && oldest < this.past.end;
+  }
+
+  /** The live picture again. */
+  backLive() {
+    this.dragFrom = null;
+    if (!this.past) return;
+    this.past = this.spare = null;
+    Object.assign(this, this.live);
+    this.fine.see(null);
+    this.changed();
+  }
+
+  /** `T` and the pause button: stop, or live again. */
+  backToggle() {
+    if (this.past) this.backLive();
+    else this.backStop();
+  }
+
+  /**
+   * Moves the picture that ends with the column `from` by `older` columns back in time (forward when negative). Never past the oldest column that leaves
+   * it full; a move forward that reaches the newest column is the live picture again, and one in the live picture does nothing.
+   */
+  backFrom(from, older) {
+    const now = this.log.seq;
+    const shown = this.past?.end ?? null;
+    let wanted = from - older;
+    // a move forward goes on to what can still be made: after a long stand the sound of what is shown is gone
+    const reach = () => this.log.oldestEnd(this.newestRow, this.columnsAcross()) ?? now;
+    if (older < 0 && shown !== null) wanted = Math.max(wanted, reach());
+    if (wanted >= now) {
+      if (older < 0) this.backLive();
+      return;
+    }
+    // older than what can be made: as far as it goes, and never a jump forward from where the picture stands
+    const oldest = reach();
+    const end = Math.min(now, Math.max(wanted, Math.min(oldest, shown ?? now)));
+    if (end < now || shown !== null) this.showPast(end);
+  }
+
+  /** "Earlier" (`1`) or "Later" (`-1`): half of what is shown. */
+  backStep(older) {
+    this.backFrom(this.past?.end ?? this.log.seq, older * this.stepColumns());
+  }
+
+  /** A drag along time: at its `start` the column it starts from is kept; `older` is how far the pointer has gone from there, in pictures. */
+  backDrag(start, older) {
+    if (start) {
+      this.dragFrom = this.past?.end ?? this.log.seq;
+      this.dragBeganLive = !this.past;
+    }
+    let from = this.dragFrom;
+    if (from === null) return;
+    const columns = Math.round(older * this.columnsAcross());
+    // the live picture runs on during a drag, so one that began on it is counted from the live picture: it stops the picture only at one column into the
+    // past or more, and short of that the picture that it had stopped runs again
+    if (this.dragBeganLive && columns <= 0) this.backLive();
+    else {
+      if (!this.past) from = this.log.seq;
+      this.backFrom(from, columns);
+    }
+    // (a drag that has reached the live picture goes on: it may turn back)
+    this.dragFrom = from;
+  }
+
+  /** Shows the stopped picture that ends with the column `end`. */
+  showPast(end) {
+    if (this.past?.end === end) return;
+    const live = { cols: this.g.cols, history: this.live.history, seq: this.log.seq };
+    const p = stoppedPicture(this.log, end, live, this.past, this.spare);
+    this.spare = this.past?.history ?? null; // the next step may take its arrays: nothing shows it then
+    this.past = p;
+    this.history = p.history;
+    this.times = p.times;
+    this.fine.see(p);
+    this.pastId += 1;
+    this.askPast();
+    this.changed();
+  }
+
+  askPast() {
+    const columns = [];
+    for (const c of this.past.missing) if (c.no > 0) columns.push(c.no, c.rows);
+    this.askedAt = performance.now();
+    this.onPastAsk({ id: this.pastId, columns });
+  }
+
+  /** Notes where the radio is for the rows heard now. */
+  noteDial() {
+    const row = this.log.get(this.log.seq)?.no;
+    if (!row) return void this.dialLog.clear();
+    const at = this.dialNow();
+    if (at !== undefined) this.dialLog.note(row, at);
+  }
+
+  /** The reading at the newest column of the stopped picture; null while the live one is seen or when there was none. */
+  dialThen() {
+    return this.past ? this.dialLog.at(this.past.row) : null;
+  }
+
+  /** The reading of then and of now, when both are there and the radio was elsewhere then; else null. */
+  dialMoved() {
+    const then = this.dialThen();
+    const now = then && this.dialNow();
+    return then && now && dialElsewhere(then, now) ? { then, now } : null;
+  }
+
+  /** The tone that the signal seen at the tone `hz` of the picture has now (`toneNow`): `hz` on the live picture. */
+  toneNow(hz) {
+    return toneNow(this.dialThen(), this.dialNow() ?? null, hz);
+  }
+
+  /** Whether the picture of the last step stands: its columns have come. (A column whose sound is gone never does: not waited for long.) */
+  pastWhole() {
+    const p = this.past;
+    return !p || p.missing.every((c) => c.no <= 0 || !p.history.blank[c.seq - p.first]) || performance.now() - this.askedAt > 500;
+  }
+
+  /** The time of one press of "Earlier" or "Later", whole seconds: what the buttons say. */
+  stepS() {
+    const columns = this.past?.columns;
+    const columnS = columns?.length ? (columns.reduce((sum, c) => sum + c.rows, 0) / columns.length) * COLUMN_S : this.rowsPerS ? 1 / this.rowsPerS : COLUMN_S;
+    return Math.round(this.stepColumns() * columnS);
+  }
+
+  stepColumns() {
+    return Math.round(STEP_PART * this.columnsAcross());
+  }
+
+  /**
+   * The answer of the worker: `columns` as in the question, `db` the levels one after the other. A column is known by its rows of the sound, so what was
+   * made for the picture before is taken too: while a drag goes on, every answer would be to an earlier question.
+   */
+  pasts({ columns, db }) {
+    if (!this.past) return;
+    const got = placeColumns(this.past, columns, db);
+    if (got.length === 0) return;
+    this.fine.arrived(got);
+    this.picDirty = true;
+    this.dirty = true;
+  }
+
+  /** After a change between the pictures, or of the stopped one. */
+  changed() {
+    this.ageShown = '';
+    this.picDirty = true;
+    this.dirty = true;
+    this.askLetters(this.lettersOn);
+    this.onBack();
+  }
+
+  /** The markers that are drawn: on a stopped picture only the line of the tuned tone (both of RTTY), without the labels of stations. */
+  seenMarkers() {
+    if (!this.past) return this.markers;
+    // the radio was elsewhere then: the tone that is heard now is not at this place of the picture
+    if (this.dialMoved()) return [];
+    if (this.tones) return this.markers.filter((m) => m.rtty);
+    return this.tuneHz === null ? [] : [{ hz: this.heard?.hz ?? this.tuneHz, channel: this.heard?.channel, target: true }];
+  }
+
+  /** Tells the buttons when the step that they say is another one: the look or the size of the picture has changed. */
+  sayStep() {
+    if (!this.past) return;
+    const step = this.stepS();
+    if (step === this.stepTold) return;
+    this.stepTold = step;
+    this.onBack();
+  }
+
+  /** The mark of a stopped picture: a frame in the colour of a warning and a plate at the corner of the newest edge. `box` in canvas pixels. */
+  paintPastMark(ctx, box, dpr, col) {
+    if (!this.past) return;
+    // on a narrow picture: the pause sign, drawn as on the button, and the age; the sentence stays as the tooltip and for a screen reader
+    this.sayStep();
+    // without a decoder that runs the age would not grow: the mark only says that the picture stands
+    const still = !this.running();
+    const age = still ? '' : ageClock(this.pastToldS());
+    const mark = still ? this.pastStillText() : this.pastMarkText(age);
+    const moved = this.dialMoved();
+    const then = moved ? this.pastThenText(moved.then.state.freq_hz) : '';
+    const sentence = then ? `${mark} \u00b7 ${then}` : mark;
+    const narrow = box.w / dpr < NARROW_MARK;
+    let text = narrow ? age : sentence;
+    const sign = narrow ? 14 * dpr : 0;
+    ctx.save();
+    ctx.strokeStyle = col.warn;
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeRect(box.x + dpr, box.y + dpr, box.w - 2 * dpr, box.h - 2 * dpr);
+    ctx.font = `${Math.round(12 * dpr)}px system-ui, sans-serif`;
+    // the frequency stays out of a mark that would not fit with it: the axis shows it
+    const leftOut = !narrow && then !== '' && ctx.measureText(text).width + 12 * dpr > box.w;
+    if (leftOut) text = mark;
+    const w = Math.min(box.w - 4 * dpr, ctx.measureText(text).width + sign + 8 * dpr);
+    const x = box.x + box.w - 2 * dpr - w;
+    // under the banner of an alarm, when at least 60 of the picture is left there
+    const under = this.covered * dpr;
+    const y = box.y + box.h - under >= 60 * dpr ? Math.max(box.y, under) : box.y;
+    ctx.fillStyle = col.warn;
+    ctx.fillRect(x, y + 2 * dpr, w, 16 * dpr);
+    ctx.fillStyle = col.ink;
+    if (narrow) for (const dx of [5, 10]) ctx.fillRect(x + dx * dpr, y + 5 * dpr, 3 * dpr, 10 * dpr);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + sign + 4 * dpr, y + 10 * dpr, w - sign - 8 * dpr);
+    ctx.restore();
+    const short = narrow || leftOut; // the sentence is then the tooltip and what a screen reader reads
+    const told = this.pastPlate?.short ? this.pastPlate.sentence : '';
+    this.pastPlate = { text, sentence, narrow, short, box: [x / dpr, y / dpr + 2, (x + w) / dpr, y / dpr + 18] }; // read by the tests
+    if (told !== (short ? sentence : '')) this.onBack(); // (the sentence for a screen reader)
   }
 
   /** Changes the display span (`full`, `wide`, `cw`). */
@@ -527,7 +808,9 @@ export class Waterfall {
   hoverSign() {
     const sign = this.pointer ? this.signAt(this.pointer) : null;
     this.canvas.classList.toggle('on-sign', sign !== null);
-    const title = sign ? this.tips.back(sign.hz) : this.tips.view();
+    const plate = this.past && this.pastPlate?.short ? this.pastPlate : null;
+    const onPlate = plate && this.pointer && this.pointer.x >= plate.box[0] && this.pointer.x <= plate.box[2] && this.pointer.y >= plate.box[1] && this.pointer.y <= plate.box[3];
+    const title = sign ? this.tips.back(sign.hz) : onPlate ? plate.sentence : this.tips.view();
     if (this.canvas.title !== title) this.canvas.title = title;
     return sign;
   }
@@ -572,7 +855,7 @@ export class Waterfall {
 
   /** The fraction of the way to the next row, `0..1` (smooth scrolling only; the rows are then drawn at this offset). */
   slideFrac() {
-    if (!this.anim.smoothScroll || !this.rowAt) return 0;
+    if (!this.anim.smoothScroll || !this.rowAt || this.past) return 0;
     return Math.min(1, Math.max(0, (performance.now() - this.rowAt) / Math.max(10, this.rowGap)));
   }
 
@@ -589,6 +872,7 @@ export class Waterfall {
     this.tones = tones;
     this.dirty = true;
     // a change between CW and RTTY ends the zoom; a view of RTTY goes with its tones
+    if (switched) this.backLive();
     if (switched) this.zoom = null;
     else if (this.zoom) this.zoom = holdTones(this.zoom, tones);
     this.onView();
@@ -738,12 +1022,20 @@ export class Waterfall {
     const f = new Float32Array(copy.buffer);
     const n = Math.floor(f.length / cols);
     let added = 0;
+    if (numbers.length > 0) this.newestRow = numbers[numbers.length - 1];
     const finer = zoom && zoom.id === this.fine.id && this.fine.piece ? zoom.rows : null;
     for (let i = 0; i < n; i++) {
       if (finer) this.fine.row(numbers[i] - 1, finer, i * this.fine.piece.cols);
       added += this.addRow(f.subarray(i * cols, (i + 1) * cols), times[i], numbers[i]);
     }
     if (n === 0) return;
+    this.noteDial();
+    // a stopped picture stands: only the age in its mark goes on
+    if (this.past) {
+      this.rowsAdded += added;
+      this.tellAge();
+      return;
+    }
     // a row merged into the column being made changes no column, but the edge flash reads the newest row: it is drawn again
     // at once, so that it follows the keying with stepped scrolling too (UX38b-5)
     // the picture is drawn again only when a flash lights or goes out (CR38b-7), not at every merged row
@@ -772,7 +1064,7 @@ export class Waterfall {
 
   /** Forgets the newest decoder row: a clear or the end of a session or file takes the edge flash away (CR38-6). */
   clearNow() {
-    this.history.clearNow();
+    this.live.history.clearNow();
     this.picDirty = true;
   }
 
@@ -780,7 +1072,7 @@ export class Waterfall {
   addRow(row, timeS, no = 0) {
     const n = this.engineRows++;
     const startS = timeS - HALF_ROW_S;
-    this.history.setNow(row); // the edge flash reads the newest decoder row, whatever the speed (UX38-2, D-1)
+    this.live.history.setNow(row); // the edge flash reads the newest decoder row, whatever the speed (UX38-2, D-1)
     if (this.rowsPerS === 0) return this.writeColumn({ v: row, count: 1, startS, no });
     const g = speedGroup(n, this.rowsPerS);
     if (this.pending && this.pending.g === g) {
@@ -797,9 +1089,11 @@ export class Waterfall {
 
   /** Writes a column into the history; returns 1. */
   writeColumn({ v, count, startS, no }) {
-    this.history.push(v, count);
+    const h = this.live.history;
+    h.push(v, count);
+    this.log.push(no, count, startS, h.levels.subarray(((h.head + ROWS - 1) % ROWS) * 3, ((h.head + ROWS - 1) % ROWS) * 3 + 3));
     this.fine.column(no, count);
-    this.times.push(startS);
+    this.live.times.push(startS);
     return 1;
   }
 
@@ -808,7 +1102,9 @@ export class Waterfall {
    * picture is negative; FUNC6.2); `null` for one that is forgotten or was never on it.
    */
   placeOf(tS) {
-    return this.times.xOf(tS, this.columnS());
+    // no word that begins after the newest edge of a stopped picture is on it
+    if (this.past && tS > this.past.endsS) return null;
+    return this.times.xOf(tS, this.past ? this.past.newestS : this.columnS());
   }
 
   /**
@@ -822,7 +1118,7 @@ export class Waterfall {
       this.rowsAdded += this.writeColumn(this.pending);
       this.pending = null;
     }
-    this.rowsPerS = r;
+    this.rowsPerS = r; // the live picture goes by it; a stopped one keeps the columns it has
     this.askLetters(this.lettersOn);
     this.picDirty = true;
     this.dirty = true;
@@ -949,7 +1245,7 @@ export class Waterfall {
 
   /** Seconds of one column of the horizontal picture at the speed (the time scale follows the speed). */
   columnS() {
-    return columnSeconds(this.rowsPerS);
+    return this.past ? this.past.meanS : columnSeconds(this.rowsPerS);
   }
 
   /** The text on the picture for a short time after a key changed the speed (T38.16): shown for `ms` milliseconds. */
@@ -990,7 +1286,8 @@ export class Waterfall {
   askLetters(on) {
     this.lettersOn = on;
     if (!on.picture && !on.lines) this.words = this.wordSpots = [];
-    const ask = { columns_per_s: 1 / this.columnS(), ...on };
+    const past = this.past && { past: [this.past.fromS, this.past.endsS] };
+    const ask = { columns_per_s: 1 / columnSeconds(this.rowsPerS), ...on, ...past };
     const json = JSON.stringify(ask);
     if (json === this.lettersAsked) return;
     this.lettersAsked = json;
@@ -1008,8 +1305,11 @@ export class Waterfall {
 
   /** A new decoder worker counts its time from 0 again and was told nothing yet: the picture stays, without the letters of the old one. */
   newClock() {
+    this.backLive();
     this.fine.newWorker();
-    this.times = new ColumnTimes(ROWS);
+    this.log.forget();
+    this.newestRow = 0;
+    this.live.times = this.times = new ColumnTimes(ROWS);
     this.words = this.wordSpots = [];
     this.lettersAsked = '';
     this.askLetters(this.lettersOn);
@@ -1069,6 +1369,7 @@ export class Waterfall {
       const column = this.placeOf(tS);
       return column === null ? null : column - first;
     };
+    this.spotsColumnPx = box.w / across; // the width of a column (read by tools/web/test-wf-back.mjs)
     this.wordSpots = letterSpots(this.movedWords(top, bottom, box.h / dpr), { box, across, place, charW, dpr });
     this.spotsDpr = dpr;
     this.letterPainter.paint(ctx, this.wordSpots, box, letterInks(document.documentElement.dataset.theme, this.style.light), dpr);
@@ -1115,6 +1416,7 @@ export class Waterfall {
 
   /** The triangles of the places at a frequency axis `len` long, the older ones first, so that the newest lies on top: `{points, newest}` (`placeTriangle`; the program's `dx_places`). */
   placeTriangles(len, dpr) {
+    if (this.past) return [];
     return this.places
       .map((hz, i) => ({ points: placeTriangle(this.viewFracOfHz(hz), len, i === 0, dpr), newest: i === 0 }))
       .filter((p) => p.points)
@@ -1144,6 +1446,7 @@ export class Waterfall {
 
   /** Whether the band of the capture is drawn: in a zoomed view only when one of its edges is in it (it would only make all of the picture lighter). */
   bandSeen() {
+    if (this.past && this.dialMoved()) return false; // nothing of the tuning of now has a place on that picture
     const seen = (hz) => this.viewFracOfHz(hz) >= 0 && this.viewFracOfHz(hz) <= 1;
     return this.shownSpan() !== null || seen(this.band.from) || seen(this.band.to);
   }
@@ -1217,7 +1520,7 @@ export class Waterfall {
     // the marks first, then the texts on their backing (no line crosses a text): a short mark at each edge of the picture,
     // the RTTY space tone a thin dashed line across (T39.12; the same as the program)
     const labels = [];
-    for (const m of this.markers) {
+    for (const m of this.seenMarkers()) {
       const py = Math.round(yOf(m.hz)) + 0.5;
       ctx.strokeStyle = m.plain ? labelColor : m.tag ? QUEUE_COLOR : m.alarm ? col.alarm : col.error;
       ctx.beginPath();
@@ -1236,7 +1539,7 @@ export class Waterfall {
         ctx.lineTo(pr, py);
         ctx.stroke();
       }
-      const t = this.onlyArrow(m) ? null : textOf(m);
+      const t = this.onlyArrow(m) || m.target ? null : textOf(m);
       // the callsigns (and the RTTY tones) are placed first; a frequency label only where it fits at its own tone (T39.32)
       if (t) labels.push({ y: py, tone: py, text: t, m, prio: m.call != null || Boolean(m.rtty) });
     }
@@ -1292,8 +1595,9 @@ export class Waterfall {
     if (ph < h) this.paintTimeScale(ctx, box, dpr, col);
     // the flash after the marks and their labels, so that nothing covers it (UX38-2)
     this.paintEdges(ctx, box, true, dpr, labelColor);
-    this.setArrow(this.paintRange(ctx, box, true, dpr, plate, 'note', this.markers.filter((m) => this.onlyArrow(m)).map(textOf)), dpr);
+    this.setArrow(this.paintRange(ctx, box, true, dpr, plate, 'note', this.seenMarkers().filter((m) => this.onlyArrow(m)).map(textOf)), dpr);
     this.paintPlaces(ctx, box, true, dpr, plate);
+    this.paintPastMark(ctx, box, dpr, col);
     const sign = this.hoverSign();
     // the cursor: a thin line across the picture and its frequency inside it; none over a sign at the edge, where a click tunes nothing
     const hover = this.pointer && !sign ? this.viewFracAt(this.pointer) : null;
@@ -1359,10 +1663,12 @@ export class Waterfall {
     const bottom = box.y + box.h;
     // the step: the finest that keeps the labels apart (UX38-3)
     const across = this.columnsAcross();
-    const step = timeStepS(across, this.columnS(), box.w, (secs) => ctx.measureText(`-${secs} s`).width, TIME_LABEL_GAP * dpr);
+    // the scale of a stopped picture counts from now too, as its mark does (FUNC8.5)
+    const age = Math.round(this.pastToldS());
+    const step = timeStepS(across, this.columnS(), box.w, (secs) => ctx.measureText(`-${secs + age} s`).width, TIME_LABEL_GAP * dpr);
     for (const { secs, frac } of timeTicks(across, this.columnS(), step)) {
       const x = Math.round(box.x + (1 - frac) * box.w) + 0.5;
-      const text = `-${secs} s`;
+      const text = `-${secs + age} s`;
       const right = x - 3 * dpr;
       if (right - ctx.measureText(text).width < box.x) continue;
       ctx.beginPath();
@@ -1454,7 +1760,7 @@ export class Waterfall {
   }
 
   paintEdges(ctx, dst, horizontal, dpr, ink) {
-    if (!this.anim.edge) return;
+    if (!this.anim.edge || this.past) return;
     const [fw, fh] = horizontal ? FLASH_H : FLASH_V;
     for (const hz of this.flashTones()) {
       const view = this.viewFracOfHz(hz);
@@ -1650,7 +1956,7 @@ export class Waterfall {
     // and the labels are back when the banner goes
     const low = top > 0 && imgH - top < (LABEL_FLOOR_H + LINE_H) * dpr;
     const bare = low && this.style.kind !== 'ridge' && this.lettersWanted() !== null;
-    for (const m of this.markers) {
+    for (const m of this.seenMarkers()) {
       const px = Math.round(x(m.hz));
       if (m.plain) {
         // a thin line (the space tone of the RTTY pair), with a short label on the outer side of the pair
@@ -1679,7 +1985,7 @@ export class Waterfall {
         if (this.showLabel(m)) arrowLabels = [m.label, m.short].filter(Boolean).map((l) => tagged(m, l));
         continue;
       }
-      if (this.showLabel(m) && !bare) labels.push({ px: Math.min(w, Math.max(0, px)), m, arrow: inside ? '' : px < 0 ? '\u25c0 ' : '\u25b6 ' });
+      if (this.showLabel(m) && !bare && !m.target) labels.push({ px: Math.min(w, Math.max(0, px)), m, arrow: inside ? '' : px < 0 ? '\u25c0 ' : '\u25b6 ' });
     }
     // S-1: a label takes its full text where it stays clear of the labels placed before it and of the triangles of the listening places, else its short form
     // (the frequency), else it is left out and counted in "+N" at the right end (the program's `place_floors`)
@@ -1751,6 +2057,7 @@ export class Waterfall {
     // the flash at the top edge, over all (UX38-2)
     this.paintEdges(ctx, seen, false, dpr, labelColor);
     this.paintPlaces(ctx, seen, false, dpr, plate);
+    this.paintPastMark(ctx, seen, dpr, col);
     const hover = this.pointer && !this.hoverSign() ? this.viewFracAt(this.pointer) : null;
     if (hover !== null) {
       const px = hover * w;

@@ -169,8 +169,9 @@ fn line_view(
 /// What stands on a picture `V`, as it was last worked out: words `T`.
 #[derive(Debug)]
 pub(crate) struct Worked<V, T> {
-    /// What it was worked out from: the version of the letters, the picture, the marks of the alarms.
-    made_of: Option<(u64, V, Vec<Highlight>)>,
+    /// What it was worked out from: the version of the letters, the stretch of time of a stopped picture ([`STRETCH_LIVE`] for the live
+    /// one), the picture, the marks of the alarms.
+    made_of: Option<(u64, [u64; 2], V, Vec<Highlight>)>,
     out: Vec<T>,
 }
 
@@ -189,21 +190,24 @@ impl<V: PartialEq, T> Worked<V, T> {
     fn of(
         &mut self,
         version: u64,
+        stretch: [u64; 2],
         view: V,
         marks: &[Highlight],
         work: impl FnOnce(&V) -> Vec<T>,
     ) -> &[T] {
-        let same = self
-            .made_of
-            .as_ref()
-            .is_some_and(|(v, of, m)| *v == version && *of == view && m == marks);
+        let same = self.made_of.as_ref().is_some_and(|(v, s, of, m)| {
+            *v == version && *s == stretch && *of == view && m == marks
+        });
         if !same {
             self.out = work(&view);
-            self.made_of = Some((version, view, marks.to_vec()));
+            self.made_of = Some((version, stretch, view, marks.to_vec()));
         }
         &self.out
     }
 }
+
+/// The stretch of a live picture: its left edge moves with every column and is no reason to work the words out again.
+const STRETCH_LIVE: [u64; 2] = [0, 0];
 
 /// The words of the horizontal picture.
 pub(crate) type LetterWords = Worked<LetterView, PictureWord>;
@@ -511,15 +515,20 @@ impl CwApp {
             char_w,
             self.letter_choices(),
         );
-        let (Some(view), Some(from_s)) = (view, self.state.waterfall.begins_s()) else {
+        let (Some(view), Some(from_s)) = (view, self.state.seen_history().begins_s()) else {
             self.letter_words = LetterWords::default();
             return Vec::new();
         };
         let marks = self.state.alert.highlights();
         let log = &self.state.letters;
+        let to_s = self.state.past_ends_s();
+        let stretch = to_s.map_or(STRETCH_LIVE, |to| [from_s.to_bits(), to.to_bits()]);
         let words = self
             .letter_words
-            .of(log.version(), view, marks, |v| log.layout(v, marks, from_s));
+            .of(log.version(), stretch, view, marks, |v| match to_s {
+                Some(to) => log.layout_until(v, marks, from_s, to),
+                None => log.layout(v, marks, from_s),
+            });
         // the first column that the picture shows; a profile line of the ridge look stands where its column ends, a column of the others
         // around its middle
         let ridge = if style.kind == Kind::Ridge { 0.5 } else { 0.0 };
@@ -532,7 +541,7 @@ impl CwApp {
             scale,
         };
         let spots = letter_spots(words, at, char_w * scale, |t_s| {
-            Some(self.state.waterfall.place_of(t_s)? - first)
+            Some(self.state.seen_history().place_of(t_s)? - first)
         });
         let ink = letter_inks(self.extra.theme_choice(), style.light);
         let clipped = painter.with_clip_rect(painter.clip_rect().intersect(pic));
@@ -567,16 +576,22 @@ impl CwApp {
             char_w,
             self.letter_choices().filter(|_| style.kind != Kind::Ridge),
         );
-        let (Some(view), Some(from_s)) = (view, self.state.waterfall.begins_s()) else {
+        let (Some(view), Some(from_s)) = (view, self.state.seen_history().begins_s()) else {
             self.letter_lines = LetterLines::default();
             return Vec::new();
         };
         let row_h = view.row_h;
         let marks = self.state.alert.highlights();
+        let to_s = self.state.past_ends_s();
+        let stretch = to_s.map_or(STRETCH_LIVE, |to| [from_s.to_bits(), to.to_bits()]);
         let log = &mut self.state.letters;
-        let lines = self.letter_lines.of(log.line_version(), view, marks, |v| {
-            log.lines(v, marks, from_s)
-        });
+        let version = log.line_version();
+        let lines = self
+            .letter_lines
+            .of(version, stretch, view, marks, |v| match to_s {
+                Some(to) => log.lines_past(v, marks, (from_s, to)),
+                None => log.lines(v, marks, from_s),
+            });
         let (x, y) = (f64::from(pic.left()), f64::from(pic.top()));
         let taken: Vec<[f64; 4]> = taken
             .iter()
@@ -591,7 +606,7 @@ impl CwApp {
             .collect();
         let size = (char_w, row_h, f64::from(shown.bottom()) - y);
         let places = line_places(lines, size, &taken, |t_s| {
-            let column = self.state.waterfall.place_of(t_s)?;
+            let column = self.state.seen_history().place_of(t_s)?;
             Some((ROWS as f64 - column + f64::from(frac)) * row_h)
         });
         let spots = line_spots(lines, &places, (x * scale, y * scale), char_w, scale);
@@ -1651,7 +1666,7 @@ mod tests {
         let mut kept = LetterWords::default();
         let mut count = |app: &CwApp, w: f64, marks: &[Highlight], from_s: f64| {
             let log = &app.state.letters;
-            let words = kept.of(log.version(), view(app, w), marks, |v| {
+            let words = kept.of(log.version(), STRETCH_LIVE, view(app, w), marks, |v| {
                 log.layout(v, marks, from_s)
             });
             words.iter().map(|w| w.letters.len()).sum::<usize>()

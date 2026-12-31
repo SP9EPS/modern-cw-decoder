@@ -2,8 +2,11 @@
 //! up the text and the picture. Another worker of the page, with a reader of its own, makes it: a [`Desk`] takes the orders of the channels,
 //! [`SecondReader::answer`] makes the reading of one, and both travel as bytes.
 
+use super::calls::{Beside, OWN_SIGNS};
+use super::live::GIVEN_CALLS;
 use super::{tidy, Chances, Reading, SecondChar, SecondReader, Station};
 use cw_core::consts::VOCAB;
+use cw_core::morse::pattern;
 use cw_core::token::{BLANK, SPACE};
 use cw_lang::CharTable;
 use std::borrow::Cow;
@@ -245,6 +248,14 @@ impl Order<'_> {
             out.u32(*node as usize);
             out.f64(*x);
         }
+        let beside = self.chances.as_deref().and_then(Chances::beside);
+        let (calls, each) = beside.map_or((&[][..], &[][..]), |(b, each)| (Beside::calls(b), each));
+        out.u32(calls.len());
+        for (call, x) in calls.iter().zip(each) {
+            out.u32(call.len());
+            out.0.extend_from_slice(call);
+            out.f64(*x);
+        }
         out.flag(self.station.is_some());
         out.f64(self.station.map_or(0.0, |s| s.wpm));
         out.u32(self.station.map_or(0, |s| s.class));
@@ -270,6 +281,28 @@ impl Order<'_> {
         let more = (0..n)
             .map(|_| Some((x.u32()? as u32, x.f64()?)))
             .collect::<Option<Vec<_>>>()?;
+        // the callsigns beside the list: not too many, not too long, and in the order in which [`Beside`] has them
+        let n = x.u32()?;
+        if n > GIVEN_CALLS || n > 0 && !has_chances {
+            return None;
+        }
+        let (mut calls, mut each) = (Vec::<Vec<u8>>::new(), Vec::new());
+        for _ in 0..n {
+            let len = x.u32()?;
+            let call = x.bytes(len)?.to_vec();
+            let times = x.f64()?;
+            let is_sign = |t: &u8| *t != SPACE && usize::from(*t) < VOCAB && pattern(*t).is_some();
+            let is_ordered = calls.last().is_none_or(|last| *last < call);
+            if !(1..=OWN_SIGNS).contains(&len)
+                || !call.iter().all(is_sign)
+                || !is_ordered
+                || !(times.is_finite() && times >= 0.0)
+            {
+                return None;
+            }
+            calls.push(call);
+            each.push(times);
+        }
         let has_station = x.flag()?;
         let (wpm, class) = (x.f64()?, x.u32()?);
         let n = x.u32()?;
@@ -286,7 +319,12 @@ impl Order<'_> {
             one_station: is_one.then_some(part),
             tuned_hz,
             apart_hz,
-            chances: has_chances.then(|| Cow::Owned(reader.calls.chances(more))),
+            chances: has_chances.then(|| {
+                Cow::Owned(match calls.is_empty() {
+                    true => reader.calls.chances(more),
+                    false => reader.beside(&calls).chances(&reader.calls, more, each),
+                })
+            }),
             station: has_station.then_some(Station { wpm, class }),
         })
     }
@@ -651,6 +689,65 @@ mod tests {
             here.make(&orders[0]) != foreign.make(&orders[1]),
             "two models"
         );
+    }
+
+    #[test]
+    fn an_order_carries_the_callsigns_beside_the_list() {
+        let calls = ["K1ABC", "SP9XYG"];
+        let [here, there] = [0, 1].map(|_| reader(SecondConfig::default(), &calls));
+        let sound = audio("DE SP9XYZ K", 0.3);
+        let words = |w: &[&str]| -> Vec<Vec<u8>> { w.iter().map(|w| encode(w).unwrap()).collect() };
+        let node = here.calls.node_of(&encode("K1ABC").unwrap()).unwrap();
+        // the order with these callsigns beside the list, each counting so much
+        let order_with = |beside: &[Vec<u8>], each: Vec<f64>, more: u32| {
+            let tree = here.beside(beside);
+            let mut order = order(&here, &sound, "DE SP9XY", None);
+            let chances = tree.chances(&here.calls, [(more, 2.0)], each);
+            order.chances = Some(Cow::Owned(chances));
+            order
+        };
+        let two = words(&["SP9XYZ", "DL2XYZ/P"]);
+        let order = order_with(&two, vec![0.5, 40.0], node);
+        let bytes = order.to_bytes(&here);
+        let back = Order::from_bytes(In(&bytes), &there).unwrap();
+        let (got, each) = back.chances.as_deref().unwrap().beside().unwrap();
+        let (want, sent) = order.chances.as_deref().unwrap().beside().unwrap();
+        assert_eq!((got.calls(), each), (want.calls(), sent));
+        assert_eq!(back.chances.as_deref().unwrap().more(), [(node, 2.0)]);
+        let desk = Arc::new(Desk::default());
+        desk.set_open(true);
+        let asked = Desk::ask(&desk, &here, &order).unwrap();
+        assert!(desk.answer(there.answer(&desk.take().unwrap())));
+        assert_eq!(made(asked.answer()), here.make(&order));
+        // a node that the list does not have is left out
+        assert!(here
+            .make(&order_with(&two, vec![1.0, 1.0], u32::MAX - 1))
+            .is_some());
+
+        let refused = |bytes: &[u8]| Order::from_bytes(In(bytes), &there).is_none();
+        let order_bytes =
+            |beside: &[Vec<u8>], each: Vec<f64>| order_with(beside, each, node).to_bytes(&here);
+        let names = ["K1A", "N2B", "W3C", "G4D", "F5E", "I6F", "K7G"];
+        let many = |n: usize| order_bytes(&words(&names[..n]), vec![1.0; n]);
+        assert!(!refused(&many(GIVEN_CALLS)) && refused(&many(GIVEN_CALLS + 1)));
+        let long = |n: usize| order_bytes(&[vec![encode("E").unwrap()[0]; n]], vec![1.0]);
+        assert!(!refused(&long(OWN_SIGNS)) && refused(&long(OWN_SIGNS + 1)) && refused(&long(0)));
+        assert!(refused(&order_bytes(&[vec![SPACE]], vec![1.0])));
+        assert!(refused(&order_bytes(&[vec![200]], vec![1.0])));
+        for each in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                refused(&order_bytes(&words(&["SP9XYZ"]), vec![each])),
+                "{each}"
+            );
+        }
+        // out of order
+        let both = words(&["N2BBB", "W3CCC"]);
+        let mut swapped = order_bytes(&both, vec![1.0, 1.0]);
+        let at = |x: &[u8], w: &[u8]| x.windows(w.len()).position(|y| y == w).unwrap();
+        let (a, b) = (at(&swapped, &both[0]), at(&swapped, &both[1]));
+        swapped[a..a + 5].copy_from_slice(&both[1]);
+        swapped[b..b + 5].copy_from_slice(&both[0]);
+        assert!(refused(&swapped));
     }
 
     #[test]

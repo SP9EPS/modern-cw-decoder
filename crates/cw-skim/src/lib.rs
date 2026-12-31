@@ -15,7 +15,6 @@ mod clock;
 mod collect;
 mod config;
 mod error;
-mod governor;
 mod set;
 mod settings;
 mod stations;
@@ -27,10 +26,11 @@ pub use collect::{
     SKIM_READINGS_PER_SPOT, SPOT_SPAN_S,
 };
 pub use config::{BandConfig, SkimSetConfig, DEFAULT_WORKERS, MAX_TRACKS};
-pub use error::SkimError;
-pub use governor::{
-    Governor, CALM_FOR_S, CALM_LAG_S, CUT_EVERY_S, CUT_PERCENT, FLOOR_TRACKS, OVERLOAD_LAG_S,
+pub use cw_iq::governor::{
+    Governor, CALM_FOR_S, CALM_LAG_S, CUT_EVERY_S, CUT_PERCENT, FLOOR_TRACKS, LONGEST_CALM_S,
+    OVERLOAD_LAG_S, RAISE_EVERY_S, RAISE_PARTS, TAKE_BACK_S,
 };
+pub use error::SkimError;
 pub use set::{
     BandStatus, SetEvent, SetStatus, SkimSet, BLOCKS_PER_S, HITS_KEPT, LATE_AFTER_S, MAX_QUEUE_S,
     SILENT_AFTER_S,

@@ -19,6 +19,7 @@ pub mod pileup;
 pub mod qrn_guard;
 pub mod recorder;
 pub mod replay;
+mod row_parts;
 pub mod rtty_context;
 pub mod run_filter;
 pub mod segrec;

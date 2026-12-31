@@ -74,6 +74,8 @@ pub fn model_from_bytes(meta_json: &str, onnx: &[u8]) -> Result<Arc<Model>, IqEr
 pub struct TrackContext {
     config: ContextConfig,
     parts: EngineParts,
+    /// See [`TrackContext::searched_in_place`].
+    in_place: bool,
 }
 
 impl std::fmt::Debug for TrackContext {
@@ -89,7 +91,11 @@ impl TrackContext {
     pub fn load(config: ContextConfig) -> Result<Self, IqError> {
         let parts =
             load_context_parts(&config).map_err(|e| IqError::Decoder(format!("context: {e}")))?;
-        Ok(TrackContext { config, parts })
+        Ok(TrackContext {
+            config,
+            parts,
+            in_place: false,
+        })
     }
 
     /// Builds the context from a language model, a callsign book and a country file that are already in memory (no file
@@ -122,7 +128,11 @@ impl TrackContext {
             second,
             heard: None,
         };
-        Ok(TrackContext { config, parts })
+        Ok(TrackContext {
+            config,
+            parts,
+            in_place: false,
+        })
     }
 
     /// The same context for tracks that are decoded side by side, the stretches of time one after another: a callsign that one of them
@@ -131,6 +141,14 @@ impl TrackContext {
     pub fn side_by_side(&self) -> TrackContext {
         let mut c = self.clone();
         c.parts.heard = Some(HeardCalls::default());
+        c
+    }
+
+    /// The same context for tracks of a live band (T44.36): the search of a finished transmission runs on the thread that decodes
+    /// its track, so the events are the same on every machine and no thread is started beside those of the band.
+    pub fn searched_in_place(&self) -> TrackContext {
+        let mut c = self.clone();
+        c.in_place = true;
         c
     }
 
@@ -300,6 +318,9 @@ impl TrackDecoder {
             Engine::with_parts(cfg, parts).map_err(|e| IqError::Decoder(e.to_string()))?;
         if let Some(on) = afc_capture {
             engine.set_afc_capture(on);
+        }
+        if context.is_some_and(|c| c.in_place) {
+            engine.search_here();
         }
         engine.set_afc_range(AfcRange::default().0);
         // a `Fixed` engine reads nothing from its own spectrum and detector, and this decoder never changes the mode or asks

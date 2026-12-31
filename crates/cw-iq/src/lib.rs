@@ -6,11 +6,13 @@
 
 pub mod band_level;
 pub mod bandpool;
+pub mod capacity;
 pub mod ddc;
 pub mod decode;
 pub mod detect;
 pub mod ears;
 pub mod error;
+pub mod governor;
 mod history;
 pub mod info;
 pub mod iqfile;

@@ -270,6 +270,8 @@ impl CwApp {
         name: String,
     ) {
         self.ui_error = None;
+        // a new engine: the live picture (FUNC8.5)
+        self.back_live();
         let cfg = self.engine_config(rate);
         self.making = Some(LiveStart {
             capture,

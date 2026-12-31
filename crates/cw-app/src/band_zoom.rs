@@ -582,6 +582,7 @@ mod tests {
             t_text: 1.0,
             word_open: true,
             cut: Vec::new(),
+            no_start: Vec::new(),
         }
     }
 
@@ -1323,6 +1324,47 @@ mod tests {
             b.ui().row_wanted = Some(99);
             table(&mut b);
             assert_eq!((b.texts(&khz(50)), b.ui().row_wanted), (was, None));
+        }
+    }
+
+    /// T44.36: only the rows in sight are drawn, so a picked signal far from them is reached by its number: below the visible part and
+    /// above it.
+    #[test]
+    fn a_picked_row_that_is_not_drawn_is_brought_in_sight() {
+        let mut b = Bench::new("row-far");
+        let hz = |id: u32| -30_000.0 + 100.0 * f64::from(id);
+        b.ui().tracks = (0..512).map(|i| track(i, hz(i))).collect();
+        let table = |b: &mut Bench| {
+            for _ in 0..80 {
+                b.run(vec![], Modifiers::NONE, CwApp::band_table_ui);
+            }
+        };
+        let seen = |b: &Bench, id: u32| {
+            let comma = crate::strings::lang().decimal_comma();
+            b.texts(&crate::sdr::dial_text(CENTER + hz(id), comma))
+                .iter()
+                .any(|t| t.1.top() >= 0.0 && t.1.bottom() <= WINDOW.y)
+        };
+        let click = |b: &mut Bench, id: u32| {
+            b.ui().show(view(hz(id) - 700.0, hz(id) + 1300.0));
+            b.frame(vec![]);
+            let v = b.view();
+            b.click(pos2(v.frac_of(hz(id)) * 1000.0, 200.0));
+            assert_eq!(b.ui().selected, Some(id));
+        };
+        table(&mut b);
+        assert!(seen(&b, 2) && !seen(&b, 400));
+        // T44.45: with a whole row between it and the edge, not in the dimmed line
+        let clear = |b: &Bench, id: u32| {
+            let comma = crate::strings::lang().decimal_comma();
+            let at = b.texts(&crate::sdr::dial_text(CENTER + hz(id), comma))[0].1;
+            at.top() >= at.height() && at.bottom() + at.height() <= WINDOW.y
+        };
+        for id in [400, 100] {
+            click(&mut b, id);
+            table(&mut b);
+            assert!(seen(&b, id) && clear(&b, id), "row {id}");
+            assert_eq!(b.ui().row_wanted, None);
         }
     }
 

@@ -23,6 +23,11 @@ pub(super) struct Copies<'a> {
     pub words: &'a WordTree,
 }
 
+/// Whether `word` is near the callsign `call`: one sign off ([`is_near`]), or near in its elements.
+pub(super) fn is_a_copy(word: &[u8], call: &[u8]) -> bool {
+    is_near(word, call) || is_near_in_elements(word, call)
+}
+
 /// The words of a conversation that have the form of a callsign and are none of the list, as they were read. One that comes twice is the callsign of another station.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Seen {

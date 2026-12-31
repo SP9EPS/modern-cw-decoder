@@ -814,6 +814,20 @@ mod tests {
     }
 
     #[test]
+    fn a_callsign_with_a_stroke_is_listed_whole() {
+        for call in ["SP9XYZ/P", "DL/SP9XYZ", "SP9XYZ/3"] {
+            for known in [None, Some(book(&[call]))] {
+                let mut t = CallTracker::new(TrackerConfig::default(), known);
+                for (k, w) in ["CQ", "DE", call, call, "K"].iter().enumerate() {
+                    word(&mut t, 0, 600.0, 2.0 * k as f64 + 1.0, w, &[]);
+                }
+                let listed: Vec<String> = t.candidates().iter().map(|c| c.text.clone()).collect();
+                assert_eq!(listed, [call]);
+            }
+        }
+    }
+
+    #[test]
     fn a_number_after_a_report_is_no_callsign() {
         let list = |cfg: TrackerConfig, known: Option<Arc<CallBook>>, texts: &[&str]| {
             let mut t = CallTracker::new(cfg, known);

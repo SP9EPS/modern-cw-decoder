@@ -180,8 +180,13 @@ from the Reverse Beacon Network, whose receivers all over Europe write down who 
 | **A general call sent in one go.** `CQCQDE` becomes `CQ CQ DE`. | glued calls left in the text | 208 → **11** |
 | **All of this together** (version 0.0.7 against 0.0.6) | places in the text with the callsign of the station, right ones (seven days, 7468 and 7713 places) | 67.4% → **79.5%** |
 | | the same, only stations that the contest list does not have | 51.0% → **72.0%** |
+| **A year of callsigns, and words heard whole** (version 0.0.8). The list comes from a whole year of reception reports: 41,018 callsigns that the contest list does not have instead of 11,230, 6105 of them with a stroke. The last word of a part of the text, when no silence ends it, waits and is read again together with the next part. | places in the text with the callsign of the station, right ones (seven further days) | 80.8% → **83.8%** |
+| **A callsign that no list knows.** Once it has been read well, it is remembered like one of the list. | the same, only stations of no list | 55.8% → **64.1%** |
+| **All of this together** (version 0.0.8 against the rules of 0.0.7) | places in the text with the callsign of the station, right ones (seven further days, 7705 and 7858 places) | 80.8% → **84.3%** |
+| | the same, only stations that the lists of version 0.0.7 did not have | 55.8% → **69.2%** |
+| | the same, only stations with a stroke in the callsign | 56.8% → **74.8%** |
 
-The longer list works in CW, outside the areas Contest and DX (on the page not in IQ files). The callsigns given in the conversation and the slow hand work while you
+The longer list works in CW, outside the areas Contest and DX (on the page not in IQ files). The callsigns given in the conversation, those of no list, the slow hand and the words that wait work while you
 listen to one station; general calls are divided in **All**, too. A list helps only the stations that are on it: the others are read as before.
 
 ### On simulated signals
@@ -341,12 +346,13 @@ The lines about the first letter, the callsigns heard lately, the glued words, t
 come from a quarter of the signals of two other half-hours of the same Saturday. The line about the newer network
 comes from the Sunday, compared with spots of the Reverse Beacon Network.
 
-**Ordinary traffic.** Whole bands from 160 to 15 m, recorded by the same receiver on nine ordinary days in December 2026. For the second
+**Ordinary traffic.** Whole bands from 160 to 15 m, recorded by the same receiver on sixteen ordinary days in December 2026. For the second
 opinion: 172 recordings of nine and a half minutes from two of the days, every signal in them read by both versions of the program;
 another 24 recordings, full of interference, are not counted yet. For the list of callsigns: 581 recordings of up to two minutes from
 two other days, without contests, each with one station that at least three receivers of the Reverse Beacon Network had heard there. The list itself
-was made from other days (15 October to 25 November 2026). For the callsigns given in the conversation, the slow hand, the general calls and version 0.0.7 as a whole: 1967 such
-recordings (59 hours) from seven days, those two among them; each idea was tried on other recordings first and read these once. A place counts when the callsign of the station stands in the text, right
+was made from other days (15 October to 25 November 2026 in version 0.0.7, 14 December 2025 to 25 November 2026 since version 0.0.8). For the callsigns given in the conversation, the slow hand, the general calls and version 0.0.7 as a whole: 1967 such
+recordings (59 hours) from seven days, those two among them; each idea was tried on other recordings first and read these once. For version 0.0.8: 1872 recordings (57 hours) from seven
+further days, read once in the same way. A place counts when the callsign of the station stands in the text, right
 or with a wrong letter or a wrong space.
 
 **Simulated signals.** Our simulator keys texts with a keyer, a paddle, a bug or a straight key at 8 to

@@ -53,6 +53,7 @@ pub use calls::{CallTree, Chances};
 pub(crate) use code::dots;
 pub use config::{Channel, SecondConfig};
 pub use desk::Desk;
+pub(crate) use glued::before_thanks;
 pub use heard::HeardCalls;
 pub use live::MANY_WAIT;
 pub(crate) use live::{End, Job, Sound, Trust};
@@ -62,6 +63,7 @@ pub use words::WordTree;
 use crate::error::DecodeError;
 use batch::NOTHING;
 use beside::Side;
+use calls::Beside;
 use code::Code;
 use coherent::{Coherent, Path, Place, Room};
 use cw_core::consts::{FS, VOCAB};
@@ -83,7 +85,7 @@ use spectra::{tones, without_carriers, Tones};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// The mean confidence of the raw characters from which on the text of the network stays.
@@ -267,6 +269,8 @@ pub struct SecondReader {
     desk: Option<Arc<Desk>>,
     /// What tells it from another reader ([`Desk`]); made when it is first asked for.
     mark: OnceLock<u64>,
+    /// The last list with callsigns beside it (T67.65): [`SecondReader::beside`].
+    beside: Mutex<Option<Arc<Beside>>>,
     /// What it knows about conversations that are not in English.
     foreign: tongue::Foreign,
 }
@@ -292,6 +296,7 @@ impl SecondReader {
             turns: None,
             desk: None,
             mark: OnceLock::new(),
+            beside: Mutex::default(),
             foreign: tongue::Foreign::default(),
             cfg,
         })
@@ -309,11 +314,28 @@ impl SecondReader {
         self
     }
 
+    /// The list with the callsigns `calls` (tokens) beside it (T67.65): the one that was made last when these are the same, otherwise a new one.
+    fn beside(&self, calls: &[Vec<u8>]) -> Arc<Beside> {
+        let mut calls = calls.to_vec();
+        calls.sort();
+        calls.dedup();
+        let mut last = self.beside.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*last {
+            Some(b) if b.calls() == calls => Arc::clone(b),
+            _ => Arc::clone(last.insert(Arc::new(Beside::of(&self.calls, &calls)))),
+        }
+    }
+
+    /// The tree of the callsigns for a clip: the list, or the one with callsigns beside it to which the chances belong.
+    fn tree<'a>(&'a self, chances: Option<&'a Chances>) -> &'a CallTree {
+        chances.map_or(&self.calls, |c| c.tree(&self.calls))
+    }
+
     /// What it knows about texts, with the chances of the callsigns for a clip.
     fn language<'a>(&'a self, chances: Option<&'a Chances>) -> Language<'a> {
         Language::new(
             &self.table,
-            &self.calls,
+            self.tree(chances),
             chances,
             self.talk.as_ref(),
             &self.cfg,
@@ -544,26 +566,19 @@ impl SecondReader {
         }
         tidy::mend_errors(&work.net, &mut chars);
         tidy::join_errors(&mut chars);
-        tidy::keep_known(&self.calls, first, &mut chars);
+        let calls = self.tree(chances);
+        tidy::keep_known(calls, first, &mut chars);
         if let (Some(talk), true) = (&self.talk, cfg.by_hand && found.class != MACHINE) {
-            tidy::keep_whole(&self.calls, &talk.words, first, &mut chars);
+            tidy::keep_whole(calls, &talk.words, first, &mut chars);
         }
         let odds = |token, t| match clip.noise {
             Noise::Behind(_) => starts::odds_behind(|s| work.net.odds_before(s, t), token),
             _ => work.net.odds_before(token, t),
         };
         let whole = [true, ends];
-        starts::mend(
-            &work.language,
-            &self.calls,
-            odds,
-            first,
-            cfg,
-            whole,
-            &mut chars,
-        );
+        starts::mend(&work.language, calls, odds, first, cfg, whole, &mut chars);
         if cfg.divide {
-            glued::divide(&self.calls, whole, &mut chars);
+            glued::divide(calls, whole, &mut chars);
         }
         Ok(Reading {
             text: tidy::text(&chars),
@@ -710,7 +725,7 @@ impl SecondReader {
             true => starts::odds_behind(|s| net::odds_before(net, s, t), token),
             false => net::odds_before(net, token, t),
         };
-        let calls = &self.calls;
+        let calls = self.tree(chances);
         if !starts::mend(&language, calls, odds, "", &self.cfg, whole, &mut chars) {
             return None;
         }
@@ -1071,6 +1086,33 @@ pub(crate) mod tests {
     pub fn reader(cfg: SecondConfig, calls: &[&str]) -> SecondReader {
         let table = Arc::new(CharTable::every_letter());
         SecondReader::new(cfg, table, Arc::new(CallTree::new(calls.iter().copied()))).unwrap()
+    }
+
+    #[test]
+    fn the_same_callsigns_beside_the_list_give_the_same_tree() {
+        let calls = ["K1ABC", "SP9XYG"];
+        let r = reader(SecondConfig::default(), &calls);
+        let words =
+            |w: &[&str]| -> Vec<Vec<u8>> { w.iter().map(|w| token::encode(w).unwrap()).collect() };
+        let first = r.beside(&words(&["SP9XYZ", "DL2XYZ"]));
+        // in any order
+        assert!(Arc::ptr_eq(
+            &first,
+            &r.beside(&words(&["DL2XYZ", "SP9XYZ"]))
+        ));
+        let other = r.beside(&words(&["SP9XYZ"]));
+        assert!(!Arc::ptr_eq(&first, &other));
+        // whether it was kept or is made again, the reading is the same
+        let sound = audio("DE SP9XYZ K", 0.3);
+        let read = |r: &SecondReader| {
+            let tree = r.beside(&words(&["SP9XYZ"]));
+            let chances = tree.chances(&r.calls, [], vec![3.0]);
+            let clip = r.prepare(&sound, 600.0).unwrap();
+            r.read(&clip, &[], "", Some(&chances)).unwrap()
+        };
+        let kept = read(&r);
+        assert_eq!(kept, read(&r));
+        assert_eq!(kept, read(&reader(SecondConfig::default(), &calls)));
     }
 
     fn read(r: &SecondReader, audio: &[f32]) -> Reading {

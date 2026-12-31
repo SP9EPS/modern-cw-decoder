@@ -54,7 +54,7 @@ impl WebAssets {
         self.inner.set_active(bytes);
     }
 
-    /// What the settings say about that list: `{"calls":20235,"days":["2026-10-15","2026-11-25"]}` (`days` may be `null`), `null` without it.
+    /// What the settings say about that list: `{"calls":64139,"days":["2025-12-14","2026-11-25"]}` (`days` may be `null`), `null` without it.
     pub fn active_json(&self) -> String {
         crate::json::active_json(self.inner.active.as_ref())
     }
@@ -197,6 +197,11 @@ impl WebZoom {
     /// A column of the past, dB: the loudest of the `rows` rows that end with the row `no`; empty when its sound is gone.
     pub fn column(&mut self, no: f64, rows: u32) -> Vec<f32> {
         self.inner.column(no, rows)
+    }
+
+    /// A column of the past as today's picture draws it (FUNC8.5), dB; empty when its sound is gone.
+    pub fn plain(&mut self, no: f64, rows: u32) -> Vec<f32> {
+        self.inner.plain(no, rows)
     }
 }
 

@@ -82,6 +82,9 @@ pub struct TrackEntry {
     /// decoder, without an end the last one of a decoder that was taken away inside it (a stronger station, a gap, the end of a segment). Both may stand
     /// in the middle of the text, as a track goes on in a new decoder. They are never callsigns.
     pub cut: Vec<std::ops::Range<usize>>,
+    /// Those of [`TrackEntry::cut`] that have no beginning. The others lack only an end, and such a word is a callsign after all when the row has it
+    /// whole before (T44.45).
+    pub no_start: Vec<std::ops::Range<usize>>,
 }
 
 /// One character of the end of the text of a track.
@@ -125,6 +128,7 @@ struct CutWord {
 #[derive(Default)]
 pub struct TrackTable {
     entries: BTreeMap<u32, TrackEntry>,
+    limit: Option<usize>,
     /// The end of the text of each track, character by character with its time: what a revision or the finished text of a transmission
     /// replaces. The text of the entry ends with it.
     tails: BTreeMap<u32, Vec<TailChar>>,
@@ -165,6 +169,7 @@ impl TrackTable {
                     t_text: 0.0,
                     word_open: false,
                     cut: Vec::new(),
+                    no_start: Vec::new(),
                 });
                 // a track that was skipped or ended before is decoded now
                 e.state = TrackState::Decoding;
@@ -307,6 +312,7 @@ impl TrackTable {
                     t_text: 0.0,
                     word_open: false,
                     cut: Vec::new(),
+                    no_start: Vec::new(),
                 });
                 if e.state != TrackState::Decoding {
                     e.state = TrackState::Skipped;
@@ -328,7 +334,7 @@ impl TrackTable {
 
     /// Keeps [`KEEP_TRACKS`] entries: the ended ones, oldest first, go before the running ones.
     fn trim(&mut self) {
-        while self.entries.len() > KEEP_TRACKS {
+        while self.entries.len() > self.limit.unwrap_or(KEEP_TRACKS) {
             let victim = self
                 .entries
                 .values()
@@ -336,14 +342,36 @@ impl TrackTable {
                 .or_else(|| self.entries.values().next())
                 .map(|e| e.id);
             match victim {
-                Some(id) => {
-                    self.entries.remove(&id);
-                    self.tails.remove(&id);
-                    self.cuts.remove(&id);
-                    self.fresh.remove(&id);
-                    self.ends.forget(id);
-                }
+                Some(id) => self.forget(id),
                 None => break,
+            }
+        }
+    }
+
+    /// Takes a row away with everything the table keeps of its track.
+    fn forget(&mut self, id: u32) {
+        self.entries.remove(&id);
+        self.tails.remove(&id);
+        self.cuts.remove(&id);
+        self.fresh.remove(&id);
+        self.ends.forget(id);
+    }
+
+    /// `now` are the numbers of every signal the detector sees now, decoded or not ([`cw_iq::live::LiveBand::signals`]). The decoder tells
+    /// once that a signal got no decoder and nothing when it vanishes, so a row without one whose signal is not in `now` goes; a row with
+    /// text stays, as ended.
+    pub fn seen(&mut self, now: &BTreeSet<u32>) {
+        let gone: Vec<u32> = self
+            .entries
+            .values()
+            .filter(|e| matches!(e.state, TrackState::Skipped | TrackState::Shed))
+            .filter(|e| !now.contains(&e.id))
+            .map(|e| e.id)
+            .collect();
+        for id in gone {
+            match self.entries.get_mut(&id) {
+                Some(e) if !e.text.trim().is_empty() => e.state = TrackState::Ended,
+                _ => self.forget(id),
             }
         }
     }
@@ -362,10 +390,9 @@ impl TrackTable {
                 continue;
             };
             let starts = self.cuts.get(&e.id).into_iter().flatten();
-            e.cut = starts
-                .filter_map(|c| cut_range(&e.text, tail, c))
-                .chain(endless(&e.text, tail))
-                .collect();
+            e.no_start = starts.filter_map(|c| cut_range(&e.text, tail, c)).collect();
+            e.cut = e.no_start.clone();
+            e.cut.extend(endless(&e.text, tail));
         }
         v.sort_by(|a, b| {
             (a.state != TrackState::Decoding)
@@ -549,6 +576,8 @@ pub struct BandView {
     pub overload: bool,
     /// Rows of the picture the window has not taken yet.
     pub rows: VecDeque<WaterRow>,
+    /// Those of them before which sound is missing ([`AwayRows`]): the time of the row and for how long, seconds.
+    pub breaks: VecDeque<(f64, f64)>,
     /// The lowest baseband frequency of a row (the middle of its first column), Hz, and the width of a column, Hz.
     pub geometry: (f64, f64),
     /// The table of signals, ready to show.
@@ -557,6 +586,10 @@ pub struct BandView {
     pub found: u64,
     /// Seconds of the stream received.
     pub time_s: f64,
+    /// The most decoders the settings ask for, and the number in force: less while the computer cannot keep up (both 0 before the first look).
+    pub max_tracks: usize,
+    /// See [`BandView::max_tracks`].
+    pub budget: usize,
     /// The baseband frequency listened to, if any.
     pub listening: Option<f64>,
     /// Why there is no sound (the system's text).
@@ -605,7 +638,7 @@ impl BandRun {
     pub fn start(
         rx: Receiver,
         name: String,
-        model: Arc<Model>,
+        model: Option<Arc<Model>>,
         max_tracks: usize,
         rtty: bool,
         device: Option<String>,
@@ -613,20 +646,24 @@ impl BandRun {
     ) -> Result<BandRun, String> {
         let settings = rx.settings();
         let mut cfg = LiveConfig::new(settings.sample_rate, Some(settings.center_hz));
-        cfg.max_tracks = max_tracks.clamp(1, 32);
+        let cores = cw_iq::capacity::local_cores();
+        cfg.max_tracks = max_tracks.clamp(1, cw_iq::capacity::Budget::band(cores).max);
+        cfg.hits_kept = Some(cw_iq::live::CONTINUOUS_HITS_KEPT);
+        let workers = cw_iq::capacity::band_workers(cores);
         cfg.row_hz = ROW_HZ;
         cfg.row_bins = true;
         cfg.mean_s = cw_lang::cqplace::ROW_S;
-        cfg.rtty = rtty;
+        cfg.rtty_only = rtty;
         let source = match context {
             None => Source::Ready(Box::new(
-                BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())?,
+                BandRunner::with_workers(rx, cfg, model, workers).map_err(|e| e.to_string())?,
             )),
             Some(context) => Source::Pending(Box::new(Pending {
                 rx,
                 cfg,
                 model,
                 context,
+                workers,
             })),
         };
         let shared = Arc::new(Mutex::new(BandView {
@@ -713,8 +750,9 @@ enum Source {
 struct Pending {
     rx: Receiver,
     cfg: LiveConfig,
-    model: Arc<Model>,
+    model: Option<Arc<Model>>,
     context: BandContext,
+    workers: usize,
 }
 
 /// The context of the decoders of the band mode.
@@ -735,12 +773,13 @@ fn build_runner(source: Source) -> Result<BandRunner, String> {
                 mut cfg,
                 model,
                 context,
+                workers,
             } = *p;
             cfg.context = match context {
                 BandContext::Loaded(c) => c,
                 BandContext::ToLoad(c) => TrackContext::load(*c).ok().map(Arc::new),
             };
-            BandRunner::new(rx, cfg, model).map_err(|e| e.to_string())
+            BandRunner::with_workers(rx, cfg, model, workers).map_err(|e| e.to_string())
         }
     }
 }
@@ -764,7 +803,11 @@ fn run(
         }
     };
     let (mut feed, mut feed_tx) = (cw_lang::cqplace::QuietFeed::default(), false);
-    let mut table = TrackTable::default();
+    let max_tracks = runner.max_tracks();
+    let mut table = TrackTable {
+        limit: Some((2 * max_tracks).max(KEEP_TRACKS)),
+        ..TrackTable::default()
+    };
     let mut events: Vec<LiveEvent> = Vec::new();
     let mut audio: Vec<f32> = Vec::new();
     let mut carry: Vec<f32> = Vec::new();
@@ -772,6 +815,8 @@ fn run(
     let mut volume = 0.5f32;
     let mut sound_error: Option<ListenError> = None;
     let mut listening: Option<f64> = None;
+    // the frequency listened to that the band knows
+    let mut told: Option<f64> = None;
     let mut last_status = Instant::now() - STATUS_EVERY;
     let mut overload_until: Option<Instant> = None;
     let mut geometry = runner.band().row_geometry();
@@ -780,13 +825,18 @@ fn run(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
     let mut clock = StreamClock::new(start_unix);
-    let mut tap = cw_spots::LiveReadings::new(clock.clone());
+    let mut tap =
+        cw_spots::LiveReadings::with_max_channels(clock.clone(), (2 * max_tracks).max(KEEP_TRACKS));
+    let pending_limit = PENDING_READINGS.max(max_tracks * 4);
     let mut pending: Vec<cw_spots::Reading> = Vec::new();
     let mut answers: Vec<cw_sdr::CommandAnswer> = Vec::new();
     runner.set_start(start_unix);
     if let Ok(mut v) = shared.lock() {
         v.now_unix = start_unix;
     }
+    // the clock of the regulator, which lowers the number of decoders when the decoding falls behind
+    let regulated = Instant::now();
+    let mut away_rows = AwayRows::default();
     while !quit.load(Ordering::Relaxed) {
         while let Ok(c) = cmds.try_recv() {
             match c {
@@ -842,8 +892,12 @@ fn run(
                 }
             }
         }
+        if let Some(wanted) = wanted_change(listening, &mut told) {
+            runner.band_mut().set_wanted(wanted);
+        }
         answers.extend(std::iter::from_fn(|| runner.receiver().take_answer()));
         let n = runner.pump(PUMP_FRAMES, &mut events);
+        runner.regulate(regulated.elapsed().as_secs_f64());
         // the hours of the readings follow the receiver that came back after an outage (T44.41)
         if let Some(c) = runner.clock().filter(|c| **c != clock) {
             clock = c.clone();
@@ -872,8 +926,8 @@ fn run(
         events.clear();
         pending.extend(tap.tick(runner.band().time_s()));
         table.tick(runner.band().time_s());
-        if pending.len() > PENDING_READINGS {
-            let cut = pending.len() - PENDING_READINGS;
+        if pending.len() > pending_limit {
+            let cut = pending.len() - pending_limit;
             pending.drain(..cut);
         }
         // a gap or a retune ends the listening inside the decoder
@@ -919,6 +973,12 @@ fn run(
             }
             if let Ok(mut v) = shared.lock() {
                 for r in new_rows {
+                    if let Some(away) = away_rows.row(r.t_s, &clock) {
+                        v.breaks.push_back((r.t_s, away));
+                        if v.breaks.len() > KEEP_ROWS {
+                            v.breaks.pop_front();
+                        }
+                    }
                     v.rows.push_back(r);
                 }
                 while v.rows.len() > PENDING_ROWS {
@@ -927,8 +987,8 @@ fn run(
                 drop_old_bins(&mut v.rows);
                 v.geometry = geometry;
                 v.readings.append(&mut pending);
-                if v.readings.len() > PENDING_READINGS {
-                    let cut = v.readings.len() - PENDING_READINGS;
+                if v.readings.len() > pending_limit {
+                    let cut = v.readings.len() - pending_limit;
                     v.readings.drain(..cut);
                 }
                 if !answers.is_empty() {
@@ -945,9 +1005,12 @@ fn run(
                     // (a receiver that brings nothing is not overdriven: its link says what is the matter)
                     v.overload = v.link == Some(LinkState::Running)
                         && overload_until.is_some_and(|t| now < t);
+                    let signals = runner.band().signals();
+                    table.seen(&signals.iter().map(|x| x.track).collect());
                     v.tracks = table.list();
                     v.found = runner.band().found_tracks();
                     v.time_s = runner.band().time_s();
+                    (v.max_tracks, v.budget) = (runner.max_tracks(), runner.budget());
                     v.now_unix = clock.at(v.time_s);
                     v.listening = listening;
                     v.sound_error = sound_error.clone();
@@ -962,6 +1025,41 @@ fn run(
     }
     let mut last = Vec::new();
     let _ = runner.finish(&mut last);
+}
+
+/// The station that is listened to keeps its decoder, or gets one ([`cw_iq::live::LiveBand::set_wanted`]): what the band is to be told
+/// when `listening` is not what it was `told`; `None` while nothing changed.
+fn wanted_change(listening: Option<f64>, told: &mut Option<f64>) -> Option<Vec<f64>> {
+    (listening.map(f64::to_bits) != told.map(f64::to_bits)).then(|| {
+        *told = listening;
+        listening.into_iter().collect()
+    })
+}
+
+/// A loss shorter than this draws no line in the picture, seconds.
+const AWAY_LEAST_S: f64 = 1.0;
+
+/// Finds the rows of the picture before which sound is missing: the receiver was away, or lost so much. The hours of the clock of the stream tell
+/// how long it took from one row to the next; what a row takes by itself is the shortest step seen.
+#[derive(Default)]
+struct AwayRows {
+    last: Option<f64>,
+    step: Option<f64>,
+}
+
+impl AwayRows {
+    /// How long sound is missing before the row at the second `t_s` of the stream, when that is [`AWAY_LEAST_S`] or more.
+    fn row(&mut self, t_s: f64, clock: &StreamClock) -> Option<f64> {
+        let last = self.last.replace(t_s)?;
+        let sound = t_s - last;
+        if sound <= 0.0 {
+            return None;
+        }
+        let step = self.step.map_or(sound, |s| s.min(sound));
+        self.step = Some(step);
+        let away = clock.at(t_s) - clock.at(last) - step;
+        (away >= AWAY_LEAST_S).then_some(away)
+    }
 }
 
 /// Takes the bins from the rows that wait too long for the window ([`PENDING_BINS`]).
@@ -1684,6 +1782,61 @@ mod tests {
         assert_eq!(cut_words(&t).1, Vec::<String>::new());
     }
 
+    /// T44.45 no. 13: a row is marked when the receiver was away or lost a second or more before it, not for a shorter loss.
+    #[test]
+    fn only_a_missing_second_or_more_marks_a_row() {
+        let mut clock = StreamClock::new(1000.0);
+        let mut rows = AwayRows::default();
+        let steady: Vec<f64> = (0..20).map(|i| 0.1 * f64::from(i)).collect();
+        assert!(steady.iter().all(|t| rows.row(*t, &clock).is_none()));
+        // 0.8 s lost: the seconds of the stream jump
+        assert_eq!(rows.row(2.8, &clock), None);
+        let lost = rows.row(5.0, &clock).expect("2.1 s lost");
+        assert!((lost - 2.1).abs() < 1e-6, "{lost}");
+        // the receiver was away for 12 s: the stream stood, the clock went on
+        clock.set(5.05, 1017.05);
+        let away = rows.row(5.1, &clock).expect("away");
+        assert!((away - 12.0).abs() < 1e-6, "{away}");
+        assert_eq!(rows.row(5.2, &clock), None);
+    }
+
+    /// T44.45: a callsign that stood whole in the row keeps its colour when it is also the last word before a border or a pulled cable; a word
+    /// that did not stand there before, and half a callsign, stay plain.
+    #[test]
+    fn a_whole_callsign_before_a_border_keeps_its_colour() {
+        for reason in [CloseReason::Segment, CloseReason::Gap] {
+            for (raw, want) in [
+                ("K1ABC K1ABC", 2),
+                ("K1ABC CQ K1ABC", 2),
+                ("CQ K1ABC", 0),
+                ("K1ABC K1AB", 1),
+            ] {
+                let mut t = TrackTable::default();
+                t.apply(&opened(1, 1_000.0, 20.0));
+                typed(1, raw, 10.0).iter().for_each(|e| t.apply(e));
+                let end = 10.0 + 0.3 * raw.len() as f64;
+                t.apply(&word_cut(1, end, false));
+                t.apply(&closed(1, reason, vec![finished(1, 9.8, end, raw)]));
+                let row = t.list().remove(0);
+                assert_eq!(row.cut.len(), 1, "{raw}: the last word has no end");
+                let calls = crate::band_ui::called_words(&row);
+                assert_eq!(calls.len(), want, "{reason:?} {raw:?}: {calls:?}");
+                // Ctrl+Shift+C copies what is coloured, never a piece
+                let copied = crate::band_ui::newest_call_of(&row, "");
+                assert_eq!(copied, calls.last().map(|c| c.1.clone()), "{raw}");
+            }
+        }
+        // without its beginning a word stays plain, also when it stood there before
+        let mut t = TrackTable::default();
+        t.apply(&opened(1, 1_000.0, 20.0));
+        typed(1, "K1ABC ", 10.0).iter().for_each(|e| t.apply(e));
+        t.apply(&closed(1, CloseReason::Segment, Vec::new()));
+        typed_cut(1, "K1ABC", 15.0).iter().for_each(|e| t.apply(e));
+        t.apply(&word_cut(1, 17.0, false));
+        let row = t.list().remove(0);
+        assert_eq!(crate::band_ui::called_words(&row).len(), 1, "{row:?}");
+    }
+
     /// T67.69d: the row knows the last word of a decoder that was taken away inside it, also after the finished text and when the track goes on.
     #[test]
     fn a_row_knows_its_words_without_an_end() {
@@ -2010,6 +2163,7 @@ mod tests {
                 marked += e.cut.len();
                 let old = TrackEntry {
                     cut: Vec::new(),
+                    no_start: Vec::new(),
                     ..e.clone()
                 };
                 let (was, is) = (called_words(&old), called_words(&e));
@@ -2041,6 +2195,110 @@ mod tests {
         println!("coloured words nobody sent: before {before}, after {after}");
         println!("whole callsigns {whole_seen}, taken for cut {whole_marked:?}, lost otherwise {whole_lost}");
         assert_eq!(whole_lost, 0);
+    }
+
+    fn skipped(track: u32) -> LiveEvent {
+        LiveEvent::Skipped {
+            track,
+            bb_hz: 100.0 * f64::from(track),
+            snr_db: 10.0,
+        }
+    }
+
+    /// T44.36: a row without a decoder goes when the detector does not see its signal any more; one with text stays as ended.
+    #[test]
+    fn a_row_without_a_decoder_goes_with_its_signal() {
+        let mut t = TrackTable::default();
+        // 1 and 2 were never decoded; 3 had text and lost its decoder; 4 and 5 are decoded and ended
+        t.apply(&skipped(1));
+        t.apply(&skipped(2));
+        for id in [3, 4, 5] {
+            t.apply(&opened(id, 100.0 * f64::from(id), 10.0));
+            typed(id, "K1ABC", 1.0).iter().for_each(|e| t.apply(e));
+        }
+        t.apply(&closed(3, CloseReason::Shed, Vec::new()));
+        t.apply(&closed(5, CloseReason::Ended, Vec::new()));
+        let state = |t: &TrackTable| {
+            let mut v: Vec<(u32, TrackState)> = t.list().iter().map(|e| (e.id, e.state)).collect();
+            v.sort_by_key(|e| e.0);
+            v
+        };
+        let before = state(&t);
+        // all are still there
+        t.seen(&BTreeSet::from([1, 2, 3, 4, 5]));
+        assert_eq!(state(&t), before);
+        t.seen(&BTreeSet::from([2]));
+        assert_eq!(
+            state(&t),
+            [
+                (2, TrackState::Skipped),
+                (3, TrackState::Ended),
+                (4, TrackState::Decoding),
+                (5, TrackState::Ended),
+            ]
+        );
+        assert_eq!(t.bb_of(1), None);
+        assert!(t.list().iter().all(|e| e.id != 3 || e.text == "K1ABC"));
+    }
+
+    /// T44.36: with a budget of one decoder, the weaker of two stations has a row while it is sent and none some seconds after it ended.
+    #[test]
+    fn a_station_that_never_got_a_decoder_leaves_the_table_when_it_stops() {
+        use cw_sim::iq::{render_iq, IqScene, IqStation};
+        let model = cw_iq::trackdec::load_model(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cw-v1-s-v7"),
+        )
+        .unwrap();
+        let rate = 48_000u32;
+        let station = |text: &str, offset_hz: f64, snr_db: f64, start_s: f64| IqStation {
+            text: text.into(),
+            wpm: 28.0,
+            offset_hz,
+            snr_db,
+            start_s,
+            repeat_gap_s: None,
+            carrier: false,
+        };
+        // the weak one starts later and is over long before the end
+        let x = render_iq(&IqScene {
+            seed: 4436,
+            sample_rate: rate,
+            duration_s: 60.0,
+            noise_dbfs: -45.0,
+            stations: vec![
+                station(&["SP9ABC"; 30].join(" "), 3_000.0, 28.0, 1.0),
+                station("CQ DE DL1ABC", -5_000.0, 14.0, 6.0),
+            ],
+        });
+        let cfg = LiveConfig {
+            max_tracks: 1,
+            ..LiveConfig::new(rate, Some(7_000_000.0))
+        };
+        let mut b = cw_iq::live::LiveBand::new(cfg, model).unwrap();
+        let (mut table, mut out) = (TrackTable::default(), Vec::new());
+        let weak = |t: &TrackTable| t.list().iter().filter(|e| e.bb_hz < 0.0).count();
+        let mut had_row = false;
+        for x in x.chunks(rate as usize / 4) {
+            b.push(x, &mut out).unwrap();
+            out.drain(..).for_each(|e| table.apply(&e));
+            table.seen(&b.signals().iter().map(|s| s.track).collect());
+            had_row |= weak(&table) > 0;
+        }
+        assert!(had_row, "the weak station had no row");
+        assert_eq!(weak(&table), 0, "{:?}", table.list());
+        assert_eq!(table.decoding(), 1);
+    }
+
+    /// T44.36: the band hears of what is listened to once, at every change, and of the end of the listening.
+    #[test]
+    fn the_band_is_told_what_is_listened_to() {
+        let mut told = None;
+        assert_eq!(wanted_change(None, &mut told), None);
+        assert_eq!(wanted_change(Some(1_500.0), &mut told), Some(vec![1_500.0]));
+        assert_eq!(wanted_change(Some(1_500.0), &mut told), None);
+        assert_eq!(wanted_change(Some(-700.0), &mut told), Some(vec![-700.0]));
+        assert_eq!(wanted_change(None, &mut told), Some(Vec::new()));
+        assert_eq!(wanted_change(None, &mut told), None);
     }
 
     fn all_three_overs_are_in_one_row(rows: &[TrackEntry]) {

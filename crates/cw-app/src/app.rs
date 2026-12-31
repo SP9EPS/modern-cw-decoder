@@ -401,6 +401,8 @@ pub struct CwApp {
     pub(crate) wf_note: Option<(String, f64)>,
     /// The zoomed view of the waterfall and the gesture that changes it (FUNC8); never saved.
     pub(crate) wf_view: crate::wf_zoom::ViewState,
+    /// The version of the live picture whose arrival was timed (the smooth scrolling); the texture may show a stopped one.
+    pub(crate) wf_row_seen: u64,
     /// The stations of the Radar for the labels of the waterfall (M66, T66.4), from the last frame of the Radar.
     pub(crate) wf_stations: Vec<crate::waterfall_ui::WfStation>,
     /// Where the labels of the vertical view were drawn in the last frame: a click on one chooses its station.
@@ -790,6 +792,7 @@ impl CwApp {
             bar_channel: None,
             wf_note: None,
             wf_view: Default::default(),
+            wf_row_seen: 0,
             wf_stations: Vec::new(),
             wf_label_hits: Vec::new(),
             wf_reader_labels: Vec::new(),
@@ -1260,6 +1263,17 @@ impl CwApp {
         self.extra.rtty_enabled && self.band.is_none()
     }
 
+    /// Emission of the receiver that runs or that Start will open, for selecting contests and their rules.
+    pub(crate) fn contest_uses_rtty(&self) -> bool {
+        if self.band.is_some() {
+            self.band_ui.rtty
+        } else if self.band_is_meant() {
+            self.extra.sdr.band_rtty
+        } else {
+            self.rtty_receives()
+        }
+    }
+
     /// Whether every signal is decoded: the mode "All" of the window, or the band mode of the SDR (T67.19).
     pub(crate) fn every_signal(&self) -> bool {
         self.band.is_some() || (self.mode == ModeChoice::Multi && !self.extra.rtty_enabled)
@@ -1267,7 +1281,7 @@ impl CwApp {
 
     /// The warning of the status bar about the many-signals mode, if one applies.
     pub(crate) fn rule_warning(&self) -> Option<&'static str> {
-        if self.extra.profile != ProfileChoice::Contest || self.rtty_receives() {
+        if self.extra.profile != ProfileChoice::Contest || self.contest_uses_rtty() {
             return None;
         }
         let e = self.contest_entry()?;
@@ -1277,7 +1291,7 @@ impl CwApp {
     /// Whether the chosen contest forbids decoders (Contest profile, CW receiver): the status bar says it whatever the mode.
     pub(crate) fn decoder_forbidden(&self) -> bool {
         self.extra.profile == ProfileChoice::Contest
-            && !self.rtty_receives()
+            && !self.contest_uses_rtty()
             && self
                 .contest_entry()
                 .is_some_and(|e| e.decoder_rule == cw_lang::contest::DecoderRule::Forbidden)
@@ -1384,7 +1398,7 @@ impl CwApp {
                 .context_config_band(self.exe_dir.as_deref(), &self.cwd);
             c.is_some()
         };
-        self.band.is_some() && self.band_ui.second != now()
+        self.band.is_some() && !self.band_ui.rtty && self.band_ui.second != now()
     }
 
     /// Whether the switch is on and in force now, with or without a running engine: the weight of the language model is then fixed
@@ -1674,6 +1688,7 @@ impl CwApp {
                 self.focus_restore = Some((id, wait - 1));
             }
         }
+        self.back_follows();
         // a text field being edited keeps the keys; a button or a group of buttons that has the focus does not (L8-e1)
         let editing = ctx.text_edit_focused();
         // a button of a group of buttons has the focus: the arrows choose inside the group, they do not tune
@@ -1707,6 +1722,15 @@ impl CwApp {
             esc = false;
         }
         let learn_esc = esc && self.extra.workspace_kind() == crate::workspace::Workspace::Learn;
+        // what else this Esc is for: a stopped waterfall goes live with the last of its uses (FUNC8.5)
+        let esc_taken = self.settings_open
+            || self.magnify.open
+            || self.wf_panel_focus_in
+            || in_group
+            || egui::Popup::is_any_open(ctx)
+            || (learn_esc
+                && (self.state.quiz.visible().is_some()
+                    || self.monitor.as_ref().is_some_and(|m| m.view().looping)));
         // Esc closes the question of the quiz of the Learn area (T49.12)
         if learn_esc && self.state.quiz.visible().is_some() {
             self.state.quiz.dismiss();
@@ -1838,6 +1862,10 @@ impl CwApp {
             }
             pressed.retain(|(k, _)| !taken.contains(k));
         }
+        // (the panel of the places to call CQ takes its Esc out of the input)
+        if esc && !esc_taken && wf_drawn && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.back_live();
+        }
         for (key, mods) in pressed {
             let arrow = matches!(
                 key,
@@ -1855,6 +1883,8 @@ impl CwApp {
                 continue;
             }
             match action {
+                Some(Action::WfPause) if wf_drawn => self.back_toggle(),
+                Some(Action::WfStep(by)) if wf_drawn => self.back_key(ctx, i64::from(by)),
                 Some(Action::StartStop) => self.toggle_run(),
                 Some(Action::ClearText) => self.clear_text(),
                 // a mark belongs to a run (the session log, the 15 s before it): not while nothing is received, as on the page (T62.3)
@@ -2078,9 +2108,18 @@ impl CwApp {
         self.wide_view_shown() || self.band.is_some() || self.band_opens()
     }
 
+    /// Whether the last table of the stopped band mode is shown and Start would open the band again: the buttons All and RTTY of the bar,
+    /// and Ctrl+Y, then choose what that Start reads; the table stays (T44.36).
+    pub(crate) fn band_is_next(&self) -> bool {
+        self.band_shown() && !self.mode_is_fixed() && self.band_is_meant()
+    }
+
     /// One signal or every signal (Ctrl+M and the bar): the Assisted mode of the contest is not
-    /// passed on the way to RTTY. From RTTY it goes back to one signal.
+    /// passed on the way to RTTY. From RTTY it goes back to one signal. Nothing over the last table of a band that Start would open again.
     pub(crate) fn toggle_one_many(&mut self) {
+        if self.band_is_next() {
+            return;
+        }
         // (over the last table of the band mode the bar says "All", whatever was chosen for one signal)
         if self.band_shown() || self.extra.rtty_enabled || self.mode != ModeChoice::Single {
             self.set_mode(ModeChoice::Single);
@@ -2089,8 +2128,20 @@ impl CwApp {
         }
     }
 
-    /// CW or RTTY (Ctrl+Y): RTTY off goes back to one signal.
+    /// The operator says what "Band" is to read, CW or RTTY, also when that is what it reads already: the note that "Also decode RTTY" is gone
+    /// has then done its work.
+    pub(crate) fn choose_band_emission(&mut self, rtty: bool) {
+        self.extra.sdr.band_rtty = rtty;
+        self.extra.sdr.had_both = false;
+    }
+
+    /// CW or RTTY (Ctrl+Y): RTTY off goes back to one signal. Over the last table of a band that Start would open again it turns round
+    /// what that Start reads.
     pub(crate) fn toggle_rtty(&mut self) {
+        if self.band_is_next() {
+            self.choose_band_emission(!self.extra.sdr.band_rtty);
+            return;
+        }
         if self.extra.rtty_enabled && !self.band_shown() {
             self.set_mode(ModeChoice::Single);
         } else {
@@ -2816,6 +2867,7 @@ impl CwApp {
 
     /// Ends what runs; a file that is being read goes on (what ran before it can come to its end meanwhile).
     pub(crate) fn end_source(&mut self) {
+        self.wf_view.run_over = true;
         // what is played or received next is not the station the radio was sent to
         self.state.tune_check = None;
         self.cq.tuned_hz = None;
@@ -3733,10 +3785,11 @@ pub(crate) fn pressed_keys(ctx: &egui::Context) -> Vec<(egui::Key, egui::Modifie
                     repeat,
                     ..
                 } if crate::shortcuts::KEYS.contains(key)
-                    // a held Enter starts, stops or tunes the radio once
+                    // a held Enter starts, stops or tunes the radio once; a held T stops the waterfall once
                     && !(*repeat
                         && (*key == egui::Key::Enter
-                            || *key == egui::Key::R && modifiers.command)) =>
+                            || *key == egui::Key::R && modifiers.command
+                            || *key == egui::Key::T && modifiers.is_none())) =>
                 {
                     Some((*key, *modifiers))
                 }

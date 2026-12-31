@@ -128,22 +128,32 @@ fn count(events: &[SetEvent], f: impl Fn(&LiveEvent) -> bool) -> usize {
 fn real_time(tag: &str, counts: &[usize; 9]) {
     let secs = env("SKIM_SECS", 60);
     let x = scene(counts, secs as f64);
+    let rates = BANDS.map(|band| band.2);
+    measure(tag, secs, &x, &rates, skim_set);
+}
+
+fn measure(
+    tag: &str,
+    secs: usize,
+    x: &[Vec<Frame>],
+    rates: &[u32],
+    make_set: impl FnOnce() -> SkimSet,
+) {
     let blocks = secs * 10;
-    let before = rss_mb("VmRSS:") - scene_mb(&x);
-    let mut set = skim_set();
+    let before = rss_mb("VmRSS:") - scene_mb(x);
+    let mut set = make_set();
     let mut events = Vec::new();
     let mut sent = 0usize;
-    let mut done = [0usize; 9];
-    // delay of every block of every band: (when it came, seconds late)
-    let mut late: Vec<(f64, f64)> = Vec::with_capacity(9 * blocks);
+    let mut done = vec![0usize; x.len()];
+    let mut late: Vec<(f64, f64)> = Vec::with_capacity(x.len() * blocks);
     let mut decoders: Vec<(f64, usize)> = Vec::new();
-    let mut lowest_budget = MAX_TRACKS;
+    let mut lowest_budget = set.status().budget;
     let (cpu0, start) = (cpu_s(), Instant::now());
     while done.iter().any(|&d| d < blocks) {
         let now = start.elapsed().as_secs_f64();
         while sent < blocks && (sent + 1) as f64 * 0.1 <= now {
             for (k, v) in x.iter().enumerate() {
-                let n = BANDS[k].2 as usize / 10;
+                let n = rates[k] as usize / 10;
                 set.push(k, &v[sent * n..(sent + 1) * n]).unwrap();
             }
             sent += 1;
@@ -155,7 +165,9 @@ fn real_time(tag: &str, counts: &[usize; 9]) {
         let at = start.elapsed().as_secs_f64();
         let status = set.status();
         lowest_budget = lowest_budget.min(status.budget);
-        decoders.push((at, status.bands.iter().map(|b| b.decoded).sum()));
+        let used = status.bands.iter().map(|b| b.decoded).sum();
+        assert!(used <= status.budget);
+        decoders.push((at, used));
         for (k, b) in status.bands.iter().enumerate() {
             let now_done = sent - (b.queued_s * 10.0).round() as usize;
             for i in done[k]..now_done {
@@ -194,7 +206,7 @@ fn real_time(tag: &str, counts: &[usize; 9]) {
         count(&events, |e| matches!(e, LiveEvent::Opened { .. })),
         count(&events, |e| matches!(e, LiveEvent::Closed { .. })),
         count(&events, |e| matches!(e, LiveEvent::Skipped { .. })),
-        rss_mb("VmRSS:") - scene_mb(&x),
+        rss_mb("VmRSS:") - scene_mb(x),
         before,
     );
 }
@@ -209,6 +221,41 @@ fn k1_o1_stations_spread_over_nine_bands() {
 #[ignore = "measurement"]
 fn k1_o1_a_contest_on_one_band() {
     real_time("contest", &CONTEST);
+}
+
+/// Uses the three recordings written by the exclusive RTTY capacity benchmark.
+#[test]
+#[ignore = "measurement; set SKIM_RTTY_IQ_DIR to the three-band fixture directory"]
+fn rtty_contest_on_three_bands() {
+    use cw_iq::iqfile::IqReader;
+    use cw_skim::SkimFile;
+    use std::fmt::Write as _;
+
+    let dir = std::env::var("SKIM_RTTY_IQ_DIR").unwrap();
+    let secs = env("SKIM_SECS", 27);
+    let mut file = String::from("mode = \"rtty\"\nmax_tracks = 1536\n");
+    let mut rates = Vec::new();
+    let mut samples = Vec::new();
+    for center in [7_030_000, 14_100_000, 21_100_000] {
+        let path = Path::new(&dir).join(format!("rtty-{center}.wav"));
+        let mut reader = IqReader::open(&path).unwrap();
+        let rate = reader.meta().sample_rate;
+        let mut frames = Vec::new();
+        let wanted = secs * rate as usize;
+        assert_eq!(reader.read(&mut frames, wanted).unwrap(), wanted);
+        samples.push(frames);
+        rates.push(rate);
+        writeln!(
+            file,
+            "\n[[band]]\nname = \"b{center}\"\ncenter_hz = {center}\nsample_rate = {rate}"
+        )
+        .unwrap();
+    }
+    let cfg = SkimFile::parse(&file).unwrap().set_config();
+    assert!(cfg.rtty);
+    measure("rtty", secs, &samples, &rates, move || {
+        SkimSet::new_rtty(cfg).unwrap()
+    });
 }
 
 /// P1: an hour of band time, the scene of 60 s again and again, as fast as the machine can.

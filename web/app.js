@@ -17,6 +17,7 @@ import { KeyRuns, drawBar, WIDTH_S as KEYBAR_S } from './keybar.js';
 import { Transcript, diffText, dimMeanText, MARKING, markingName, UNREADABLE_BELOW } from './transcript.js';
 import { TncPort } from './tnc.js';
 import { Waterfall } from './waterfall.js';
+import { REPEAT_AFTER_MS, REPEAT_MS } from './waterfall-back.js';
 import { BAND_HZ, HERE_HZ, khzFixed, narrowestSpan, viewAround, viewName } from './zoom.js';
 import { LOOKS, PRESETS, styleOf } from './waterfall-looks.js';
 import { SPEED_MIN, SPEED_MAX, SPEED_DEFAULT, SPEED_DEFAULT_V, resolveClick } from './waterfall-levels.js';
@@ -34,7 +35,7 @@ import { SpotsLink, spotsNode, spotsRadio } from './spots.js';
 import { RigLink, operatorTransmits, planTune, audioToRf, radioJson, radioToneOfRf, khzText as rigKhzText, STALE_AFTER_S, DEFAULT_PITCH_HZ, FREQ_MIN_HZ, FREQ_MAX_HZ } from './rig.js';
 import { parseThreshold, parseNumberText, settleNumber, normalizeBridgeBase, oneOf, storageWorks, validDxCall } from './settings.js';
 import { Usage, usageWanted } from './usage.js';
-import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, unixAt, awayBetween, Outage, AUDIO_RATE as SDR_RATE } from './sdr.js';
+import { SdrLink, parseDial, dialText, dialForClick, LISTEN_TONE_HZ, unixAt, awayBetween, Outage, AUDIO_RATE as SDR_RATE, lostText, LostWatch } from './sdr.js';
 import { BAR, BAR_STEPS } from './bar-plan.js';
 import { WidePanel, FOLLOW_AVAILABLE } from './waterfall-wide.js';
 
@@ -344,6 +345,7 @@ function applyLanguage(lang) {
   for (const el of document.querySelectorAll('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria));
   for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
   syncSegmented(); // the labels of the button groups
+  syncWfBack();
   app.learnView?.render();
   app.quizView?.render();
   app.stationsView?.render();
@@ -817,7 +819,12 @@ function syncRadarNone() {
 
 function setState(state) {
   app.state = state;
+  if (state === 'starting') app.wf?.backLive(); // a stopped waterfall runs again with a new session (FUNC8.5)
   syncRadarNone();
+  if (app.wf?.stopped) {
+    app.wf.dirty = true; // the mark of a stopped picture says whether the decoder runs
+    syncWfBack();
+  }
   if (state === 'idle') app.transcript?.closeAll(); // the rows that were still open are finished: they are told
   // T59.2: a window of Ctrl+Shift+B left open to the end of the run is saved with what was typed (the worker still has its session)
   if (state === 'stopping') saveMarkDialog();
@@ -1192,6 +1199,9 @@ function onWorkerMessage(m) {
     case 'zoomed':
       if (app.wf) app.wf.fine.made(m);
       break;
+    case 'pasts':
+      if (app.wf) app.wf.pasts(m);
+      break;
     case 'tracks':
       app.tracks = m.hz; // the confirmed tracks seen in the spectrum (T39.67)
       break;
@@ -1209,7 +1219,7 @@ function onWorkerMessage(m) {
       if (app.recording) saveRecording(m.full);
       break;
     case 'clock':
-      receiverIsBack(m.t, m.unix);
+      receiverIsBack(m.t, m.unix, m.late);
       break;
     case 'journalfull':
       warnJournalFull(m.size);
@@ -1369,7 +1379,7 @@ function themeColors() {
   const v = (n) => cs.getPropertyValue(n).trim();
   const night = document.documentElement.dataset.theme === 'night';
   // the labels stand on a dark backing: white in every palette, amber at night (as `Theme::wf_label`)
-  return { panel: v('--bg-panel'), dim: v('--text-dim'), error: v('--error'), alarm: v('--mycall-fg'), text: v('--text'), label: night ? '#e0a872' : '#ffffff', ink: v('--bg-window'), ok: v('--ok'), night, group_window: v('--group-window'), group_prepare: v('--group-prepare'), group_watch: v('--group-watch'), group_outside: v('--group-outside') };
+  return { panel: v('--bg-panel'), dim: v('--text-dim'), error: v('--error'), alarm: v('--mycall-fg'), text: v('--text'), label: night ? '#e0a872' : '#ffffff', ink: v('--bg-window'), ok: v('--ok'), night, warn: v('--warn'), group_window: v('--group-window'), group_prepare: v('--group-prepare'), group_watch: v('--group-watch'), group_outside: v('--group-outside') };
 }
 
 /** Chooses the span of the picture by the select of the Appearance tab (the quick choice on the picture uses the same). */
@@ -1416,9 +1426,93 @@ function syncWfQuick() {
   tellWfView([lo, hi], zoomed ? said : null);
 }
 
+/** Shows the buttons of the stopped picture (FUNC8.5) and tells a screen reader, once, that it stands and that it runs again. */
+function syncWfBack() {
+  if (!app.wf) return;
+  const stopped = app.wf.stopped;
+  const focused = document.activeElement;
+  $('wf-pause').hidden = stopped;
+  for (const id of ['wf-live', 'wf-older', 'wf-newer']) $(id).hidden = !stopped;
+  // at the oldest column that can be made "Earlier" goes out; it keeps the focus, as − and +
+  $('wf-older').setAttribute('aria-disabled', String(stopped && !app.wf.canGoBack()));
+  // the two buttons say the step they make; the words stay for the tooltip and a screen reader
+  if (stopped) {
+    const secs = app.wf.stepS();
+    for (const [id, sign, words] of [['wf-older', '\u2212', 'wf_back_older'], ['wf-newer', '+', 'wf_back_newer']]) {
+      const label = `${sign}${secs} s`;
+      const name = `${t(words)} (${label})`;
+      if ($(id).textContent !== label) $(id).textContent = label;
+      $(id).title = name;
+      $(id).setAttribute('aria-label', name);
+    }
+    const mark = app.wf.pastPlate?.short ? app.wf.pastPlate.sentence : '';
+    if ($('wf-back-mark').textContent !== mark) $('wf-back-mark').textContent = mark;
+  }
+  $('wf-panel').classList.toggle('stopped', stopped);
+  document.querySelector('.wf-bar').classList.toggle('stopped', stopped);
+  // the focus does not go away with its button
+  if (stopped && focused === $('wf-pause')) $('wf-live').focus({ preventScroll: true });
+  else if (!stopped && ['wf-live', 'wf-older', 'wf-newer'].some((id) => focused === $(id))) $('wf-pause').focus({ preventScroll: true });
+  const words = !stopped ? 'wf_back_sr_live' : app.wf.running() ? 'wf_back_sr_stopped' : 'wf_back_sr_still';
+  if (stopped !== wfTold.stopped || (stopped && words !== wfTold.words)) {
+    wfTold.stopped = stopped;
+    wfTold.words = words;
+    $('wf-back-sr').textContent = t(words);
+  }
+}
+
+/**
+ * "Earlier" (`older` 1) or "Later" (-1): a step when it is pressed, and more while it is held (the pointer, or Space or Enter on the button): after
+ * `REPEAT_AFTER_MS` and then every `REPEAT_MS`, never before the picture of the step before stands, until it is released, the pointer leaves it,
+ * the oldest picture or the present is reached.
+ */
+function heldStep(button, older) {
+  let timer = 0;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = 0;
+  };
+  const step = () => {
+    if (!app.wf?.stopped || button.getAttribute('aria-disabled') === 'true') return false;
+    app.wf.backStep(older);
+    return true;
+  };
+  const again = () => {
+    if (!app.wf?.pastWhole()) timer = setTimeout(again, 20);
+    else if (step()) timer = setTimeout(again, REPEAT_MS);
+  };
+  const start = () => {
+    stop();
+    if (step()) timer = setTimeout(again, REPEAT_AFTER_MS);
+  };
+  button.addEventListener('pointerdown', (e) => {
+    if (e.button === 0) start();
+  });
+  // (a finger keeps its events on the button that it began on: whether it has left is asked of its place)
+  button.addEventListener('pointermove', (e) => {
+    const r = button.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) stop();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave', 'blur']) button.addEventListener(type, stop);
+  button.addEventListener('contextmenu', (e) => e.preventDefault()); // a long touch is a held button
+  for (const type of ['keydown', 'keyup']) {
+    button.addEventListener(type, (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (type === 'keyup') stop();
+      else if (!e.repeat) start();
+    });
+  }
+  // a click without a pointer or a key: a screen reader
+  button.addEventListener('click', (e) => {
+    if (e.detail === 0) step();
+  });
+}
+
 /** How long the view has to rest before a screen reader hears it, ms: a gesture is many views. */
 const WF_REST_MS = 700;
-const wfTold = { view: '', timer: 0 };
+const wfTold = { view: '', timer: 0, stopped: false };
 
 /** Tells a screen reader the range that is seen (`said`) when the view rests, and after the zoom the span that is back (`null`). */
 function tellWfView(view, said) {
@@ -1456,12 +1550,20 @@ function setupWaterfall(geometry) {
   renderBar();
   app.wf.onView = syncWfQuick;
   app.wf.onZoomAsk = (ask) => app.worker?.postMessage({ type: 'zoom', ...ask });
+  app.wf.onPastAsk = (ask) => app.worker?.postMessage({ type: 'past', ...ask });
+  app.wf.onBack = syncWfBack;
+  app.wf.pastMarkText = (age) => t('wf_back_mark', age);
+  app.wf.awayS = (at) => ageOf(at) - (app.stats.streamTime - at);
+  app.wf.pastThenText = (hz) => t('wf_back_then', rigKhzText(hz));
+  app.wf.pastStillText = () => t('wf_back_still');
+  app.wf.running = () => app.state !== 'idle';
+  app.wf.dialNow = dialNow;
   app.wf.zoomTone = () => {
     if (rttySelected()) return boundedNumber('rtty-center', 2210);
     return $('mode-select').value === 'multi' ? null : readNumber('freq-input', 600);
   };
   app.wf.setSpan($('wf-span').value);
-  app.wf.tips = { view: () => t('wf_view_tip'), back: (hz) => t('wf_back_to', Math.round(hz)) };
+  app.wf.tips = { view: () => `${t('wf_view_tip')}\n${t('wf_back_tip')}`, back: (hz) => t('wf_back_to', Math.round(hz)) };
   app.wf.outOfRange = () => t('wf_out_of_range');
   app.wf.lettersWanted = wfLettersWanted;
   app.wf.onLettersAsk = (ask, number) => app.worker?.postMessage({ type: 'letters', ask, number });
@@ -1479,15 +1581,19 @@ function setupWaterfall(geometry) {
   applyWfLook();
   app.wf.onClick = (frac) => {
     // RTTY: the click puts the mark tone there, as in MMTTY (no snapping, the program does the same)
-    if (rttySelected()) tuneRtty({ mark: Math.round(geometry.hz_at_left + frac * geometry.hz_span) });
-    else if (app.wf.outsideRange(geometry.hz_at_left + frac * geometry.hz_span)) {
+    // on a stopped picture the tone of the click is the one that the station has now (FUNC8.5); on the live one it is the tone of the click itself
+    const seen = geometry.hz_at_left + frac * geometry.hz_span;
+    const hz = app.wf.toneNow(seen);
+    if (hz === null) noteToneRefused();
+    else if (rttySelected()) tuneRtty({ mark: Math.round(hz) });
+    else if (app.wf.outsideRange(hz)) {
       // the dimmed part (outside 200-3500 Hz): the tuning stays and the status bar says so, as in the program
       noteToneRefused();
     } else {
       // a confirmed track within 30 Hz takes the click; a station out of reach is only mentioned, the click tunes where it was made (T39.67)
-      const at = clickTarget(geometry.hz_at_left + frac * geometry.hz_span);
+      const at = clickTarget(hz);
       if (at.kind === 'snapped') onWaterfallClick(at.hz);
-      else tuneRequest({ kind: 'click', frac }).then(onWaterfallClick);
+      else tuneRequest({ kind: 'click', frac: hz === seen ? frac : (hz - geometry.hz_at_left) / geometry.hz_span }).then(onWaterfallClick);
     }
   };
   // a click on the label of a station of the queue chooses it (M66, T66.4); another label leaves the click to the tuning
@@ -1595,11 +1701,26 @@ function rigNote(text) {
 
 /** The label of an axis tick in radio kHz (`decimals`: of a zoomed view), or null (the audio label stays): while the QRG is old or a tuning waits, never an old RF axis. */
 function rigAxisLabel(hz, decimals) {
+  const label = (at) => {
+    const f = audioToRf(at.state, hz, at.conv);
+    return f === null ? null : decimals ? khzFixed(f, decimals) : rigKhzText(f);
+  };
+  // a stopped picture has the frequencies of its own time (FUNC8.5), whatever the radio does now
+  if (app.wf?.past) {
+    const then = $('rig-axis').checked || app.sdrRun ? app.wf.dialThen() : null;
+    return then ? label(then) : null;
+  }
   if ((!$('rig-axis').checked && !app.sdrRun) || rigState.pending) return null;
   const r = rigReading();
   if (!r || r.ageS > 2) return null;
-  const f = audioToRf(r.state, hz, rigConvention());
-  return f === null ? null : decimals ? khzFixed(f, decimals) : rigKhzText(f);
+  return label({ state: r.state, conv: rigConvention() });
+}
+
+/** The reading of the radio now as the log of the stopped waterfall takes it (FUNC8.5): undefined while a tuning from here waits. */
+function dialNow() {
+  if (rigState.pending) return undefined;
+  const r = rigReading();
+  return r && r.ageS <= 2 ? { state: { freq_hz: r.state.freq_hz, mode: r.state.mode }, conv: rigConvention() } : null;
 }
 
 /**
@@ -1636,6 +1757,7 @@ function renderRig() {
   void sdrFollowStep();
   syncTx();
   syncDial();
+  app.wf?.noteDial();
   app.cq?.step();
   syncSpots();
   const text = rigStatusText();
@@ -1678,8 +1800,8 @@ function applyRig() {
  * nothing is sent. The radio is set through the bridge; on the read-back the page's tones move by the step and the decoder
  * takes the same step (`shift`), so that no channel is closed and the cards stay (the program does the same).
  */
-async function tuneRadioHere(hz) {
-  if (app.sdrRun && !sdrFollows()) return tuneSdrHere(hz);
+async function tuneRadioHere(hz, asked) {
+  if (app.sdrRun && !sdrFollows()) return tuneSdrHere(hz, asked);
   if (rigState.pending) return;
   // with an SDR in front of the radio the click is on the SDR's axis: the tone of the radio's axis that has the same signal
   const radio = radioReading();
@@ -1691,6 +1813,7 @@ async function tuneRadioHere(hz) {
     return;
   }
   const before = radio.state.freq_hz;
+  asked?.();
   rigState.pending = true;
   renderRig();
   try {
@@ -1988,7 +2111,10 @@ function noteToneRefused() {
 
 function initWfMenu() {
   $('wf-menu-listen').addEventListener('click', () => {
-    listenHere(Number($('wf-menu').dataset.hz));
+    const hz = app.wf.toneNow(Number($('wf-menu').dataset.hz));
+    if (hz === null) noteToneRefused();
+    else listenHere(hz);
+    app.wf.backLive(); // a stopped picture runs again, as after a click
     closeWfMenu();
   });
   $('wf-menu-zoom').addEventListener('click', () => {
@@ -1998,7 +2124,8 @@ function initWfMenu() {
   $('wf-menu-tune').addEventListener('click', () => {
     const hz = Number($('wf-menu').dataset.hz);
     closeWfMenu();
-    tuneRadioHere(Math.round(hz));
+    // the live picture is back when the radio or the dial is asked; a refusal of the rules leaves the stopped one
+    tuneRadioHere(Math.round(app.wf.toneNow(hz) ?? hz), () => app.wf.backLive());
   });
   $('wf-menu-cq').addEventListener('click', () => {
     closeWfMenu();
@@ -2017,7 +2144,9 @@ function initWfMenu() {
     if (!$('wf-menu').hidden && !$('wf-menu').contains(e.target)) closeWfMenu();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('wf-menu').hidden) closeWfMenu();
+    if (e.key !== 'Escape' || $('wf-menu').hidden) return;
+    e.preventDefault(); // used here: a stopped waterfall keeps standing
+    closeWfMenu();
   });
 }
 
@@ -4809,6 +4938,7 @@ function seekFile(frame) {
   } else {
     return;
   }
+  app.wf?.backLive(); // a jump in the file is another place in time: the live picture comes back (FUNC8.5)
   renderWavProgress(to, place.total, place.rate);
   renderStatus();
   renderButtons(); // the tip of Start names the new place
@@ -4923,6 +5053,7 @@ function initFileBar() {
 export async function openWavFile(file, xattrFile = null, how = 'auto') {
   if (!file) return;
   // every attempt starts without the offer of the file before: it comes back only for the file that is opened now
+  app.wf?.backLive(); // a file that is opened shows the live picture (FUNC8.5)
   app.iqOffer = null;
   renderIqOffer();
   // an IQ recording is not played: it opens in its own panel (T43.2); a file the IQ reader does not take goes on as audio.
@@ -6184,7 +6315,7 @@ function playsFile() {
 // capture (one signal at the dial: the mode "Receiver" of the program), draws the RF axis from the dial and sets the dial on a click.
 // ---------------------------------------------------------------------------------------------------------------------------
 
-const sdrUi = { link: null, linkBase: null };
+const sdrUi = { link: null, linkBase: null, lostWatch: new LostWatch(), lossy: false };
 
 function sdrWanted() {
   return $('sdr-use').checked;
@@ -6260,7 +6391,10 @@ function sdrStatusText() {
   if (never) return never; // it was not lost: it has never been there
   const name = SDR_LINK_KEY[s.link] ?? SDR_LINK_KEY.connecting;
   let text = t('sdr_status', sdrShownName(), decimalText(s.rate / 1000, 0), t(name)).replace('SDR SDR', 'SDR');
-  if (s.lost_frames > 0) text += ` · ${t('sdr_lost', s.lost_frames)}`;
+  if (s.lost_frames > 0) {
+    text += ` · ${lostText(s.lost_frames, s.rate, commaLang(), t)}`;
+    if (sdrUi.lossy) text += ` · ${t('sdr_lossy')}`;
+  }
   if (s.overload) text += ` · ${t('sdr_overload_tip')}`;
   if (s.ended && typeof s.error === 'string' && s.error) text += ` · ${sdrFaultText(s.error)}`;
   return text;
@@ -6274,8 +6408,11 @@ function renderSdr() {
   const origin = location.origin && location.origin !== 'null' ? location.origin : '<PAGE-ADDRESS>';
   $('sdr-command').textContent = `cw-cli bridge --sdr --allow-origin ${origin}`;
   renderSdrStrip();
+  const state = sdrUi.link?.state;
+  sdrUi.lossy = state ? sdrUi.lostWatch.look(state.holes ?? 0, state.audio_end / SDR_RATE) : false;
   const text = sdrWanted() ? sdrStatusText() : '';
   if ($('sdr-status').textContent !== text) $('sdr-status').textContent = text;
+  $('sdr-status').title = sdrWanted() && state?.lost_frames > 0 ? t('sdr_lost_tip', state.lost_frames) : '';
   if (app.sdrRun && sdrUi.link?.state?.overload) showWarning(sdrOverload);
   else if (keptTexts.get($('warning-banner')) === sdrOverload) showWarning(null); // (another warning stays)
   renderSdrGain();
@@ -6336,6 +6473,13 @@ function renderSdrStrip() {
   const tone = $('mode-select').value === 'multi' ? null : readNumber('freq-input', 600);
   $('sdr-strip-rf').textContent = tone === null ? '' : t('sdr_rf', String(Math.round(tone)), dialText(run.dial + tone, commaLang()));
   $('sdr-strip-over').textContent = sdrUi.link?.state?.overload ? t('sdr_overload_tip') : '';
+  const s = sdrUi.link?.state;
+  const lost = s && s.lost_frames > 0;
+  $('sdr-strip-lost').textContent = lost ? lostText(s.lost_frames, s.rate, commaLang(), t) : '';
+  $('sdr-strip-lost').title = lost ? t('sdr_lost_tip', s.lost_frames) : '';
+  // written only when it changes, so that a screen reader hears it once
+  const lossy = lost && sdrUi.lossy ? t('sdr_lossy') : '';
+  if ($('sdr-strip-lossy').textContent !== lossy) $('sdr-strip-lossy').textContent = lossy;
 }
 
 /** The dial moves by `d` Hz from the last one asked for (a key that repeats, or two clicks, go on from it, not from the dial the bridge has not moved yet). */
@@ -6473,13 +6617,14 @@ async function setSdrDial(hz) {
 }
 
 /** "Tune radio here" with an SDR: the dial moves so that the signal under the click lands on the listening tone; the decoder's tones follow. */
-async function tuneSdrHere(audioHz) {
+async function tuneSdrHere(audioHz, asked) {
   const run = app.sdrRun;
   const target = dialForClick(run.dial, audioHz);
   if (!(target >= 100000 && target <= 60000000)) {
     rigNote(t('rig_refuse_range'));
     return;
   }
+  asked?.();
   const step = target - run.dial; // the signal at audioHz is at the listening tone (600 Hz) afterwards: the tones move by -(audioHz - tone)
   if (!(await setSdrDial(target))) return;
   run.dial = target;
@@ -6999,6 +7144,7 @@ function ageOf(at) {
 /** While the receiver is away no sound comes, so nothing else asks for the ages again: the lists of the worker, the triangles, the alarm. */
 function outageStep() {
   const away = awayNow();
+  app.wf?.tellAge();
   if (away === app.awayTold) return;
   app.awayTold = away;
   if (app.state === 'running') app.worker?.postMessage({ type: 'away', s: away });
@@ -7009,10 +7155,11 @@ function outageStep() {
  * The receiver of the bridge came back after an outage: the hours follow it from the second `at` on, and a line tells where the text of before ends.
  * No text before it, no line; when nothing was read since the outage before, its line gives way to this one (as the program).
  */
-function receiverIsBack(at, unix) {
+function receiverIsBack(at, unix, late = 0) {
   app.clockPoints.push({ t: at, unix });
   if (app.transcript.isEmpty()) return;
-  const clock = utcClock(at + 1.5); // the point is the middle of the silence, the receiver was back at its end
+  // the hour was told for the middle of the silence, `late` s before `at` when that sound had been fetched already; the receiver was back at its end
+  const clock = new Date((unix - late + 1.5) * 1000).toISOString().slice(11, 19);
   if (app.outageLine) app.transcript.dropIdleDivider(app.outageLine);
   app.outageLine = { t: at, clock, text: t('rx_divider', sdrShownName(), clock), divider: true };
   app.transcript.addMark(app.outageLine);
@@ -7419,6 +7566,7 @@ function updateCompact() {
 }
 
 async function enterCompact() {
+  app.wf?.backLive(); // the small bar has no waterfall to stand still (FUNC8.5)
   const el = compactElements();
   el.bar.hidden = false;
   if ('documentPictureInPicture' in window && window.documentPictureInPicture) {
@@ -7757,8 +7905,31 @@ const SHORTCUT_HANDLERS = {
   wfZoom: (e, typing) => wfViewKey(typing, () => app.wf.zoomStep(e.key === 'ArrowUp' ? 1 : -1)),
   wfMove: (e, typing) => wfViewKey(typing, () => app.wf.moveStep(e.key === 'ArrowRight' ? 1 : -1)),
   wfBack: (e, typing) => wfViewKey(typing, () => app.wf.setZoom(null)),
+  wfStop: (e, typing) => wfViewKey(typing, () => e.repeat || app.wf.backToggle()), // one press is one change
+  wfStep: (e, typing) => wfViewKey(typing || !wfKeysFree(e.target), () => stepByKey(e)),
   textSize: (e) => setTextSize(e.key === '0' ? (TEXT_SIZE_DEFAULT[app.ws] ?? TEXT_SIZE_DEFAULT.ragchew) : app.textSize + (e.key === '-' || e.key === '_' ? -2 : 2)),
 };
+
+/** Whether `Shift` with an arrow is free where the keyboard is: nowhere in particular, on the picture or on the buttons that stop and move it. */
+function wfKeysFree(target) {
+  if (document.getSelection()?.isCollapsed === false) return false; // the keys extend the selected text
+  return target === document.body || target === $('waterfall') || target?.closest?.('.wf-back') != null;
+}
+
+let wfKeyNext = 0; // when a held Shift with an arrow may move the picture again
+
+/** `Shift+↑`: a step earlier (the live picture stops first); `Shift+↓`: a step later. Held, they go on as the held buttons do. */
+function stepByKey(e) {
+  const by = e.key === 'ArrowUp' ? 1 : -1;
+  const now = performance.now();
+  if (e.repeat && (now < wfKeyNext || !app.wf.pastWhole())) return;
+  wfKeyNext = now + (e.repeat ? REPEAT_MS : REPEAT_AFTER_MS);
+  if (!app.wf.stopped) {
+    if (by < 0) return;
+    app.wf.backStop();
+  }
+  app.wf.backStep(by);
+}
 
 /** A key of the zoomed view of the waterfall: passes while a field is edited or the picture is not on the screen. */
 function wfViewKey(typing, act) {
@@ -7880,6 +8051,12 @@ function onKeydown(e) {
   if (e.key === 'Escape' && app.listen && !isTextField(target)) {
     e.preventDefault();
     stopListen();
+    return;
+  }
+  // Esc brings a stopped waterfall back to live (FUNC8.5), the last of all its uses: nothing above took it, no menu or panel used it
+  if (e.key === 'Escape' && !e.defaultPrevented && app.wf?.stopped && $('waterfall').offsetParent !== null && !isTextField(target) && $('wf-menu').hidden) {
+    e.preventDefault();
+    app.wf.backLive();
     return;
   }
   // an open IQ file: the keys of the wide-band view (before the table: the arrows and + - would tune, End would go to the end)
@@ -9247,6 +9424,16 @@ function init() {
   });
   // the quick choice on the picture (T39.12) is the same setting; a change of the span there goes through the select
   for (const b of document.querySelectorAll('#wf-quick button')) b.addEventListener('click', () => chooseWfSpan(b.dataset.span));
+  $('wf-pause').addEventListener('click', () => app.wf?.backStop());
+  heldStep($('wf-older'), 1);
+  heldStep($('wf-newer'), -1);
+  $('wf-live').addEventListener('click', () => app.wf?.backLive());
+  // a key held on the pause button or on "Live" (or still held when the focus comes here from "Later") changes nothing more: one press is one change
+  for (const id of ['wf-pause', 'wf-live']) {
+    $(id).addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+    });
+  }
   for (const [id, closer] of [['wf-out', -1], ['wf-in', 1]]) $(id).addEventListener('click', (e) => e.currentTarget.getAttribute('aria-disabled') !== 'true' && app.wf?.zoomStep(closer));
   syncWfQuick();
   // the direction of the picture: vertical (time down, the default) or horizontal (time to the right; T39.2); display only

@@ -462,3 +462,134 @@ fn short_transmissions_with_the_mark_above_are_read() {
         assert!(squeeze(&texts[0].1).contains(&cq), "{cq}: {texts:?}");
     }
 }
+
+#[test]
+fn the_exclusive_mode_ignores_cw_and_works_without_a_neural_model() {
+    use cw_iq::bandpool::{BandPool, BandStep};
+
+    let secs = 16.0;
+    let sigma = (1e-4f64 / 2.0).sqrt();
+    let mut iq = render_iq(&cw_scene(22, secs, 2, -60_000.0, 25.0));
+    let station = Rtty {
+        offset_hz: 20_000.0,
+        baud: 45.45,
+        snr_db: 26.0,
+        text: long_text(),
+    };
+    rtty_signal(&station, secs, floor_bin(sigma), &mut iq);
+    let cw = run_band(&iq, config(false), RATE as usize / 10);
+    assert!(cw
+        .iter()
+        .any(|e| matches!(e, LiveEvent::Opened { track, .. } if *track < RTTY_ID_BASE)));
+
+    let run = |workers| {
+        let cfg = config(false);
+        let mut band = LiveBand::new_rtty(cfg).unwrap();
+        let mut pool = BandPool::new(workers);
+        let mut events = Vec::new();
+        for frames in iq.chunks(RATE as usize / 10) {
+            pool.step(
+                vec![BandStep {
+                    band: &mut band,
+                    frames,
+                    max_tracks: 32,
+                }],
+                &mut events,
+            )
+            .unwrap();
+        }
+        pool.finish(vec![&mut band], &mut events).unwrap();
+        let events: Vec<_> = events.into_iter().map(|(_, event)| event).collect();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, LiveEvent::Opened { track, .. } if *track >= RTTY_ID_BASE)));
+        assert!(events
+            .iter()
+            .all(|e| !matches!(e, LiveEvent::Opened { track, .. } if *track < RTTY_ID_BASE)));
+        assert!(!rtty_texts(&events).is_empty());
+        rtty_texts(&events)
+    };
+    assert_eq!(run(0), run(2));
+}
+
+/// Two or three RTTY pairs for the tests of the wanted one: each `(offset, peak-to-floor ratio, first second)`.
+fn pairs(secs: f64, stations: &[(f64, f64, f64)]) -> Vec<(f32, f32)> {
+    let sigma = (1e-4f64 / 2.0).sqrt();
+    let fs = f64::from(RATE);
+    let mut iq = noise((secs * fs) as usize, sigma, 4438);
+    for &(offset_hz, snr_db, from_s) in stations {
+        let st = Rtty {
+            offset_hz,
+            baud: 45.45,
+            snr_db,
+            text: long_text(),
+        };
+        let at = (from_s * fs) as usize;
+        rtty_signal(&st, secs - from_s, floor_bin(sigma), &mut iq[at..]);
+    }
+    iq
+}
+
+/// Pushes `iq` into an RTTY-only band of `max_tracks` decoders that wants `wanted`, then takes decoders away until `shed_to` are left
+/// (when given). Returns the offsets in kHz of the pairs decoded at the end and of those that ever got a decoder.
+fn decoded_pairs(
+    iq: &[(f32, f32)],
+    max_tracks: usize,
+    wanted: &[f64],
+    shed_to: Option<usize>,
+) -> (Vec<i64>, Vec<i64>) {
+    let mut cfg = config(false);
+    cfg.max_tracks = max_tracks;
+    let mut band = LiveBand::new_rtty(cfg).unwrap();
+    band.set_wanted(wanted.to_vec());
+    let mut ev = Vec::new();
+    for c in iq.chunks(RATE as usize / 10) {
+        band.push(c, &mut ev).unwrap();
+    }
+    if let Some(n) = shed_to {
+        band.shed_to(n, &mut ev).unwrap();
+    }
+    let khz = |hz: f64| (hz / 1000.0).round() as i64;
+    let mut now: Vec<i64> = band
+        .signals()
+        .iter()
+        .filter(|s| s.decoded)
+        .map(|s| khz(s.bb_hz))
+        .collect();
+    let mut ever: Vec<i64> = ev
+        .iter()
+        .filter_map(|e| match e {
+            LiveEvent::Opened { bb_hz, .. } => Some(khz(*bb_hz)),
+            _ => None,
+        })
+        .collect();
+    now.sort_unstable();
+    ever.sort_unstable();
+    ever.dedup();
+    (now, ever)
+}
+
+/// T44.36: with all decoders busy a wanted pair keeps its own, gets one when it has none, and is not pushed out by a newcomer that is
+/// weaker than all the others.
+#[test]
+fn a_wanted_rtty_pair_keeps_its_decoder_or_gets_one() {
+    let (weak, strong) = (-40_000.0, 20_000.0);
+    let two = pairs(12.0, &[(weak, 28.0, 0.0), (strong, 40.0, 0.0)]);
+    // taken away: the wanted one stays
+    assert_eq!(decoded_pairs(&two, 2, &[], Some(1)).0, [20]);
+    assert_eq!(decoded_pairs(&two, 2, &[weak], Some(1)).0, [-40]);
+    // given out: the wanted one of two waiting pairs gets the only decoder
+    assert_eq!(decoded_pairs(&two, 1, &[], None).0, [20]);
+    assert_eq!(decoded_pairs(&two, 1, &[weak], None).0, [-40]);
+    // a newcomer, clearly stronger than the wanted pair and weaker than the other one
+    let three = pairs(
+        24.0,
+        &[
+            (weak, 26.0, 0.0),
+            (strong, 44.0, 0.0),
+            (60_000.0, 36.0, 10.0),
+        ],
+    );
+    assert_eq!(decoded_pairs(&three, 2, &[], None).1, [-40, 20, 60]);
+    assert_eq!(decoded_pairs(&three, 2, &[weak], None).1, [-40, 20]);
+}

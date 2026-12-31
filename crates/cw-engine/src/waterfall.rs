@@ -5,10 +5,10 @@
 use cw_lang::turns::{FastTurns, FAST_BEFORE_S};
 
 /// First spectrum bin shown (about 203 Hz).
-const FIRST_BIN: usize = 26;
+pub(crate) const FIRST_BIN: usize = 26;
 /// Last spectrum bin shown (about 3992 Hz: the whole band the spectrum row has, so that the RTTY
 /// tones up to 3800 Hz are visible).
-const LAST_BIN: usize = 511;
+pub(crate) const LAST_BIN: usize = 511;
 /// Last spectrum bin of the noise floor (about 3500 Hz, where the picture used to end): the floor
 /// is the median of the bins up to here, so that the anti-alias roll-off above 3.5 kHz does not
 /// lower it and the colours stay what they were when the picture got wider.

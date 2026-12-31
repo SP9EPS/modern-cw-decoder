@@ -2,6 +2,7 @@
 //! session, as the picture does. All arithmetic is `cw_engine::zoom`; here are only the row numbers and the buffers for the messages.
 
 use crate::spectrum::SpectrumRows;
+use cw_engine::waterfall::COLS;
 use cw_engine::zoom::{Piece, Zoomer};
 
 /// The kept sound and the finer rows waiting for the page.
@@ -53,6 +54,16 @@ impl PageZoom {
             .zoomer
             .column(no.max(0.0) as u64, rows.min(64), &mut out)
         {
+            out.clear();
+        }
+        out
+    }
+
+    /// A column of the past as today's picture draws it (FUNC8.5, `cw_engine::zoom::Zoomer::plain`): 486 bins in dB, the loudest of the `rows` rows
+    /// that end with the row `no`. Empty when its sound is gone.
+    pub fn plain(&mut self, no: f64, rows: u32) -> Vec<f32> {
+        let mut out = vec![0.0; COLS];
+        if !self.zoomer.plain(no.max(0.0) as u64, rows, &mut out) {
             out.clear();
         }
         out
@@ -124,5 +135,20 @@ mod tests {
         z.set(0, 0, 0);
         z.feed(&mut spectrum(13, 1));
         assert!(z.take_rows().is_empty());
+    }
+
+    #[test]
+    fn a_column_of_the_past_has_the_bins_of_today_and_needs_its_sound() {
+        let mut z = PageZoom::default();
+        z.feed(&mut spectrum(0, 20));
+        // a 700 Hz tone of 0.1 in the bins 26..=511 of 7.8125 Hz
+        let column = z.plain(16.0, 4);
+        assert_eq!(column.len(), COLS);
+        let tone = (700.0f32 / 7.8125).round() as usize - 26;
+        let top = (0..COLS).max_by(|&a, &b| column[a].total_cmp(&column[b]));
+        assert_eq!(top, Some(tone));
+        for (no, rows) in [(f64::NAN, 1), (16.0, 0), (16.0, 65), (1e18, 1), (900.0, 1)] {
+            assert!(z.plain(no, rows).is_empty(), "{no} {rows}");
+        }
     }
 }

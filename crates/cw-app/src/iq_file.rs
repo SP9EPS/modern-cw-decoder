@@ -337,6 +337,7 @@ pub fn compact_label(open: &IqOpen) -> String {
 impl CwApp {
     /// Opens a described IQ file: a running source stops (the file is not played; the audio waterfall gives way to the panel).
     pub(crate) fn open_iq_file(&mut self, info: IqFileInfo, path: std::path::PathBuf) {
+        self.back_live();
         self.give_up_starts();
         if self.receiving() {
             self.stop();

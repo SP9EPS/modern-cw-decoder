@@ -524,6 +524,37 @@ impl LetterLog {
         highlights: &[Highlight],
         from_s: f64,
     ) -> Vec<PictureLine> {
+        let mut board = std::mem::take(&mut self.board);
+        let lines = self.lines_on(&mut board, view, highlights, (from_s, f64::INFINITY));
+        self.board = board;
+        lines
+    }
+
+    /// The lines of words on a stopped picture that holds the stream times from `from_s` to `to_s` (FUNC8.5): a word that begins after it is
+    /// not there. They have places of their own, which last while the picture stands and leave those of the live one as they are.
+    pub fn lines_past(
+        &mut self,
+        view: &LineView,
+        highlights: &[Highlight],
+        (from_s, to_s): (f64, f64),
+    ) -> Vec<PictureLine> {
+        let (of, mut board) = std::mem::take(&mut self.past);
+        let now = [from_s.to_bits(), to_s.to_bits()];
+        if of != now {
+            board = Board::default();
+        }
+        let lines = self.lines_on(&mut board, view, highlights, (from_s, to_s));
+        self.past = (now, board);
+        lines
+    }
+
+    fn lines_on(
+        &self,
+        board: &mut Board,
+        view: &LineView,
+        highlights: &[Highlight],
+        (from_s, to_s): (f64, f64),
+    ) -> Vec<PictureLine> {
         if !view.is_sane() {
             return Vec::new();
         }
@@ -532,8 +563,9 @@ impl LetterLog {
             let own = own_calls(highlights, channel);
             told.extend(st.told(channel, self.ends.is_open(channel), view, &own, &self.turns));
         }
-        self.board.turn_to(view);
-        let mut new = self.board.keep(told, view.letter_w);
+        told.retain(|w| w.at_s <= to_s);
+        board.turn_to(view);
+        let mut new = board.keep(told, view.letter_w);
         // in the order in which they ended; the stations stand in the order they appeared, and the sort keeps it
         new.sort_by(|a, b| a.ended.known_s.total_cmp(&b.ended.known_s));
         let oldest = self.speed.column(from_s) - LINE_TOP / view.row_h;
@@ -541,11 +573,11 @@ impl LetterLog {
             let own = self.speed.column(w.at_s);
             let now = self.speed.column(w.ended.known_s);
             if own >= oldest {
-                self.board.place(view, w, own, now);
+                board.place(view, w, own, now);
             }
         }
         let look = |channel, stamps: &[f64], kind| self.look(channel, stamps.iter().copied(), kind);
-        (self.board).lines(view.letter_w, &self.speed, oldest, look)
+        board.lines(view.letter_w, &self.speed, oldest, look)
     }
 }
 

@@ -302,8 +302,10 @@ pub struct Strings {
     pub second_opinion_band: &'static str,
     /// Under the list of contests and in the strip of the band mode: the band runs with the area and the contest of its start.
     pub band_profile_old: &'static str,
-    /// In the same places: an RTTY contest is chosen and the band mode reads CW only (the switch "Also decode RTTY" is off).
+    /// In the same places: an RTTY contest is chosen and the band mode reads CW only.
     pub band_rtty_contest: &'static str,
+    /// In the same places: the settings of v0.0.7 had "Also decode RTTY" on, which is gone, and the band mode reads CW.
+    pub band_no_both: &'static str,
     /// Under the switch of the second opinion (and in its tooltip) in the band mode, which has no callsign list, no notes and no N1MM.
     pub second_opinion_band_hint: &'static str,
     /// Template: the language model file is missing (`{}` = path).
@@ -483,6 +485,9 @@ pub struct Strings {
     pub sc_text_size: &'static str,
     pub sc_wf_speed: &'static str,
     pub sc_wf_zoom: &'static str,
+    /// The key that stops the waterfall (FUNC8.5).
+    pub sc_wf_stop: &'static str,
+    pub sc_wf_step: &'static str,
     pub sc_wf_move: &'static str,
     pub sc_wf_back: &'static str,
     /// Settings tab.
@@ -1576,6 +1581,27 @@ pub struct Strings {
     pub wf_seen: &'static str,
     /// The tooltip of the picture (FUNC8): how it is zoomed and moved.
     pub wf_view_tip: &'static str,
+    /// The button that stops the picture (FUNC8.5).
+    pub wf_back_pause: &'static str,
+    /// A quarter of a picture back in time (FUNC8.5).
+    pub wf_back_older: &'static str,
+    /// A quarter of a picture forward in time (FUNC8.5).
+    pub wf_back_newer: &'static str,
+    /// Back to the picture that goes on (FUNC8.5).
+    pub wf_back_live: &'static str,
+    /// The plate on a stopped picture; `{}` is its age, m:ss.
+    pub wf_back_mark: &'static str,
+    /// Where the radio was at the time of a stopped picture, in its mark; `{}` is kHz.
+    pub wf_back_then: &'static str,
+    /// The mark of a stopped picture while the decoder does not run, and what a screen reader hears then.
+    pub wf_back_still: &'static str,
+    pub wf_back_sr_still: &'static str,
+    /// Told once to the screen reader.
+    pub wf_back_sr_stopped: &'static str,
+    /// Told once to the screen reader.
+    pub wf_back_sr_live: &'static str,
+    /// Added to the tooltip of a picture that has a past.
+    pub wf_back_tip: &'static str,
     /// Over the sign of a station at the edge of the picture: what a click does (its tone, Hz).
     pub wf_back_to: &'static str,
     /// Waterfall look and animation text (T39.22).
@@ -2074,7 +2100,12 @@ pub struct Strings {
     pub sdr_link_ended: &'static str,
     /// The empty text area while a receiver is being opened.
     pub sdr_opening: &'static str,
+    /// How long the sound of the receiver was lost, in seconds and in minutes; the number of frames is in the tooltip.
     pub sdr_lost: &'static str,
+    pub sdr_lost_min: &'static str,
+    pub sdr_lost_tip: &'static str,
+    /// Holes come so often that callsigns are missing from the list.
+    pub sdr_lossy: &'static str,
     pub sdr_rf: &'static str,
     pub sdr_rec: &'static str,
     pub sdr_rec_stop: &'static str,
@@ -2089,17 +2120,26 @@ pub struct Strings {
     pub sdr_mode_band: &'static str,
     pub sdr_mode_tip: &'static str,
     pub sdr_max_tracks: &'static str,
-    pub sdr_rtty: &'static str,
-    pub sdr_rtty_tip: &'static str,
+    /// On hover over the number of decoders of the band mode: the automatic number of this computer and the largest one.
+    pub sdr_max_tracks_tip: &'static str,
     pub band_centre: &'static str,
     pub band_centre_tip: &'static str,
     pub band_status: &'static str,
+    /// In the status row of the band mode while the program has fewer decoders than the settings ask for, with their number.
+    pub band_slow: &'static str,
+    /// What the line above says on hover: the number asked for and the number in force.
+    pub band_slow_tip: &'static str,
     /// What a zoomed picture of the band shows: two radio frequencies and the width, kHz.
     pub band_seen: &'static str,
     /// Over the sign of the station that is heard at the edge of the picture of the band: what a click does (its radio frequency, kHz).
     pub band_back_to: &'static str,
     pub band_listening: &'static str,
     pub band_listen_stop: &'static str,
+    /// The listened station drifted out of the filter: where it is now, and the button that goes after it.
+    pub band_moved: &'static str,
+    pub band_follow: &'static str,
+    /// Beside the line in the picture of the band where sound is missing: for how long.
+    pub band_away: &'static str,
     pub band_click_tip: &'static str,
     pub band_volume: &'static str,
     pub band_empty: &'static str,
@@ -2113,7 +2153,6 @@ pub struct Strings {
     pub band_state_decoding: &'static str,
     pub band_state_ended: &'static str,
     pub band_state_skipped: &'static str,
-    pub band_state_shed: &'static str,
     pub band_state_broken: &'static str,
 }
 
@@ -2563,6 +2602,7 @@ impl Strings {
             ("second_opinion_band".to_string(), self.second_opinion_band),
             ("band_profile_old".to_string(), self.band_profile_old),
             ("band_rtty_contest".to_string(), self.band_rtty_contest),
+            ("band_no_both".to_string(), self.band_no_both),
             (
                 "second_opinion_band_hint".to_string(),
                 self.second_opinion_band_hint,
@@ -2682,6 +2722,8 @@ impl Strings {
             ("sc_text_size".to_string(), self.sc_text_size),
             ("sc_wf_speed".to_string(), self.sc_wf_speed),
             ("sc_wf_zoom".to_string(), self.sc_wf_zoom),
+            ("sc_wf_stop".to_string(), self.sc_wf_stop),
+            ("sc_wf_step".to_string(), self.sc_wf_step),
             ("sc_wf_move".to_string(), self.sc_wf_move),
             ("sc_wf_back".to_string(), self.sc_wf_back),
             ("tab_audio".to_string(), self.tab_audio),
@@ -3382,6 +3424,9 @@ impl Strings {
             ("sdr_link_ended".to_string(), self.sdr_link_ended),
             ("sdr_opening".to_string(), self.sdr_opening),
             ("sdr_lost".to_string(), self.sdr_lost),
+            ("sdr_lost_min".to_string(), self.sdr_lost_min),
+            ("sdr_lost_tip".to_string(), self.sdr_lost_tip),
+            ("sdr_lossy".to_string(), self.sdr_lossy),
             ("sdr_rf".to_string(), self.sdr_rf),
             ("sdr_rec".to_string(), self.sdr_rec),
             ("sdr_rec_stop".to_string(), self.sdr_rec_stop),
@@ -3395,15 +3440,19 @@ impl Strings {
             ("sdr_mode_band".to_string(), self.sdr_mode_band),
             ("sdr_mode_tip".to_string(), self.sdr_mode_tip),
             ("sdr_max_tracks".to_string(), self.sdr_max_tracks),
-            ("sdr_rtty".to_string(), self.sdr_rtty),
-            ("sdr_rtty_tip".to_string(), self.sdr_rtty_tip),
+            ("sdr_max_tracks_tip".to_string(), self.sdr_max_tracks_tip),
             ("band_centre".to_string(), self.band_centre),
             ("band_centre_tip".to_string(), self.band_centre_tip),
             ("band_status".to_string(), self.band_status),
+            ("band_slow".to_string(), self.band_slow),
+            ("band_slow_tip".to_string(), self.band_slow_tip),
             ("band_seen".to_string(), self.band_seen),
             ("band_back_to".to_string(), self.band_back_to),
             ("band_listening".to_string(), self.band_listening),
             ("band_listen_stop".to_string(), self.band_listen_stop),
+            ("band_moved".to_string(), self.band_moved),
+            ("band_follow".to_string(), self.band_follow),
+            ("band_away".to_string(), self.band_away),
             ("band_click_tip".to_string(), self.band_click_tip),
             ("band_volume".to_string(), self.band_volume),
             ("band_empty".to_string(), self.band_empty),
@@ -3419,7 +3468,6 @@ impl Strings {
             ("band_state_decoding".to_string(), self.band_state_decoding),
             ("band_state_ended".to_string(), self.band_state_ended),
             ("band_state_skipped".to_string(), self.band_state_skipped),
-            ("band_state_shed".to_string(), self.band_state_shed),
             ("band_state_broken".to_string(), self.band_state_broken),
             ("listen_only".to_string(), self.listen_only),
             ("bar_stopped".to_string(), self.bar_stopped),
@@ -3725,6 +3773,17 @@ impl Strings {
             ("wf_speed_tip".to_string(), self.wf_speed_tip),
             ("wf_seen".to_string(), self.wf_seen),
             ("wf_view_tip".to_string(), self.wf_view_tip),
+            ("wf_back_pause".to_string(), self.wf_back_pause),
+            ("wf_back_older".to_string(), self.wf_back_older),
+            ("wf_back_newer".to_string(), self.wf_back_newer),
+            ("wf_back_live".to_string(), self.wf_back_live),
+            ("wf_back_mark".to_string(), self.wf_back_mark),
+            ("wf_back_then".to_string(), self.wf_back_then),
+            ("wf_back_still".to_string(), self.wf_back_still),
+            ("wf_back_sr_still".to_string(), self.wf_back_sr_still),
+            ("wf_back_sr_stopped".to_string(), self.wf_back_sr_stopped),
+            ("wf_back_sr_live".to_string(), self.wf_back_sr_live),
+            ("wf_back_tip".to_string(), self.wf_back_tip),
             ("wf_back_to".to_string(), self.wf_back_to),
             ("wf_bloom_label".to_string(), self.wf_bloom_label),
             ("wf_edge_label".to_string(), self.wf_edge_label),

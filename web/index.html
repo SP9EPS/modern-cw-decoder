@@ -112,6 +112,8 @@
     <span id="sdr-strip-note" class="warn-text" role="status"></span>
     <span id="sdr-strip-rf"></span>
     <span id="sdr-strip-over" class="warn-text"></span>
+    <span id="sdr-strip-lost" class="warn-text"></span>
+    <span id="sdr-strip-lossy" class="warn-text" role="status"></span>
     <span id="sdr-strip-refused" class="warn-text" role="status"></span>
   </div>
   <div id="update-banner" class="banner warn" role="status" hidden>
@@ -139,6 +141,15 @@
         <button type="button" id="wf-out" class="wf-panel-btn" data-i18n-aria="wide_zf_out" title="" aria-label="">−</button>
         <button type="button" id="wf-in" class="wf-panel-btn" data-i18n-aria="wide_zf_in" title="" aria-label="">+</button>
       </div>
+      <!-- the picture stopped and moved back in time (FUNC8.5): the pause button, and while it stands "earlier", "later" and "live" -->
+      <div class="wf-back">
+        <button type="button" id="wf-pause" class="wf-panel-btn" data-i18n-aria="wf_back_pause" data-i18n-title="wf_back_pause" title="" aria-label=""><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg></button>
+        <button type="button" id="wf-live" class="wf-panel-btn" data-i18n="wf_back_live" hidden>Na żywo</button>
+        <button type="button" id="wf-older" class="wf-panel-btn" hidden></button>
+        <button type="button" id="wf-newer" class="wf-panel-btn" hidden></button>
+      </div>
+      <span id="wf-back-sr" class="visually-hidden" aria-live="polite"></span>
+      <span id="wf-back-mark" class="visually-hidden"></span>
       <span id="wf-seen" class="wf-seen" aria-hidden="true"></span>
       <span id="wf-seen-sr" class="visually-hidden" aria-live="polite"></span>
       <button type="button" id="wf-panel-btn" class="wf-panel-btn" aria-expanded="false" aria-controls="wf-settings" data-i18n="wf_panel_button" data-i18n-title="wf_panel_tip" title="">Wygląd</button>

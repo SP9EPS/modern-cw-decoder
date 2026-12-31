@@ -138,20 +138,64 @@ fn the_sender_never_waits_for_a_client_that_does_not_read() {
 }
 
 #[test]
-fn a_burst_over_the_client_queue_disconnects_that_client() {
+fn a_burst_reaches_a_client_that_reads_whole_and_in_order() {
+    let s = SpotServer::start(ServerConfig {
+        port: 0,
+        step: Duration::from_millis(5),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let mut c = login(&s, "W1AW");
+    assert!(wait_for(Duration::from_secs(2), || s.stats().logged_in == 1));
+    let lines: Vec<String> = (0..300).map(|n| format!("DX de {n:03}\r\n")).collect();
+    for l in &lines {
+        assert!(s.publish(l));
+    }
+    let want = lines.concat();
+    let got = read_until(&mut c, Duration::from_secs(5), |g| g.len() >= want.len());
+    assert_eq!(String::from_utf8_lossy(&got), want);
+    let st = s.stats();
+    assert_eq!(
+        (st.logged_in, st.dropped_slow, st.dropped_queue),
+        (1, 0, 0),
+        "{st:?}"
+    );
+}
+
+#[test]
+fn a_client_that_never_reads_is_disconnected_and_another_gets_its_lines_meanwhile() {
     let s = SpotServer::start(ServerConfig {
         spots_per_minute: 10_000_000,
-        client_queue_lines: 8,
-        step: Duration::from_millis(200),
+        step: Duration::from_millis(1),
         ..cfg()
     })
     .unwrap();
-    let _c = login(&s, "W1AW");
-    assert!(wait_for(Duration::from_secs(2), || s.stats().logged_in == 1));
-    for _ in 0..50 {
-        s.publish(LINE);
+    let _silent = login(&s, "W1AW"); // never reads again
+    let mut reader = login(&s, "K1ABC");
+    assert!(wait_for(Duration::from_secs(2), || s.stats().logged_in == 2));
+    // long lines, so that the buffers of the system are full sooner
+    let line = format!("DX de {}\r\n", "x".repeat(150));
+    let t0 = Instant::now();
+    let mut received = 0;
+    let mut buf = [0u8; 65536];
+    while t0.elapsed() < Duration::from_secs(60) && s.stats().dropped_slow == 0 {
+        for _ in 0..16 {
+            s.publish(&line);
+        }
+        if let Ok(n) = reader.read(&mut buf) {
+            received += n;
+        }
     }
-    assert!(wait_for(Duration::from_secs(3), || s.stats().dropped_slow == 1));
+    let st = s.stats();
+    assert_eq!(st.dropped_slow, 1, "{st:?}");
+    assert!(received > 0);
+    // the reader is still there and gets what comes after
+    assert!(wait_for(Duration::from_secs(2), || s.stats().logged_in == 1));
+    assert!(s.publish(LINE));
+    let got = read_until(&mut reader, Duration::from_secs(10), |g| {
+        contains(g, "W1AW")
+    });
+    assert!(contains(&got, LINE));
 }
 
 #[test]
@@ -242,7 +286,7 @@ fn login_retry(s: &SpotServer) -> TcpStream {
 }
 
 #[test]
-fn the_spots_per_minute_limit_drops_the_rest_and_counts_them() {
+fn lines_above_the_spots_per_minute_limit_wait_and_are_not_dropped() {
     let s = SpotServer::start(ServerConfig {
         spots_per_minute: 5,
         ..cfg()
@@ -257,7 +301,8 @@ fn the_spots_per_minute_limit_drops_the_rest_and_counts_them() {
         g.len() >= 12 * LINE.len()
     });
     assert_eq!(got.len(), 5 * LINE.len());
-    assert!(wait_for(Duration::from_secs(2), || s.stats().dropped_rate == 7));
+    let st = s.stats();
+    assert_eq!((st.dropped_queue, st.clients), (0, 1), "{st:?}");
 }
 
 #[test]

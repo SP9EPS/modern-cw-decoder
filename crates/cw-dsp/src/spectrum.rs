@@ -87,6 +87,23 @@ impl SpectrumAnalyzer {
             let v = self.ring[((start + n as u64) % SPEC_FFT as u64) as usize];
             self.work[n] = Complex::new(v * self.window[n], 0.0);
         }
+        self.transform();
+        on_row(self.next_row, &self.power);
+        self.next_row += 1;
+    }
+
+    /// The power of the one row that a window of [`SPEC_FFT`] samples makes, as [`SpectrumAnalyzer::process`] gives it for the same samples, bit for
+    /// bit. Takes nothing from the stream of `process` and gives it nothing: the rows of the past are made with it (FUNC8.5).
+    pub fn window_power(&mut self, samples: &[f32; SPEC_FFT]) -> &[f32] {
+        for ((w, &v), &h) in self.work.iter_mut().zip(samples).zip(&self.window) {
+            *w = Complex::new(v * h, 0.0);
+        }
+        self.transform();
+        &self.power
+    }
+
+    /// Transforms the windowed sound in `work` into `power`.
+    fn transform(&mut self) {
         self.fft
             .process_with_scratch(&mut self.work, &mut self.scratch);
         for (k, p) in self.power.iter_mut().enumerate() {
@@ -97,8 +114,6 @@ impl SpectrumAnalyzer {
             }
             *p = v;
         }
-        on_row(self.next_row, &self.power);
-        self.next_row += 1;
     }
 }
 
@@ -154,6 +169,27 @@ mod tests {
             *a += b;
         }
         assert_eq!(rows(&x, false), rows(&x, true));
+    }
+
+    /// The window function gives the rows of the stream bit for bit, and leaves the stream as it was.
+    #[test]
+    fn a_window_gives_the_row_of_the_stream() {
+        let mut x = noise(0.3, 6000, 9);
+        for (a, b) in x.iter_mut().zip(tone(700.0, 0.2, 6000)) {
+            *a += b;
+        }
+        let want = rows(&x, false);
+        let mut a = SpectrumAnalyzer::new();
+        let mut got = Vec::new();
+        let mut cb = |_: u64, p: &[f32]| got.push(p.to_vec());
+        a.process(&x[..3000], &mut cb);
+        for (r, row) in &want {
+            let from = SPEC_HOP * *r as usize;
+            let window: &[f32; SPEC_FFT] = x[from..from + SPEC_FFT].try_into().unwrap();
+            assert_eq!(a.window_power(window), row.as_slice(), "row {r}");
+        }
+        a.process(&x[3000..], &mut cb);
+        assert_eq!(got, want.into_iter().map(|(_, p)| p).collect::<Vec<_>>());
     }
 
     #[test]

@@ -1077,6 +1077,9 @@ pub struct QsoBank {
     /// The channels that closed and when (stream time): their cards stay for [`CLOSED_KEEP_S`] seconds, dimmed, and a callsign
     /// no longer goes to them (RC-4).
     closed: std::collections::BTreeMap<u32, f64>,
+    /// The stream time of the last letter of each channel that the cards read (spaces are not letters; a letter that waits for the second
+    /// opinion counts only if the final text has it), for the age of a closed card (T44.44).
+    last_letter: std::collections::BTreeMap<u32, f64>,
     /// A channel that took over the card of one that closed (its station came back on a new channel id): old id to new id, so that a
     /// selection or a callsign that still names the old id finds the card.
     aliases: std::collections::BTreeMap<u32, u32>,
@@ -1263,6 +1266,7 @@ impl QsoBank {
             channels: std::collections::BTreeMap::new(),
             freqs: self.freqs.clone(),
             closed: std::collections::BTreeMap::new(),
+            last_letter: std::collections::BTreeMap::new(),
             aliases: std::collections::BTreeMap::new(),
             left_before: 0,
             gone_before: 0,
@@ -1526,6 +1530,7 @@ impl QsoBank {
             self.channels.clear();
             self.auto_channels.clear();
             self.closed.clear();
+            self.last_letter.clear();
             self.aliases.clear();
         }
         self.collect = on;
@@ -1650,6 +1655,9 @@ impl QsoBank {
             return;
         }
         self.list.heard(channel, ch.time_s);
+        if !waits && ch.token != cw_core::token::SPACE {
+            self.read_letter(channel, ch.time_s);
+        }
         let hz = self.freqs.get(&channel).copied();
         if ch.token != cw_core::token::SPACE && self.one_tone.letter(channel, hz) {
             self.main.tell(CardTold::NextStation);
@@ -1669,6 +1677,8 @@ impl QsoBank {
                         self.auto_channels.insert(channel, a);
                     }
                     self.closed.remove(&old);
+                    // the channel counts its own letters
+                    self.last_letter.remove(&old);
                     if let Some(told) = self.tone_calls.remove(&old) {
                         let now = self.tone_calls.remove(&channel);
                         let now = now.map_or_else(|| told.clone(), |now| now.after(&told));
@@ -1710,6 +1720,11 @@ impl QsoBank {
     ) {
         self.main.judged(channel, t, chars, calls);
         let id = self.resolve(channel);
+        for ch in chars {
+            if ch.token != cw_core::token::SPACE && !ch.is_word_cut() {
+                self.read_letter(id, ch.time_s);
+            }
+        }
         for c in calls {
             if self.list.has_place(c) {
                 self.list.add(id, c);
@@ -1718,6 +1733,12 @@ impl QsoBank {
         if let Some(m) = self.channels.get_mut(&id) {
             m.judged(channel, t, chars, calls);
         }
+    }
+
+    /// The cards of `channel` read a letter of the second `t_s`; an older one, which comes late, changes nothing.
+    fn read_letter(&mut self, channel: u32, t_s: f64) {
+        let last = self.last_letter.entry(channel).or_insert(t_s);
+        *last = last.max(t_s);
     }
 
     /// The closed channel whose card `channel` takes over with its first character (RC-4): the nearest one within [`REOPEN_HZ`], none of a
@@ -1788,6 +1809,7 @@ impl QsoBank {
     /// Forgets a closed channel and its card.
     fn forget_channel(&mut self, c: u32) {
         self.closed.remove(&c);
+        self.last_letter.remove(&c);
         self.channels.remove(&c);
         self.auto_channels.remove(&c);
         self.tone_calls.remove(&c);
@@ -1796,10 +1818,16 @@ impl QsoBank {
         self.aliases.retain(|old, new| *old != c && *new != c);
     }
 
-    /// How long ago (stream seconds) the channel closed, `None` while it is open or unknown: the card of a closed channel is
-    /// drawn dimmed with its age.
+    /// How long ago (stream seconds) the last letter of a closed channel was heard, `None` while it is open or unknown: the card
+    /// of a closed channel is drawn dimmed with this age. The closing, which comes later, counts only when no letter of the channel
+    /// is known; the card still leaves the list [`CLOSED_KEEP_S`] after the closing.
     pub fn closed_for(&self, channel: u32) -> Option<f64> {
-        self.closed.get(&channel).map(|t| (self.now_s - t).max(0.0))
+        let closed = self.closed.get(&channel)?;
+        let heard = self
+            .last_letter
+            .get(&channel)
+            .map_or(*closed, |t| t.min(*closed));
+        Some((self.now_s - heard).max(0.0))
     }
 
     /// A channel closed.
@@ -4598,9 +4626,57 @@ mod tests {
         b.end_channel(1);
         b.tick(41.0);
         assert_eq!(b.channel_cards(None).len(), 1, "dimmed, still there");
-        assert!(b.closed_for(1).is_some_and(|a| a < 5.0));
+        // the age is that of the last letter, at 31.2 s (T44.44), not of the closing
+        assert!(b.closed_for(1).is_some_and(|a| (a - 9.8).abs() < 1e-9));
         b.tick(41.0 + CLOSED_KEEP_S + 1.0);
         assert!(b.channel_cards(None).is_empty());
+    }
+
+    /// T44.44: the age of a closed card counts from its last letter, not from the closing; the card leaves the list when it did before.
+    #[test]
+    fn the_age_of_a_closed_card_counts_from_its_last_letter() {
+        let mut b = QsoBank::new(ExchangeFormat::RstZone, "SP9XYZ");
+        b.set_per_channel(true);
+        b.set_channel_freq(0, 600.0);
+        let letters = encode("DL1ABC").unwrap();
+        for (i, t) in letters.iter().enumerate() {
+            let at = 10.0 - 0.1 * (letters.len() - 1 - i) as f64;
+            b.push(0, &DecodedChar::new(*t, at, 0.9));
+        }
+        // a space is not a letter
+        b.push(0, &DecodedChar::new(SPACE, 18.0, 0.9));
+        b.tick(25.0);
+        b.end_channel(0);
+        b.tick(30.0);
+        assert!((b.closed_for(0).unwrap() - 20.0).abs() < 1e-9);
+        assert!((b.channel_cards(None)[0].closed_for.unwrap() - 20.0).abs() < 1e-9);
+        // it leaves the list CLOSED_KEEP_S after the closing
+        b.tick(25.0 + CLOSED_KEEP_S);
+        assert_eq!(b.channel_cards(None).len(), 1);
+        b.tick(25.0 + CLOSED_KEEP_S + 0.1);
+        assert!(b.channel_cards(None).is_empty());
+
+        // a channel that takes the card over counts its own letters
+        b.set_channel_freq(1, 700.0);
+        b.push(1, &DecodedChar::new(letters[0], 100.0, 0.9));
+        b.tick(101.0);
+        b.end_channel(1);
+        b.set_channel_freq(2, 702.0);
+        b.push(2, &DecodedChar::new(letters[0], 130.0, 0.9));
+        b.tick(150.0);
+        b.end_channel(2);
+        b.tick(151.0);
+        assert!((b.closed_for(2).unwrap() - 21.0).abs() < 1e-9);
+
+        // a letter that waits for the second opinion counts only if the final text has it
+        b.set_channel_freq(3, 900.0);
+        b.push(3, &DecodedChar::new(letters[0], 200.0, 0.9));
+        b.hear(3, &DecodedChar::new(letters[0], 208.0, 0.9), true);
+        b.tick(210.0);
+        b.end_channel(3);
+        assert!((b.closed_for(3).unwrap() - 10.0).abs() < 1e-9);
+        b.final_text(3, 210.0, &[DecodedChar::new(letters[0], 205.0, 0.9)], &[]);
+        assert!((b.closed_for(3).unwrap() - 5.0).abs() < 1e-9);
     }
 
     #[test]

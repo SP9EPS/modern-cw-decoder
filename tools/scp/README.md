@@ -23,7 +23,7 @@ Replacing `databases/MASTER.SCP` changes context decoding and the `mycall`/`call
 archive of the Reverse Beacon Network (it downloads nothing; the rules are at the top of the script, the format in `docs/scp.md`):
 
 ```
-python3 tools/scp/active.py FOLDER_OF_ZIPS databases/MASTER.SCP databases/active-calls.txt --first 20261015 --last 20261125
+python3 tools/scp/active.py FOLDER_OF_ZIPS databases/MASTER.SCP databases/active-calls.txt --first 20251214 --last 20261125
 ```
 
 It changes decoding as well: commit the new file on its own.

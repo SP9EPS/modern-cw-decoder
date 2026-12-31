@@ -55,6 +55,7 @@
   "role_cq"
  ],
  "de": [
+  "wf_back_live",
   "sap_q_back",
   "start",
   "col_text",
@@ -222,6 +223,8 @@
   "mg_stop"
  ],
  "nl": [
+  "wf_back_live",
+  "wf_back_newer",
   "zone_hint",
   "iq_src_header",
   "start",

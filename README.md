@@ -45,6 +45,22 @@ See [Learn](#learn-practise-reading-cw-on-the-live-band).
 
 Most titles lead to the description in the manual.
 
+**New in version 0.0.8**
+
+- **[Callsigns in ordinary contacts](guide/how-it-reads.md#on-ordinary-traffic).** The list of callsigns now comes from a whole year of
+  reception reports: it has 41,018 callsigns that contest programs do not know, instead of 11,230, and 6105 of them are written with a
+  stroke (`EA8/SP9XYZ`, `SP9XYZ/P`). A callsign that stands on the border of two parts of the text waits until it has been heard
+  whole. One that no list knows is remembered, too, once it has been read well. On seven further days of real traffic, which we had
+  not used to build this, the callsign of the station was right in **84.3%** of the places instead of 80.8%.
+- **[Go back in time on the waterfall](guide/features.md#zooming-the-waterfall).** Missed a callsign? Stop the picture with the pause
+  button or the T key and drag it back, up to about four minutes. The decoder goes on meanwhile, and one click brings you back to now.
+- **[Many more signals at once](guide/sdr.md#three-ways-to-use-it)** (desktop app, an SDR in **Band** mode). Instead of 32 decoders the
+  program now uses 32, 128 or 256 by itself, depending on the processor, and by hand you can choose up to twice as many (512 at most).
+  On a recording of half an hour of a crowded CW contest band 256 decoders read 1.5 times as many different callsigns as 32 decoders.
+  A band as full as that needs a fast processor; when the computer cannot keep up, the program lowers the number and says so.
+- **CW or RTTY in Band mode.** You choose what is decoded. The switch **Also decode RTTY**, which read both at once, is gone.
+- **Spots wait for the logger.** Everything above 60 spots a minute used to be dropped; now they wait their turn, up to 300 a minute.
+
 **New in version 0.0.7**
 
 - **[Zoom the waterfall](guide/features.md#zooming-the-waterfall).** Hold Ctrl and turn the wheel over two stations that are
@@ -220,6 +236,9 @@ Version 0.0.7 also knows the callsigns of ordinary traffic and remembers those g
 station each, 59 hours from seven other days without contests, the callsign of this station was right in **79.5%** of the places
 where it stands in the text, whole or damaged. In version 0.0.6 it was 67.4%.
 
+Version 0.0.8 has a list of callsigns from a whole year, waits for the rest of a word before it cuts the text, and remembers callsigns
+that no list knows. Seven more days, 1872 recordings, 57 hours: **84.3%** of the places right, 80.8% with the rules of version 0.0.7.
+
 ### On simulated signals
 
 One hard test, the same for all three: random contest texts with noise, fading, static crashes, hand
@@ -260,6 +279,7 @@ value before. For mistakes and for time a minus is the gain.
 | **Glued words.** `OK1XYZ5NN14` is split into `OK1XYZ 5NN14`. | calling stations read, of 2890: 2094&nbsp;→&nbsp;**2100** | +0.3% | real recordings |
 | **Callsigns of ordinary traffic.** 11,230 callsigns that contest programs do not know, and how often each of them is on the air. | places with the callsign of the station right: 70.4%&nbsp;→&nbsp;**76.0%** | +5.6&nbsp;points | real recordings |
 | **Callsigns given in the conversation.** One that comes again is more likely, a bad copy of it becomes the callsign that was given, and one that a slow hand has cut (`SP 9XYZ`) is one word again. | places with the callsign of the station right: 76.5%&nbsp;→&nbsp;**79.5%** | +3.0&nbsp;points | real recordings |
+| **A year of callsigns, and words heard whole.** 41,018 callsigns that contest programs do not know; the last word of a part waits for the rest; a callsign of no list is remembered. | places with the callsign of the station right: 80.8%&nbsp;→&nbsp;**84.3%** | +3.5&nbsp;points | real recordings |
 | **A station close beside yours** is taken out of the sound before the second opinion reads. | wrong characters where both send at once, 8 to 35 Hz apart: 5921&nbsp;→&nbsp;**1460** | −75% | simulated |
 | **Second opinion in conversations.** It knows how radio amateurs talk, and it also reads what was sent with a straight key or a bug, where the spaces are often wrong. | wrong characters, sent by hand: 8.44%&nbsp;→&nbsp;**2.43%** | −71% | simulated |
 | | wrong characters, sent with a keyer: 2.24%&nbsp;→&nbsp;**0.29%** | −87% | simulated |
@@ -358,7 +378,7 @@ cable) and can also decode WAV files: drag one onto the window.
 archive contains the app, the command-line tool `cw-cli.exe`, the model and the data
 files. You can also [build it yourself](guide/building.md).
 
-**No SDR? Take `modern-cw-decoder-<version>-windows-x64.zip`** and skip the table (`<version>` is the number of the release, for example 0.0.7).
+**No SDR? Take `modern-cw-decoder-<version>-windows-x64.zip`** and skip the table (`<version>` is the number of the release, for example 0.0.8).
 
 | You have an SDR and want | File |
 |---|---|
@@ -694,7 +714,7 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md), including how to fix a translation.
 - **Reverse Beacon Network** ([reversebeacon.net](https://www.reversebeacon.net)): RBN
   data was used in developing the decoder, for evaluating and tuning it on real band
   recordings. The list of callsigns of ordinary traffic (`databases/active-calls.txt`) was
-  made from its spots of 15 October to 25 November 2026.
+  made from its spots of 14 December 2025 to 25 November 2026.
 - **cty.dat** country files by AD1C (licence in `databases/cty-LICENSE.txt`).
 - **SCOWL** English word list (levels up to 60; Kevin Atkinson and the sources named in the licence; modified, see the header) for the word bonus of "Revise as it goes" (licence in `databases/scowl-LICENSE.txt`, shipped next to the list).
 - Built with [Rust](https://www.rust-lang.org), [tract](https://github.com/sonos/tract),

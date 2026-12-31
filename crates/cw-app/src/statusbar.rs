@@ -245,7 +245,8 @@ impl CwApp {
 
     /// Whether a neural decoder reads CW ([`CwApp::decoder_shown`]): the context works with no other one.
     pub(crate) fn neural_shown(&self) -> bool {
-        matches!(self.decoder_shown(), DecoderKind::Neural { .. })
+        (!self.band_shown() || !self.band_ui.rtty)
+            && matches!(self.decoder_shown(), DecoderKind::Neural { .. })
     }
 
     /// "AFC on" or "AFC off" in CW; `None` in RTTY, whose receiver has no AFC, and in the band mode, which follows every signal by itself.
@@ -600,7 +601,9 @@ impl CwApp {
                     .on_hover_text(format!("{}\n{e}", txt().decoder_failed_note));
                 crate::topbar::bar_gap(ui);
             }
-            if self.rtty_receives() && !self.band_shown() {
+            if self.band_shown() && self.band_ui.rtty {
+                ui.label(txt().mode_rtty);
+            } else if self.rtty_receives() && !self.band_shown() {
                 ui.label(self.rtty_status());
             } else {
                 ui.label(fill(

@@ -65,9 +65,33 @@ impl ZoomPicture {
         no
     }
 
+    /// The levels of a column of the past from the kept sound (`cw_engine::zoom::Zoomer::plain`).
+    pub fn plain(&mut self, no: u64, rows: u32, out: &mut [f32]) -> bool {
+        self.zoomer.plain(no, rows, out)
+    }
+
+    /// Whether the sound of so many rows up to the row `no` is still kept.
+    pub fn kept(&self, no: u64, rows: u32) -> bool {
+        self.zoomer.sound.has_rows(no, rows)
+    }
+
+    /// Gives back what the columns of the past were made with.
+    pub fn forget_plain(&mut self) {
+        self.zoomer.forget_plain();
+    }
+
     /// The piece that the picture shows, `None` when nobody is zoomed in.
     pub fn piece(&self) -> Option<Piece> {
         self.piece
+    }
+
+    /// The finer levels of the made column of the number `seq`.
+    #[cfg(test)]
+    pub(crate) fn made_column(&self, seq: u64) -> Option<&[f32]> {
+        let at = (seq % ROWS as u64) as usize;
+        let cols = self.piece?.cols as usize;
+        let made = self.made.get(at)?;
+        (made.seq == seq && made.done).then(|| &self.db[at * cols..(at + 1) * cols])
     }
 
     /// Changes with every column that is made.
@@ -147,6 +171,9 @@ impl ZoomPicture {
                     )
                 });
                 *v = kept.unwrap_or_else(|| {
+                    if !col.made {
+                        return f32::NAN; // nothing to show yet: the ground
+                    }
                     // today's level where it has the same colour on the finer scale
                     let db = between(col.db, COARSE, hz).unwrap_or(col.db[0]);
                     lo + (db - scale.0) / scale.1 * span
@@ -210,11 +237,15 @@ impl ZoomPicture {
             if horizontal {
                 let column = cells[ROWS - 1 - age..].iter_mut().step_by(ROWS);
                 for (o, &v) in column.zip(db) {
-                    *o = colour(v);
+                    if !v.is_nan() {
+                        *o = colour(v);
+                    }
                 }
             } else {
                 for (o, &v) in cells[age * cols..].iter_mut().zip(db) {
-                    *o = colour(v);
+                    if !v.is_nan() {
+                        *o = colour(v);
+                    }
                 }
             }
         }
@@ -318,6 +349,36 @@ pub struct ViewState {
     pub(crate) said: String,
     /// Since when the tooltip of the picture is shown in this visit of the pointer, s.
     pub(crate) tip_since: Option<f64>,
+    /// The stopped picture in the texture: its newest column and the count of its changes (FUNC8.5).
+    pub(crate) drawn_past: Option<(u64, u64)>,
+    /// Where the radio was for the rows of the waterfall (FUNC8.5).
+    pub(crate) dial_log: crate::wf_dial::DialLog,
+    /// The button of the stopped picture that is held down.
+    pub(crate) hold: Option<crate::wf_back::Hold>,
+    /// The column a drag along time started from.
+    pub(crate) time_drag: Option<u64>,
+    /// Where a drag was pressed whose direction is not chosen yet: along time it has not gone far enough.
+    time_wait: Option<egui::Pos2>,
+    /// A drag let go before it began: the click that the picture takes at this place.
+    pub(crate) tap: Option<egui::Pos2>,
+    /// That drag began on the live picture.
+    pub(crate) drag_began_live: bool,
+    /// A drag along time is on: where it started.
+    time_from: Option<egui::Pos2>,
+    /// The pause button.
+    pub(crate) back_button: Option<egui::Id>,
+    /// The focus goes to "Live": the pause button had it.
+    pub(crate) focus_live: bool,
+    /// The same for the pause button, when the live picture comes back by a button that goes.
+    pub(crate) focus_pause: bool,
+    /// A run has ended since the program started: without a worker the stopped picture then ages no more.
+    pub(crate) run_over: bool,
+    /// The buttons that stop and move the picture, as last drawn.
+    pub(crate) back_ids: Vec<egui::Id>,
+    /// When a held `Shift` with an arrow may move the picture again, seconds.
+    pub(crate) key_next_s: f64,
+    /// The screen reader has heard of a stopped picture.
+    pub(crate) back_told: bool,
 }
 
 impl ViewState {
@@ -439,6 +500,12 @@ pub(crate) trait Zoomable {
     fn hz_at(&self, frac: f32) -> f64;
     /// What goes with the view.
     fn view_state(&mut self) -> &mut ViewState;
+    /// Whether the picture can be stopped and moved back in time (FUNC8.5).
+    fn has_past(&self) -> bool {
+        false
+    }
+    /// A drag along time: `older` is how far the pointer has gone from where it was pressed, in pictures, towards the past.
+    fn drag_time(&mut self, _start: bool, _older: f64) {}
 
     /// One step closer (`1`) or out (`-1`): about `heard`, the station that is heard, when it is in the picture, else about the middle.
     fn step_zoom(&mut self, closer: i32, heard: Option<f64>) {
@@ -549,15 +616,60 @@ pub(crate) trait Zoomable {
                 return;
             }
         }
+        if resp.drag_stopped() {
+            // let go before the drag along time began: a click where the pointer was pressed
+            let at = ui.input(|i| i.pointer.latest_pos());
+            let wait = self.view_state().time_wait.take().filter(|_| !marks);
+            if let Some((from, at)) = wait.zip(at) {
+                if (at - from).length() < TIME_DRAG_PT {
+                    self.view_state().tap = Some(from);
+                }
+            }
+        }
         if marks || !resp.dragged_by(egui::PointerButton::Primary) {
-            self.view_state().held_hz = None;
+            let state = self.view_state();
+            state.held_hz = None;
+            state.time_from = None;
+            state.time_wait = None;
             return;
         }
         let view = self.seen();
         if resp.drag_started() {
             let from = ui.input(|i| i.pointer.press_origin());
-            let held = from.map(|p| self.hz_at(frac(p)));
-            self.view_state().held_hz = held;
+            let state = self.view_state();
+            state.held_hz = None;
+            state.time_from = None;
+            state.time_wait = from;
+        }
+        // The direction is chosen once: along the frequency as soon as the drag is one, along time only [`TIME_DRAG_PT`] from the press (FUNC8.5)
+        let mut starting = false;
+        let wait = self.view_state().time_wait;
+        if let Some((from, at)) = wait.zip(resp.interact_pointer_pos()) {
+            let d = at - from;
+            let (time, hz) = if horizontal { (d.x, d.y) } else { (d.y, d.x) };
+            let along_time = self.has_past() && time.abs() > hz.abs();
+            if along_time && d.length() < TIME_DRAG_PT {
+                return;
+            }
+            let held = (!along_time).then(|| self.hz_at(frac(from)));
+            let state = self.view_state();
+            state.time_wait = None;
+            state.time_from = along_time.then_some(from);
+            state.held_hz = held;
+            starting = along_time;
+        }
+        if let Some(from) = self.view_state().time_from {
+            if let Some(at) = resp.interact_pointer_pos() {
+                // the picture follows the pointer: the past lies below the vertical one and left of the horizontal one
+                let older = if horizontal {
+                    (at.x - from.x) / pic.width().max(1.0)
+                } else {
+                    (from.y - at.y) / pic.height().max(1.0)
+                };
+                self.drag_time(starting, f64::from(older));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            return;
         }
         if let (Some(held), Some(at)) = (self.view_state().held_hz, resp.interact_pointer_pos()) {
             self.show(self.limits().pan(view, held - self.hz_at(frac(at))));
@@ -586,7 +698,18 @@ impl Zoomable for CwApp {
     fn view_state(&mut self) -> &mut ViewState {
         &mut self.wf_view
     }
+
+    fn has_past(&self) -> bool {
+        true
+    }
+
+    fn drag_time(&mut self, start: bool, older: f64) {
+        self.back_drag(start, older);
+    }
 }
+
+/// How far from the press a drag of the mouse along time begins, points: a shorter one is a click.
+const TIME_DRAG_PT: f32 = 12.0;
 
 /// The tooltip of the button − (`-1`) or +: what it does and its key, which the list of the shortcuts names first in every language (`Ctrl+↑/↓`).
 fn button_tip(tip: &str, closer: i32) -> String {
@@ -678,9 +801,18 @@ impl CwApp {
         let view = self.shown_view();
         let levels = (self.extra.wf_range_db, self.extra.wf_auto);
         let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_secs_f64(SLICE_S);
+        // the stopped picture first: its columns are what the finer picture is made over
+        if self.follow_back(deadline) {
+            ctx.request_repaint();
+        }
         let state = &mut self.state;
-        if state.zoomed.follow(view, &state.waterfall, levels, || {
-            start.elapsed().as_secs_f64() > SLICE_S
+        let history = state
+            .past
+            .as_deref()
+            .map_or(&state.waterfall, |p| &p.history);
+        if state.zoomed.follow(view, history, levels, || {
+            std::time::Instant::now() > deadline
         }) {
             ctx.request_repaint();
         }
@@ -733,6 +865,7 @@ impl CwApp {
             .is_some_and(|was| was != rtty)
         {
             self.wf_view.zoom = None;
+            self.back_live();
         }
         let from = std::mem::replace(&mut self.wf_view.followed_hz, self.freq_hz);
         let heard = self.heard_channel();
@@ -831,26 +964,26 @@ impl CwApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::Settings;
     use crate::settings_ui::Setting;
     use egui::{pos2, vec2, Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 
-    const WINDOW: Vec2 = Vec2::new(900.0, 326.0);
+    pub(crate) const WINDOW: Vec2 = Vec2::new(900.0, 326.0);
 
     /// The waterfall in a window of its own, driven by events.
-    struct Bench {
-        app: CwApp,
-        ctx: egui::Context,
-        time: f64,
-        shapes: Vec<egui::epaint::ClippedShape>,
-        cursor: egui::CursorIcon,
-        tree: Option<egui::accesskit::TreeUpdate>,
+    pub(crate) struct Bench {
+        pub(crate) app: CwApp,
+        pub(crate) ctx: egui::Context,
+        pub(crate) time: f64,
+        pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
+        pub(crate) cursor: egui::CursorIcon,
+        pub(crate) tree: Option<egui::accesskit::TreeUpdate>,
     }
 
     impl Bench {
-        fn new(name: &str) -> Bench {
+        pub(crate) fn new(name: &str) -> Bench {
             let dir =
                 cw_testkit::temp_dir().join(format!("cw-app-zoom-{name}-{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
@@ -872,11 +1005,11 @@ mod tests {
             b
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        pub(crate) fn frame(&mut self, events: Vec<Event>) {
             self.frame_with(events, Modifiers::NONE);
         }
 
-        fn frame_with(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
+        pub(crate) fn frame_with(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
             self.time += 0.016;
             events.insert(0, Event::ModifiersChanged(modifiers));
             let input = egui::RawInput {
@@ -894,7 +1027,7 @@ mod tests {
         }
 
         /// One frame of the window with a key pressed: the shortcuts, then the waterfall where it has the place.
-        fn press(&mut self, key: Key, modifiers: Modifiers) {
+        pub(crate) fn press(&mut self, key: Key, modifiers: Modifiers) {
             for events in [
                 vec![Event::Key {
                     key,
@@ -903,7 +1036,14 @@ mod tests {
                     repeat: false,
                     modifiers,
                 }],
-                vec![],
+                // (and let go, as a keyboard does: a second press is then no repeat)
+                vec![Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                }],
             ] {
                 self.time += 0.016;
                 let input = egui::RawInput {
@@ -924,7 +1064,7 @@ mod tests {
         }
 
         /// The texts of the last frame that hold `part`, with their places.
-        fn texts(&self, part: &str) -> Vec<(String, Rect)> {
+        pub(crate) fn texts(&self, part: &str) -> Vec<(String, Rect)> {
             self.shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
@@ -947,7 +1087,7 @@ mod tests {
         }
 
         /// A station that is heard at `hz`.
-        fn station(&mut self, channel: u32, hz: f64) {
+        pub(crate) fn station(&mut self, channel: u32, hz: f64) {
             self.app.state.apply(cw_engine::EngineEvent::ChannelOpened {
                 channel,
                 freq_hz: hz,
@@ -957,7 +1097,7 @@ mod tests {
             c.expect("the channel").wpm = Some(26.0);
         }
 
-        fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool) {
+        pub(crate) fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool) {
             self.frame(vec![
                 Event::PointerMoved(at),
                 Event::PointerButton {
@@ -969,14 +1109,14 @@ mod tests {
             ]);
         }
 
-        fn click(&mut self, at: Pos2) {
+        pub(crate) fn click(&mut self, at: Pos2) {
             self.button(at, PointerButton::Primary, true);
             self.button(at, PointerButton::Primary, false);
             // no double click
             self.time += 1.0;
         }
 
-        fn drag(&mut self, from: Pos2, to: Pos2) {
+        pub(crate) fn drag(&mut self, from: Pos2, to: Pos2) {
             self.button(from, PointerButton::Primary, true);
             for k in 1..=8 {
                 self.frame(vec![Event::PointerMoved(
@@ -987,7 +1127,7 @@ mod tests {
             self.time += 1.0;
         }
 
-        fn wheel(&mut self, at: Pos2, delta: Vec2, modifiers: Modifiers) {
+        pub(crate) fn wheel(&mut self, at: Pos2, delta: Vec2, modifiers: Modifiers) {
             self.frame_with(
                 vec![
                     Event::PointerMoved(at),
@@ -1010,14 +1150,25 @@ mod tests {
     }
 
     /// `seconds` of sound with tones that are keyed on for half a second and off for half a second, as the rows that the engine gives.
-    fn play(app: &mut CwApp, tones: &[f64], seconds: f64) {
+    pub(crate) fn play(app: &mut CwApp, tones: &[f64], seconds: f64) {
         for ev in rows_of(tones, seconds) {
             app.state.apply(ev);
         }
     }
 
     /// The rows of `play`.
-    fn rows_of(tones: &[f64], seconds: f64) -> Vec<cw_engine::EngineEvent> {
+    pub(crate) fn rows_of(tones: &[f64], seconds: f64) -> Vec<cw_engine::EngineEvent> {
+        let mut events = events_of(tones, seconds, |t| t.fract() < 0.5);
+        events.retain(|ev| matches!(ev, cw_engine::EngineEvent::Spectrum { .. }));
+        events
+    }
+
+    /// Everything the engine says about `tones` keyed by `key` (stream time, s): the rows and what it reads.
+    pub(crate) fn events_of(
+        tones: &[f64],
+        seconds: f64,
+        key: impl Fn(f64) -> bool,
+    ) -> Vec<cw_engine::EngineEvent> {
         let cfg = cw_engine::EngineConfig {
             rtty: None,
             sample_rate: 8000,
@@ -1033,7 +1184,7 @@ mod tests {
         let sound: Vec<f32> = (0..(seconds * 8000.0) as usize)
             .map(|i| {
                 let t = i as f64 / 8000.0;
-                let on = if t.fract() < 0.5 { 0.1 } else { 0.0 };
+                let on = if key(t) { 0.1 } else { 0.0 };
                 let tone: f64 = tones
                     .iter()
                     .map(|hz| (std::f64::consts::TAU * hz * t).sin())
@@ -1043,7 +1194,6 @@ mod tests {
             .collect();
         let mut events = Vec::new();
         engine.push_audio(&sound, &mut events);
-        events.retain(|ev| matches!(ev, cw_engine::EngineEvent::Spectrum { .. }));
         events
     }
 
@@ -1121,7 +1271,13 @@ mod tests {
             }
             b.app.wf_view.zoom = Some(View::new(600.0, 800.0));
             b.frame(vec![]);
-            let (from, to) = (pos2(500.0, 100.0), pos2(420.0, 60.0));
+            // mostly along the frequency: a drag that runs mostly along time moves the picture in time (FUNC8.5)
+            let from = pos2(500.0, 100.0);
+            let to = if horizontal {
+                pos2(480.0, 60.0)
+            } else {
+                pos2(420.0, 60.0)
+            };
             let before = b.app.shown_view();
             b.drag(from, to);
             let after = b.app.shown_view();

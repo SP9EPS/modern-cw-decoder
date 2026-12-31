@@ -82,7 +82,10 @@ export class MagnifyUi {
     this.open = true;
     const head = this.head();
     if (this.ownTone === null) this.ownTone = this.d.tone().on;
-    if (!this.sel && head !== null) this.sel = startNotBefore(defaultAround(head, Number(this.d.tuningHz())), this.oldest(), head);
+    // (in a stopped picture, FUNC8.5, the first rectangle stands at its newest edge)
+    const seen = head === null ? null : head - (this.d.wf()?.pastAgeS?.() ?? 0);
+    // (of a picture older than the kept sound there is none: it would stand somewhere else than what is looked at)
+    if (!this.sel && head !== null && seen > this.oldest()) this.sel = startNotBefore(defaultAround(seen, Number(this.d.tuningHz())), this.oldest(), head);
     this.sync();
     this.render();
     // T61.2: the panel takes the focus (a dialog that does not is not announced by a screen reader and Tab goes on at the top of the

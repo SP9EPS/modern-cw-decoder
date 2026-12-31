@@ -2853,6 +2853,12 @@ mod tests {
         let json = s.take_letters().unwrap();
         let all = [of("SP9ABC", "own"), of("DE", "plain"), of("DL1XYZ", "call")];
         assert_eq!(words(&json), all);
+        // a picture stopped before the words began has none of them; running again it has them all (FUNC8.5)
+        let stopped = LETTERS.replacen('{', r#"{"past":[0.0,0.0],"#, 1);
+        s.set_letters(&stopped).unwrap();
+        assert_eq!(s.take_letters().as_deref(), Some("[]"));
+        s.set_letters(LETTERS).unwrap();
+        assert_eq!(s.take_letters(), Some(json.clone()));
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         // the tone of 750 Hz is in the middle of the picture, and the letters lie on it
         assert!((v[0]["y"].as_f64().unwrap() - 55.5).abs() < 1e-6);

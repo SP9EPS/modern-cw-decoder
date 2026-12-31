@@ -2301,6 +2301,28 @@ mod tests {
         );
     }
 
+    /// T44.44: the age that the page writes for a closed card counts from its last letter, also across an outage of the receiver ("2 min ago").
+    #[test]
+    fn a_closed_card_is_as_old_as_its_last_letter_also_across_an_outage() {
+        let format = ExchangeFormat::RstZone;
+        let mut c = Cards::new(Workspace::Contest, format, None, "", None, None);
+        c.set_per_channel(true);
+        c.set_channel_freq(0, 600.0);
+        type_on(&mut c, 0, "DL1ABC", 9.5);
+        c.on_tick(25.0);
+        c.on_closed(0);
+        c.on_tick(30.0);
+        let mut clock = StreamClock::new(1000.0);
+        // the sound stood at 12.5 s for 120 s
+        clock.set(12.5, 1132.5);
+        c.set_clock(Some(clock));
+        let v: serde_json::Value = serde_json::from_str(&c.json(30.0)).unwrap();
+        let age = v["exchange"]["channels"][0]["closed_for"].as_f64().unwrap();
+        // the page rounds to minutes from 60 s on (`ageText` of radar.js): 2 min
+        assert!((90.0..150.0).contains(&age), "{age}");
+        assert!((age - 140.0).abs() < 0.2, "{age}");
+    }
+
     #[test]
     fn with_the_switch_on_every_channel_has_its_own_card_and_off_leaves_the_json_as_it_was() {
         let say = |c: &mut Cards, ch: u32, t0: f64, text: &str| {

@@ -77,7 +77,7 @@ try {
     await page.mouse.move(at(0.5).x, at(0.5).y);
     await drawn(page);
     const look = () => page.evaluate(() => [getComputedStyle(window.__cw.wf.canvas).cursor, window.__cw.wf.canvas.title]);
-    check(`${way}: the tooltip of the picture says how it is zoomed and moved`, JSON.stringify(await look()) === JSON.stringify(['crosshair', 'Ctrl+kółko: przybliża. Przeciągnięcie: przesuwa.']), JSON.stringify(await look()));
+    check(`${way}: the tooltip of the picture says how it is zoomed and moved`, JSON.stringify(await look()) === JSON.stringify(['crosshair', 'Ctrl+kółko: przybliża. Przeciągnięcie: przesuwa.\nPrzeciągnięcie wzdłuż czasu: cofa obraz.']), JSON.stringify(await look()));
     await page.mouse.move(sign.x, sign.y);
     await drawn(page);
     check(`${way}: over the sign a hand and where a click goes`, JSON.stringify(await look()) === JSON.stringify(['pointer', 'Wróć do 504 Hz']), JSON.stringify(await look()));
@@ -172,11 +172,11 @@ try {
     const out = async (id) => (await page.getAttribute(id, 'aria-disabled')) === 'true' && Number(await page.evaluate((id) => getComputedStyle(document.querySelector(id)).opacity, id)) < 0.7;
     await page.focus('#wf-quick [tabindex="0"]');
     const stops = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       await page.keyboard.press('Tab');
       stops.push(await active(page));
     }
-    check(`${way}: Tab reaches each of them`, stops.join(' ') === 'wf-out wf-in wf-panel-btn', stops.join(' '));
+    check(`${way}: Tab reaches each of them`, stops.join(' ') === 'wf-out wf-in wf-pause wf-panel-btn', stops.join(' '));
     await page.focus('#wf-in');
     await page.keyboard.press('Enter');
     check(`${way}: + goes out at 100 Hz and keeps the focus`, (await out('#wf-in')) && (await active(page)) === 'wf-in', await active(page));
@@ -343,7 +343,7 @@ try {
           const seen = [...bar.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
           return { text: e.textContent, whole: e.scrollWidth <= e.clientWidth, inside: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= window.innerWidth, shown: seen.map((b) => b.id || b.dataset.span), small: seen.filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).length };
         });
-        if (now.text !== '2790–3990 Hz' || !now.whole || !now.inside || now.small > 0 || now.shown.join() !== `${span},wf-out,wf-in` || !near(await place(), before, 0.01)) bad.push([lang, span, now, before, await place()]);
+        if (now.text !== '2790–3990 Hz' || !now.whole || !now.inside || now.small > 0 || now.shown.join() !== `${span},wf-out,wf-in,wf-pause` || !near(await place(), before, 0.01)) bad.push([lang, span, now, before, await place()]);
       }
     }
     check(`${width} pixels: the row stays one row, whole and in its place`, bad.length === 0, `${bad.length} ${JSON.stringify(bad).slice(0, 600)}`);

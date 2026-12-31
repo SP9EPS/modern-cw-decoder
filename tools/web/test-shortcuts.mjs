@@ -163,6 +163,8 @@ try {
     wfZoom: ['ArrowUp', { ctrlKey: true }],
     wfMove: ['ArrowRight', { ctrlKey: true }],
     wfBack: ['Home', { ctrlKey: true }],
+    wfStop: ['t', {}],
+    wfStep: ['ArrowUp', { shiftKey: true }],
     learnLag: [']', {}],
     learnShow: ['r', {}],
     learnReplay: [',', {}],
@@ -222,7 +224,9 @@ try {
         [field, key, opts],
       );
       const log = await page.evaluate((n) => window.__cw.shortcutLog.slice(n), log0);
-      if (prevented || log.length) ignored.push(`${id} in ${field}`);
+      // (the frequency field takes ↑ and ↓ for itself, with Shift too: it cancels the event, and no shortcut runs)
+      const theFields = field === '#freq-input' && key === 'ArrowUp' && !opts.ctrlKey;
+      if ((prevented && !theFields) || log.length) ignored.push(`${id} in ${field}`);
     }
   }
   check('no shortcut does anything inside the text fields', ignored.length === 0, JSON.stringify(ignored));

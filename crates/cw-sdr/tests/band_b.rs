@@ -190,3 +190,77 @@ fn b2() {
         c.lost_frames, c.ring_drops, c.overflows, busy / total_s * 100.0, runner.band().active_tracks()
     );
 }
+
+#[test]
+fn the_parallel_receiver_decodes_a_partial_block_at_end_of_file() {
+    use cw_engine::EngineEvent;
+    use cw_iq::iqfile::{IqHeader, IqWriter, SampleFormat};
+    use cw_sdr::{spec, LinkState};
+
+    let rate = 96_000;
+    let centre = 7_010_000.0;
+    let frames = render_iq(&scene(rate, 3, 6.05));
+    let dir = cw_testkit::temp_dir().join(format!("cw-band-parallel-tail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("band.wav");
+    let header = IqHeader {
+        sample_rate: rate,
+        format: SampleFormat::F32,
+        center_hz: Some(centre),
+        start_unix: None,
+    };
+    let mut writer = IqWriter::create(&path, &header, Default::default()).unwrap();
+    writer.write(&frames).unwrap();
+    writer.finish().unwrap();
+    let run = |workers| {
+        let source = spec::open_source(
+            &format!("file:{}", path.display()),
+            centre,
+            rate,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let receiver = Receiver::spawn(
+            source.factory,
+            source.settings,
+            ReceiverConfig {
+                lossless: source.lossless,
+                ..ReceiverConfig::default()
+            },
+        )
+        .unwrap();
+        let cfg = LiveConfig::new(rate, Some(centre));
+        let mut band = BandRunner::with_workers(receiver, cfg, Some(model()), workers).unwrap();
+        let mut events = Vec::new();
+        let cutoff = Instant::now() + Duration::from_secs(30);
+        let mut received = 0;
+        while received < frames.len() && Instant::now() < cutoff {
+            let n = band.pump(4501, &mut events);
+            received += n;
+            if n == 0 {
+                if band.receiver().link_state() == LinkState::Ended {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(received, frames.len(), "{:?}", band.error());
+        band.finish(&mut events).unwrap();
+        assert!((band.band().time_s() - frames.len() as f64 / f64::from(rate)).abs() < 1e-8);
+        let mut text = std::collections::BTreeMap::<u32, Vec<u8>>::new();
+        for event in events {
+            if let LiveEvent::Engine(track) = event {
+                if let EngineEvent::Char { ch, .. } = track.event {
+                    text.entry(track.track).or_default().push(ch.token);
+                }
+            }
+        }
+        text
+    };
+    let ordinary = run(0);
+    assert!(!ordinary.is_empty());
+    assert_eq!(ordinary, run(2));
+    std::fs::remove_dir_all(dir).ok();
+}

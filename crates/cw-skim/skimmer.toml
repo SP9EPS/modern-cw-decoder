@@ -9,6 +9,10 @@
 # `owned_hz` is the CW end of the band that the channel holds (true radio frequencies). `ppm` is the error of the receiver's
 # clock as `tools/cqww/match.py` gives it (positive: the receiver reads low); put your own value here.
 
+mode = "cw"
+# This file is installed beside a running recorder, which must not lose samples (limits of memory in the unit), so the
+# budget of decoders and the worker threads are written out. On a machine of its own leave out both lines: the budget then
+# goes by the cores.
 max_tracks = 226
 workers = 2
 ppm = 0.0

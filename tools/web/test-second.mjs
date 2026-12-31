@@ -415,6 +415,44 @@ try {
   check('... the session is started without `second`', lostStart && lostStart.context && lostStart.context.second === undefined, JSON.stringify(lostStart));
   check('... the page has no error', lost.errors.length === 0, lost.errors.join(' | '));
   await closeSettings(lost);
+
+  // T67.84: a correction whose raw text reaches over a pause after which a row begins. The engine tells it in parts, one for each row, as these; whole, it was
+  // refused (the raw text stands in two rows), and the network's reading stayed for good.
+  const overRows = (divided, late) => page.evaluate(([divided, late]) => {
+    const tr = window.__cw.transcript;
+    tr.clear();
+    tr.beginSession();
+    const c = window.__ch;
+    const paragraph = (t_start, clock) => ({ type: 'paragraph', channel: 15, t_start, clock });
+    const part = (t_start, t_end, raw, ctx) => ({ type: 'revision', channel: 15, t_start, t_end, raw, ctx, alternatives: [], second: true });
+    const rest = [c(15, 5.4, 'X'), c(15, 5.6, 'Y'), c(15, 5.8, 'Z')];
+    window.__cwTest.inject([paragraph(1, '12:15:00'), c(15, 1, 'K'), c(15, 1.2, ' '), paragraph(4.6, '12:15:04'), c(15, 4.6, 'O'), c(15, 4.8, 'K'), c(15, 5, '2'), ...(late ? [] : rest)]);
+    window.__cwTest.inject(divided ? [part(1, 1, 'K', 'K'), part(4.6, 5, 'OK2', '0K2')] : [part(1, 5, 'K OK2', 'K 0K2')]);
+    if (late) window.__cwTest.inject(rest);
+  }, [divided, late]);
+  const texts = async () => (await rows()).map((r) => r.text.trim());
+  for (const late of [false, true]) {
+    await overRows(true, late);
+    check(`a correction over two rows, in parts: each row has its own${late ? ', also when the callsign goes on after it' : ''}`, JSON.stringify(await texts()) === '["K","0K2XYZ"]', JSON.stringify(await texts()));
+    check('... the corrected letter of the second row is underlined', (await state()).includes('0^'), await state());
+  }
+  await overRows(false, false);
+  check('... told whole it was refused: the text of the network stayed', JSON.stringify(await texts()) === '["K","OK2XYZ"]', JSON.stringify(await texts()));
+  // a word that goes over the border leaves the earlier row without a letter: its part takes the letter away without a sign
+  await page.evaluate(() => {
+    const tr = window.__cw.transcript;
+    tr.clear();
+    tr.beginSession();
+    const c = window.__ch;
+    const paragraph = (t_start, clock) => ({ type: 'paragraph', channel: 16, t_start, clock });
+    const part = (t_start, t_end, raw, ctx, second) => ({ type: 'revision', channel: 16, t_start, t_end, raw, ctx, alternatives: [], second });
+    window.__cwTest.inject([paragraph(1, '12:16:00'), c(16, 1, 'O'), paragraph(4.6, '12:16:04'), c(16, 4.6, 'K'), c(16, 4.8, '2'), c(16, 5, 'X'), part(1, 1, 'O', '', false), part(4.6, 5, 'K2X', 'OK2X', true)]);
+  });
+  const left = await rows();
+  check('a row that a moved word leaves empty: no letter and no sign', JSON.stringify(left.map((r) => r.text)) === '["","OK2X"]' && (await signs()).length === 0, JSON.stringify([left, await signs()]));
+  const lines = (await page.evaluate(() => window.__cw.transcript.plainText())).split('\n');
+  check('... and the copy has no line for it', lines.length === 1 && lines[0].endsWith('OK2X'), JSON.stringify(lines));
+  if (process.env.WEB_SHOTS_DIR) await page.locator('#decoded-text').screenshot({ path: `${process.env.WEB_SHOTS_DIR}/t6784-empty-row.png` });
 } catch (e) {
   console.log('FAIL exception', e && e.stack ? e.stack : e);
   process.exitCode = 1;

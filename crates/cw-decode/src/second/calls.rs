@@ -4,12 +4,16 @@ use super::code;
 use cw_core::token::SPACE;
 use cw_lang::CharTable;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Not in the list.
 pub(super) const OUT: u32 = u32::MAX;
 
 /// A callsign with fewer signs is not put together from words: chance makes such ones.
 pub(super) const LEAST_CUT: usize = 5;
+
+/// A callsign that is on no list has at most so many signs (T67.65); an order of a reading carries no longer one.
+pub(super) const OWN_SIGNS: usize = 14;
 
 /// The tokens of the digits.
 pub(super) const DIGITS: std::ops::Range<u8> = 28..38;
@@ -27,12 +31,12 @@ pub struct CallTree {
     equal: Chances,
     /// What the callsign that ends at a node weighs, 1 on the average; empty = each of them 1.
     weight: Vec<f64>,
-    /// Which nodes are, or lead to, callsigns that are on the air these weeks ([`CallTree::with_active`]); empty = nobody knows.
+    /// Which nodes are, or lead to, callsigns that are heard in the year of the list ([`CallTree::with_active`]); empty = nobody knows.
     active: Vec<Active>,
     len: usize,
 }
 
-/// What a node is for the callsigns that are on the air these weeks.
+/// What a node is for the callsigns that are heard in the year of the list.
 #[derive(Clone, Copy, Debug, Default)]
 struct Active {
     /// One of them ends here.
@@ -48,6 +52,9 @@ pub struct Chances {
     node: Vec<(f32, f32)>,
     /// What they were made of ([`CallTree::chances`]).
     more: Vec<(u32, f64)>,
+    /// When there are callsigns beside the list ([`Beside::chances`]): the tree with them, to which the chances belong, and how much more than one each of
+    /// them counts.
+    beside: Option<(Arc<Beside>, Vec<f64>)>,
 }
 
 impl Chances {
@@ -63,10 +70,149 @@ impl Chances {
         self.node[k as usize].1
     }
 
-    /// The callsigns that count as more than one, as [`CallTree::chances`] got them.
+    /// The callsigns of the list that count as more than one (their nodes in the list), as [`CallTree::chances`] or [`Beside::chances`] got them.
     pub(super) fn more(&self) -> &[(u32, f64)] {
         &self.more
     }
+
+    /// The callsigns beside the list and how much more than one each of them counts.
+    pub(super) fn beside(&self) -> Option<(&Beside, &[f64])> {
+        self.beside.as_ref().map(|(b, each)| (&**b, &each[..]))
+    }
+
+    /// The tree to which they belong: `list` without callsigns beside it.
+    pub(super) fn tree<'a>(&'a self, list: &'a CallTree) -> &'a CallTree {
+        self.beside.as_ref().map_or(list, |(b, _)| &b.tree)
+    }
+}
+
+/// The list of callsigns with callsigns beside it (T67.65): a tree of its own for the readings of a conversation that has given callsigns of no list.
+#[derive(Debug)]
+pub(super) struct Beside {
+    /// The callsigns beside the list (tokens), sorted, each once.
+    calls: Vec<Vec<u8>>,
+    /// The list and these. Which callsigns are on the air these weeks it does not know.
+    tree: CallTree,
+}
+
+impl Beside {
+    /// The list with `calls` (tokens) beside it. Each of them weighs as the mean of the list; one that the list has stays as it is there.
+    pub(super) fn of(list: &CallTree, calls: &[Vec<u8>]) -> Beside {
+        let mut calls = calls.to_vec();
+        calls.sort();
+        calls.dedup();
+        // the words of the list come out of its tree in order, one after the other in `signs`
+        let (mut signs, mut ends) = (Vec::new(), Vec::new());
+        let mut path = Vec::new();
+        let mut stack: Vec<(u32, usize)> =
+            Vec::from_iter((!list.node.is_empty()).then_some((0, 0)));
+        while let Some((k, depth)) = stack.pop() {
+            let (first, n, is_end) = list.node[k as usize];
+            if depth > 0 {
+                path.truncate(depth - 1);
+                path.push(list.token[k as usize]);
+            }
+            if is_end {
+                signs.extend_from_slice(&path);
+                ends.push(signs.len());
+            }
+            stack.extend((first..first + n).rev().map(|c| (c, depth + 1)));
+        }
+        let starts = std::iter::once(&0).chain(&ends);
+        let mut words: Vec<&[u8]> = starts.zip(&ends).map(|(a, b)| &signs[*a..*b]).collect();
+        for call in &calls {
+            if let Err(at) = words.binary_search(&&call[..]) {
+                words.insert(at, call);
+            }
+        }
+        let mut tree = CallTree::of(&words);
+        if !list.weight.is_empty() {
+            // both trees are walked at once
+            let mut weight = vec![0.0; tree.node.len()];
+            let mut here = vec![OUT; tree.node.len()];
+            for k in 0..tree.node.len() {
+                here[k] = match k {
+                    0 => 0,
+                    _ => match here[tree.up[k] as usize] {
+                        OUT => OUT,
+                        before => list.step(before, tree.token[k]),
+                    },
+                };
+                if tree.node[k].2 {
+                    let is_listed = here[k] != OUT && list.node[here[k] as usize].2;
+                    weight[k] = match is_listed {
+                        true => list.weight[here[k] as usize],
+                        false => 1.0,
+                    };
+                }
+            }
+            tree.weight = weight;
+        }
+        Beside { calls, tree }
+    }
+
+    /// The callsigns beside the list, sorted.
+    pub(super) fn calls(&self) -> &[Vec<u8>] {
+        &self.calls
+    }
+
+    /// The chances when callsigns count as more than one: `more` = those of `list`, the one that this was made of, as for [`CallTree::chances`];
+    /// `each` = how much more than one each of the callsigns beside it counts, in the order of [`Beside::calls`].
+    pub(super) fn chances(
+        self: &Arc<Beside>,
+        list: &CallTree,
+        more: impl IntoIterator<Item = (u32, f64)>,
+        each: Vec<f64>,
+    ) -> Chances {
+        let more: Vec<(u32, f64)> = more.into_iter().collect();
+        let listed = more.iter().filter_map(|(k, x)| {
+            ((*k as usize) < list.node.len()).then_some(())?;
+            Some((self.tree.node_of(&list.word_of(*k))?, *x))
+        });
+        let beside = (self.calls.iter().zip(&each))
+            .filter_map(|(word, x)| Some((self.tree.node_of(word)?, *x)));
+        let chances = self.tree.chances(listed.chain(beside));
+        Chances {
+            more,
+            beside: Some((Arc::clone(self), each)),
+            ..chances
+        }
+    }
+}
+
+/// Whether a word (tokens) has the form of a callsign (T67.65): one part with a prefix of one or two signs with a letter, one to three digits and one to four
+/// letters, and at most two more parts of one to four signs, divided by strokes; at most [`OWN_SIGNS`] in all, and no report in it.
+pub(super) fn has_form(word: &[u8]) -> bool {
+    let text = cw_core::token::decode(word);
+    if word.len() > OWN_SIGNS || text.contains("5NN") || text.contains("599") {
+        return false;
+    }
+    let is_base = |s: &str| {
+        let b = s.as_bytes();
+        let Some(last) = b.iter().rposition(u8::is_ascii_digit) else {
+            return false;
+        };
+        let tail = &b[last + 1..];
+        let first = match b.iter().skip(1).position(u8::is_ascii_digit) {
+            Some(i) => i + 1,
+            None => return false,
+        };
+        let (prefix, digits) = (&b[..first], &b[first..=last]);
+        (1..=4).contains(&tail.len())
+            && tail.iter().all(u8::is_ascii_uppercase)
+            && (1..=3).contains(&digits.len())
+            && digits.iter().all(u8::is_ascii_digit)
+            && prefix.len() <= 2
+            && prefix.iter().any(u8::is_ascii_uppercase)
+            && prefix.iter().all(u8::is_ascii_alphanumeric)
+    };
+    let parts: Vec<&str> = text.split('/').collect();
+    let n = parts.iter().filter(|p| is_base(p)).count();
+    n == 1
+        && parts.len() <= 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && (is_base(p) || p.len() <= 4))
 }
 
 impl CallTree {
@@ -95,7 +241,7 @@ impl CallTree {
         tree
     }
 
-    /// The tree with a mark on the callsigns that are on the air these weeks ([`cw_lang::CallBook::active`]); the chances stay. Those that are not in it are left out.
+    /// The tree with a mark on the callsigns that are heard in the year of the list ([`cw_lang::CallBook::active`]); the chances stay. Those that are not in it are left out.
     pub fn with_active<'a>(mut self, calls: impl IntoIterator<Item = &'a str>) -> CallTree {
         self.active = vec![Active::default(); self.node.len()];
         for word in calls.into_iter().filter_map(code::tokens) {
@@ -112,13 +258,13 @@ impl CallTree {
         self
     }
 
-    /// Whether the callsign (as tokens) is on the air these weeks.
+    /// Whether the callsign (as tokens) is heard in the year of the list.
     pub(super) fn is_active(&self, word: &[u8]) -> bool {
         let node = self.node_of(word).and_then(|k| self.active.get(k as usize));
         node.is_some_and(|a| a.is_one)
     }
 
-    /// Whether a callsign that is on the air these weeks, with [`LEAST_CUT`] signs or more, begins with the word (as tokens) and is longer.
+    /// Whether a callsign that is heard in the year of the list, with [`LEAST_CUT`] signs or more, begins with the word (as tokens) and is longer.
     pub(super) fn leads_to_active(&self, word: &[u8]) -> bool {
         let step = |k: u32, t: &u8| Some(self.step(k, *t)).filter(|k| *k != OUT);
         let node = (!self.active.is_empty() && !self.is_empty())
@@ -132,6 +278,11 @@ impl CallTree {
         let mut words: Vec<Vec<u8>> = calls.into_iter().filter_map(code::tokens).collect();
         words.sort();
         words.dedup();
+        CallTree::of(&words)
+    }
+
+    /// The same for words as tokens, sorted, each once.
+    fn of<W: AsRef<[u8]>>(words: &[W]) -> CallTree {
         let mut tree = CallTree {
             len: words.len(),
             ..CallTree::default()
@@ -143,12 +294,12 @@ impl CallTree {
         // a node, its words and the length of their common start
         let mut queue = VecDeque::from([(0usize, 0..words.len(), 0usize)]);
         while let Some((k, range, depth)) = queue.pop_front() {
-            let ends = words[range.start].len() == depth;
+            let ends = words[range.start].as_ref().len() == depth;
             let first = tree.node.len() as u32;
             let mut i = range.start + usize::from(ends);
             while i < range.end {
-                let token = words[i][depth];
-                let next = i + words[i..range.end].partition_point(|w| w[depth] <= token);
+                let token = words[i].as_ref()[depth];
+                let next = i + words[i..range.end].partition_point(|w| w.as_ref()[depth] <= token);
                 queue.push_back((tree.node.len(), i..next, depth + 1));
                 tree.push(k as u32, token);
                 i = next;
@@ -231,7 +382,34 @@ impl CallTree {
                 })
                 .collect(),
             more: Vec::new(),
+            beside: None,
         }
+    }
+
+    /// Whether a callsign that is on the air these weeks has as many signs as `word` (tokens), and differs from it by one dot or dash of one sign (T67.65).
+    pub(super) fn has_active_near(&self, word: &[u8]) -> bool {
+        use cw_core::morse::pattern;
+        if self.active.is_empty() {
+            return false;
+        }
+        let is_sign = |t: &u8| {
+            let text = cw_core::token::decode(&[*t]);
+            text.bytes().all(|b| b.is_ascii_alphanumeric()) && pattern(*t).is_some()
+        };
+        let signs: Vec<u8> = (0..cw_core::consts::VOCAB as u8).filter(is_sign).collect();
+        let mut other = word.to_vec();
+        (0..word.len()).any(|i| {
+            let Some(p) = pattern(word[i]) else {
+                return false;
+            };
+            let has = signs.iter().any(|t| {
+                other[i] = *t;
+                let q = pattern(*t).unwrap_or_default();
+                super::glued::is_near(p.as_bytes(), q.as_bytes()) && self.is_active(&other)
+            });
+            other[i] = word[i];
+            has
+        })
     }
 
     /// Number of callsigns.
@@ -438,6 +616,118 @@ mod tests {
             bytes(&CallTree::with_weights(names.map(|c| (c, c.len() as u32))))
         );
         assert!(CallTree::with_weights([]).is_empty());
+    }
+
+    #[test]
+    fn a_callsign_beside_the_list_is_as_likely_as_one_of_mean_weight_and_what_it_counts_more() {
+        let calls = [("K1ABC", 6), ("K1ABD", 1), ("K1A", 2), ("DL2XYZ", 1)];
+        let equal = CallTree::new(calls.map(|c| c.0));
+        let weighted = CallTree::with_weights(calls);
+        // beside the list: one that begins like one of it, the start of one, one with a stroke; each counts differently
+        let beside = [("K1ABX", 2.0), ("K1AB", 0.5), ("SP9XYZ/P", 1.0)];
+        for (list, listed) in [
+            (&equal, [1.0, 1.0, 1.0, 1.0]),
+            (&weighted, [2.4, 0.4, 0.8, 0.4]),
+        ] {
+            for n in [1, 3] {
+                let words: Vec<Vec<u8>> = beside[..n].iter().map(|c| word(c.0)).collect();
+                let tree = Arc::new(Beside::of(list, &words));
+                let each = tree.calls().iter().map(|w| {
+                    let of = beside.iter().find(|c| word(c.0) == *w);
+                    of.unwrap().1
+                });
+                let each: Vec<f64> = each.collect();
+                let node = list.node_of(&word("K1ABD")).unwrap();
+                let chances = tree.chances(list, [(node, 4.0)], each);
+                // the callsigns of the list are still told by their nodes in it
+                assert_eq!(chances.more(), [(node, 4.0)]);
+                let all = chances.tree(list);
+                assert_eq!(all.len(), 4 + n);
+                let extra: f64 = beside[..n].iter().map(|c| 1.0 + c.1).sum();
+                let total = listed.iter().sum::<f64>() + 4.0 + extra;
+                for (i, (call, _)) in calls.into_iter().enumerate() {
+                    let want = listed[i] + if i == 1 { 4.0 } else { 0.0 };
+                    let got = f64::from(chance(all, &chances, call));
+                    assert!((got - want / total).abs() < 1e-6, "{call} {n}: {got}");
+                }
+                for (call, more) in &beside[..n] {
+                    let got = f64::from(chance(all, &chances, call));
+                    assert!(
+                        (got - (1.0 + more) / total).abs() < 1e-6,
+                        "{call} {n}: {got}"
+                    );
+                }
+                assert!(n == 3 || !all.contains(&word("K1AB")));
+            }
+        }
+        // one that the list has is there once, and an empty list takes them alone
+        let tree = Beside::of(&equal, &[word("K1ABC"), word("K1ABC")]);
+        assert_eq!((tree.tree.len(), tree.calls().len()), (4, 1));
+        let empty = CallTree::new([]);
+        let tree = Arc::new(Beside::of(&empty, &[word("SP9XYZ")]));
+        let chances = tree.chances(&empty, [(7, 1.0)], vec![0.0]);
+        assert!((chance(chances.tree(&empty), &chances, "SP9XYZ") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_word_has_the_form_of_a_callsign_or_not() {
+        let yes = [
+            "K1ABC",
+            "SP9XYZ",
+            "9A1A",
+            "3Z1AB",
+            "F5A",
+            "2E0AAA",
+            "R100AB",
+            "SP9XYZ/P",
+            "F/SP9XYZ",
+            "SP9XYZ/QRP",
+            "EA8/SP9XYZ/P",
+        ];
+        let no = [
+            "CQ",
+            "TEST",
+            "5NN",
+            "599K1A",
+            "K1",
+            "ABC",
+            "73",
+            "SP9XYZ1",
+            "K1ABCDE",
+            "ABC1DE",
+            "SP9XYZ/PORTABLE",
+            "F/SP9XYZ/P/QRP",
+            "DL1A/DL2B",
+            "SP9XYZ/",
+            "DESP9XYZ",
+        ];
+        for (words, is_one) in [(&yes[..], true), (&no[..], false)] {
+            for w in words {
+                assert_eq!(has_form(&word(w)), is_one, "{w}");
+            }
+        }
+        // no longer than an order of a reading takes
+        assert!(has_form(&word("EA8/SP9XYZ/QRP")) && !has_form(&word("SV5A/SP9XYZ/QRP")));
+    }
+
+    #[test]
+    fn an_active_callsign_one_dot_or_dash_off_is_found() {
+        let calls = ["SP9XYG", "K1ABC"];
+        let t = CallTree::new(calls).with_active(["SP9XYG"]);
+        for (w, is_near) in [
+            // a dot less, one more dot, a dash for a dot
+            ("SP9XYZ", true),
+            ("SP9XYO", true),
+            ("SP9XYQ", true),
+            // itself, two signs off, one sign less, one that is not on the air
+            ("SP9XYG", false),
+            ("SP9XNZ", false),
+            ("SP9XY", false),
+            ("K1ABD", false),
+        ] {
+            assert_eq!(t.has_active_near(&word(w)), is_near, "{w}");
+        }
+        assert!(!CallTree::new(calls).has_active_near(&word("SP9XYZ")));
     }
 
     #[test]

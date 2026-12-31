@@ -1,7 +1,7 @@
 //! Which letters of a text the context left alone (T8.5): the text of the program, the letters on the waterfall ([`crate::wf_letters`])
 //! and the page (`diffText` of `web/transcript.js`, the same rule) mark the same ones as changed, and the others keep the confidence
-//! they were read with. When the characters of a revised text were sent ([`place`]). And where a text that a revision took away ends a word
-//! ([`WordBorders`]).
+//! they were read with. When the characters of a revised text were sent ([`place`]). Where a revision that reaches over the beginning of a row is
+//! told in parts ([`divide`]). And where a text that a revision took away ends a word ([`WordBorders`]).
 
 use cw_core::decoder::DecodedChar;
 use cw_core::token::SPACE;
@@ -60,6 +60,162 @@ pub struct Placed {
     pub confidence: Option<f32>,
 }
 
+/// The raw text of a revision among the characters of its channel ([`raw_of`]).
+struct RawText {
+    /// The characters that are it: the one at `raw_tokens[i]` is `chars.start + i - gone`.
+    chars: Range<usize>,
+    /// 1 when the space at the beginning of `raw_tokens` is not among the characters, else 0.
+    gone: usize,
+}
+
+/// The characters from `t_start` to `t_end` that are `raw_tokens`, by the rules about a space at the beginning; `None` when they are not there.
+fn raw_of(chars: &[DecodedChar], t_start: f64, t_end: f64, raw_tokens: &[u8]) -> Option<RawText> {
+    let mut at = stretch(chars, t_start, t_end);
+    let spaced = raw_tokens.first() == Some(&SPACE);
+    let spaces = chars[at.clone()]
+        .iter()
+        .take_while(|c| c.token == SPACE)
+        .count();
+    // the space of a long pause may have the time of the letter after it: then it is no part of the revised text
+    if !spaced {
+        at.start += spaces;
+    }
+    // the space before the text may be gone with the text before it
+    let gone = usize::from(spaced && spaces == 0);
+    let there = chars[at.clone()].iter().map(|c| c.token);
+    there
+        .eq(raw_tokens.iter().copied().skip(gone))
+        .then_some(RawText { chars: at, gone })
+}
+
+/// A part of a revision that reaches over the beginning of a row ([`divide`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowPart {
+    /// Stream time of its beginning: that of the revision, or of the letter that begins the row.
+    pub t_start: f64,
+    /// Stream time of its end: that of the revision, or of its last raw letter.
+    pub t_end: f64,
+    /// Its tokens among those of the raw text.
+    pub raw: Range<usize>,
+    /// Its tokens among those of the revised text.
+    pub ctx: Range<usize>,
+    /// It has no revised letter, and not because they were taken away: a word that reaches over the border has gone to a later row with them.
+    pub moved: bool,
+}
+
+/// Divides a revision whose raw text reaches over the beginning of a row of the text, one part for each row (T67.84): a row of the page or a paragraph of
+/// the program then has all of its correction. `chars` are the characters of the channel and `begins` says of each whether it begins a row
+/// ([`crate::over::RowTracker`]); the other values are those of the revision (`ctx_times` may be empty: the times are then those of [`place`]).
+///
+/// The raw text is cut before each letter that begins a row; the spaces there belong to no part. Words of the revised text are never cut: a word goes to
+/// the later side of a border when its last letter comes after the middle of the pause. Spaces between the words of two parts go to the earlier part
+/// when the network wrote none there, else they are dropped. `None` when there is nothing to divide, or the raw text is not there.
+pub fn divide(
+    chars: &[DecodedChar],
+    begins: &[bool],
+    (t_start, t_end): (f64, f64),
+    raw_tokens: &[u8],
+    ctx_tokens: &[u8],
+    ctx_times: &[f64],
+) -> Option<Vec<RowPart>> {
+    let found = raw_of(chars, t_start, t_end, raw_tokens)?;
+    let char_of = |i: usize| found.chars.start + i - found.gone;
+    // the raw letters on the two sides of each border: the last one of the row before, and the one that begins the next
+    let mut borders: Vec<(usize, usize)> = Vec::new();
+    let mut last = None;
+    for (i, _) in raw_tokens.iter().enumerate().filter(|x| *x.1 != SPACE) {
+        if let Some(before) = last.filter(|_| begins.get(char_of(i)) == Some(&true)) {
+            borders.push((before, i));
+        }
+        last = Some(i);
+    }
+    if borders.is_empty() {
+        return None;
+    }
+    let time_of = |i: usize| chars[char_of(i)].time_s;
+    let middle: Vec<f64> = borders
+        .iter()
+        .map(|&(a, b)| (time_of(a) + time_of(b)) / 2.0)
+        .collect();
+    // the network wrote a space at this border: it stays on the screen
+    let spaced: Vec<bool> = borders.iter().map(|&(a, b)| b > a + 1).collect();
+    let times: Vec<f64> = if ctx_times.len() == ctx_tokens.len() {
+        ctx_times.to_vec()
+    } else {
+        let placed = place(chars, t_start, t_end, raw_tokens, ctx_tokens)?;
+        placed.iter().map(|p| p.time_s).collect()
+    };
+
+    let parts = borders.len() + 1;
+    let mut ctx: Vec<Option<Range<usize>>> = vec![None; parts];
+    // parts that a word has left for a later one
+    let mut left = vec![false; parts];
+    let mut side = 0; // of the last word: the words stay in their order
+    let mut end = 0; // after the last word
+    let mut i = 0;
+    while i < ctx_tokens.len() {
+        if ctx_tokens[i] == SPACE {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < ctx_tokens.len() && ctx_tokens[i] != SPACE {
+            i += 1;
+        }
+        let of_word = middle.iter().filter(|&&m| times[i - 1] > m).count();
+        let of_word = of_word.max(side);
+        for (p, &m) in middle.iter().enumerate().take(of_word) {
+            left[p] |= times[from] <= m;
+        }
+        if end == 0 {
+            // the spaces at the very beginning stay with the first part
+            if from > 0 {
+                ctx[0] = Some(0..from);
+            }
+        } else if of_word > side && !spaced[side..of_word].contains(&true) {
+            if let Some(r) = ctx[side].as_mut() {
+                r.end = from;
+            }
+        }
+        // the spaces inside a part are a part of it
+        let start = match &ctx[of_word] {
+            Some(r) => r.start,
+            None => from,
+        };
+        ctx[of_word] = Some(start..i);
+        (side, end) = (of_word, i);
+    }
+    // the spaces at the very end stay with the last part; a text of spaces only stays with the first
+    if end == 0 {
+        ctx[0] = Some(0..ctx_tokens.len());
+    } else if end < ctx_tokens.len() {
+        let start = ctx[parts - 1].as_ref().map_or(end, |r| r.start);
+        ctx[parts - 1] = Some(start..ctx_tokens.len());
+    }
+
+    let mut out = Vec::with_capacity(parts);
+    let mut next = 0; // of the revised tokens
+    for (p, range) in ctx.into_iter().enumerate() {
+        let range = range.unwrap_or(next..next);
+        next = range.end;
+        let letters = ctx_tokens[range.clone()].iter().any(|&t| t != SPACE);
+        out.push(RowPart {
+            t_start: match p.checked_sub(1) {
+                Some(before) => time_of(borders[before].1),
+                None => t_start,
+            },
+            t_end: borders.get(p).map_or(t_end, |b| time_of(b.0)),
+            raw: match p.checked_sub(1) {
+                Some(before) => borders[before].1,
+                None => 0,
+            }..borders.get(p).map_or(raw_tokens.len(), |b| b.0 + 1),
+            ctx: range,
+            moved: left[p] && !letters,
+        });
+    }
+    Some(out)
+}
+
 /// Finds the raw text of a revision (`raw_tokens`, sent from `t_start` to `t_end`) among the characters of its channel and says of every one of
 /// `ctx_tokens`, the revised text, what is known from there. `None` when the raw text is not there (it was cleared or trimmed away, whole or in
 /// part). The text of the program and the final text of the engine use it. The page (`applyRevision` of `web/transcript.js`) has the same rule but
@@ -71,17 +227,8 @@ pub fn place(
     raw_tokens: &[u8],
     ctx_tokens: &[u8],
 ) -> Option<Vec<Placed>> {
-    let raw = &chars[stretch(chars, t_start, t_end)];
-    let spaced = raw_tokens.first() == Some(&SPACE);
-    let spaces = raw.iter().take_while(|c| c.token == SPACE).count();
-    // the space of a long pause may have the time of the letter after it: then it is no part of the revised text
-    let raw = if spaced { raw } else { &raw[spaces..] };
-    // the space before the text may be gone with the text before it
-    let gone = usize::from(spaced && spaces == 0);
-    let there = raw.iter().map(|c| c.token);
-    if !there.eq(raw_tokens.iter().copied().skip(gone)) {
-        return None;
-    }
+    let found = raw_of(chars, t_start, t_end, raw_tokens)?;
+    let (raw, gone) = (&chars[found.chars], found.gone);
     let map = match_map(raw_tokens, ctx_tokens);
     // for each token the first raw one after it that is kept
     let mut kept = vec![raw_tokens.len(); map.len() + 1];
@@ -303,6 +450,171 @@ mod tests {
         assert_eq!(
             match_map(&t("RIAAUP"), &t("AA2A UP")),
             vec![Some(2), Some(3), None, None, None, Some(4), Some(5)]
+        );
+    }
+
+    /// The characters of `text`, 0.1 s apart from 1.0 on; each `|` is a pause of 3.5 s after which a row begins, and each `_` a space with the time of the
+    /// character after it.
+    fn rows(text: &str) -> (Vec<DecodedChar>, Vec<bool>) {
+        let (mut chars, mut begins) = (Vec::new(), Vec::new());
+        let (mut time, mut row) = (1.0, false);
+        for c in text.chars() {
+            match c {
+                '|' => {
+                    time += 3.5;
+                    row = true;
+                }
+                '_' => {
+                    chars.push(DecodedChar::new(SPACE, time, 1.0));
+                    begins.push(false);
+                }
+                c => {
+                    let token = match c {
+                        ' ' => SPACE,
+                        c => t(&c.to_string())[0],
+                    };
+                    chars.push(DecodedChar::new(token, time, 0.8));
+                    begins.push(row && token != SPACE);
+                    row &= token == SPACE;
+                    time += 0.1;
+                }
+            }
+        }
+        (chars, begins)
+    }
+
+    /// `encode` leaves the spaces at the ends out; here they count.
+    fn all(text: &str) -> Vec<u8> {
+        let token = |c: char| match c {
+            ' ' => SPACE,
+            c => t(&c.to_string())[0],
+        };
+        text.chars().map(token).collect()
+    }
+
+    /// The parts of the revision of the whole of `heard` into `ctx`, each as `raw>ctx`, with `!` after a part that a word has left. `times`: the time of each
+    /// revised token, or nothing for a revision of the context.
+    fn divided(heard: &str, raw: &str, ctx: &str, times: &[f64]) -> Option<Vec<String>> {
+        let (chars, begins) = rows(heard);
+        let (raw, ctx) = (all(raw), all(ctx));
+        let end = chars.last().map_or(0.0, |c| c.time_s);
+        let parts = divide(&chars, &begins, (1.0, end), &raw, &ctx, times)?;
+        let text = |t: &[u8]| cw_core::token::decode(t);
+        let one = |p: &RowPart| {
+            let moved = if p.moved { "!" } else { "" };
+            let (raw, ctx) = (text(&raw[p.raw.clone()]), text(&ctx[p.ctx.clone()]));
+            format!("{raw}>{ctx}{moved}")
+        };
+        Some(parts.iter().map(one).collect())
+    }
+
+    #[test]
+    fn a_revision_over_the_beginning_of_a_row_is_divided_there() {
+        let parts = |heard, raw, ctx, times| divided(heard, raw, ctx, times).unwrap();
+        // the fault: the end of one station and the callsign of the next in one revision
+        assert_eq!(parts("K |0K2", "K 0K2", "K 0K2", &[]), ["K>K", "0K2>0K2"]);
+        assert_eq!(parts("K |0K2", "K 0K2", "K OK2", &[]), ["K>K", "0K2>OK2"]);
+        // letters that the network missed in the pause go to the nearer side: K at 1.0, L at 4.7
+        let times = [1.0, 1.1, 1.3, 1.4, 4.5, 4.7, 4.8, 4.9, 5.0];
+        assert_eq!(
+            parts("K |LDLL", "K LDLL", "K OK LDLL", &times),
+            ["K>K OK", "LDLL>LDLL"]
+        );
+        let times = [1.0, 1.1, 4.0, 4.2, 4.5, 4.7, 4.8, 4.9, 5.0];
+        assert_eq!(
+            parts("K |LDLL", "K LDLL", "K OK LDLL", &times),
+            ["K>K", "LDLL>OK LDLL"]
+        );
+        // a letter added at the beginning of the first word of the new row goes with its word
+        assert_eq!(parts("K |K2X", "K K2X", "K OK2X", &[]), ["K>K", "K2X>OK2X"]);
+        // two rows in one revision
+        assert_eq!(
+            parts("AB |CD |EF", "AB CD EF", "AB CD EG", &[]),
+            ["AB>AB", "CD>CD", "EF>EG"]
+        );
+    }
+
+    #[test]
+    fn a_word_is_never_cut_by_a_row() {
+        let parts = |heard, raw, ctx, times| divided(heard, raw, ctx, times).unwrap();
+        // one word over the border goes to the later row, whole; the earlier part is left without a letter
+        let times = [1.0, 4.7, 4.8, 4.9];
+        assert_eq!(
+            parts("O |K2X", "O K2X", "OK2X", &times),
+            ["O>!", "K2X>OK2X"]
+        );
+        // ... which keeps its other words, and then nothing is taken for moved
+        let times = [1.0, 1.05, 1.1, 4.7, 4.8, 4.9];
+        assert_eq!(
+            parts("AO |K2X", "AO K2X", "A OK2X", &times),
+            ["AO>A", "K2X>OK2X"]
+        );
+        // letters that the second opinion took away are not moved
+        let times = [4.7, 4.8, 4.9];
+        assert_eq!(parts("E |K2X", "E K2X", "K2X", &times), ["E>", "K2X>K2X"]);
+        let times = [1.0];
+        assert_eq!(parts("K |EE", "K EE", "K", &times), ["K>K", "EE>"]);
+        assert_eq!(parts("E |E", "E E", "", &[]), ["E>", "E>"]);
+        // a word over two borders leaves both parts before it
+        let times = [1.0, 4.7, 8.6];
+        assert_eq!(
+            parts("O |K |X", "O K X", "OKX", &times),
+            ["O>!", "K>!", "X>OKX"]
+        );
+    }
+
+    #[test]
+    fn the_spaces_at_a_border_are_those_of_the_network() {
+        let parts = |heard, raw, ctx| divided(heard, raw, ctx, &[]).unwrap();
+        // at the very beginning with the first part, at the very end with the last
+        assert_eq!(parts(" K |R ", " K R ", " K R "), [" K> K", "R >R "]);
+        // the network wrote no space: the one of the revision goes to the earlier part
+        assert_eq!(parts("K|R", "KR", "K R"), ["K>K ", "R>R"]);
+        assert_eq!(parts("K|R", "KR", "K X"), ["K>K ", "R>X"]);
+        // no space in either: nothing is added
+        assert_eq!(parts("K|R", "KR", "KR"), ["K>!", "R>KR"]);
+        // a space of a long pause with the time of the letter after it belongs to no part
+        let (chars, begins) = rows("K|_R");
+        let p = divide(
+            &chars,
+            &begins,
+            (1.0, chars[2].time_s),
+            &all("K R"),
+            &all("K R"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            (p[0].t_end, p[1].t_start),
+            (chars[0].time_s, chars[2].time_s)
+        );
+        for (p, raw) in p.iter().zip(["K", "R"]) {
+            assert!(place(&chars, p.t_start, p.t_end, &all(raw), &all(raw)).is_some());
+        }
+    }
+
+    #[test]
+    fn a_revision_with_no_row_inside_is_not_divided() {
+        // no row, a row at the first letter (also after a space of the revision), and a raw text that is not there
+        assert_eq!(divided("K R", "K R", "K R", &[]), None);
+        assert_eq!(divided("|KR", "KR", "KR", &[]), None);
+        assert_eq!(divided(" |KR", " KR", " KR", &[]), None);
+        assert_eq!(divided("K |R", "K X", "K R", &[]), None);
+        assert_eq!(divided("K |R", "", "K", &[]), None);
+        // slow keying: the tracker of the rows begins none, whatever the pause
+        let mut tracker = crate::over::RowTracker::new(Some(crate::wf_letters::Stamp::AfterEnd));
+        let letters = t("EEEEEEKR");
+        let at = [1.0, 1.9, 2.8, 3.7, 4.6, 5.5, 6.4, 9.6];
+        let chars: Vec<DecodedChar> = letters
+            .iter()
+            .zip(at)
+            .map(|(&k, at)| DecodedChar::new(k, at, 0.8))
+            .collect();
+        let begins: Vec<bool> = chars.iter().map(|c| tracker.on_char(c)).collect();
+        assert!(!begins[1..].contains(&true), "{begins:?}");
+        assert_eq!(
+            divide(&chars, &begins, (1.0, 9.6), &letters, &letters, &[]),
+            None
         );
     }
 }

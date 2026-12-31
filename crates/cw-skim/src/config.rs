@@ -47,6 +47,10 @@ pub struct SkimSetConfig {
     pub min_snr_db: Option<f64>,
     /// Context for the decoders.
     pub context: Option<Arc<TrackContext>>,
+    /// Decode RTTY exclusively instead of CW.
+    pub rtty: bool,
+    /// Optional ceiling for one band within the shared budget.
+    pub per_band_max: Option<usize>,
 }
 
 impl SkimSetConfig {
@@ -58,6 +62,8 @@ impl SkimSetConfig {
             workers: DEFAULT_WORKERS,
             min_snr_db: None,
             context: None,
+            rtty: false,
+            per_band_max: None,
         }
     }
 
@@ -88,6 +94,9 @@ impl SkimSetConfig {
                     return bad(format!("band {}: owned range {lo}..{hi} Hz", b.name));
                 }
             }
+        }
+        if self.per_band_max == Some(0) {
+            return bad("per-band decoder limit must be positive".into());
         }
         if self.max_tracks < self.bands.len() {
             return bad(format!(

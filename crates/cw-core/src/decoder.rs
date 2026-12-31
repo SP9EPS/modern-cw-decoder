@@ -169,6 +169,10 @@ pub struct KeyRun {
 
 /// A decoder for one channel. Consumes feature frames in order, emits characters.
 pub trait ChannelDecoder: Send {
+    /// Runs every later search of a finished transmission on the calling thread instead of one of its own (T44.36), so that the
+    /// place of its revision among the events does not depend on the machine. A decoder without such a search does nothing.
+    fn search_here(&mut self) {}
+
     /// `index` is the feature frame index (0, 1, 2, ...) since channel start.
     fn push_frame(&mut self, index: u64, frame: &FeatFrame, out: &mut Vec<DecodedChar>);
     /// Emit anything still pending (end of stream).

@@ -107,18 +107,29 @@ pub struct RttyBand {
     notes: Vec<Note>,
     /// Finds waiting for a free slot or the level: `(track number) -> (find, frame it was confirmed at)`.
     pub pending: BTreeMap<u32, (RttyFind, u64)>,
+    pub(crate) resume_at: BTreeMap<u32, u64>,
     /// Tracks decoded now by track number.
     pub tracks: BTreeMap<u32, RttyTrack>,
     next_id: u32,
     usable_hz: f64,
+    max_pairs: usize,
 }
 
 impl RttyBand {
     /// For a stream of `sample_rate`, looking only at `|f| <= usable_hz`.
     pub fn new(sample_rate: u32, usable_hz: f64) -> Result<Self, IqError> {
+        Self::with_max_pairs(sample_rate, usable_hz, crate::rttyscout::MAX_PAIRS)
+    }
+
+    pub(crate) fn with_max_pairs(
+        sample_rate: u32,
+        usable_hz: f64,
+        max_pairs: usize,
+    ) -> Result<Self, IqError> {
         let spec = RttyScout::spectrum(sample_rate)?;
         Ok(RttyBand {
-            scout: RttyScout::new(&spec, usable_hz),
+            scout: RttyScout::with_max_pairs(&spec, usable_hz, max_pairs),
+            max_pairs,
             usable_hz,
             spec,
             row: RowBuffers::default(),
@@ -126,6 +137,7 @@ impl RttyBand {
             ids: BTreeMap::new(),
             notes: Vec::new(),
             pending: BTreeMap::new(),
+            resume_at: BTreeMap::new(),
             tracks: BTreeMap::new(),
             next_id: RTTY_ID_BASE,
         })
@@ -133,12 +145,13 @@ impl RttyBand {
 
     /// A new scout from frame `at` on, after a gap or a retune (the tracks must have been ended).
     pub(crate) fn restart(&mut self, at: u64) {
-        self.scout = RttyScout::new(&self.spec, self.usable_hz);
+        self.scout = RttyScout::with_max_pairs(&self.spec, self.usable_hz, self.max_pairs);
         self.spec.restart(at);
         self.finds.clear();
         self.ids.clear();
         self.notes.clear();
         self.pending.clear();
+        self.resume_at.clear();
         self.tracks.clear();
     }
 
@@ -157,8 +170,9 @@ impl RttyBand {
     /// Compares the finds at frame `at` with those before.
     fn note(&mut self, at: u64) {
         let now = self.scout.finds();
+        let current: std::collections::BTreeSet<_> = now.iter().map(|f| f.id).collect();
         for f in &self.finds {
-            if !now.iter().any(|g| g.id == f.id) {
+            if !current.contains(&f.id) {
                 if let Some(id) = self.ids.remove(&f.id) {
                     self.notes.push(Note::Vanished { id, at });
                 }
@@ -181,6 +195,27 @@ impl RttyBand {
     /// Takes what the scout saw.
     pub fn take_notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
+    }
+
+    pub(crate) fn refresh_levels(&mut self) {
+        for find in &self.finds {
+            let Some(id) = self.ids.get(&find.id) else {
+                continue;
+            };
+            if let Some((pending, _)) = self.pending.get_mut(id) {
+                pending.snr_db = find.snr_db;
+            }
+            if let Some(track) = self.tracks.get_mut(id) {
+                track.snr = find.snr_db + SNR_OFFSET_DB;
+            }
+        }
+    }
+
+    pub(crate) fn queue_again(&mut self, id: u32, at: u64) {
+        if let Some(find) = self.finds.iter().find(|f| self.ids.get(&f.id) == Some(&id)) {
+            self.pending.insert(id, (*find, at));
+            self.resume_at.insert(id, at);
+        }
     }
 
     /// The pairs confirmed now: `(track number, weaker tone over the floor in dB, middle in baseband Hz)`.
@@ -250,18 +285,13 @@ impl RttyBand {
 
     /// Feeds `frames` (starting at frame `at`) to track `id`.
     pub fn feed(&mut self, id: u32, at: u64, frames: &[(f32, f32)], fs: f64) -> Step {
-        let mut step = Step {
-            chars: Vec::new(),
-            chosen: None,
-        };
         let Some(t) = self.tracks.get_mut(&id) else {
-            return step;
+            return Step {
+                chars: Vec::new(),
+                chosen: None,
+            };
         };
-        let mut audio = Vec::new();
-        t.ddc.process(frames, &mut audio);
-        t.fed = at + frames.len() as u64;
-        t.run(&audio, &mut step, t.f0 as f64 / fs, false);
-        step
+        t.feed(at, frames, fs, &mut Vec::new())
     }
 
     /// Ends track `id`: flushes the converter and the decoders.
@@ -282,6 +312,24 @@ impl RttyBand {
 }
 
 impl RttyTrack {
+    pub(crate) fn feed(
+        &mut self,
+        at: u64,
+        frames: &[(f32, f32)],
+        fs: f64,
+        audio: &mut Vec<f32>,
+    ) -> Step {
+        let mut step = Step {
+            chars: Vec::new(),
+            chosen: None,
+        };
+        audio.clear();
+        self.ddc.process(frames, audio);
+        self.fed = at + frames.len() as u64;
+        self.run(audio, &mut step, self.f0 as f64 / fs, false);
+        step
+    }
+
     /// Runs `audio` through the decoders; `end` = the stream ended, so the baud rate is chosen now and the rest is flushed.
     fn run(&mut self, audio: &[f32], step: &mut Step, t0: f64, end: bool) {
         self.audio_s += audio.len() as f64 / 8000.0;

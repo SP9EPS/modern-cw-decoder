@@ -305,3 +305,39 @@ fn a_row_says_what_the_second_opinion_reads() {
         assert_eq!(both, want);
     }
 }
+
+/// T44.36: the decoders that are taken away go by the rank, so a wanted weak station keeps its own and the next weakest loses it.
+#[test]
+fn a_wanted_station_keeps_its_decoder_when_decoders_are_taken_away() {
+    let frames = render_iq(&IqScene {
+        seed: 4437,
+        sample_rate: RATE,
+        duration_s: 12.0,
+        noise_dbfs: -50.0,
+        stations: vec![
+            station(-20_000.0, "CQ TEST DL1ABC DL1ABC", 0.5, 2.0, 36.0),
+            station(5_000.0, "CQ TEST OK1ABC OK1ABC", 0.5, 2.0, 24.0),
+            station(25_000.0, "CQ TEST ZL1ZZZ ZL1ZZZ", 0.5, 2.0, 14.0),
+        ],
+    });
+    let left = |wanted: Vec<f64>| {
+        let mut band = new_band(3);
+        let mut ev = Vec::new();
+        for b in frames.chunks(9_600) {
+            band.push(b, &mut ev).unwrap();
+        }
+        assert_eq!(band.active_tracks(), 3);
+        band.set_wanted(wanted);
+        band.shed_to(2, &mut ev).unwrap();
+        let mut left: Vec<i64> = band
+            .signals()
+            .iter()
+            .filter(|s| s.decoded)
+            .map(|s| (s.bb_hz / 1000.0).round() as i64)
+            .collect();
+        left.sort_unstable();
+        left
+    };
+    assert_eq!(left(Vec::new()), [-20, 5], "by the level: the weakest goes");
+    assert_eq!(left(vec![25_100.0]), [-20, 25]);
+}

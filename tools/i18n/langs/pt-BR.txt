@@ -33,6 +33,7 @@ later_sound_needs | ative primeiro “Corrigir em andamento” e “Segunda opin
 second_opinion_band | A banda é decodificada com a configuração com que foi iniciada. A alteração vale quando a banda for iniciada de novo.
 band_profile_old | A banda é decodificada com a área e o concurso com que foi iniciada. A alteração vale depois de Parar e Iniciar.
 band_rtty_contest | Foi escolhido um concurso de RTTY, mas o modo Banda agora lê só CW. O RTTY é ligado na aba SDR, depois de Parar.
+band_no_both | A opção “Decodificar também RTTY” não existe mais: o modo Banda lê CW ou RTTY. O RTTY é ligado na aba SDR, depois de Parar.
 second_opinion_band_hint | Um segundo decodificador lê de novo, a partir do som, o texto incerto e o corrige na tabela no fim da transmissão. Um indicativo que não está na base pode virar um parecido que está. Os spots esperam essa correção. Em um computador lento, desligue-o.
 context_missing_file | {} não está junto ao programa nem na pasta de trabalho
 tnc_port | Porta TNC
@@ -477,7 +478,7 @@ about_scp_label | Base de indicativos
 about_scp_release | , versão {}
 about_scp_missing | , não carregada
 about_data_label | Agradecimentos
-about_rbn | No desenvolvimento do decodificador foram usados dados da Reverse Beacon Network ({}). A lista de indicativos do tráfego comum foi feita com os spots dela de 15 de outubro a 25 de novembro de 2026.
+about_rbn | No desenvolvimento do decodificador foram usados dados da Reverse Beacon Network ({}). A lista de indicativos do tráfego comum foi feita com os spots dela de 14 de dezembro de 2025 a 25 de novembro de 2026.
 record_tip | Grava agora o áudio de entrada num arquivo WAV (sob demanda). O arquivamento automático da sessão no disco é ativado nas configurações, na aba Sessão.
 card_seen | ouvido {}×
 record_page_tip | Grava agora o áudio de entrada num arquivo WAV (sob demanda).
@@ -865,6 +866,8 @@ stream_permission | sem permissão; verifique as configurações de microfone do
 retry_load | Tentar de novo
 sc_wf_speed | + / − velocidade da cascata
 sc_wf_zoom | Ctrl+↑/↓ ampliar / reduzir a cascata
+sc_wf_stop | T parar a cascata e voltar no tempo / ao vivo de novo
+sc_wf_step | Shift+↑/↓ a cascata um passo antes / depois
 sc_wf_move | Ctrl+←/→ mover a cascata ampliada
 app:sc_wf_back | Ctrl+Home cascata no intervalo escolhido, no modo “Banda” toda a banda
 web:sc_wf_back | Ctrl+Home cascata no intervalo escolhido
@@ -873,6 +876,17 @@ wf_speed_unit | linhas/s
 wf_speed_tip | + e − mudam a velocidade enquanto a cascata está visível
 wf_seen | visível: tom {}–{} Hz, largura {} Hz
 wf_view_tip | Ctrl+roda: ampliar. Arrastar: mover.
+wf_back_pause | Parar a imagem e voltar no tempo (T); a decodificação continua
+wf_back_older | Antes
+wf_back_newer | Depois
+wf_back_live | Ao vivo
+wf_back_mark | imagem parada, termina há {}
+wf_back_then | na hora em {} kHz
+wf_back_still | imagem parada
+wf_back_sr_still | A imagem da cascata está parada.
+wf_back_sr_stopped | A imagem está parada; a decodificação continua
+wf_back_sr_live | A imagem voltou ao vivo
+wf_back_tip | Arraste ao longo do tempo: voltar.
 wf_back_to | Voltar a {} Hz
 card_swap | Trocar
 card_swap_tip | Troca a estação que chama e a que responde nesta troca (tecla X)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | não responde
 sdr_link_reconnecting | dispositivo perdido, abrindo de novo
 sdr_link_ended | encerrado
 sdr_opening | Abrindo o receptor SDR. Pode levar alguns segundos; Parar interrompe.
-sdr_lost | quadros perdidos: {}
+sdr_lost | áudio perdido: {} s
+sdr_lost_min | áudio perdido: {} min
+sdr_lost_tip | quadros perdidos: {}
+sdr_lossy | o receptor está perdendo áudio, por isso alguns indicativos não entram na lista
 sdr_rf | Tom {} Hz = RF {} kHz
 sdr_rec | Gravar IQ
 sdr_rec_stop | Parar IQ
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | Receptor (um sinal)
 sdr_mode_band | Banda (todos os sinais)
 sdr_mode_tip | Receptor decodifica um sinal na frequência ajustada, como um rádio. Banda varre todo o fluxo, encontra os sinais e decodifica cada um; clique em um para ouvi-lo.
 sdr_max_tracks | Sinais decodificados ao mesmo tempo
-sdr_rtty | Decodificar também RTTY
-sdr_rtty_tip | Os pares de tons afastados 170 Hz (mark = o tom agudo, sem inversão automática) são decodificados como RTTY (45,45, 50, 75 Bd) em vez de CW, e seus spots indicam RTTY. Vale a partir do próximo início; usa um pouco mais de processamento.
+sdr_max_tracks_tip | Auto: {} neste computador (depende do número de núcleos do processador). No máximo {}. Cada decodificador ocupa o processador; quando o programa não dá conta, ele mesmo reduz o número.
 band_centre | Centro (kHz)
 band_centre_tip | O centro do fluxo que o receptor cobre. A 96 kS/s aparecem sinais até cerca de 45 kHz de cada lado.
 band_status | {} encontrados · {} decodificados
+band_slow | o computador não dá conta: no máximo {} decodificadores
+band_slow_tip | A recepção estava atrasando, então o programa reduziu de {} decodificadores para {}. Quando voltar a dar conta, ele os adiciona de volta. Se isso se repetir, pressione Parar e escolha na aba SDR menos decodificadores ou uma taxa de amostragem menor.
 band_seen | visível: {}–{} kHz, largura {} kHz
 band_back_to | Voltar a {} kHz
 band_listening | Ouvindo: {} kHz
 band_listen_stop | Parar
+band_moved | a estação agora está em {} kHz
+band_follow | Seguir
+band_away | sem receptor {} s
 band_click_tip | Clique na imagem ou em um sinal da tabela para ouvi-lo.
 band_volume | Volume do som
 band_empty | Ainda não há sinais. Um sinal entra na lista depois de transmitir por alguns segundos.
@@ -1047,7 +1068,6 @@ band_col_text | Texto decodificado
 band_state_decoding | decodificando
 band_state_ended | terminado
 band_state_skipped | sem decodificador livre
-band_state_shed | substituído
 band_state_broken | interrompido
 sdr_page_use | Recepção de um SDR pela ponte
 sdr_page_tip | Um receptor SDR neste computador; a página lê o áudio dele da ponte `cw-cli bridge --sdr` e não abre nada sozinha.

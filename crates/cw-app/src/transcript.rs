@@ -1829,6 +1829,19 @@ mod tests {
         );
     }
 
+    /// T67.79: a word that waits for the next stretch: the revision of the first one ends before it, the second one begins with it.
+    #[test]
+    fn two_revisions_that_meet_before_a_word_that_has_waited_are_both_shown() {
+        let mut v = view(0, &[1.0, 1.5, 2.0, 2.5, 3.0]);
+        revise(&mut v, (1.0, 1.984), "EE", "TT ", true);
+        revise(&mut v, (2.0, 3.0), "EEE", "ABC", true);
+        let paras = paragraphs(std::slice::from_ref(&v), None);
+        let refs: Vec<&Paragraph> = paras.iter().collect();
+        let t = paragraph_chars(&v, &refs, true, &[], &FastTurns::default());
+        let shown: String = t.iter().flatten().map(|c| c.text.as_str()).collect();
+        assert_eq!(shown, "TT ABC");
+    }
+
     #[test]
     fn no_paragraph_starts_with_a_space() {
         let mut v = view(0, &[1.0, 10.0, 10.0, 10.5]);

@@ -90,6 +90,19 @@ pub struct SecondConfig {
     /// Whether a callsign that a slow hand has cut by long gaps is put together (T67.74), also over a silence; it does not depend on `call_spaces`. Only
     /// [`SecondConfig::by_hand`].
     pub slow_calls: bool,
+    /// Whether a callsign that is on no list counts as given once the station has given it (T67.65); it does not work without `given`. Only
+    /// [`SecondConfig::talk`].
+    pub own_calls: bool,
+    /// Whether a callsign with a stroke that was written apart is put together (T67.81): `SP9XYZ /P` = `SP9XYZ/P`. Only with [`SecondConfig::slow_calls`], whose place in the
+    /// text and whose checks it uses.
+    pub strokes: bool,
+    /// The last word of a stretch that a border cuts inside is left to the next stretch, which reads it whole (T67.79), when it began at most so long before
+    /// the end of the stretch (s); 0 = never. Only in a conversation in parts, not with [`SecondConfig::later_sound`]. A segment that takes such a word over
+    /// counts its length from the first letter of the word, so no correction comes later than without the rule.
+    pub carry_s: f64,
+    /// Whether in such a conversation a transmission goes on over rows without a character while the key is still heard
+    /// ([`crate::context::KEYED_BLANK_FRAMES`] at most; T67.79), so that the callsign of a slow or weak station is not cut in two.
+    pub keyed: bool,
     /// Cost of a sign that lost its start (nats) at the start of a transmission,
     pub cut: f64,
     /// and how much more it costs in any other word.
@@ -238,6 +251,10 @@ impl Default for SecondConfig {
             given_evidence: 8.0,
             given_copies: false,
             slow_calls: false,
+            own_calls: false,
+            strokes: false,
+            carry_s: 0.0,
+            keyed: false,
             cut: 4.6,
             cut_word: 2.5,
             cut_share: 0.7,
@@ -315,6 +332,10 @@ impl SecondConfig {
             given: 0.3,
             given_copies: true,
             slow_calls: true,
+            own_calls: true,
+            strokes: true,
+            carry_s: 5.0,
+            keyed: true,
             restart_loss: 8.0,
             others_behind: 3,
             p_english: 0.2,
@@ -336,6 +357,7 @@ impl SecondConfig {
         let ranges = [
             ("max_clip_s", self.max_clip_s, (1.0, 600.0)),
             ("carriers", self.carriers as f64, (0.0, 8.0)),
+            ("carry_s", self.carry_s, (0.0, 5.0)),
             ("tone_search_hz", self.tone_search_hz, (0.0, 17.0)),
             ("tone_half", self.tone_half, (0.0, 59.0)),
             ("tone_jump", self.tone_jump, nats),
@@ -463,6 +485,12 @@ mod tests {
         let of = |c: SecondConfig| [c.p_english, c.p_twice].map(|p| (p * 100.0).round() as u32);
         assert_eq!(of(SecondConfig::default()), [0, 0]);
         assert_eq!(of(SecondConfig::talk()), [20, 3]);
+    }
+
+    #[test]
+    fn only_a_conversation_counts_the_callsigns_of_no_list() {
+        assert!(!SecondConfig::default().own_calls);
+        assert!(SecondConfig::talk().own_calls);
     }
 
     #[test]

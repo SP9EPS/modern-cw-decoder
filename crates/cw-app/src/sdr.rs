@@ -54,6 +54,18 @@ pub const BANDS: [(&str, f64); 9] = [
     ("10", 28_030_000.0),
 ];
 
+/// Centre chosen by a Band preset, using the RTTY Roundup capture centres where available.
+pub(crate) fn band_centre(band: &str, cw_dial: f64, rtty: bool) -> f64 {
+    match (rtty, band) {
+        (true, "80") => 3_586_000.0,
+        (true, "40") => 7_067_000.0,
+        (true, "20") => 14_106_000.0,
+        (true, "15") => 21_108_000.0,
+        (true, "10") => 28_107_000.0,
+        _ => cw_dial + BAND_CENTRE_ABOVE_DIAL_HZ,
+    }
+}
+
 /// The SDR settings stored with the others. Nothing here switches a bias tee or any other output of the receiver: that is never
 /// stored (decision D11).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,14 +95,22 @@ pub struct SdrSettings {
     pub antenna: String,
     /// [`MODE_RECEIVER`] or [`MODE_BAND`]. In the band mode `dial_hz` is the centre of the stream.
     pub mode: String,
-    /// Most signals decoded at once in the band mode.
+    /// Most signals decoded at once by the background receiver (formerly shared with band mode).
     pub max_tracks: usize,
+    /// Manual band limit; zero selects the machine default, absent reads the legacy setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_max_tracks: Option<usize>,
     /// The dial follows the frequency of the linked radio (the SDR as a panadapter of the radio, receiver mode only).
     #[serde(default)]
     pub follow_rig: bool,
-    /// Band mode: also decode RTTY (pairs of tones 170 Hz apart) next to CW (T44.20).
+    /// Selects RTTY instead of CW in the band mode. A new key: the `rtty` of v0.0.7 and before meant CW **and** RTTY, so it does not choose
+    /// the emission (whoever had it on would find no CW).
     #[serde(default)]
-    pub rtty: bool,
+    pub band_rtty: bool,
+    /// The `rtty` of v0.0.7 and before, "Also decode RTTY". It asks only for the note that this is gone (`band_no_both`): `true` is written
+    /// back until the note has done its work, `false` is not written.
+    #[serde(default, rename = "rtty", skip_serializing_if = "std::ops::Not::not")]
+    pub had_both: bool,
     /// The SDR listens to the whole band in the background while the audio of the radio is decoded (FUNC2.12).
     #[serde(default)]
     pub ears: bool,
@@ -115,8 +135,10 @@ impl Default for SdrSettings {
             antenna: String::new(),
             mode: MODE_RECEIVER.into(),
             max_tracks: 32,
+            band_max_tracks: None,
             follow_rig: false,
-            rtty: false,
+            band_rtty: false,
+            had_both: false,
             ears: false,
             ears_ppm: None,
         }
@@ -130,6 +152,25 @@ impl SdrSettings {
             ("", _) => "",
             (label, "") => label,
             (_, name) => name,
+        }
+    }
+
+    /// The preferred band limit, or zero when it is automatic.
+    pub(crate) fn band_preference(&self) -> usize {
+        let legacy = if self.max_tracks < 32 {
+            self.max_tracks
+        } else {
+            0
+        };
+        self.band_max_tracks.unwrap_or(legacy)
+    }
+
+    /// The effective decoder count for band mode on this machine.
+    pub(crate) fn band_limit(&self) -> usize {
+        let budget = cw_iq::capacity::Budget::band(cw_iq::capacity::local_cores());
+        match self.band_preference() {
+            0 => budget.default,
+            n => n.min(budget.max),
         }
     }
 
@@ -585,7 +626,11 @@ fn make_receiver(
         antenna: (!s.antenna.is_empty()).then(|| s.antenna.clone()),
     };
     let cfg = ReceiverConfig {
-        ring_frames: 1 << 19,
+        ring_frames: if band_demo {
+            (4 * rate as usize).next_power_of_two().max(1 << 19)
+        } else {
+            1 << 19
+        },
         lossless,
         ..ReceiverConfig::default()
     };
@@ -641,6 +686,34 @@ mod tests {
             hello_wait: cw_sdr::REPLY_WAIT,
             over: &|| false,
         }
+    }
+
+    #[test]
+    fn band_settings_keep_manual_limits_and_emission() {
+        // a settings file of v0.0.7: its `rtty` meant CW and RTTY, so the band starts with CW, and the old key stays until the note that the
+        // option is gone has done its work
+        let old: SdrSettings = serde_json::from_str(r#"{"max_tracks":12,"rtty":true}"#).unwrap();
+        assert_eq!(old.band_limit(), 12);
+        assert!(!old.band_rtty && old.had_both);
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(written.contains(r#""rtty":true"#), "{written}");
+        // the choice of the new program is kept
+        let mut chosen = old;
+        chosen.band_rtty = true;
+        chosen.band_max_tracks = Some(0);
+        let saved = serde_json::to_string(&chosen).unwrap();
+        let restored: SdrSettings = serde_json::from_str(&saved).unwrap();
+        let budget = cw_iq::capacity::Budget::band(cw_iq::capacity::local_cores());
+        assert_eq!(restored.band_limit(), budget.default);
+        assert_eq!(restored.max_tracks, 12);
+        assert!(restored.band_rtty && restored.had_both);
+        let mut done = restored;
+        done.had_both = false;
+        let written = serde_json::to_string(&done).unwrap();
+        assert!(!written.contains(r#""rtty""#), "{written}");
+        assert!(!SdrSettings::default().had_both);
+        assert!((band_centre("20", 14_030_000.0, true) - 14_106_000.0).abs() < 0.1);
+        assert!((band_centre("20", 14_030_000.0, false) - 14_050_000.0).abs() < 0.1);
     }
 
     #[test]

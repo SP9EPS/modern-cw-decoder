@@ -1609,7 +1609,7 @@ fn a_missing_model_of_the_second_opinion_leaves_the_context_without_it() {
 }
 
 /// T67.7: the band mode has a context only with the context and the second opinion both on (else it has none, as before): that of an IQ
-/// file with the live limit of readings.
+/// file.
 #[test]
 fn the_band_gets_the_plain_context_only_with_the_second_opinion_on() {
     let d = repo_root();
@@ -1620,7 +1620,9 @@ fn the_band_gets_the_plain_context_only_with_the_second_opinion_on() {
     let band = s.context_config_band(None, &d).unwrap();
     assert!(!band.rolling && band.words_path.is_none());
     let second = band.second.unwrap();
-    assert_eq!(second.at_once, live_second_readings());
+    // no limit of its own since T44.36: the readings run in place on the threads of the band's pool, which are the limit; a
+    // smaller number of turns made a step of the band wait and then left a reading out, depending on the time
+    assert_eq!(second.at_once, 0);
     assert_eq!(
         band.lm_path,
         s.context_config_plain(None, &d).unwrap().lm_path

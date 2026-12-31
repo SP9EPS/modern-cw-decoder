@@ -19,6 +19,7 @@
 //   {type:'note', field, text} / {type:'newqso'} / {type:'clearcards'} / {type:'undoclear'}   the notes card (the last clear can be taken back)
 //   {type:'learn', learn}                   the settings of the Learn area (M49): {on, unit, lag, channel, clear?}; `{type:'learnshow'}` reveals all text
 //   {type:'away', s}                         the receiver of the bridge has been away for `s` seconds (0: it is there): the ages of the cards and the Radar count it
+//   {type:'past', id, columns}                       the columns of the stopped waterfall that are to be made (FUNC8.5); they come as {type:'pasts', id, columns, db}
 //   {type:'letters', ask, number}                   the speed of the picture and what the letters of the waterfall stand on (FUNC6.2: `Session::set_letters`: {columns_per_s, picture}, a `picture` of null for none); the words come as {type:'letters', json, number}
 //   {type:'learnat', t} / {type:'learnword', upto}   the text at the stream time of a replay (null = live) / the start of the newest word (answer: {type:'learnword', start})
 //   {type:'forecast', on}                   the forecast of the end of a QSO on the Radar card (M50, T50.5; off by default)
@@ -586,6 +587,39 @@ function makeColumns() {
   if (columns.length > 0) setTimeout(makeColumns, 0);
 }
 
+// the stopped picture of the waterfall (FUNC8.5): its columns that are to be made, those of the newest question only
+let pastAsk = { id: 0, columns: [] };
+
+function setPast({ id, columns }) {
+  if (!glue) return; // without the engine there is no sound either
+  zoomer ??= new glue.WebZoom();
+  const waits = pastAsk.columns.length > 0;
+  pastAsk = { id, columns };
+  if (!waits) makePast();
+}
+
+/** As `makeColumns`, the columns of today's bins. */
+function makePast() {
+  const { id, columns } = pastAsk;
+  if (columns.length === 0) return;
+  const end = performance.now() + ZOOM_SLICE_MS;
+  const done = [];
+  const made = [];
+  while (columns.length > 0 && performance.now() < end) {
+    const [no, rows] = columns.splice(0, 2);
+    const db = zoomer.plain(no, rows);
+    if (db.length === 0) continue; // its sound is gone
+    done.push(no, rows);
+    made.push(db);
+  }
+  if (made.length > 0) {
+    const db = new Float32Array(made.length * made[0].length);
+    made.forEach((m, i) => db.set(m, i * m.length));
+    post({ type: 'pasts', id, columns: done, db }, [db.buffer]);
+  }
+  if (columns.length > 0) setTimeout(makePast, 0);
+}
+
 /** The rows of the picture that `from` has made since the last call: `{db, times, numbers, zoom}`, or null. The zoomed picture takes their sound here. */
 function takeSpectrum(from) {
   const db = from.take_spectrum_db();
@@ -684,10 +718,10 @@ function onAudio(e) {
   if (buffer.clock && session) {
     // the receiver of the bridge came back after an outage: the hours count from here on anew (T44.41). The place is that of the sound, not of
     // the decoder, which reads behind it.
-    for (const { offset, unix } of buffer.clock) {
+    for (const { offset, unix, late } of buffer.clock) {
       const at = stats.audioS + offset / stats.rate;
       session.set_clock_point(at, unix);
-      post({ type: 'clock', t: at, unix });
+      post({ type: 'clock', t: at, unix, late });
     }
     return;
   }
@@ -1140,6 +1174,7 @@ async function handle(m) {
     else if (m.type === 'learnshow') learnShow();
     else if (m.type === 'letters') lettersSettings(m);
     else if (m.type === 'zoom') setZoom(m);
+    else if (m.type === 'past') setPast(m);
     else if (m.type === 'learnat') learnAt(m);
     else if (m.type === 'learnword') learnWord(m);
     else if (m.type === 'quizanswer') quizAnswer(m);

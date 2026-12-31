@@ -4,8 +4,10 @@
 //! `testdata/ui/zoom-vectors.json` hold both to the same numbers.
 
 use crate::waterfall::{
-    axis_ticks_in, hover_freq, hz_to_frac, span_for_tones, span_fracs, SPAN_NAMES,
+    axis_ticks_in, hover_freq, hz_to_frac, span_for_tones, span_fracs, COLS, FIRST_BIN, LAST_BIN,
+    SPAN_NAMES,
 };
+use cw_dsp::spectrum::{SpectrumAnalyzer, SPEC_FFT};
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -404,6 +406,10 @@ pub const BLOCK: usize = 256;
 pub const SOUND_BLOCKS: usize = 8192;
 /// Samples that the first row of a stream brings; every later one brings [`BLOCK`].
 const FIRST_ROW: usize = 1024;
+/// Blocks of the window of one row of today's spectrum: the row `no` is made of the blocks `no-3 ..= no`.
+const ROW_BLOCKS: u64 = (FIRST_ROW / BLOCK) as u64;
+/// The most rows of one column of the past that [`Zoomer::plain`] makes.
+pub const PLAIN_ROWS_MAX: u32 = 64;
 
 /// The sound of the picture (8 kHz), the newest [`SOUND_BLOCKS`] blocks: about 262 s in 4.3 MB. Each block is kept in 16 bits with its own scale, so that
 /// neither a loud nor a faint sound loses anything a picture could show.
@@ -413,6 +419,8 @@ pub struct Sound {
     scale: Vec<f32>,
     /// The stream a block belongs to: a new session, another source or a turned dial begin a new one.
     take: Vec<u32>,
+    /// Whether an engine began with this block: no row of the past reaches from the sound of one engine into that of another.
+    begins: Vec<bool>,
     now: u32,
     end: u64,
 }
@@ -425,8 +433,10 @@ impl Sound {
             self.data = vec![0; SOUND_BLOCKS * BLOCK];
             self.scale = vec![0.0; SOUND_BLOCKS];
             self.take = vec![0; SOUND_BLOCKS];
+            self.begins = vec![false; SOUND_BLOCKS];
         }
-        if sound.len() >= FIRST_ROW {
+        let mut first = sound.len() >= FIRST_ROW;
+        if first {
             self.now += 1;
         }
         for x in sound.as_chunks::<BLOCK>().0 {
@@ -439,6 +449,7 @@ impl Sound {
             }
             self.scale[k] = scale;
             self.take[k] = self.now;
+            self.begins[k] = std::mem::take(&mut first);
             self.end += 1;
         }
         self.end
@@ -465,7 +476,44 @@ impl Sound {
 
     /// Bytes of the kept sound.
     pub fn bytes(&self) -> usize {
-        self.data.capacity() * 2 + self.scale.capacity() * 4 + self.take.capacity() * 4
+        self.data.capacity() * 2
+            + self.scale.capacity() * 4
+            + self.take.capacity() * 4
+            + self.begins.capacity()
+    }
+
+    /// Whether the row `no` can be made with `rows` rows ending in it: the sound of all of them is kept.
+    pub fn has_rows(&self, no: u64, rows: u32) -> bool {
+        let Some(oldest) = no.checked_sub(u64::from(rows) + ROW_BLOCKS - 2) else {
+            return false;
+        };
+        rows > 0 && rows <= PLAIN_ROWS_MAX && self.holds(oldest) && no <= self.end
+    }
+
+    /// Whether the block `no` is kept.
+    fn holds(&self, no: u64) -> bool {
+        no > 0 && no <= self.end && self.end - no < SOUND_BLOCKS as u64
+    }
+
+    /// The window of the row `no` as it was heard, whatever its stream (a dial that was turned); false when it reaches from one engine into another or
+    /// a block of it is not kept.
+    fn window(&self, no: u64, out: &mut [f32; SPEC_FFT]) -> bool {
+        let Some(first) = no.checked_sub(ROW_BLOCKS - 1) else {
+            return false;
+        };
+        if !self.holds(first) || !self.holds(no) {
+            return false;
+        }
+        for (b, x) in (first..=no).zip(out.as_chunks_mut::<BLOCK>().0) {
+            let k = ((b - 1) % SOUND_BLOCKS as u64) as usize;
+            if b > first && self.begins[k] {
+                return false;
+            }
+            for (x, q) in x.iter_mut().zip(&self.data[k * BLOCK..(k + 1) * BLOCK]) {
+                *x = f32::from(*q) * self.scale[k];
+            }
+        }
+        true
     }
 
     /// The block with the number `no` (from 1) as sound, if it is kept and belongs to the stream `take`.
@@ -698,6 +746,14 @@ pub struct Zoomer {
     pub sound: Sound,
     window: Vec<f32>,
     maker: Option<Maker>,
+    plain: Option<Box<Plain>>,
+}
+
+/// What [`Zoomer::plain`] works in; taken at its first call.
+struct Plain {
+    analyzer: SpectrumAnalyzer,
+    samples: [f32; SPEC_FFT],
+    loudest: [f32; COLS],
 }
 
 impl Zoomer {
@@ -725,6 +781,48 @@ impl Zoomer {
     /// The piece whose columns are made.
     pub fn piece(&self) -> Option<Piece> {
         self.maker.as_ref().map(|m| m.piece)
+    }
+
+    /// A column of the picture of the past as it was drawn live (FUNC8.5): the bins of today's spectrum (26..=511) in dB, for every bin the loudest
+    /// of the `rows` rows that end with the row `no`. The sound is taken as the engine heard it, also over a turned dial; a row that would reach
+    /// from one engine into another is left out. False, and `out` is left alone, when a block is not kept any more, `rows` is 0 or more than
+    /// [`PLAIN_ROWS_MAX`], no row is left, or `out` is shorter than the column.
+    pub fn plain(&mut self, no: u64, rows: u32, out: &mut [f32]) -> bool {
+        if out.len() < COLS || !self.sound.has_rows(no, rows) {
+            return false;
+        }
+        let p = self.plain.get_or_insert_with(|| {
+            Box::new(Plain {
+                analyzer: SpectrumAnalyzer::new(),
+                samples: [0.0; SPEC_FFT],
+                loudest: [0.0; COLS],
+            })
+        });
+        p.loudest.fill(0.0);
+        let mut made = false;
+        for r in 0..u64::from(rows) {
+            if !self.sound.window(no - r, &mut p.samples) {
+                continue;
+            }
+            made = true;
+            let power = p.analyzer.window_power(&p.samples);
+            for (a, &v) in p.loudest.iter_mut().zip(&power[FIRST_BIN..=LAST_BIN]) {
+                if v > *a {
+                    *a = v;
+                }
+            }
+        }
+        if made {
+            for (o, &v) in out.iter_mut().zip(&p.loudest) {
+                *o = 10.0 * (v + 1e-12).log10();
+            }
+        }
+        made
+    }
+
+    /// Gives back what [`Zoomer::plain`] took to work in.
+    pub fn forget_plain(&mut self) {
+        self.plain = None;
     }
 
     /// Makes a column of the picture into `out` (one level for each column of the piece, dB): the loudest of the `rows` rows that end with the row `no`.
@@ -1369,6 +1467,144 @@ mod tests {
         assert_eq!(all, x[..all.len()]);
     }
 
+    /// The spectrum rows of an engine that hears `x`: for each its power and its sound.
+    fn engine_rows(x: &[f32]) -> Vec<(Vec<f32>, Vec<f32>)> {
+        let mut e = Engine::new(EngineConfig {
+            rtty: None,
+            sample_rate: 8000,
+            mode: crate::Mode::Fixed { freq_hz: 600.0 },
+            decoder: crate::DecoderKind::Classic,
+            afc: true,
+            emit_spectrum: true,
+            capture_features: false,
+            context: None,
+        })
+        .unwrap();
+        let mut events = Vec::new();
+        e.push_audio(x, &mut events);
+        events
+            .into_iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::Spectrum { power, sound, .. } => {
+                    Some((power.to_vec(), sound.to_vec()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FUNC8.5: a column of the past is the column that was drawn live. Four minutes of simulated traffic in two engines, with noise, silence and a turned
+    /// dial (a cut), in columns of 1 to 31 rows.
+    #[test]
+    fn a_column_of_the_past_is_the_one_that_was_drawn() {
+        let mut rng = Rng::from_seed(85);
+        let mut traffic = |seconds: usize, quiet: (usize, usize)| -> Vec<f32> {
+            (0..seconds * 8000)
+                .map(|i| {
+                    let t = i as f64 / 8000.0;
+                    if (quiet.0 * 8000..quiet.1 * 8000).contains(&i) {
+                        return 0.0;
+                    }
+                    // a loud station and a faint one, both keyed
+                    let a = if (t * 1.7).fract() < 0.6 { 0.3 } else { 0.0 };
+                    let b = if (t * 2.3).fract() < 0.5 { 0.002 } else { 0.0 };
+                    let s = a * (2.0 * PI * 700.0 * t).sin() + b * (2.0 * PI * 1450.0 * t).sin();
+                    (s + 1e-3 * rng.normal()) as f32
+                })
+                .collect()
+        };
+        let engines = [
+            engine_rows(&traffic(150, (60, 90))),
+            engine_rows(&traffic(100, (101, 101))),
+        ];
+        let mut z = Zoomer::default();
+        // (number of the row, its live levels, the engine)
+        let mut live: Vec<(u64, Vec<f32>, usize)> = Vec::new();
+        for (engine, rows) in engines.iter().enumerate() {
+            for (k, (power, sound)) in rows.iter().enumerate() {
+                let no = z.sound.push(sound);
+                if k == 500 {
+                    z.sound.cut();
+                }
+                live.push((no, power[FIRST_BIN..=LAST_BIN].to_vec(), engine));
+            }
+        }
+        assert!(live.len() > 7500);
+        let (mut bins, mut off, mut checked) = (0u64, 0u64, 0u32);
+        let mut out = vec![0.0; COLS];
+        let mut at = live.len();
+        let mut rows = 0;
+        while at > 64 {
+            rows = rows % 31 + 1;
+            let part = &live[at - rows..at];
+            at -= rows;
+            let no = part[part.len() - 1].0;
+            // a column over the start of the second engine has numbers that are no rows
+            if part[0].2 != part[part.len() - 1].2 {
+                continue;
+            }
+            assert!(z.plain(no, rows as u32, &mut out), "{no}");
+            checked += 1;
+            for (c, v) in out.iter().enumerate() {
+                let loudest = part.iter().fold(0.0f32, |m, r| m.max(r.1[c]));
+                let want = 10.0 * (loudest + 1e-12).log10();
+                bins += 1;
+                off += u64::from((v - want).abs() > 0.05);
+                assert!((v - want).abs() < 0.25, "row {no}, bin {c}: {v} {want}");
+            }
+        }
+        // the kept sound has 16 bits: a bin in a deep dip of the noise may differ by a little more (C1: 99.9 % of the points within a step of colour)
+        assert!(checked > 400 && off * 1000 <= bins, "{off} of {bins}");
+    }
+
+    /// The first row of an engine is made of its own four blocks, no row of the past reaches from one engine into another, and a column over the start
+    /// of an engine leaves those rows out.
+    #[test]
+    fn no_row_reaches_from_one_engine_into_another() {
+        let mut z = Zoomer::default();
+        feed(&mut z, &sound(&[(700.0, 0.3)], 1024 + 256 * 20));
+        let old = z.sound.newest();
+        feed(&mut z, &sound(&[(1500.0, 0.3)], 1024 + 256 * 20));
+        let mut out = vec![0.0; COLS];
+        let bin = |hz: f64| (hz / 7.8125).round() as usize - FIRST_BIN;
+        for no in old + 1..old + 4 {
+            assert!(!z.plain(no, 1, &mut out), "{no}");
+        }
+        assert!(z.plain(old + 4, 1, &mut out));
+        assert!(out[bin(1500.0)] > -15.0 && out[bin(700.0)] < -60.0);
+        // the column over the start has both, each from a row of its own engine
+        assert!(z.plain(old + 5, 6, &mut out));
+        assert!(out[bin(1500.0)] > -15.0 && out[bin(700.0)] > -15.0);
+    }
+
+    #[test]
+    fn a_column_of_the_past_needs_its_whole_sound() {
+        let mut z = Zoomer::default();
+        let mut out = vec![0.0; COLS];
+        assert!(!z.plain(4, 1, &mut out), "nothing was heard");
+        feed(
+            &mut z,
+            &sound(&[(700.0, 0.3)], 1024 + 256 * (SOUND_BLOCKS + 100)),
+        );
+        let newest = z.sound.newest();
+        assert!(z.plain(newest, 1, &mut out) && z.plain(newest, PLAIN_ROWS_MAX, &mut out));
+        for (no, rows) in [
+            (newest + 1, 1),
+            (newest, 0),
+            (newest, PLAIN_ROWS_MAX + 1),
+            (0, 1),
+        ] {
+            assert!(!z.plain(no, rows, &mut out), "{no} {rows}");
+        }
+        assert!(!z.plain(newest, 1, &mut out[..COLS - 1]), "a short buffer");
+        // the oldest row whose four blocks are kept, and with three rows the newest one
+        let oldest = newest - SOUND_BLOCKS as u64 + 4;
+        assert!(z.plain(oldest, 1, &mut out) && z.plain(oldest + 2, 3, &mut out));
+        assert!(!z.plain(oldest - 1, 1, &mut out) && !z.plain(oldest + 2, 4, &mut out));
+        z.forget_plain();
+        assert!(z.plain(newest, 1, &mut out), "taken again");
+    }
+
     /// Nothing is narrower than what RTTY needs: the view that holds the pair at that width is the one that was asked for.
     #[test]
     fn the_narrowest_view_holds_the_pair() {
@@ -1516,7 +1752,33 @@ mod tests {
             })
         })
         .collect();
+        // FUNC8.5: which columns of the past can still be made, after 9000 rows (the oldest sound is gone)
+        let mut sound = Zoomer::default();
+        sound.sound.push(&[0.0; FIRST_ROW]);
+        let mut newest = 1;
+        for _ in 1..9000 {
+            newest = sound.sound.push(&[0.0; BLOCK]);
+        }
+        let oldest = newest - SOUND_BLOCKS as u64;
+        let kept: Vec<Value> = [
+            newest,
+            newest + 1,
+            oldest + 300,
+            oldest + 70,
+            oldest + 40,
+            oldest + 5,
+            oldest + 3,
+            oldest,
+            3,
+        ]
+        .into_iter()
+        .flat_map(|no| {
+            [0, 1, 3, 32, 64, 65]
+                .map(|rows| json!([newest, no, rows, sound.sound.has_rows(no, rows)]))
+        })
+        .collect();
         let new = json!({
+            "back": {"log": SOUND_BLOCKS, "row_blocks": ROW_BLOCKS, "rows_max": PLAIN_ROWS_MAX, "kept": kept},
             "about": "FUNC8 (SPEC 36): the arithmetic of the zoomed waterfall, the same in the program and on the page. Made by crates/cw-engine/src/zoom.rs; read also by tools/web/test-zoom.mjs and crates/cw-app",
             "numbers": {"min": MIN_SPAN_HZ, "fine_max": FINE_MAX_HZ, "step": ZOOM_STEP, "pan": PAN_PART, "here": HERE_HZ, "follow": FOLLOW_PART, "rest_s": REST_S, "band": [BAND_HZ.0, BAND_HZ.1]},
             "wheel": wheel,

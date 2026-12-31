@@ -2,7 +2,8 @@
 //! does not know is an error with the number of the line, never ignored.
 
 use crate::collect::{corrected_hz, CollectorBand};
-use crate::config::{BandConfig, SkimSetConfig, DEFAULT_WORKERS, MAX_TRACKS};
+use crate::config::{BandConfig, SkimSetConfig, DEFAULT_WORKERS};
+use cw_iq::capacity::{local_cores, Budget};
 use std::collections::BTreeSet;
 
 /// Longest configuration file read, bytes.
@@ -56,6 +57,9 @@ pub struct FileBand {
 pub struct SkimFile {
     /// Budget of decoders of all bands.
     pub max_tracks: usize,
+    /// True for an exclusively RTTY skimmer.
+    pub rtty: bool,
+    per_band_max: usize,
     /// Threads beside the calling one.
     pub workers: usize,
     /// Weaker tracks are not decoded.
@@ -278,14 +282,21 @@ fn ppm(v: &Value) -> Result<f64, String> {
 impl SkimFile {
     /// Reads the text of a configuration file.
     pub fn parse(text_of_file: &str) -> Result<SkimFile, SettingsError> {
+        Self::parse_for_cores(text_of_file, local_cores())
+    }
+
+    fn parse_for_cores(text_of_file: &str, cores: usize) -> Result<SkimFile, SettingsError> {
+        let budget = Budget::skimmer(cores);
         if text_of_file.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(SettingsError::File(format!(
                 "the file is longer than {MAX_SETTINGS_BYTES} bytes"
             )));
         }
         let mut file = SkimFile {
-            max_tracks: MAX_TRACKS,
-            workers: DEFAULT_WORKERS,
+            max_tracks: budget.default,
+            rtty: false,
+            per_band_max: if cores >= 8 { 512 } else { budget.max.min(384) },
+            workers: cores.saturating_sub(1).clamp(DEFAULT_WORKERS, MAX_WORKERS),
             min_snr_db: None,
             ppm: 0.0,
             model: None,
@@ -342,6 +353,7 @@ impl SkimFile {
         if let Some(d) = band.take() {
             file.bands.push(d.done()?);
         }
+        file.max_tracks = file.max_tracks.min(budget.max);
         // names, rates and ranges by the rules of the set
         file.set_config()
             .validate()
@@ -352,6 +364,13 @@ impl SkimFile {
     fn set(&mut self, key: &str, v: Value) -> Result<(), String> {
         match key {
             "max_tracks" => self.max_tracks = integer(&v, 100_000)? as usize,
+            "mode" => {
+                self.rtty = match text(v)?.as_str() {
+                    "cw" => false,
+                    "rtty" => true,
+                    _ => return Err("mode must be \"cw\" or \"rtty\"".into()),
+                };
+            }
             "workers" => self.workers = integer(&v, MAX_WORKERS as u64)? as usize,
             "min_snr_db" => self.min_snr_db = Some(number(&v)?),
             "ppm" => self.ppm = ppm(&v)?,
@@ -386,6 +405,8 @@ impl SkimFile {
         let mut cfg = SkimSetConfig::new(bands);
         cfg.max_tracks = self.max_tracks;
         cfg.workers = self.workers;
+        cfg.rtty = self.rtty;
+        cfg.per_band_max = Some(self.per_band_max);
         cfg.min_snr_db = self.min_snr_db;
         cfg
     }
@@ -445,13 +466,38 @@ ppm = -1
         assert!((corrected_hz(hi, 23.5) - 14_060_000.0).abs() < 1e-6);
         assert_eq!(f.collector_bands()[1].name, "40m");
         let small =
-            SkimFile::parse("[[band]]\nname=\"a\"\ncenter_hz=1\nsample_rate=16000").unwrap();
-        assert_eq!(
-            (small.max_tracks, small.workers),
-            (MAX_TRACKS, DEFAULT_WORKERS)
-        );
+            SkimFile::parse_for_cores("[[band]]\nname=\"a\"\ncenter_hz=1\nsample_rate=16000", 2)
+                .unwrap();
+        assert_eq!((small.max_tracks, small.workers), (226, DEFAULT_WORKERS));
         assert_eq!(small.out_dir, DEFAULT_OUT_DIR);
         assert!(small.bands[0].device.is_none() && small.bands[0].owned_hz.is_none());
+    }
+
+    /// T44.36: the sample is installed beside the recorder, so it does not grow with the machine.
+    #[test]
+    fn the_sample_keeps_its_budget_on_a_large_machine() {
+        let sample = include_str!("../skimmer.toml");
+        let f = SkimFile::parse_for_cores(sample, 16).unwrap();
+        assert_eq!((f.max_tracks, f.workers), (226, 2));
+    }
+
+    #[test]
+    fn files_obey_the_machine_ceiling_in_either_emission() {
+        let band = "[[band]]\nname = \"a\"\ncenter_hz = 7000000\nsample_rate = 96000\n";
+        for (cores, default, max, per_band) in
+            [(2, 226, 226, 226), (4, 512, 768, 384), (8, 1024, 1536, 512)]
+        {
+            let normal = SkimFile::parse_for_cores(band, cores).unwrap();
+            assert_eq!(normal.max_tracks, default);
+            assert!(!normal.rtty);
+            let config = format!("mode = \"rtty\"\nmax_tracks = 1536\n{band}");
+            let rtty = SkimFile::parse_for_cores(&config, cores)
+                .unwrap()
+                .set_config();
+            assert!(rtty.rtty);
+            assert_eq!(rtty.max_tracks, max);
+            assert_eq!(rtty.per_band_max, Some(per_band));
+        }
     }
 
     #[test]

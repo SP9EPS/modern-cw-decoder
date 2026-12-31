@@ -53,6 +53,37 @@ export function parseAudio(buffer) {
   return { start, dial: Number.isFinite(dial) ? dial : null, samples };
 }
 
+/** Lost sound as the page says it (the program's `lost_text`): `frames` at `rate` a second; under 10 s one decimal and at least 0.1, under 120 s whole seconds, from there minutes. */
+export function lostText(frames, rate, comma, t) {
+  const s = frames / Math.max(1, rate);
+  if (s < 9.95) {
+    const v = Math.max(0.1, s).toFixed(1);
+    return t('sdr_lost', comma ? v.replace('.', ',') : v);
+  }
+  return s < 119.5 ? t('sdr_lost', String(Math.round(s))) : t('sdr_lost_min', String(Math.round(s / 60)));
+}
+
+/** Watches the bridge's count of losses (the program's `LostWatch`): losses within one second of the stream are one hole; five of them within a minute say that callsigns are missing, until a minute after the last one. */
+export class LostWatch {
+  constructor() {
+    this.seen = 0;
+    this.holes = []; // the seconds of the stream that had a hole, the oldest first
+  }
+
+  look(count, now) {
+    if (count < this.seen || (this.holes.length > 0 && now < this.holes.at(-1))) {
+      this.seen = 0;
+      this.holes = [];
+    }
+    const second = Math.floor(now);
+    if (count > this.seen && this.holes.at(-1) !== second) this.holes.push(second);
+    this.seen = count;
+    if (this.holes.length > 0 && now - this.holes.at(-1) >= 60) this.holes = [];
+    this.holes = this.holes.slice(-20);
+    return this.holes.some((h, i) => i >= 4 && h - this.holes[i - 4] < 60);
+  }
+}
+
 /** `[{sample, filled}]` of the header `X-CW-Holes` ("<sample>:<seconds> …", T44.43): sound is missing before the sample, and so many seconds of silence stand in its place from it on. */
 export function parseHoles(text) {
   const all = (text ?? '').split(' ').map((h) => /^(\d{1,15}):(\d{1,2}(?:\.\d{1,6})?)$/.exec(h));
@@ -129,7 +160,7 @@ export class SdrQueue {
     this.last = new Float32Array(0); // the end of the sound that came last
     this.rising = 0; // the samples of the edge after a silence that are still to come
     this.holes = []; // {at, filled}: sound is missing before the sample number `at`, counted as `gone`; `filled` seconds of silence stand in its place from there on
-    this.points = []; // {at, unix}: the hour of the sample number `at`, counted as `gone`
+    this.points = []; // {at, unix, late?}: the hour of the sample number `at`, counted as `gone`; `late`: seconds that `at` lies after the sample the hour was told for
     this.told = since ?? 0; // the last sample of the bridge whose hour was taken; the hours before the start are in the session's own clock
   }
 
@@ -156,7 +187,7 @@ export class SdrQueue {
     }
     if (got.clock && got.clock.sample > this.told && got.clock.sample < got.start + got.samples.length) {
       const late = Math.max(0, got.start - got.clock.sample); // the sample itself never came: the hour of the first one after it
-      this.points.push({ at: this.gone + this.waiting + got.clock.sample + late - got.start, unix: got.clock.unix + late / AUDIO_RATE });
+      this.points.push({ at: this.gone + this.waiting + got.clock.sample + late - got.start, unix: got.clock.unix + late / AUDIO_RATE, ...(late > 0 && { late: late / AUDIO_RATE }) });
       this.told = got.clock.sample;
     }
     for (const { sample, filled } of got.holes ?? []) {
@@ -193,13 +224,17 @@ export class SdrQueue {
     return all.sort((a, b) => a.offset - b.offset);
   }
 
-  /** The hours of the next `n` samples, taken out: `{offset, unix}`, the offset in samples from the next one. One whose sample was lost is that of the next. */
+  /**
+   * The hours of the next `n` samples, taken out: `{offset, unix, late?}`, the offset in samples from the next one. One whose sample was lost is that of the
+   * next, and so is one whose sample was fetched before its hour came: `late` is then the seconds that its place was moved on (T44.45 l).
+   */
   takePoints(n) {
     const due = this.points.filter((p) => p.at < this.gone + n);
     this.points = this.points.slice(due.length);
     return due.map((p) => {
       const offset = Math.max(0, p.at - this.gone);
-      return { offset, unix: p.unix + (this.gone + offset - p.at) / AUDIO_RATE };
+      const moved = (this.gone + offset - p.at) / AUDIO_RATE;
+      return { offset, unix: p.unix + moved, ...(p.late && { late: p.late + moved }) };
     });
   }
 

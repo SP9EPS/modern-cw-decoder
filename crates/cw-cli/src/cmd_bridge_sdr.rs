@@ -1,7 +1,7 @@
 //! The SDR part of `cw-cli bridge --sdr` (M44, T44.12): the page cannot open a USB device or a pipe, so the bridge runs the receiver (the
 //! same `cw_sdr` code as the program's mode "Receiver") and gives the page the audio of the dial frequency to poll:
 //!
-//!   GET  /api/sdr/state            -> {name, rate, link, center_hz, dial_hz, gain_db, agc, overload, peak_dbfs, lost_frames, audio_end, error}
+//!   GET  /api/sdr/state            -> {name, rate, link, center_hz, dial_hz, gain_db, agc, overload, peak_dbfs, lost_frames, holes, audio_end, error}
 //!   GET  /api/sdr/audio?since=N    -> 16 bytes (u64 first sample, f64 dial of the axis, little endian) and up to 2 s of 8 kHz mono `i16`
 //!                                     and, after an outage of the receiver, the header X-CW-Clock: "<sample> <Unix seconds>": the hour of a
 //!                                     sample since it came back, the last one before the end of the answer (T44.41)
@@ -238,6 +238,7 @@ impl SdrPlace {
                 "overload": false,
                 "peak_dbfs": null,
                 "lost_frames": 0,
+                "holes": 0,
                 "audio_end": 0,
                 "ended": link == "ended",
                 "error": error,
@@ -438,6 +439,10 @@ impl SdrBridge {
             cw_sdr::LinkState::Reconnecting => "reconnecting",
             cw_sdr::LinkState::Ended => "ended",
         });
+        // how often sound was lost: the page says that callsigns are missing when this rises often (T44.45)
+        let holes = st.status.as_ref().map_or(0, |s| {
+            s.counters.overflows.saturating_add(s.counters.ring_drops)
+        });
         let (center, gain, agc, overload, peak, lost, dial, error) = match &st.status {
             Some(s) => (
                 // now, not at the last look: the page that has just changed them must not see the old ones
@@ -472,6 +477,7 @@ impl SdrBridge {
             "overload": overload,
             "peak_dbfs": peak,
             "lost_frames": lost,
+            "holes": holes,
             "audio_end": st.end,
             "ended": st.ended,
             "error": error,
@@ -762,6 +768,7 @@ mod tests {
             (b.holes_in(0, at), b.holes_in(at + 1, u64::MAX)),
             (None, None)
         );
+        assert!(b.state_json()["holes"].is_u64());
     }
 
     /// T44.41: the bridge is started before the receiver is plugged in: it stays, and a Start on the page finds the receiver that came meanwhile. A

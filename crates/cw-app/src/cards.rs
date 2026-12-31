@@ -3587,6 +3587,15 @@ impl crate::app::CwApp {
         }
     }
 
+    /// The cards of the channels as the list shows them: the age of a closed one counts from its last letter, with the time the receiver was away.
+    pub(crate) fn channel_cards_now(&self) -> Vec<cw_lang::qso::ChannelCard> {
+        let mut cards = self.state.exch.channel_cards(self.zone_table());
+        let (ages, now) = (self.ages(), self.state.stream_time_s);
+        for age in cards.iter_mut().filter_map(|c| c.closed_for.as_mut()) {
+            *age += ages.more(now - *age, now);
+        }
+        cards
+    }
     /// The right side panel with the card of the active work area (hidden in a narrow window).
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui) {
         if ui.ctx().content_rect().width() < SIDE_MIN_WINDOW {
@@ -3602,11 +3611,7 @@ impl crate::app::CwApp {
         let previous = self.exchange_previous();
         // the cards per channel (multi mode, the switch on): a list of the channels and the card of the selected one; the list under
         // the card and the one-line forms are the selected channel's too (RU-7)
-        let mut cards = self.state.exch.channel_cards(self.zone_table());
-        let (ages, now) = (self.ages(), self.state.stream_time_s);
-        for age in cards.iter_mut().filter_map(|c| c.closed_for.as_mut()) {
-            *age += ages.more(now - *age, now);
-        }
+        let cards = self.channel_cards_now();
         // a picked channel that has no card any more (closed for 60 s, a new session): back to following the last speaker, with the
         // toggle in the right position (RC5-5, RU5-8)
         if let Some(p) = self.state.card_channel {
@@ -6638,7 +6643,8 @@ mod tests {
         assert!(channel_line(&ch[0], &F::RstZone).starts_with(" 600  DL1ABC"));
         assert!(channel_line(&ch[0], &F::RstZone).ends_with("temu"));
         assert!(
-            channel_line(&ch[0], &F::RstZone).contains("s\u{a0}temu"),
+            // the last letter of the channel was at 7.3 s, not the closing at 60 s (T44.44)
+            channel_line(&ch[0], &F::RstZone).contains("1\u{a0}min\u{a0}temu"),
             "no break inside the age"
         );
         // RU6-8: the line and its age are two parts, the age is drawn as a label of its own
@@ -6839,6 +6845,38 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// T44.44: the age of a closed card counts from its last letter, with the time the receiver was away between it and the closing.
+    #[test]
+    fn a_closed_card_is_as_old_as_its_last_letter_also_across_an_outage() {
+        let dir = cw_testkit::temp_dir().join(format!("cw-app-closedage-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut app = crate::app::CwApp::with_settings(
+            crate::settings::Settings::default(),
+            dir.join("settings.json"),
+        );
+        app.state.exch.set_per_channel(true);
+        for (i, t) in cw_core::token::encode("DL1ABC")
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            let c = cw_core::decoder::DecodedChar::new(t, 9.5 + 0.1 * i as f64, 0.9);
+            app.state.exch.push(0, &c);
+        }
+        app.state.exch.tick(25.0);
+        app.state.exch.end_channel(0);
+        app.state.exch.tick(30.0);
+        app.state.stream_time_s = 30.0;
+        let mut clock = cw_engine::utc::StreamClock::new(1000.0);
+        // the sound stood at 12.5 s for 120 s
+        clock.set(12.5, 1132.5);
+        app.utc_anchor = Some(clock);
+        let age = app.channel_cards_now()[0].closed_for.unwrap();
+        crate::strings::with_lang(crate::strings::Lang::En, || {
+            assert_eq!(ago_text(age), "2 min ago");
+        });
     }
 
     #[test]

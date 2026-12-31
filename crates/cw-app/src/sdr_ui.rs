@@ -62,6 +62,32 @@ pub struct SdrUi {
     /// The confirmation of the driver setting.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub driver_ok: bool,
+    /// Whether holes in the sound come so often that callsigns are missing ([`crate::lost`]).
+    pub(crate) lost_watch: crate::lost::LostWatch,
+}
+
+/// The end of a strip of the receiver: how long its sound was lost (the frames in the tooltip) and, with `lossy`, that callsigns are missing for it.
+/// It stands last, so that no button moves when it comes or goes.
+pub(crate) fn lost_part(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    frames: u64,
+    rate: u32,
+    lossy: bool,
+) {
+    let comma = crate::strings::lang().decimal_comma();
+    let text = crate::lost::lost_text(frames, rate, comma);
+    strip_line(ui, body_width(ui, &text));
+    ui.colored_label(theme.warn, text)
+        .on_hover_text(fill(txt().sdr_lost_tip, &[&frames.to_string()]));
+    if lossy {
+        // in a row of its own when the rest of this one is too short for it
+        if ui.available_size_before_wrap().x < body_width(ui, txt().sdr_lossy) {
+            crate::topbar::strip_row(ui);
+        }
+        let said = egui::RichText::new(txt().sdr_lossy).color(theme.warn);
+        ui.add(egui::Label::new(said).wrap());
+    }
 }
 
 /// The words for a fault of the SDR in the language of the window.
@@ -133,6 +159,14 @@ fn megabytes(frames: u64) -> u64 {
     frames * 8 / 1_000_000
 }
 
+/// What the window asks a receiver to be opened for.
+pub(crate) enum OpenFor {
+    /// The receiver mode: the engine reads its audio.
+    Receiver,
+    /// The band mode, with the folder of the CW model; none for a band of RTTY, which needs none.
+    Band(Option<std::path::PathBuf>),
+}
+
 impl CwApp {
     /// Whether the signal comes live from a receiver (the sound card or the SDR) and not from a file.
     pub(crate) fn live_source(&self) -> bool {
@@ -152,11 +186,11 @@ impl CwApp {
     /// Opens the SDR source of the settings and starts the engine on it. A failure is the banner; nothing is left running. The receiver is opened
     /// on a thread of its own; [`CwApp::start_sdr_opened`] goes on with it.
     pub(crate) fn start_sdr(&mut self) {
-        self.open_receiver(None, true);
+        self.open_receiver(OpenFor::Receiver, true);
     }
 
-    /// Asks for the receiver of the settings: `model` for the band mode, `None` for the receiver mode. [`CwApp::sdr_tick`] takes the answer.
-    pub(crate) fn open_receiver(&mut self, model: Option<std::path::PathBuf>, realtime: bool) {
+    /// Asks for the receiver of the settings. [`CwApp::sdr_tick`] takes the answer.
+    pub(crate) fn open_receiver(&mut self, what: OpenFor, realtime: bool) {
         self.error_closed = None;
         self.iq_offer = None;
         self.sdr_ui.dial_edit = None;
@@ -167,9 +201,11 @@ impl CwApp {
             settings: self.extra.sdr.clone(),
             exe_dir: self.exe_dir.clone(),
             realtime,
-            what: match model {
-                Some(dir) => What::Band(dir, self.band_context().map(Box::new)),
-                None => What::Receiver(Box::new(self.engine_config(cw_sdr::rx::AUDIO_RATE))),
+            what: match what {
+                OpenFor::Band(model) => What::Band(model, self.band_context().map(Box::new)),
+                OpenFor::Receiver => {
+                    What::Receiver(Box::new(self.engine_config(cw_sdr::rx::AUDIO_RATE)))
+                }
             },
             before: self.ears.stop_for_another(),
             hello_wait: self.hello_wait(),
@@ -533,19 +569,23 @@ impl CwApp {
 
     /// "Tune radio here" with an SDR in the receiver mode: the dial moves so that the signal under the click lands on the listening tone
     /// (`dial + tone - 600 Hz`, as the page does); the decoder's tracks and window follow by the same step, as after a radio tuning.
-    pub(crate) fn sdr_tune_here(&mut self, audio_hz: f64) {
-        let Some(run) = self.sdr.as_ref() else { return };
+    /// Whether the dial was asked to move.
+    pub(crate) fn sdr_tune_here(&mut self, audio_hz: f64) -> bool {
+        let Some(run) = self.sdr.as_ref() else {
+            return false;
+        };
         if self.extra.sdr.mode == sdr::MODE_BAND {
-            return;
+            return false;
         }
         let step = audio_hz - SDR_LISTEN_TONE_HZ;
         let target = run.handle.dial_hz() + step;
         if !(100_000.0..=60_000_000.0).contains(&target) {
             self.rig_note = Some((txt().rig_refuse_range.to_string(), Instant::now()));
-            return;
+            return false;
         }
         self.sdr_move_dial(target, step);
         self.shift_spectrum(-step);
+        true
     }
 
     /// Starts or stops the recording of the raw IQ stream.
@@ -661,10 +701,6 @@ impl CwApp {
                 ui.colored_label(self.theme.error, txt().overload)
                     .on_hover_text(txt().sdr_overload_tip);
             }
-            let lost = status.counters.lost_frames + status.counters.ring_drops;
-            if lost > 0 {
-                ui.colored_label(self.theme.warn, fill(txt().sdr_lost, &[&lost.to_string()]));
-            }
             let label = if rec.is_some() {
                 txt().sdr_rec_stop
             } else {
@@ -682,6 +718,12 @@ impl CwApp {
                 ));
             }
             // last, so that nothing moves aside for it; a long text of a driver goes on in the next row
+            let lost = status.counters.lost_frames + status.counters.ring_drops;
+            let holes = status.counters.overflows + status.counters.ring_drops;
+            let lossy = self.sdr_ui.lost_watch.look(holes, self.state.stream_time_s);
+            if lost > 0 {
+                lost_part(ui, &self.theme, lost, rate, lossy);
+            }
             if let Some(n) = &self.sdr_ui.refused {
                 let text = egui::RichText::new(n).color(self.theme.warn);
                 ui.add(egui::Label::new(text).wrap());
@@ -904,7 +946,14 @@ impl CwApp {
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, txt().sdr_max_tracks);
-                ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
+                let band = self.extra.sdr.band_preference();
+                if ui
+                    .add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32))
+                    .changed()
+                    && self.extra.sdr.band_max_tracks.is_none()
+                {
+                    self.extra.sdr.band_max_tracks = Some(band);
+                }
             });
         });
         // nothing of the clock before there is something to compare
@@ -984,11 +1033,45 @@ impl CwApp {
             });
             if self.extra.sdr.mode == sdr::MODE_BAND {
                 ui.horizontal(|ui| {
-                    field_label(ui, txt().sdr_max_tracks);
-                    ui.add(egui::Slider::new(&mut self.extra.sdr.max_tracks, 1..=32));
+                    let label = field_label(ui, txt().sdr_max_tracks);
+                    let budget = cw_iq::capacity::Budget::band(cw_iq::capacity::local_cores());
+                    let mut automatic = self.extra.sdr.band_preference() == 0;
+                    let mut value = self.extra.sdr.band_limit();
+                    let (auto, most) = (budget.default.to_string(), budget.max.to_string());
+                    let tip = crate::strings::fill(txt().sdr_max_tracks_tip, &[&auto, &most]);
+                    let check = ui.checkbox(&mut automatic, txt().wf_auto_label);
+                    if check.on_hover_text(&tip).changed() {
+                        self.extra.sdr.band_max_tracks = Some(if automatic { 0 } else { value });
+                        value = self.extra.sdr.band_limit();
+                    }
+                    let slider = ui
+                        .add_enabled(!automatic, egui::Slider::new(&mut value, 1..=budget.max))
+                        .labelled_by(label.id);
+                    // the slider is off while the number is automatic: that is when the question comes
+                    if slider
+                        .on_hover_text(&tip)
+                        .on_disabled_hover_text(&tip)
+                        .changed()
+                    {
+                        self.extra.sdr.band_max_tracks = Some(value);
+                    }
                 });
-                ui.checkbox(&mut self.extra.sdr.rtty, txt().sdr_rtty)
-                    .on_hover_text(txt().sdr_rtty_tip);
+                ui.horizontal(|ui| {
+                    field_label(ui, txt().tab_decoder);
+                    // not `group::pick`: a click on the lit one is a choice too
+                    let lit = usize::from(self.extra.sdr.band_rtty);
+                    let mut group = crate::group::Group::new(Some(lit));
+                    let mut chosen = None;
+                    for (rtty, name) in [(false, "CW"), (true, "RTTY")] {
+                        if group.button(ui, true, name).clicked() {
+                            chosen = Some(rtty);
+                        }
+                    }
+                    let arrow = group.arrow_choice(ui, &[true, true]).map(|i| i == 1);
+                    if let Some(rtty) = chosen.or(arrow) {
+                        self.choose_band_emission(rtty);
+                    }
+                });
             }
         });
         self.sdr_device_row(ui, locked.then_some(txt().device_locked_tip), true);
@@ -1098,7 +1181,7 @@ pub fn band_wanted(s: &SdrSettings) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use crate::settings::Settings;
@@ -1133,13 +1216,13 @@ mod tests {
         }
     }
 
-    fn app_in(dir: &str, settings: Settings) -> CwApp {
+    pub(crate) fn app_in(dir: &str, settings: Settings) -> CwApp {
         let d = cw_testkit::temp_dir().join(format!("cw-app-sdr-{}-{dir}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         CwApp::with_settings(settings, d.join("settings.json"))
     }
 
-    fn sdr_settings() -> Settings {
+    pub(crate) fn sdr_settings() -> Settings {
         let mut s = Settings::default();
         s.sdr.use_sdr = true;
         s
@@ -2054,6 +2137,35 @@ rm running
             while !done() {
                 assert!(t0.elapsed() < LONG, "{what}");
                 std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// T44.36: the check box and the slider of the number of decoders say on hover what Auto is on this computer and the most.
+        #[test]
+        fn the_number_of_decoders_of_the_band_explains_itself() {
+            let budget = cw_iq::capacity::Budget::band(cw_iq::capacity::local_cores());
+            let (auto, most) = (budget.default.to_string(), budget.max.to_string());
+            let helper = StandIn::new("tip", two_devices());
+            let mut w = Window::new("tip", &helper);
+            w.app.extra.sdr.mode = sdr::MODE_BAND.into();
+            w.ctx.all_styles_mut(|s| {
+                s.interaction.tooltip_delay = 0.0;
+                s.interaction.show_tooltips_only_when_still = false;
+            });
+            w.frames(3);
+            let tip = crate::strings::fill(txt().sdr_max_tracks_tip, &[&auto, &most]);
+            let said = |w: &Window| w.texts.iter().any(|(t, _)| *t == tip);
+            assert!(!said(&w));
+            // the check box, then the slider beside it, which is off while the number is automatic
+            let check = w.at(txt().wf_auto_label).unwrap();
+            let slider = egui::pos2(check.right() + 30.0, check.center().y);
+            for pos in [check.center(), slider] {
+                w.frame(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+                w.frames(3);
+                assert!(!said(&w), "{pos:?}");
+                w.frame(vec![egui::Event::PointerMoved(pos)]);
+                w.frames(3);
+                assert!(said(&w), "{pos:?}: {:?}", w.texts);
             }
         }
 

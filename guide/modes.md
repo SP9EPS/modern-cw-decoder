@@ -177,7 +177,7 @@ not been checked on real hardware or on Windows.
   Partial database, and how many times it was heard. Click to copy (Ctrl+Shift+C copies the newest). The list stands still while your
   pointer moves over it. With the second opinion on, a callsign joins it when that has judged the text.
 - **Context.** A few seconds after the first reading a language model and the callsign database can correct the text. Changed
-  letters and digits have an orange underline; hover to see the first reading. A space that was only moved has no mark. A small, faint `noise`
+  letters and digits have an orange underline; hover to see the first reading. A space that was added, removed or moved has no mark. A small, faint `noise`
   (or `…` inside a line) stands where the second opinion took a text away because nobody was sending. Context needs the neural decoder.
 - **Uncertain characters.** Grey below a confidence threshold, `?` when unreadable, and optionally the decoder's
   second choice shown as a small raised character or in the tooltip. Transmissions with a low overall confidence

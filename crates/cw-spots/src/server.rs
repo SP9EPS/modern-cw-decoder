@@ -2,7 +2,8 @@
 //! node and receives the lines of [`crate::format_spot`]. Not for wasm.
 //!
 //! Everything about the server is bounded: at most [`ServerConfig::max_clients`] clients, a line
-//! queue per client, a spots-per-minute limit, limits on what a client may send (it is read through
+//! queue per client, a spots-per-minute limit (a line above it waits, at most [`WAITING_LINES`] of
+//! them, see [`Outbox`]), limits on what a client may send (it is read through
 //! [`Login`], so nothing it says is echoed, stored or acted on). One thread does all socket work
 //! with non-blocking sockets in steps of [`ServerConfig::step`]; the sender ([`SpotServer::publish`])
 //! never waits (a full channel drops the spot and counts it), and a client that does not take its
@@ -21,8 +22,12 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_PORT: u16 = 7300;
 /// Longest line [`SpotServer::publish`] accepts, bytes (a spot line is under 100).
 pub const MAX_PUBLISH_LINE: usize = 160;
-/// Spots waiting for the server thread.
+/// Spots waiting for the server thread; the thread also takes at most this many in one step, so a
+/// sender without a pause cannot hold it.
 const CHANNEL_LINES: usize = 1024;
+/// Spot lines that wait in the server thread for room in the minute or in the step; when there are
+/// more, the oldest go and are counted in [`ServerStats::dropped_queue`].
+pub const WAITING_LINES: usize = 1024;
 /// What a client that arrives when the server is full gets.
 const FULL: &[u8] = b"Too many connections.\r\n";
 /// A client may send at most this many lines per second ...
@@ -40,7 +45,7 @@ pub struct ServerConfig {
     pub port: u16,
     /// Clients at once; the next one gets one line and is closed.
     pub max_clients: usize,
-    /// Spots passed to the clients per minute (a sliding minute); the rest is dropped and counted.
+    /// Spots passed to the clients per minute (a sliding minute); a line above it waits.
     pub spots_per_minute: u32,
     /// Lines waiting for one client; a full queue disconnects the client.
     pub client_queue_lines: usize,
@@ -60,7 +65,7 @@ impl Default for ServerConfig {
         Self {
             port: DEFAULT_PORT,
             max_clients: 4,
-            spots_per_minute: 60,
+            spots_per_minute: 300,
             client_queue_lines: 64,
             stall_timeout: Duration::from_secs(2),
             keepalive: Duration::from_secs(60),
@@ -95,9 +100,8 @@ pub struct ServerStats {
     pub logged_in: usize,
     /// Spot lines handed to clients (a line to two clients counts twice).
     pub sent: u64,
-    /// Spots dropped by the spots-per-minute limit.
-    pub dropped_rate: u64,
-    /// Spots dropped because the channel to the server thread was full.
+    /// Spots dropped because the channel to the server thread was full, or because more than
+    /// [`WAITING_LINES`] were waiting in it (the oldest go).
     pub dropped_queue: u64,
     /// Spots refused by [`SpotServer::publish`] (not printable ASCII, too long).
     pub dropped_invalid: u64,
@@ -114,7 +118,6 @@ struct Shared {
     clients: AtomicUsize,
     logged_in: AtomicUsize,
     sent: AtomicU64,
-    dropped_rate: AtomicU64,
     dropped_queue: AtomicU64,
     dropped_invalid: AtomicU64,
     rejected: AtomicU64,
@@ -194,7 +197,6 @@ impl SpotServer {
             clients: s.clients.load(Ordering::Relaxed),
             logged_in: s.logged_in.load(Ordering::Relaxed),
             sent: s.sent.load(Ordering::Relaxed),
-            dropped_rate: s.dropped_rate.load(Ordering::Relaxed),
             dropped_queue: s.dropped_queue.load(Ordering::Relaxed),
             dropped_invalid: s.dropped_invalid.load(Ordering::Relaxed),
             rejected: s.rejected.load(Ordering::Relaxed),
@@ -222,6 +224,63 @@ impl Drop for SpotServer {
     }
 }
 
+/// The spot lines that wait to go to the clients, in their order. It has no socket and no clock of
+/// its own: the caller says what time it is.
+struct Outbox {
+    waiting: VecDeque<Vec<u8>>,
+    /// When each line of the last minute went out.
+    sent_at: VecDeque<Instant>,
+    per_minute: usize,
+    /// Lines of one step: half of the queue of a client, so that a burst never fills the queue of a
+    /// client that takes its lines.
+    per_step: usize,
+}
+
+impl Outbox {
+    fn new(cfg: &ServerConfig) -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            sent_at: VecDeque::new(),
+            per_minute: cfg.spots_per_minute as usize,
+            per_step: (cfg.client_queue_lines / 2).max(1),
+        }
+    }
+
+    /// Takes a line in. `false` when the oldest waiting line had to go to make room.
+    fn push(&mut self, line: Vec<u8>) -> bool {
+        let room = self.waiting.len() < WAITING_LINES;
+        if !room {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back(line);
+        room
+    }
+
+    /// The lines that go out in the step at `now`.
+    fn take(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        while self
+            .sent_at
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+        {
+            self.sent_at.pop_front();
+        }
+        let n = self
+            .per_minute
+            .saturating_sub(self.sent_at.len())
+            .min(self.per_step)
+            .min(self.waiting.len());
+        self.sent_at.extend(std::iter::repeat_n(now, n));
+        self.waiting.drain(..n).collect()
+    }
+
+    /// Throws the waiting lines away (nobody is there to take them); they count neither as dropped
+    /// nor against the minute.
+    fn clear(&mut self) {
+        self.waiting.clear();
+    }
+}
+
 struct Client<S> {
     stream: S,
     login: Login,
@@ -245,7 +304,7 @@ enum Fate {
 
 fn run(listener: TcpListener, rx: Receiver<Vec<u8>>, cfg: ServerConfig, sh: Arc<Shared>) {
     let mut clients: Vec<Client<TcpStream>> = Vec::new();
-    let mut sent_at: VecDeque<Instant> = VecDeque::new();
+    let mut outbox = Outbox::new(&cfg);
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         // new clients
@@ -275,19 +334,17 @@ fn run(listener: TcpListener, rx: Receiver<Vec<u8>>, cfg: ServerConfig, sh: Arc<
                 byte_window: (now, 0),
             });
         }
-        // spots: the spots-per-minute limit, then every logged-in client's queue
-        while let Ok(line) = rx.try_recv() {
-            while sent_at
-                .front()
-                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
-            {
-                sent_at.pop_front();
+        // spots: into the waiting lines, then what the minute and the step have room for goes to
+        // every logged-in client's queue
+        for line in rx.try_iter().take(CHANNEL_LINES) {
+            if !outbox.push(line) {
+                sh.dropped_queue.fetch_add(1, Ordering::Relaxed);
             }
-            if sent_at.len() >= cfg.spots_per_minute as usize {
-                sh.dropped_rate.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-            sent_at.push_back(now);
+        }
+        if !clients.iter().any(|c| c.logged_in) {
+            outbox.clear();
+        }
+        for line in outbox.take(now) {
             for c in clients.iter_mut().filter(|c| c.logged_in) {
                 if c.out.len() >= cfg.client_queue_lines {
                     c.out.clear();
@@ -459,6 +516,81 @@ mod tests {
             line_window: (now, 0),
             byte_window: (now, 0),
         }
+    }
+
+    fn outbox(per_minute: u32, client_queue_lines: usize) -> Outbox {
+        Outbox::new(&ServerConfig {
+            spots_per_minute: per_minute,
+            client_queue_lines,
+            ..ServerConfig::default()
+        })
+    }
+
+    fn numbered(n: usize) -> Vec<u8> {
+        format!("{n}\r\n").into_bytes()
+    }
+
+    #[test]
+    fn lines_above_the_minute_wait_and_go_out_in_order_when_it_has_room() {
+        let mut o = outbox(5, 64);
+        for n in 0..12 {
+            assert!(o.push(numbered(n)), "none has to go");
+        }
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(o.take(at(0)), (0..5).map(numbered).collect::<Vec<_>>());
+        for s in [1, 30, 60] {
+            assert!(o.take(at(s)).is_empty(), "no room at {s} s");
+        }
+        assert_eq!(o.take(at(61)), (5..10).map(numbered).collect::<Vec<_>>());
+        assert!(o.take(at(100)).is_empty());
+        assert_eq!(o.take(at(122)), (10..12).map(numbered).collect::<Vec<_>>());
+        assert!(o.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_step_gives_at_most_half_of_the_queue_of_a_client() {
+        let mut o = outbox(1000, 8);
+        for n in 0..10 {
+            o.push(numbered(n));
+        }
+        let t0 = Instant::now();
+        assert_eq!(o.take(t0).len(), 4);
+        assert_eq!(o.take(t0).len(), 4);
+        assert_eq!(o.take(t0).len(), 2);
+        // a queue of one line still lets one through
+        let mut o = outbox(1000, 1);
+        o.push(numbered(0));
+        o.push(numbered(1));
+        assert_eq!(o.take(t0), [numbered(0)]);
+    }
+
+    #[test]
+    fn the_line_after_the_last_waiting_place_pushes_the_oldest_out() {
+        let mut o = outbox(10_000, 4096);
+        for n in 0..WAITING_LINES {
+            assert!(o.push(numbered(n)));
+        }
+        assert!(!o.push(numbered(WAITING_LINES)), "line 1025 pushes one out");
+        let got = o.take(Instant::now());
+        assert_eq!(got.len(), WAITING_LINES);
+        assert_eq!(got.first(), Some(&numbered(1)));
+        assert_eq!(got.last(), Some(&numbered(WAITING_LINES)));
+    }
+
+    #[test]
+    fn lines_that_nobody_takes_are_thrown_away_and_leave_the_minute_empty() {
+        let mut o = outbox(5, 64);
+        for n in 0..12 {
+            o.push(numbered(n));
+        }
+        o.clear();
+        let t0 = Instant::now();
+        assert!(o.take(t0).is_empty());
+        for n in 20..27 {
+            o.push(numbered(n));
+        }
+        assert_eq!(o.take(t0), (20..25).map(numbered).collect::<Vec<_>>());
     }
 
     #[test]

@@ -119,9 +119,12 @@ struct DecodeArgs {
     /// With `band`: the model directory.
     #[arg(long, default_value = cw_iq::trackdec::DEFAULT_MODEL_DIR)]
     model: PathBuf,
-    /// With `band`: most tracks decoded at once.
-    #[arg(long, default_value_t = 32)]
-    max_tracks: usize,
+    /// With `band`: most tracks decoded at once; defaults to the budget for this machine.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    max_tracks: Option<u32>,
+    /// With `band`: decode RTTY instead of CW.
+    #[arg(long)]
+    rtty: bool,
 }
 
 /// The `--open-timeout` as a duration (0 to 3600 s).
@@ -188,10 +191,15 @@ fn wait_open(rx: &Receiver, limit: Duration) -> Result<()> {
 }
 
 fn receiver(a: &DevArgs) -> Result<(Receiver, Settings)> {
+    receiver_with_ring(a, |_| 1 << 20)
+}
+
+/// The receiver of `a` with a ring of `ring(rate)` frames.
+fn receiver_with_ring(a: &DevArgs, ring: impl Fn(u32) -> usize) -> Result<(Receiver, Settings)> {
     let limit = open_timeout(a)?;
     let s = source(a)?;
     let cfg = ReceiverConfig {
-        ring_frames: 1 << 20,
+        ring_frames: ring(s.settings.sample_rate),
         lossless: s.lossless,
         ..ReceiverConfig::default()
     };
@@ -366,6 +374,7 @@ fn record(a: &RecordArgs) -> Result<()> {
 
 fn decode(a: &DecodeArgs) -> Result<()> {
     match a.mode.as_str() {
+        "receiver" if a.rtty => bail!("--rtty requires --mode band"),
         "receiver" => decode_receiver(a),
         "band" => decode_band(a),
         o => bail!("--mode: `{o}` is not receiver or band"),
@@ -448,18 +457,36 @@ fn collect(
 }
 
 fn decode_band(a: &DecodeArgs) -> Result<()> {
-    let model = load_model(&a.model).map_err(|e| anyhow!("model {}: {e}", a.model.display()))?;
-    let (rx, s) = receiver(&a.dev)?;
+    let model = if a.rtty {
+        None
+    } else {
+        Some(load_model(&a.model).map_err(|e| anyhow!("model {}: {e}", a.model.display()))?)
+    };
+    // the ring of the band mode holds 4 s, as in the program: a late step loses nothing while the regulator lowers the budget
+    let (rx, s) = receiver_with_ring(&a.dev, |rate| {
+        (4 * rate as usize).next_power_of_two().max(1 << 19)
+    })?;
     let mut cfg = LiveConfig::new(s.sample_rate, Some(s.center_hz));
-    cfg.max_tracks = a.max_tracks;
-    let mut runner = BandRunner::new(rx, cfg, model).map_err(|e| anyhow!("{e}"))?;
+    let cores = cw_iq::capacity::local_cores();
+    let budget = cw_iq::capacity::Budget::band(cores);
+    cfg.max_tracks = a
+        .max_tracks
+        .map_or(budget.default, |n| n as usize)
+        .min(budget.max);
+    cfg.hits_kept = Some(cw_iq::live::CONTINUOUS_HITS_KEPT);
+    cfg.rtty_only = a.rtty;
+    let mut runner = BandRunner::with_workers(rx, cfg, model, cw_iq::capacity::band_workers(cores))
+        .map_err(|e| anyhow!("{e}"))?;
     let want = (a.secs * f64::from(s.sample_rate)) as u64;
     let (mut total, mut ev) = (0u64, Vec::new());
+    let mut rtty_words = BTreeMap::new();
     let t0 = Instant::now();
     while total < want && t0.elapsed() < Duration::from_secs_f64(a.secs * 4.0 + 60.0) {
         let n = runner.pump(8192, &mut ev);
+        // a live source that falls behind gets fewer decoders (a file is never regulated)
+        runner.regulate(t0.elapsed().as_secs_f64());
         total += n as u64;
-        print_events(&mut ev);
+        print_events(&mut ev, &mut rtty_words);
         if n == 0 {
             if runner.receiver().link_state() == LinkState::Ended {
                 break;
@@ -472,7 +499,7 @@ fn decode_band(a: &DecodeArgs) -> Result<()> {
     }
     let mut ev = Vec::new();
     runner.finish(&mut ev).map_err(|e| anyhow!("{e}"))?;
-    print_events(&mut ev);
+    print_events(&mut ev, &mut rtty_words);
     println!(
         "{} tracks found in {:.1} s",
         runner.band().found_tracks(),
@@ -481,7 +508,7 @@ fn decode_band(a: &DecodeArgs) -> Result<()> {
     Ok(())
 }
 
-fn print_events(ev: &mut Vec<LiveEvent>) {
+fn print_events(ev: &mut Vec<LiveEvent>, rtty_words: &mut BTreeMap<u32, String>) {
     for e in ev.drain(..) {
         match e {
             LiveEvent::Opened {
@@ -501,6 +528,9 @@ fn print_events(ev: &mut Vec<LiveEvent>) {
                 }
             }
             LiveEvent::Closed { track, reason, tx } => {
+                if let Some(word) = rtty_words.remove(&track) {
+                    print_rtty_word(track, &word);
+                }
                 for t in tx {
                     println!(
                         "track {track} [{:.1}-{:.1} s] {}",
@@ -521,7 +551,30 @@ fn print_events(ev: &mut Vec<LiveEvent>) {
                 shift_hz,
                 baud,
             } => println!("track {track} is RTTY, {baud} Bd, shift {shift_hz:.0} Hz"),
+            LiveEvent::Engine(e) if e.track >= cw_iq::rttyband::RTTY_ID_BASE => {
+                let EngineEvent::Char { ch, .. } = e.event else {
+                    continue;
+                };
+                let Some(text) = cw_core::token::token_str(ch.token) else {
+                    continue;
+                };
+                let word = rtty_words.entry(e.track).or_default();
+                let space = ch.token == cw_core::token::SPACE;
+                if !space {
+                    word.push_str(text);
+                }
+                if space || word.len() >= 80 {
+                    print_rtty_word(e.track, word);
+                    word.clear();
+                }
+            }
             LiveEvent::Engine(_) => {}
         }
+    }
+}
+
+fn print_rtty_word(track: u32, word: &str) {
+    if !word.is_empty() {
+        println!("track {track} RTTY {word}");
     }
 }

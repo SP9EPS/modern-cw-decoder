@@ -1589,3 +1589,119 @@ fn the_callsigns_of_ordinary_traffic_change_nothing_in_a_contest_and_with_a_dx_s
         assert_eq!(with_active(Some(bad), [general; 2]), without);
     }
 }
+
+/// T67.70 d: with `* 0` in the list the page reads as the program does, and neither writes a callsign that only `MASTER.SCP` has where `* 20` would.
+#[test]
+fn the_page_and_the_program_read_alike_with_a_list_that_leaves_callsigns_out() {
+    // one station with a seed for which the book decides about its callsign, in the noise that the test of the engine uses
+    let audio = |seed| {
+        let (audio, _) = render(&Scenario {
+            seed,
+            lead_in_s: 2.0,
+            lead_out_s: 3.0,
+            min_content_s: 0.0,
+            primary: Station {
+                text: "CQ CQ DE DL1XYZ DL1XYZ K".into(),
+                fist: Fist::machine(24.0),
+                tx: TxParams::clean(600.0),
+                fading: Fading::None,
+            },
+            callsigns: vec![],
+            snr_db: -9.0,
+            qrm: vec![],
+            qrn: vec![],
+            carriers: vec![],
+            rx: RxParams::default(),
+            tune_err_hz: 0.0,
+            noise: Default::default(),
+        });
+        audio
+    };
+    let dir = cw_testkit::temp_dir().join(format!("cw-web-t6770-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (scp, list) = (dir.join("scp.txt"), dir.join("active.txt"));
+    std::fs::write(&scp, "SP9ABC\nDL1XYZ\n").unwrap();
+    let lm = root().join("models/lm-v1.json");
+    for (second, seed) in [(true, 4), (false, 15)] {
+        let audio = audio(seed);
+        let page = |rest: u32| {
+            let mut assets = model_assets("models/cw-v1-s-v7");
+            assets.lm_json = Some(std::fs::read_to_string(&lm).unwrap());
+            assets.second_lm_json = assets.lm_json.clone();
+            assets.scp = Some(std::fs::read(&scp).unwrap());
+            assert!(assets.set_active(format!("* {rest}\nSP9ABC 40\n").as_bytes()));
+            let config = format!(
+                r#"{{"sample_rate":8000,"mode":"fixed","freq_hz":600,"context":{{"second":{second},"profile":"General"}}}}"#
+            );
+            let json = run_session(&config, &assets, &audio, 2048).0;
+            let revisions: Vec<String> = objects(&json)
+                .iter()
+                .filter(|o| o["type"] == "revision")
+                .map(|o| o["ctx"].as_str().unwrap().to_string())
+                .collect();
+            (text_of(&objects(&json)), revisions)
+        };
+        std::fs::write(&list, "* 0\nSP9ABC 40\n").unwrap();
+        let mut engine = Engine::new(EngineConfig {
+            rtty: None,
+            sample_rate: 8000,
+            mode: EngineMode::Fixed { freq_hz: 600.0 },
+            decoder: DecoderKind::Neural {
+                model_dir: root().join("models/cw-v1-s-v7"),
+            },
+            afc: true,
+            emit_spectrum: false,
+            capture_features: false,
+            context: Some(cw_engine::ContextConfig {
+                lm_path: lm.clone(),
+                scp_path: Some(scp.clone()),
+                active_path: Some(list.clone()),
+                lm_weight: 0.1,
+                call_bonus: 4.0,
+                profile: cw_engine::ContextProfile::General,
+                cty_path: None,
+                length_bonus: 0.0,
+                beam: cw_engine::DEFAULT_BEAM,
+                n_best: cw_engine::DEFAULT_N_BEST,
+                lm_mode: false,
+                memory: false,
+                rolling: false,
+                words_path: None,
+                abbrev_path: None,
+                word_bonus: 0.0,
+                word_letter_bonus: 0.0,
+                second: second.then(|| cw_engine::SecondOpinion {
+                    lm_path: lm.clone(),
+                    at_once: 0,
+                    talk: false,
+                    in_parts: true,
+                    later_sound: false,
+                    one_station: true,
+                    foreign: None,
+                }),
+            }),
+        })
+        .unwrap();
+        let mut ev = Vec::new();
+        for b in audio.chunks(2048) {
+            engine.push_audio(b, &mut ev);
+        }
+        engine.finish(&mut ev);
+        let chars: String = ev
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::Char { ch, .. } => Some(chars_to_string(std::slice::from_ref(ch))),
+                _ => None,
+            })
+            .collect();
+        let revisions: Vec<String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::Revision { ctx, .. } => Some(ctx.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(page(0), (chars, revisions), "second {second}");
+        assert_ne!(page(0), page(20), "second {second}");
+    }
+}

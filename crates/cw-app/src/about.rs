@@ -246,4 +246,30 @@ mod tests {
         assert_eq!(RBN_URL, "https://www.reversebeacon.net");
         assert!(RBN_URL.ends_with(RBN_DOMAIN));
     }
+
+    /// The About window names the days of the list of ordinary traffic that comes with the program: a later list must not leave the sentence behind.
+    #[test]
+    fn the_sentence_names_the_days_of_the_list_that_comes_with_the_program() {
+        use crate::strings::Lang;
+        let list = include_bytes!("../../../databases/active-calls.txt");
+        let days = cw_lang::ActiveCalls::from_bytes(list).unwrap();
+        // "2025-12-14" as the English sentence writes it
+        let english = |day: &str| {
+            let months = "January February March April May June July August September October November December";
+            let mut parts = day.split('-');
+            let (year, month, day) = (parts.next(), parts.next(), parts.next());
+            let month: usize = month.unwrap().parse().unwrap();
+            let day: u8 = day.unwrap().parse().unwrap();
+            let month = months.split(' ').nth(month - 1).unwrap();
+            (format!("{day} {month}"), year.unwrap().to_string())
+        };
+        let [(from, from_year), (to, to_year)] = days.days().unwrap().map(english);
+        let from = match from_year == to_year {
+            true => from,
+            false => format!("{from} {from_year}"),
+        };
+        let want = format!("{from} to {to} {to_year}");
+        let sentence = Lang::En.strings().about_rbn;
+        assert!(sentence.contains(&want), "{want} is not in: {sentence}");
+    }
 }

@@ -8,6 +8,7 @@ use crate::foreign::learn_foreign;
 use crate::hole::{self, ChannelHoles, Hole};
 use crate::lookback::{Lookback, LOOKBACK_S};
 use crate::qrn_guard::{QrnDecision, QrnGuard, QrnGuardConfig, QrnMuted, QrnTrack};
+use crate::row_parts::RowParts;
 use crate::rtty_context::RttyAfter;
 use crate::run_filter::{filter_tokens, text_with, RunFilter, RunLog};
 use cw_classic::decoder::ClassicDecoder;
@@ -26,6 +27,7 @@ use cw_dsp::spectrum::SpectrumAnalyzer;
 use cw_lang::cty::CtyTable;
 use cw_lang::exchtracker::is_numeric_format;
 use cw_lang::turns::{FastTurns, FAST_AFTER_S, FAST_BEFORE_S};
+use cw_lang::wf_letters::Stamp;
 use cw_lang::zonecheck::{ZoneChecker, ZoneWarning};
 use cw_lang::{
     ActiveCalls, CallBook, CallCandidate, CallScorer, CallTracker, CharTable, CombinedScorer,
@@ -33,6 +35,7 @@ use cw_lang::{
     WordScorer,
 };
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -523,6 +526,9 @@ pub fn scorer_from_parts_with_words(
         lm,
         weight: c.lm_weight,
     })];
+    // the callsigns that are not expected are unknown to the scorers ([`CallBook::expected`])
+    let book = book.map(CallBook::expected);
+    let book = book.as_deref();
     if let Some(book) = book {
         let mut book = book.clone();
         // the expedition's callsign is rewarded by the DX profile alone: both bonuses together
@@ -604,6 +610,8 @@ pub fn second_reader(
     cfg.later_sound = cfg.by_hand && opinion.in_parts && opinion.later_sound;
     let power = cfg.word_power;
     let table = CharTable::witten_bell(lm, SECOND_MIX).map_err(wrong)?;
+    // as for the scorers: the tree has no callsign that is not expected
+    let book = book.map(CallBook::expected);
     let calls = book.map_or_else(CallTree::default, |b| match b.weights() {
         Some(w) => CallTree::with_weights(b.iter().zip(w.iter().copied())).with_active(b.active()),
         None => CallTree::new(b.iter()),
@@ -728,6 +736,10 @@ impl ChannelDecoder for NeuralWithSpeed {
         self.neural.take_key_runs(out);
     }
 
+    fn search_here(&mut self) {
+        self.neural.search_here();
+    }
+
     fn set_keep_rows(&mut self, keep: bool) {
         self.neural.set_keep_rows(keep);
     }
@@ -830,7 +842,8 @@ pub struct SecondOpinion {
     /// Its character model, [`SECOND_LM_FILE`] whatever the language model of the context is.
     pub lm_path: PathBuf,
     /// For sound that is decoded as it comes: at most this many readings run at the same time, and a transmission whose turn has
-    /// not come within [`SECOND_WAIT_S`] is not read again. 0 = no limit, every transmission is read (files, measurements).
+    /// not come within [`SECOND_WAIT_S`] is not read again. 0 = no limit, every transmission is read (files, measurements, and
+    /// the band mode, whose readings run in place on the threads of its pool: those are the limit, T44.36).
     pub at_once: usize,
     /// The reader knows conversations as well: the language model and the word lists of the context, with the settings for them. It also reads
     /// what was keyed by hand and the network is sure of. [`rolling_context`] turns it on.
@@ -1799,6 +1812,8 @@ pub struct Engine {
     afc_capture: Option<bool>,
     /// See [`Engine::set_afc_range`].
     afc_range: Option<f64>,
+    /// See [`Engine::search_here`].
+    search_here: bool,
     /// Rule against invented prosigns and `<ERR>` for the neural decoder of every channel
     /// (T21.22); `None` = off (the default).
     prosign_rule: Option<ProsignRule>,
@@ -1848,6 +1863,8 @@ pub struct Engine {
     tracker: CallTracker,
     /// The final text of the channels and its callsigns ([`EngineEvent::FinalText`]); `None` without a second opinion.
     finals: Option<FinalTexts>,
+    /// The characters by which a revision over the beginning of a row is told in parts ([`RowParts`]); only with `finals`.
+    row_parts: Option<RowParts>,
     /// The holes in the sound of the last [`HOLES_KEPT_S`] and those that the channels have not reached yet, the oldest first (T44.43).
     holes: VecDeque<Hole>,
     /// Every hole that was told of, also those that are left out as dense ones (T44.43c).
@@ -1973,12 +1990,21 @@ impl Engine {
                 ContextProfile::Dx {
                     dx_call: Some(call),
                 } => Arc::new(b.without(call)),
-                _ => Arc::clone(b),
+                _ => match b.expected() {
+                    Cow::Borrowed(_) => Arc::clone(b),
+                    Cow::Owned(expected) => Arc::new(expected),
+                },
             }),
             _ => None,
         };
         let finals = second.is_some().then(|| FinalTexts::new(book.clone()));
         let tracker = CallTracker::new(TrackerConfig::default(), book);
+        let row_parts = finals.is_some().then(|| {
+            RowParts::new(match cfg.decoder {
+                DecoderKind::Classic => Stamp::Start,
+                DecoderKind::Neural { .. } => Stamp::AfterEnd,
+            })
+        });
         let max_tracks = max_tracks_for(&cfg.mode);
         let memory_in = parts.memory;
         let own_heard = parts.heard.is_none();
@@ -2005,6 +2031,7 @@ impl Engine {
             next_id: 0,
             afc_capture: None,
             afc_range: None,
+            search_here: false,
             prosign_rule: None,
             memory_book,
             memory_in,
@@ -2030,6 +2057,7 @@ impl Engine {
             bounds: Vec::new(),
             tracker,
             finals,
+            row_parts,
             holes: VecDeque::new(),
             told_holes: hole::Told::default(),
             closing_cuts: Vec::new(),
@@ -2282,6 +2310,10 @@ impl Engine {
     /// changed (`EngineEvent::CallCandidate`) after them. With a second opinion it also puts the final text into its events.
     fn track_calls(&mut self, events: &mut Vec<EngineEvent>, from: usize) {
         self.fill_final_texts(events, from);
+        // only what both editions are told: the final text has the whole revisions
+        if let Some(rows) = &mut self.row_parts {
+            rows.divide(events, from);
+        }
         let mut updates = Vec::new();
         for e in events.iter().skip(from) {
             match e {
@@ -2504,6 +2536,7 @@ impl Engine {
             + self.filled.capacity() * size_of::<f32>()
             + self.bounds.capacity() * size_of::<Option<(f64, f64)>>()
             + self.finals.as_ref().map_or(0, FinalTexts::buffer_bytes)
+            + self.row_parts.as_ref().map_or(0, RowParts::buffer_bytes)
             + self
                 .channels
                 .iter()
@@ -2760,6 +2793,16 @@ impl Engine {
         }
     }
 
+    /// Runs the searches of finished transmissions on the calling thread, in the channels that are open and in those opened later
+    /// (T44.36). Their revisions are then in the same place of the events on every machine; by default each search has a thread of
+    /// its own and its revision comes when it is done.
+    pub fn search_here(&mut self) {
+        self.search_here = true;
+        for c in &mut self.channels {
+            c.decoder.search_here();
+        }
+    }
+
     /// Keeps the AFC of a `Fixed` engine within `range_hz` of the frequency the channel is opened at (T70.6), so that a
     /// stronger neighbour cannot pull the channel onto itself; `None` (the default) = no such limit, the same bits as before
     /// this method existed. Applies to the open channel (around its present frequency) and to those opened later. `Single`
@@ -3009,6 +3052,9 @@ impl Engine {
         }
         if self.keep_rows {
             decoder.set_keep_rows(true);
+        }
+        if self.search_here {
+            decoder.search_here();
         }
         // (without [`Engine::set_key_runs`] until its first word is over, T67.69)
         decoder.set_key_runs(true);
@@ -4361,5 +4407,185 @@ mod tests {
         assert_eq!(n.word_bonus, 0.0);
         assert!(!n.words_wanted());
         n.validate().unwrap();
+    }
+
+    /// T67.70 d: the memory of the context counts against the callsigns that are expected, the marks know all of them.
+    #[test]
+    fn the_memory_counts_against_the_expected_callsigns_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let list = ActiveCalls::from_bytes(b"* 0\nK1ABC 3\n").unwrap();
+        let book = CallBook::from_calls(["DL1XYZ".to_string()]).joined(&list);
+        let context = ContextConfig {
+            memory: true,
+            ..crate::rtty_context::rtty_context(
+                root.join("models/lm-v1.json"),
+                None,
+                ContextProfile::General,
+            )
+        };
+        let cfg = EngineConfig {
+            rtty: None,
+            sample_rate: 8000,
+            mode: Mode::Fixed { freq_hz: 600.0 },
+            decoder: DecoderKind::Neural {
+                model_dir: root.join("testdata/model-tiny"),
+            },
+            afc: true,
+            emit_spectrum: false,
+            capture_features: false,
+            context: Some(context.clone()),
+        };
+        let model = Model::load(&root.join("testdata/model-tiny")).unwrap();
+        let lm = NgramModel::load(&context.lm_path).unwrap();
+        let parts = EngineParts {
+            model: Some(Arc::new(model)),
+            scorer: Some(scorer_from_parts(&context, lm, Some(&book)).unwrap()),
+            book: Some(Arc::new(book)),
+            ..EngineParts::default()
+        };
+        let e = Engine::with_parts(cfg, parts).unwrap();
+        let memory = e.memory_book.unwrap();
+        assert!(memory.contains("K1ABC") && !memory.contains("DL1XYZ"));
+    }
+
+    /// T67.84: a revision whose raw text has a pause after which a row begins is told in parts, and the final text is filled from the whole.
+    #[test]
+    fn a_revision_over_the_beginning_of_a_row_is_told_in_parts() {
+        /// One character a frame; after them the revisions, then the text is judged up to 10 s.
+        struct Told(VecDeque<DecodedChar>, Vec<Revision>, Option<JudgedTo>);
+        impl ChannelDecoder for Told {
+            fn push_frame(&mut self, _: u64, _: &FeatFrame, out: &mut Vec<DecodedChar>) {
+                out.extend(self.0.pop_front());
+            }
+            fn flush(&mut self, _: &mut Vec<DecodedChar>) {}
+            fn wpm(&self) -> Option<f32> {
+                None
+            }
+            fn take_revisions(&mut self, out: &mut Vec<Revision>) {
+                if self.0.is_empty() {
+                    out.append(&mut self.1);
+                }
+            }
+            fn take_judged(&mut self) -> Option<JudgedTo> {
+                (self.0.is_empty() && self.1.is_empty()).then(|| self.2.take())?
+            }
+        }
+        let t = |s: &str| cw_core::token::encode(s).unwrap();
+        // "K" at 1 s, "0K2" from 4.6 s, with the space of the network between them
+        let chars = |gap: f64| -> VecDeque<DecodedChar> {
+            let k = t("K0K2");
+            let of = |token, time| DecodedChar::new(token, time, 0.6);
+            VecDeque::from([
+                of(k[0], 1.0),
+                of(SPACE, 1.2),
+                of(k[1], 1.0 + gap),
+                of(k[2], 1.2 + gap),
+                of(k[3], 1.4 + gap),
+            ])
+        };
+        let run = |gap: f64, second: bool, ctx: &str, divided: bool| {
+            let tokens = |s: &str| -> Vec<u8> {
+                let token = |c: char| match c {
+                    ' ' => SPACE,
+                    c => t(&c.to_string())[0],
+                };
+                s.chars().map(token).collect()
+            };
+            let revision = Revision {
+                raw: "K 0K2".into(),
+                ctx: ctx.into(),
+                raw_tokens: tokens("K 0K2"),
+                ctx_tokens: tokens(ctx),
+                alternatives: vec!["K 0K2".into()],
+                second,
+                apart: true,
+                ..rev(1.0, 1.4 + gap)
+            };
+            let mut e = Engine::new(EngineConfig {
+                sample_rate: 8000,
+                rtty: None,
+                mode: Mode::Fixed { freq_hz: 600.0 },
+                decoder: DecoderKind::Classic,
+                afc: false,
+                emit_spectrum: false,
+                capture_features: false,
+                context: None,
+            })
+            .unwrap();
+            let mut ev = Vec::new();
+            e.push_audio(&[0.0; 800], &mut ev);
+            ev.clear();
+            e.finals = Some(FinalTexts::new(None));
+            e.row_parts = divided.then(|| RowParts::new(Stamp::AfterEnd));
+            let judged = JudgedTo {
+                upto_s: 10.0,
+                over_s: Vec::new(),
+            };
+            let c = &mut e.channels[0];
+            c.decoder = Box::new(Told(chars(gap), vec![revision], Some(judged)));
+            c.second = true;
+            e.push_audio(&[0.0; 8000], &mut ev);
+            assert!(e.debug_buffer_bytes() > 0);
+            ev
+        };
+        let told = |ev: &[EngineEvent]| -> Vec<String> {
+            let one = |e: &EngineEvent| match e {
+                EngineEvent::Revision {
+                    t_start,
+                    t_end,
+                    raw,
+                    ctx,
+                    ctx_tokens,
+                    alternatives,
+                    second,
+                    apart,
+                    ..
+                } => {
+                    assert_eq!(decode(ctx_tokens).trim(), ctx.trim());
+                    let marks = [*second, *apart, !alternatives.is_empty()].map(u8::from);
+                    Some(format!("{t_start:.1}-{t_end:.1} {raw}>{ctx} {marks:?}"))
+                }
+                _ => None,
+            };
+            ev.iter().filter_map(one).collect()
+        };
+        let finals = |ev: &[EngineEvent]| -> Vec<String> {
+            let is_final = |e: &&EngineEvent| matches!(e, EngineEvent::FinalText { .. });
+            let all = ev.iter().filter(is_final);
+            all.map(|e| format!("{e:?}")).collect()
+        };
+        let (parts, whole) = (
+            run(3.6, true, "K 0K2", true),
+            run(3.6, true, "K 0K2", false),
+        );
+        assert_eq!(told(&whole), ["1.0-5.0 K 0K2>K 0K2 [1, 1, 1]"]);
+        assert_eq!(
+            told(&parts),
+            ["1.0-1.0 K>K [1, 1, 0]", "4.6-5.0 0K2>0K2 [1, 0, 0]"]
+        );
+        assert_eq!(finals(&parts), finals(&whole));
+        assert!(parts
+            .iter()
+            .any(|e| matches!(e, EngineEvent::FinalText { chars, .. } if !chars.is_empty())));
+        // the parts stand where the whole stood, before the final text
+        assert!(matches!(
+            parts.iter().rev().nth(1),
+            Some(EngineEvent::Revision { .. })
+        ));
+        // a word that goes over the border takes no sign with it, and a part of a revision of the context that changes nothing is not told
+        assert_eq!(
+            told(&run(3.6, true, "OK2", true)),
+            ["1.0-1.0 K> [0, 1, 0]", "4.6-5.0 0K2>OK2 [1, 0, 0]"]
+        );
+        assert_eq!(
+            told(&run(3.6, false, "K OK2", true)),
+            ["4.6-5.0 0K2>OK2 [0, 0, 0]"]
+        );
+        // no row inside (a pause of 2 s): as it is
+        assert_eq!(
+            told(&run(2.0, true, "K 0K2", true)),
+            told(&run(2.0, true, "K 0K2", false))
+        );
+        assert_eq!(told(&run(2.0, true, "K 0K2", true)).len(), 1);
     }
 }

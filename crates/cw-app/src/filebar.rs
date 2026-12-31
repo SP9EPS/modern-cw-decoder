@@ -110,6 +110,10 @@ impl CwApp {
 
     /// The pause, the jump and the close of the bar.
     fn apply_file_acts(&mut self, acts: Acts, playing: Option<&FileControl>) {
+        // a jump in the file is another place in time: the live picture comes back (FUNC8.5)
+        if acts.jump_s.is_some() || acts.to_s.is_some() {
+            self.back_live();
+        }
         if let Some(ctl) = playing {
             if acts.toggle_pause {
                 ctl.pause(!ctl.is_paused());
@@ -272,6 +276,34 @@ mod tests {
             "{}",
             app.time_status_text()
         );
+    }
+
+    #[test]
+    fn a_jump_in_the_file_brings_the_live_picture_back() {
+        let mut b = crate::wf_zoom::tests::Bench::new("filebar-jump");
+        crate::wf_zoom::tests::play(&mut b.app, &[700.0], 20.0);
+        for (jump_s, to_s) in [(Some(10.0), None), (None, Some(3.0))] {
+            b.app.file_resume = Some(FileResume {
+                path: PathBuf::from("a.wav"),
+                frame: 8000,
+                total: 560_000,
+                rate: 8000,
+                offer: false,
+            });
+            b.app.back_stop();
+            assert!(b.app.past_end().is_some());
+            let acts = Acts {
+                jump_s,
+                to_s,
+                ..Default::default()
+            };
+            b.app.apply_file_acts(acts, None);
+            assert!(b.app.past_end().is_none(), "{jump_s:?} {to_s:?}");
+        }
+        // the other buttons of the bar leave it
+        b.app.back_stop();
+        b.app.apply_file_acts(Acts::default(), None);
+        assert!(b.app.past_end().is_some());
     }
 
     #[test]

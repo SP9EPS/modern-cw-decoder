@@ -249,6 +249,7 @@ export class LevelHistory {
     this.primed = false;
     this.now = new Float32Array(cols); // the newest decoder row in dB (UX38-2, D-1)
     this.hasNow = false;
+    this.blank = null; // a stopped picture (FUNC8.5): 1 for a row whose levels are not there; it has the ground colour
   }
 
   /** Keeps the newest decoder row, whatever the speed: the edge flash reads it (`levelNow`). */
@@ -320,6 +321,7 @@ export class LevelHistory {
   levelAt(col, rangeDb, auto) {
     if (this.rows === 0 || col < 0 || col >= this.cols) return 0;
     const src = (this.head + ROWS - 1) % ROWS;
+    if (this.blank?.[src]) return 0;
     const { lo, span } = this.scaleAt(src, rangeDb, auto);
     return unitOf(this.db[src * this.cols + col], lo, span);
   }
@@ -344,6 +346,7 @@ export class LevelHistory {
     const out = new Float64Array(n);
     if (age >= this.rows || n === 0) return out;
     const src = (this.head + ROWS - 1 - age) % ROWS;
+    if (this.blank?.[src]) return out;
     const { lo, span } = this.scaleAt(src, rangeDb, auto);
     for (let i = 0; i < n; i++) {
       const u = n > 1 ? i / (n - 1) : 0;
@@ -374,6 +377,7 @@ export class LevelHistory {
     for (let age = 0; age < this.rows; age++) {
       const x = ROWS - 1 - age;
       const src = (this.head + ROWS - 1 - age) % ROWS;
+      if (this.blank?.[src]) continue;
       const { lo, span } = this.scaleAt(src, rangeDb, auto);
       const fadeK = (age / ROWS) * style.fade;
       for (let c = 0; c < this.cols; c++) {
@@ -397,6 +401,10 @@ export class LevelHistory {
         continue;
       }
       const src = (this.head + ROWS - 1 - r) % ROWS;
+      if (this.blank?.[src]) {
+        for (let c = 0; c < this.cols; c++) out.set([...style.bg.slice(0, 3), 255], o + c * 4);
+        continue;
+      }
       const { lo, span } = this.scaleAt(src, rangeDb, auto);
       const fadeK = (r / ROWS) * style.fade;
       for (let c = 0; c < this.cols; c++) {

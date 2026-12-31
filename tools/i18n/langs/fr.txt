@@ -33,6 +33,7 @@ later_sound_needs | activez d’abord « Corriger au fil de l’eau » et « Deu
 second_opinion_band | La bande est décodée avec le réglage de son démarrage. Un changement prend effet quand la bande est relancée.
 band_profile_old | La bande est décodée avec la zone et le concours de son démarrage. Un changement prend effet après Arrêt et Marche.
 band_rtty_contest | Un concours RTTY est choisi, mais le mode Bande ne lit pour l’instant que la CW. Le RTTY s’active dans l’onglet SDR après l’arrêt.
+band_no_both | L’option « Décoder aussi le RTTY » n’existe plus : le mode Bande lit la CW ou le RTTY. Le RTTY s’active dans l’onglet SDR après l’arrêt.
 second_opinion_band_hint | Un second décodeur relit le texte incertain à partir du son et le corrige dans le tableau après la fin de l’émission. Un indicatif absent de la base peut devenir un indicatif semblable qui s’y trouve. Les spots attendent cette correction. Sur un ordinateur lent, désactivez-le.
 context_missing_file | {} est introuvable à côté du programme et dans le dossier de travail
 tnc_port | Port TNC
@@ -477,7 +478,7 @@ about_scp_label | Base d’indicatifs
 about_scp_release | , version {}
 about_scp_missing | , non chargée
 about_data_label | Remerciements
-about_rbn | Des données de Reverse Beacon Network ({}) ont servi à développer le décodeur. La liste des indicatifs du trafic ordinaire a été établie à partir de ses spots du 15 octobre au 25 novembre 2026.
+about_rbn | Des données de Reverse Beacon Network ({}) ont servi à développer le décodeur. La liste des indicatifs du trafic ordinaire a été établie à partir de ses spots du 14 décembre 2025 au 25 novembre 2026.
 record_tip | Enregistre maintenant l’audio d’entrée dans un fichier WAV (à la demande). L’archive automatique de session sur disque s’active dans les réglages, onglet Session.
 card_seen | entendu {}×
 device_locked_tip | Arrêtez le décodeur pour changer le périphérique d’entrée.
@@ -865,6 +866,8 @@ stream_permission | pas d’autorisation ; vérifiez les réglages du micro du 
 retry_load | Réessayer
 sc_wf_speed | + / − vitesse de la cascade
 sc_wf_zoom | Ctrl+↑/↓ agrandir / réduire la cascade
+sc_wf_stop | T arrêter la cascade et revenir en arrière / en direct
+sc_wf_step | Shift+↑/↓ la cascade un pas plus tôt / plus tard
 sc_wf_move | Ctrl+←/→ déplacer la cascade agrandie
 app:sc_wf_back | Ctrl+Origine cascade dans la plage choisie, en mode « Bande » toute la bande
 web:sc_wf_back | Ctrl+Origine cascade dans la plage choisie
@@ -873,6 +876,17 @@ wf_speed_unit | lignes/s
 wf_speed_tip | + et − changent la vitesse tant que la cascade est affichée
 wf_seen | visible : tonalité {}–{} Hz, largeur {} Hz
 wf_view_tip | Ctrl+molette : zoom. Glisser : déplacer.
+wf_back_pause | Arrêter l’image et revenir en arrière (T) ; le décodage continue
+wf_back_older | Plus tôt
+wf_back_newer | Plus tard
+wf_back_live | En direct
+wf_back_mark | image arrêtée, fin il y a {}
+wf_back_then | alors sur {} kHz
+wf_back_still | image arrêtée
+wf_back_sr_still | L’image de la cascade est arrêtée.
+wf_back_sr_stopped | L’image est arrêtée ; le décodage continue
+wf_back_sr_live | L’image est de nouveau en direct
+wf_back_tip | Glisser le long du temps : revenir en arrière.
 wf_back_to | Retour à {} Hz
 card_swap | Inverser
 card_swap_tip | Inverse la station CQ et l’appelant dans cet échange (touche X)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | ne répond pas
 sdr_link_reconnecting | appareil perdu, nouvelle ouverture
 sdr_link_ended | terminé
 sdr_opening | Ouverture du récepteur SDR. Cela peut prendre quelques secondes ; Arrêt l’interrompt.
-sdr_lost | trames perdues : {}
+sdr_lost | son perdu : {} s
+sdr_lost_min | son perdu : {} min
+sdr_lost_tip | trames perdues : {}
+sdr_lossy | le récepteur perd du son, des indicatifs manquent donc dans la liste
 sdr_rf | Note {} Hz = RF {} kHz
 sdr_rec | Enregistrer IQ
 sdr_rec_stop | Arrêter IQ
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | Récepteur (un signal)
 sdr_mode_band | Bande (tous les signaux)
 sdr_mode_tip | Récepteur décode un signal à la fréquence réglée, comme une radio. Bande parcourt tout le flux, trouve les signaux et décode chacun ; cliquez sur l’un pour l’écouter.
 sdr_max_tracks | Signaux décodés en même temps
-sdr_rtty | Décoder aussi le RTTY
-sdr_rtty_tip | Les paires de tonalités espacées de 170 Hz (mark = la tonalité haute, pas d’inversion automatique) sont décodées en RTTY (45,45, 50, 75 Bd) au lieu du CW, et leurs spots indiquent RTTY. Effet au prochain démarrage ; demande un peu plus de calcul.
+sdr_max_tracks_tip | Auto : {} sur cet ordinateur (selon le nombre de cœurs du processeur). Au plus {}. Chaque décodeur charge le processeur ; quand le programme ne suit plus, il réduit lui-même leur nombre.
 band_centre | Fréquence centrale (kHz)
 band_centre_tip | Le centre du flux que couvre le récepteur. À 96 kS/s on voit des signaux jusqu’à environ 45 kHz de chaque côté.
 band_status | {} trouvés · {} décodés
+band_slow | ordinateur trop lent : {} décodeurs au plus
+band_slow_tip | La réception prenait du retard : le programme est passé de {} décodeurs à {}. Quand l’ordinateur suit de nouveau, il les rajoute. Si cela se répète, appuyez sur Arrêt puis choisissez dans l’onglet SDR moins de décodeurs ou une fréquence d’échantillonnage plus basse.
 band_seen | visible : {}–{} kHz, largeur {} kHz
 band_back_to | Retour à {} kHz
 band_listening | Écoute : {} kHz
 band_listen_stop | Arrêter
+band_moved | la station est maintenant sur {} kHz
+band_follow | Suivre
+band_away | sans récepteur {} s
 band_click_tip | Cliquez sur l’image ou sur un signal du tableau pour l’écouter.
 band_volume | Volume sonore
 band_empty | Pas encore de signaux. Un signal est listé dès qu’il est manipulé depuis quelques secondes.
@@ -1047,7 +1068,6 @@ band_col_text | Texte décodé
 band_state_decoding | décodage
 band_state_ended | terminé
 band_state_skipped | pas de décodeur libre
-band_state_shed | remplacé
 band_state_broken | interrompu
 sdr_page_use | Réception d’un SDR par le pont
 sdr_page_tip | Un récepteur SDR sur cet ordinateur ; la page lit son audio sur le pont `cw-cli bridge --sdr` et n’ouvre rien elle-même.

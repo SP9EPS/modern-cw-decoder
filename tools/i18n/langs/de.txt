@@ -33,6 +33,7 @@ later_sound_needs | schalte zuerst „Laufend korrigieren“ und „Zweite Meinu
 second_opinion_band | Das Band wird mit der Einstellung vom Start dekodiert. Eine Änderung gilt, wenn das Band neu gestartet wird.
 band_profile_old | Das Band wird mit dem Bereich und dem Contest vom Start dekodiert. Eine Änderung gilt nach Stopp und Start.
 band_rtty_contest | Ein RTTY-Contest ist gewählt, der Modus Band liest jetzt aber nur CW. RTTY wird nach Stopp auf der Karte SDR eingeschaltet.
+band_no_both | Die Option „Auch RTTY dekodieren“ gibt es nicht mehr: Der Modus Band liest CW oder RTTY. RTTY wird nach Stopp auf der Karte SDR eingeschaltet.
 second_opinion_band_hint | Ein zweiter Dekoder liest unsicheren Text noch einmal aus dem Ton und korrigiert ihn in der Tabelle nach dem Ende der Sendung. Ein Rufzeichen, das nicht in der Datenbank steht, kann zu einem ähnlichen aus ihr werden. Spots warten auf diese Korrektur. Auf einem langsamen Rechner ausschalten.
 context_missing_file | {} fehlt neben dem Programm und im Arbeitsordner
 tnc_port | TNC-Port
@@ -477,7 +478,7 @@ about_scp_label | Rufzeichen-Datenbank
 about_scp_release | , Ausgabe {}
 about_scp_missing | , nicht geladen
 about_data_label | Danksagungen
-about_rbn | Bei der Entwicklung des Dekoders wurden Daten des Reverse Beacon Network ({}) verwendet. Die Liste der Rufzeichen aus dem normalen Funkverkehr entstand aus seinen Spots vom 15. Oktober bis 25. November 2026.
+about_rbn | Bei der Entwicklung des Dekoders wurden Daten des Reverse Beacon Network ({}) verwendet. Die Liste der Rufzeichen aus dem normalen Funkverkehr entstand aus seinen Spots vom 14. Dezember 2025 bis 25. November 2026.
 record_tip | Das Eingangsaudio jetzt in eine WAV-Datei aufnehmen (auf Abruf). Das automatische Sitzungsarchiv auf der Platte wird in den Einstellungen auf dem Reiter Sitzung eingeschaltet.
 card_seen | {}× gehört
 record_page_tip | Das Eingangsaudio jetzt in eine WAV-Datei aufnehmen (auf Abruf).
@@ -865,6 +866,8 @@ stream_permission | keine Berechtigung; Mikrofoneinstellungen des Systems prüfe
 retry_load | Erneut versuchen
 sc_wf_speed | + / − Wasserfall-Tempo
 sc_wf_zoom | Strg+↑/↓ Wasserfall vergrößern / verkleinern
+sc_wf_stop | T Wasserfall anhalten und zurückblicken / wieder live
+sc_wf_step | Umschalt+↑/↓ Wasserfall einen Schritt früher / später
 sc_wf_move | Strg+←/→ vergrößerten Wasserfall verschieben
 app:sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich, im Modus „Band“ das ganze Band
 web:sc_wf_back | Strg+Pos1 Wasserfall im gewählten Bereich
@@ -873,6 +876,17 @@ wf_speed_unit | Zeilen/s
 wf_speed_tip | + und − ändern das Tempo, solange der Wasserfall zu sehen ist
 wf_seen | sichtbar: Ton {}–{} Hz, Breite {} Hz
 wf_view_tip | Strg+Rad: zoomen. Ziehen: verschieben.
+wf_back_pause | Bild anhalten und zurückblicken (T); Dekodieren läuft weiter
+wf_back_older | Früher
+wf_back_newer | Später
+wf_back_live | Live
+wf_back_mark | Bild steht, Ende vor {}
+wf_back_then | damals auf {} kHz
+wf_back_still | Bild steht
+wf_back_sr_still | Das Wasserfallbild steht.
+wf_back_sr_stopped | Das Bild steht; das Dekodieren läuft weiter
+wf_back_sr_live | Das Bild läuft wieder
+wf_back_tip | Ziehen entlang der Zeit: zurückblicken.
 wf_back_to | Zurück auf {} Hz
 card_swap | Tauschen
 card_swap_tip | Tauscht CQ-Station und Anrufer in diesem Austausch (Taste X)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | antwortet nicht
 sdr_link_reconnecting | Gerät verloren, wird neu geöffnet
 sdr_link_ended | beendet
 sdr_opening | Der SDR-Empfänger wird geöffnet. Das kann einige Sekunden dauern; Stopp bricht ab.
-sdr_lost | verlorene Rahmen: {}
+sdr_lost | verlorener Ton: {} s
+sdr_lost_min | verlorener Ton: {} min
+sdr_lost_tip | verlorene Rahmen: {}
+sdr_lossy | der Empfänger verliert Ton, daher fehlen manche Rufzeichen in der Liste
 sdr_rf | Ton {} Hz = HF {} kHz
 sdr_rec | IQ aufnehmen
 sdr_rec_stop | IQ beenden
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | Empfänger (ein Signal)
 sdr_mode_band | Band (alle Signale)
 sdr_mode_tip | Empfänger dekodiert ein Signal bei der eingestellten Frequenz, wie ein Funkgerät. Band durchsucht den ganzen Strom, findet die Signale und dekodiert jedes; ein Klick darauf lässt es hören.
 sdr_max_tracks | Gleichzeitig dekodierte Signale
-sdr_rtty | Auch RTTY dekodieren
-sdr_rtty_tip | Tonpaare im Abstand von 170 Hz (Mark = der höhere Ton, keine automatische Umkehr) werden statt als CW als RTTY (45,45, 50, 75 Bd) dekodiert; ihre Spots tragen RTTY. Gilt ab dem nächsten Start; braucht etwas mehr Rechenleistung.
+sdr_max_tracks_tip | Auto: {} auf diesem Computer (abhängig von der Zahl der Prozessorkerne). Höchstens {}. Jeder Dekoder belastet den Prozessor; kommt das Programm nicht mit, verringert es ihre Zahl selbst.
 band_centre | Mitte (kHz)
 band_centre_tip | Die Mitte des Stroms, den der Empfänger abdeckt. Bei 96 kS/s sieht man Signale bis etwa 45 kHz zu beiden Seiten.
 band_status | {} gefunden · {} dekodiert
+band_slow | Computer zu langsam: höchstens {} Dekoder
+band_slow_tip | Der Empfang lief hinterher, daher hat das Programm die Zahl der Dekoder von {} auf {} verringert. Sobald er wieder mitkommt, fügt es sie wieder hinzu. Wenn das öfter vorkommt, nach Stopp auf der Registerkarte SDR weniger Dekoder oder eine niedrigere Abtastrate wählen.
 band_seen | sichtbar: {}–{} kHz, Breite {} kHz
 band_back_to | Zurück auf {} kHz
 band_listening | Hören: {} kHz
 band_listen_stop | Beenden
+band_moved | die Station ist jetzt auf {} kHz
+band_follow | Folgen
+band_away | ohne Empfänger {} s
 band_click_tip | Auf das Bild oder ein Signal in der Tabelle klicken, um es zu hören.
 band_volume | Lautstärke
 band_empty | Noch keine Signale. Ein Signal erscheint, sobald es einige Sekunden getastet wurde.
@@ -1047,7 +1068,6 @@ band_col_text | Dekodierter Text
 band_state_decoding | wird dekodiert
 band_state_ended | beendet
 band_state_skipped | kein freier Dekoder
-band_state_shed | ersetzt
 band_state_broken | unterbrochen
 sdr_page_use | SDR-Empfang über die Brücke
 sdr_page_tip | Ein SDR-Empfänger an diesem Computer; die Seite liest sein Audio von der Brücke `cw-cli bridge --sdr` und öffnet selbst nichts.

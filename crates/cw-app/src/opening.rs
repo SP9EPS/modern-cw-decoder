@@ -39,8 +39,8 @@ pub struct Ask {
 pub enum What {
     /// The receiver mode: the engine is made on the same thread, as soon as the receiver is there (T44.42).
     Receiver(Box<EngineConfig>),
-    /// The band mode: the folder of its model and the context of its decoders.
-    Band(PathBuf, Option<Box<ContextConfig>>),
+    /// The band mode: the folder of its model (none: a band of RTTY) and the context of its decoders.
+    Band(Option<PathBuf>, Option<Box<ContextConfig>>),
 }
 
 /// The context of the decoders of the band mode, and what it was loaded from.
@@ -55,8 +55,8 @@ pub struct LoadedContext {
 pub enum Opened {
     /// For the receiver mode: what the engine reads, the run the window keeps and the engine.
     Receiver(Box<dyn AudioSource>, SdrRun, Box<Made>),
-    /// For the band mode: the receiver, the name of the device (empty for the Demo), the model and the context.
-    Band(Receiver, String, Arc<Model>, LoadedContext),
+    /// For the band mode: the receiver, the name of the device (empty for the Demo), the model (none: RTTY) and the context.
+    Band(Receiver, String, Option<Arc<Model>>, LoadedContext),
 }
 
 /// An open receiver, or why there is none.
@@ -157,8 +157,11 @@ fn open(ask: &Ask, over: &dyn Fn() -> bool) -> Answer {
             Ok(Opened::Receiver(source, run, Box::new(made)))
         }
         What::Band(dir, context) => {
-            let model =
-                cw_iq::trackdec::load_model(dir).map_err(|e| Fault::Other(e.to_string()))?;
+            let model = dir
+                .as_ref()
+                .map(|dir| cw_iq::trackdec::load_model(dir))
+                .transpose()
+                .map_err(|e| Fault::Other(e.to_string()))?;
             let (rx, name, _rate) = sdr::open_band(&ask.settings, &from, ask.realtime)?;
             let seen = rx.monitor();
             answered(&name, over, &|| {

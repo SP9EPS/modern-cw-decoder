@@ -149,6 +149,21 @@ try {
     return { ok, same: before === row.text };
   });
   check('a revision of other text is ignored', !ignored.ok && ignored.same);
+  // T67.79: a word that waits for the next stretch: the first revision ends before it, the second one begins with it, inside the other stretch
+  await page.click('#clear-btn');
+  await feed();
+  const two = await page.evaluate(() => {
+    const tr = window.__cw.transcript;
+    const row = tr.rows[0];
+    const raw = row.chars.map((c) => c.raw).join('');
+    const times = row.chars.map((c) => c.time);
+    const k = raw.indexOf('SP9ABC');
+    const apply = (from, to, ctx) => tr.applyRevision({ channel: row.channel, t_start: times[from], t_end: to, raw: raw.slice(from, from === 0 ? k : undefined), ctx, alternatives: [], second: true }, 'revised fragment');
+    const first = apply(0, times[k] - 0.016, raw.slice(0, k));
+    const second = apply(k, times[times.length - 1], raw.slice(k).replace('SP9ABC', 'SP9A8C'));
+    return { k, first, second, text: row.text, want: raw.replace('SP9ABC', 'SP9A8C') };
+  });
+  check('two revisions that meet before a word replace their texts', two.k > 0 && two.first && two.second && two.text === two.want, JSON.stringify(two));
 
   // T67.19: with the RTTY receiver the Context tab stays: the contest of the exchange card and the callsign file count there too; the three
   // switches are for CW and say so (as in the program)

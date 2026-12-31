@@ -27,7 +27,7 @@ try {
   check('the edge lies over the lower line of the panel and is as wide as the picture', edge.y < bottom && edge.y + edge.height > bottom && edge.width === wf.width, JSON.stringify({ edge, panel }));
   const label = await page.evaluate(() => { const e = document.getElementById('wf-split'); return [e.getAttribute('aria-label'), e.getAttribute('aria-valuenow'), getComputedStyle(e).cursor]; });
   check('it says what it is, has the height of the panel and the cursor of a resize', label[0] === 'Zmień wysokość waterfalla' && label[1] === '150' && label[2] === 'row-resize', label.join());
-  check('the buttons under the picture are not covered by it', await page.evaluate(() => [...document.querySelectorAll('#wf-panel .wf-bar button')].every((b) => {
+  check('the buttons under the picture are not covered by it', await page.evaluate(() => [...document.querySelectorAll('#wf-panel .wf-bar button')].filter((b) => !b.hidden).every((b) => {
     const r = b.getBoundingClientRect();
     return [0.25, 0.5, 0.75].every((f) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height * f) === b);
   })));

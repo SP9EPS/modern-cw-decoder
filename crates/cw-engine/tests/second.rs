@@ -1300,3 +1300,51 @@ fn a_given_callsign_that_is_cut_and_has_a_wrong_letter_loses_nothing() {
         "{text}"
     );
 }
+
+/// T67.70 d: with `* 0` in the list a callsign that only `MASTER.SCP` has is unknown to both readings, and its status still says that it is known.
+#[test]
+fn a_callsign_that_nobody_heard_is_not_expected_but_still_known() {
+    let only = cw_testkit::temp_dir().join("cw-second-scp-one.txt");
+    std::fs::write(&only, "SP9ABC\n").unwrap();
+    // a clip for each reading in which the book decides about a callsign: with both readings, and with the first alone
+    let clip = |seed| sound("CQ CQ DE DL1XYZ DL1XYZ K", 24.0, -9.0, seed);
+    for (second, seed) in [(opinion(0), 4), (None, 15)] {
+        let audio = clip(seed);
+        // [`book`] has DL1XYZ, which the lists here do not
+        let cfg = config("models/cw-v1-s-v7", second.clone());
+        let zero = with_list(&cfg, "zero", b"* 0\nSP9ABC 40\n");
+        let twenty = with_list(&cfg, "twenty", b"* 20\nSP9ABC 40\n");
+        let mut without = zero.clone();
+        without.context.as_mut().unwrap().scp_path = Some(only.clone());
+        let read = |c: &EngineConfig| {
+            let ev = run(c.clone(), &[&audio]);
+            let last = second.is_some().then(|| final_text(&ev).0);
+            let last = last.map(|c| cw_core::decoder::chars_to_string(&c));
+            (shown(&ev), last)
+        };
+        assert_eq!(read(&zero), read(&without));
+        assert_ne!(read(&zero), read(&twenty));
+        let exact = |c: &cw_lang::CallCandidate| {
+            c.text == "DL1XYZ" && c.status == cw_lang::calltracker::CallStatus::Exact
+        };
+        let known = |c: &EngineConfig| {
+            run(c.clone(), &[&audio]).iter().any(|e| match e {
+                EngineEvent::CallCandidate(c) => exact(c),
+                _ => false,
+            })
+        };
+        assert!(known(&zero) && !known(&without));
+    }
+    // in a contest and with a DX station the callsign is expected: the list is not used there
+    let contest = cw_engine::ContextProfile::Contest {
+        exchange: cw_lang::ExchangeFormat::RstZone,
+    };
+    for profile in [contest, cw_engine::ContextProfile::Dx { dx_call: None }] {
+        let audio = clip(4);
+        let mut cfg = config("models/cw-v1-s-v7", opinion(0));
+        cfg.context.as_mut().unwrap().profile = profile;
+        let with = with_list(&cfg, "area", b"* 0\nSP9ABC 40\n");
+        let bits = |c: &EngineConfig| format!("{:?}", run(c.clone(), &[&audio]));
+        assert_eq!(bits(&cfg), bits(&with));
+    }
+}

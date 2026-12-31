@@ -62,6 +62,21 @@ fn is_report_with_number(piece: &str) -> bool {
     is_number(number)
 }
 
+/// The word of thanks that ends an over.
+const THANKS: &str = "TU";
+
+/// Where `TU` begins in a word (as tokens) that is made of a number and `TU` and of nothing else (T67.80); `None` in every other word. The number is one to four digits, a
+/// report (`5NN`, `ENN`, `599`) or a report with its number. With letters it is none, because such a word may be a callsign (`9A4TU`).
+pub(crate) fn before_thanks(word: &[u8]) -> Option<usize> {
+    let text = decode(word);
+    let number = text.strip_suffix(THANKS)?;
+    let is_digits =
+        (1..=NUMBER).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    // one sign for each token, so that the place in the text is the place in the tokens
+    let is_known = is_digits || REPORTS.contains(&number) || is_report_with_number(number);
+    (text.len() == word.len() && is_known).then_some(number.len())
+}
+
 /// Whether a word is a report, alone, with its number or behind what is sent before one: "579", "5NN14", "UR599".
 pub(super) fn is_report(word: &str) -> bool {
     let before = ["UR", "RST"].iter().find_map(|w| word.strip_prefix(w));
@@ -575,6 +590,29 @@ mod tests {
     use super::super::code::tokens;
     use super::*;
     use cw_core::token::encode;
+
+    #[test]
+    fn tu_begins_behind_a_number_or_a_report_alone() {
+        let at = |w: &str| before_thanks(&cw_core::token::encode(w).unwrap());
+        for (word, k) in [
+            ("14TU", 2),
+            ("5TU", 1),
+            ("0123TU", 4),
+            ("599TU", 3),
+            ("5NNTU", 3),
+            ("5NN14TU", 5),
+            ("ENNTU", 3),
+            ("5NNA4TU", 5),
+        ] {
+            assert_eq!(at(word), Some(k), "{word}");
+        }
+        for word in [
+            "9A4TU", "TU", "ATU", "K1TU", "14TUX", "14TU?", "12345TU", "4U1TU", "14", "14T",
+            "TU14", "4TTU",
+        ] {
+            assert_eq!(at(word), None, "{word}");
+        }
+    }
 
     const LIST: [&str; 9] = [
         "SP9ABC", "SP9AB", "K1ABC", "W1AW", "W1A", "WK1ABC", "SP8K", "TU5AB", "599",

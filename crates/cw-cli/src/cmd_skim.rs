@@ -100,13 +100,18 @@ struct Session {
 
 fn session(c: &Common) -> Result<Session> {
     let cfg = load_config(&c.config)?;
-    let dir = c
-        .model
-        .clone()
-        .or_else(|| cfg.model.as_ref().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL_DIR));
-    let model = load_model(&dir).map_err(|e| anyhow!("model {}: {e}", dir.display()))?;
-    let set = SkimSet::new(cfg.set_config(), model).map_err(|e| anyhow!("{e}"))?;
+    let set = if cfg.rtty {
+        SkimSet::new_rtty(cfg.set_config())
+    } else {
+        let dir = c
+            .model
+            .clone()
+            .or_else(|| cfg.model.as_ref().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL_DIR));
+        let model = load_model(&dir).map_err(|e| anyhow!("model {}: {e}", dir.display()))?;
+        SkimSet::new(cfg.set_config(), model)
+    }
+    .map_err(|e| anyhow!("{e}"))?;
     let collector = Collector::new(&cfg.collector_bands(), cfg.max_tracks);
     let out = Output::new(
         c.out.clone().unwrap_or_else(|| PathBuf::from(&cfg.out_dir)),

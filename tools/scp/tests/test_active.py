@@ -1,4 +1,5 @@
 """Tests of tools/scp/active.py on a small invented archive."""
+import datetime
 import zipfile
 
 import pytest
@@ -49,10 +50,11 @@ def test_the_file_has_the_right_callsigns_and_weights(small, capsys):
     assert code == 0
     lines = data.decode("ascii").splitlines()
     assert [x[0] for x in lines[:4]] == ["#"] * 4 and "7 May to 10 May 2026." in lines[1]
-    # skimmers of Thursday and Friday: K1ABC 18, SP9XYZ 8, W1AW 5, together 31; the mean 31 / 3, a tenth of it 1.03
+    # skimmers of Thursday and Friday: K1ABC 18, SP9XYZ 8, W1AW 5, together 31; the mean 31 / 3, a hundredth of it is the last part and is 10 in the file
     # K1ABD is K1ABC misread; DL1ONE was heard on one day; N0TWO by two skimmers; TEST is no callsign; ZZ1Z has no spots
-    # G4SAT was heard at the weekend only: it is new and has the weight of *
-    assert lines[4:] == ["* 1", "G4SAT 1", "K1ABC 19", "SP9XYZ 9", "W1AW 6"]
+    # G4SAT was heard at the weekend only: it has the least weight
+    k, s, w = (round(x * 1000 / (31 / 3)) + 10 for x in (18, 8, 5))
+    assert lines[4:] == ["* 0", "G4SAT 10", f"K1ABC {k}", f"SP9XYZ {s}", f"W1AW {w}"]
     assert "4 days, 4 callsigns, 2 of them not in MASTER.SCP" in capsys.readouterr().out
 
 
@@ -67,7 +69,7 @@ def test_an_explained_spot_takes_its_share_of_the_weight(tmp_path):
     name, calls = active.day(zips / "20260507.zip")
     assert (name, calls["K1ABD"], calls["K1ABC"]) == ("20260507", (3, 6, 3), (9, 9, 0))
     own, rest = active.weights({name: calls}, {"K1ABC", "K1ABD"})
-    assert own["K1ABD"] == pytest.approx(1.5 + rest) and rest == pytest.approx(0.1 * (9 + 1.5) / 2)
+    assert own["K1ABD"] == pytest.approx(1.5 + rest) and rest == pytest.approx(0.01 * (9 + 1.5) / 2)
     assert active.new_ones({"20260507": calls, "20260508": calls}, set()) == {"K1ABC"}
 
 
@@ -98,3 +100,75 @@ def test_no_days_and_a_wrong_day(small, capsys):
     assert "no zip files" in capsys.readouterr().err and not out.exists()
     with pytest.raises(SystemExit):
         active.main([str(zips), str(scp), str(out), "--first", "15 October", "--last", "20270102"])
+
+
+def test_a_form_may_have_a_stroke():
+    taken = ["SP9XYZ", "SP9XYZ/P", "SP9XYZ/QRP", "SP9XYZ/3", "DL/SP9XYZ", "F/SP9XYZ", "4X4/SP9XYZ", "9A/SP9XYZ", "DL/SP9XYZ/P", "DL12/SP9XYZ/MM", "K1A/P"]
+    assert [c for c in taken if not active.FORM.match(c)] == []
+    refused = ["/SP9XYZ", "SP9XYZ/", "SP9XYZ//P", "DL//SP9XYZ", "SP9XYZ/PPPPP", "DLABC/SP9XYZ", "SP9XYZ/P/M", "DL/F/SP9XYZ", "DL/P", "SP9/P", "DL12/SP9XYZ/QRP",
+               "OE1234/SP9XYZ", "SP9XYZ-P"]
+    assert [c for c in refused if active.FORM.match(c)] == []
+    assert len("DL12/SP9XYZ/MM") == 14 and len("DL12/SP9XYZ/QRP") == 15
+
+
+def test_callsigns_with_a_stroke_change_nothing_else(tmp_path):
+    days = {"20260507": heard("K1ABC", 9) + heard("SP9XYZ", 4, 14030) + heard("W1AW/4", 3, 14040),
+            "20260508": heard("K1ABC", 9) + heard("SP9XYZ", 4, 14030)}
+    strokes = {"20260507": heard("SP9XYZ/P", 20, 14090) + heard("DL/SP9XYZ", 8, 14100), "20260508": heard("SP9XYZ/P", 20, 14090) + heard("DL/SP9XYZ", 8, 14100)}
+    scp = tmp_path / "MASTER.SCP"
+    scp.write_text("K1ABC\nW1AW/4\n")
+    lines = []
+    for name, extra in (("without", {}), ("with", strokes)):
+        zips = archive(tmp_path / name, {d: rows + extra.get(d, []) for d, rows in days.items()})
+        out = tmp_path / f"{name}.txt"
+        assert active.main([str(zips), str(scp), str(out), "--first", "20260507", "--last", "20260508"]) == 0
+        lines.append(out.read_text().splitlines())
+    without, with_strokes = lines
+    new = [x for x in with_strokes if "/" in x and not x.startswith(("#", "W1AW"))]
+    assert [x.split()[0] for x in new] == ["DL/SP9XYZ", "SP9XYZ/P"]
+    assert [x for x in with_strokes if x not in new] == without
+    # the callsign of MASTER.SCP with a stroke counts in the mean as before: (18 + 8 + 3) / 3, a hundredth of it 0.097, so 3 is 3000 / 29 x 3 + 10
+    assert "* 0" in without and "W1AW/4 320" in without
+
+
+def year(working):
+    """`working` days from Monday to Friday from 5 January 2026 on, and the Saturdays between them."""
+    out, day = [], datetime.date(2026, 1, 5)
+    while sum(d.weekday() < 5 for d in out) < working:
+        if day.weekday() < 6:
+            out.append(day)
+        day += datetime.timedelta(1)
+    return [d.strftime("%Y%m%d") for d in out]
+
+
+def test_the_days_before_the_last_thirty_count_for_a_quarter_per_thirty():
+    names = year(40)
+    working = [d for d in names if datetime.datetime.strptime(d, "%Y%m%d").weekday() < 5]
+    saturday = next(d for d in names if d not in working)
+    days = {d: {} for d in names}
+    for d in working[-30:]:
+        days[d]["K1ABC"] = (6, 6, 0)
+    for d in working[:10]:
+        days[d]["SP9OLD"] = (8, 8, 0)
+        days[d]["K1ABC"] = (4, 4, 0)
+    days[saturday]["G4SAT"] = (50, 50, 0)
+    days[working[-1]]["DL/SP9XYZ"] = (9, 9, 0)
+    own, add = active.weights(days, {"K1ABC", "SP9OLD", "G4SAT", "DL/SP9XYZ", "ZZ1Z"}, {"K1ABC"})
+    # the mean is that of the last thirty days, of K1ABC alone: the stroke that MASTER.SCP does not have and the old one are not in it
+    assert add == pytest.approx(0.01 * 180)
+    assert own["K1ABC"] == pytest.approx(180 + 0.25 * 40 * 30 / 10 + add)
+    assert own["SP9OLD"] == pytest.approx(0.25 * 80 * 30 / 10 + add)
+    assert own["G4SAT"] == pytest.approx(add) and own["DL/SP9XYZ"] == pytest.approx(9 + add)
+    assert "ZZ1Z" not in own
+    text = active.the_list(days, {"K1ABC", "ZZ1Z", "G4SAT"}, names[0], names[-1])
+    # 180 / 1.8 = 100 times the least weight; no line for the one that was never heard
+    lines = text.splitlines()[4:]
+    assert lines[0] == "* 0" and "G4SAT 10" in lines and "K1ABC 1177" in lines
+    assert not any(x.startswith("ZZ1Z ") for x in lines)
+
+
+def test_with_thirty_working_days_there_is_nothing_before():
+    names = [d for d in year(30) if datetime.datetime.strptime(d, "%Y%m%d").weekday() < 5]
+    days = {d: {"K1ABC": (6, 6, 0)} for d in names}
+    own, add = active.weights(days, {"K1ABC"})
+    assert own["K1ABC"] == pytest.approx(180 + add)

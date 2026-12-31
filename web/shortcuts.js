@@ -48,6 +48,9 @@ export const SHORTCUTS = [
   { id: 'wfSpeed', text: 'sc_wf_speed', keys: '+ / -', match: (e, ctrl) => !ctrl && !e.altKey && ['+', '=', '-'].includes(e.key) },
   { id: 'wfZoom', text: 'sc_wf_zoom', keys: 'Ctrl+↑ / Ctrl+↓', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') },
   { id: 'wfMove', text: 'sc_wf_move', keys: 'Ctrl+← / Ctrl+→', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') },
+  // the picture of the waterfall stopped, and live again (FUNC8.5)
+  { id: 'wfStop', text: 'sc_wf_stop', keys: 'T', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't' },
+  { id: 'wfStep', text: 'sc_wf_step', keys: 'Shift+↑ / Shift+↓', match: (e, ctrl) => !ctrl && !e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') },
   { id: 'wfBack', text: 'sc_wf_back', keys: 'Ctrl+Home', match: (e, ctrl) => ctrl && !e.altKey && !e.shiftKey && e.key === 'Home' },
   // "Magic selection" (M50, T50.7): Z opens it; while it is open the arrows, Enter, Space, S and Esc are its keys (`magnify-ui.js`, before this table)
   { id: 'magnify', text: 'sc_magnify', keys: 'Z', match: (e, ctrl) => !ctrl && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' },

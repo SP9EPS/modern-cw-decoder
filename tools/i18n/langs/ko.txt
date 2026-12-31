@@ -33,6 +33,7 @@ later_sound_needs | 먼저 “진행 중 교정”과 “두 번째 의견”을
 second_opinion_band | 대역은 시작할 때의 설정으로 디코딩됩니다. 변경은 대역을 다시 시작하면 적용됩니다.
 band_profile_old | 대역은 시작할 때의 영역과 콘테스트로 디코딩됩니다. 변경은 정지 후 다시 시작하면 적용됩니다.
 band_rtty_contest | RTTY 콘테스트가 선택되었지만 대역 모드는 지금 CW만 읽습니다. RTTY는 정지한 후 SDR 탭에서 켭니다.
+band_no_both | “RTTY도 디코딩” 옵션은 없어졌습니다: 대역 모드는 CW 또는 RTTY를 읽습니다. RTTY는 정지한 후 SDR 탭에서 켭니다.
 second_opinion_band_hint | 두 번째 디코더가 불확실한 텍스트를 소리에서 다시 읽어 송신이 끝난 뒤 표에서 수정합니다. 데이터베이스에 없는 호출부호는 데이터베이스에 있는 비슷한 호출부호로 바뀔 수 있습니다. 스팟은 이 수정을 기다립니다. 느린 컴퓨터에서는 끄세요.
 context_missing_file | 프로그램 옆과 작업 폴더에 {}이(가) 없습니다
 tnc_port | TNC 포트
@@ -477,7 +478,7 @@ about_scp_label | 호출부호 데이터베이스
 about_scp_release | , 릴리스 {}
 about_scp_missing | , 불러오지 않음
 about_data_label | 감사의 말
-about_rbn | 디코더 개발에 Reverse Beacon Network({}) 데이터를 사용했습니다. 일반 교신의 호출부호 목록은 이 네트워크의 2026년 10월 15일부터 11월 25일까지의 스폿으로 만들었습니다.
+about_rbn | 디코더 개발에 Reverse Beacon Network({}) 데이터를 사용했습니다. 일반 교신의 호출부호 목록은 이 네트워크의 2025년 12월 14일부터 2026년 11월 25일까지의 스폿으로 만들었습니다.
 record_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때). 디스크의 자동 세션 보관은 설정의 “세션” 탭에서 켭니다.
 card_seen | {}회 수신
 record_page_tip | 입력 오디오를 지금 WAV 파일로 녹음합니다 (필요할 때).
@@ -865,6 +866,8 @@ stream_permission | 권한이 없습니다. 시스템의 마이크 설정을 확
 retry_load | 다시 시도
 sc_wf_speed | + / − 워터폴 속도
 sc_wf_zoom | Ctrl+↑/↓ 워터폴 확대 / 축소
+sc_wf_stop | T 워터폴을 멈추고 지난 신호 보기 / 다시 실시간
+sc_wf_step | Shift+↑/↓ 워터폴을 한 단계 앞 / 뒤 시점으로
 sc_wf_move | Ctrl+←/→ 확대한 워터폴 이동
 app:sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로, “대역” 모드에서는 대역 전체로
 web:sc_wf_back | Ctrl+Home 워터폴을 선택한 범위로
@@ -873,6 +876,17 @@ wf_speed_unit | 행/초
 wf_speed_tip | 워터폴이 보이는 동안 + 와 − 로 속도를 바꿉니다
 wf_seen | 표시 톤 {}–{} Hz, 폭 {} Hz
 wf_view_tip | Ctrl+휠: 확대. 끌기: 이동.
+wf_back_pause | 화면을 멈추고 지난 신호 보기 (T). 디코딩은 계속됩니다
+wf_back_older | 이전
+wf_back_newer | 다음
+wf_back_live | 실시간
+wf_back_mark | 화면 정지, {} 전까지
+wf_back_then | 당시 {} kHz
+wf_back_still | 화면 정지
+wf_back_sr_still | 워터폴 화면이 멈췄습니다.
+wf_back_sr_stopped | 화면이 멈췄습니다. 디코딩은 계속됩니다
+wf_back_sr_live | 화면이 다시 실시간입니다
+wf_back_tip | 시간 방향으로 끌기: 지난 신호 보기.
 wf_back_to | {} Hz로 돌아가기
 card_swap | 교체
 card_swap_tip | 이 교환에서 CQ 국과 호출국을 맞바꿉니다 (X 키)
@@ -1013,7 +1027,10 @@ sdr_link_stuck | 응답 없음
 sdr_link_reconnecting | 장치를 잃음, 다시 여는 중
 sdr_link_ended | 종료됨
 sdr_opening | SDR 수신기를 여는 중입니다. 몇 초 걸릴 수 있습니다. 정지를 누르면 중단됩니다.
-sdr_lost | 손실된 프레임: {}
+sdr_lost | 손실된 소리: {}초
+sdr_lost_min | 손실된 소리: {}분
+sdr_lost_tip | 손실된 프레임: {}
+sdr_lossy | 수신기에서 소리가 끊겨 일부 호출부호가 목록에 올라가지 않습니다
 sdr_rf | 톤 {} Hz = RF {} kHz
 sdr_rec | IQ 녹음
 sdr_rec_stop | IQ 중지
@@ -1026,15 +1043,19 @@ sdr_mode_receiver | 수신기(신호 하나)
 sdr_mode_band | 대역(모든 신호)
 sdr_mode_tip | 수신기는 설정한 주파수의 신호 하나를 디코딩합니다. 대역은 전체 스트림을 훑어 신호를 찾아 각각 디코딩합니다. 신호를 클릭하면 들을 수 있습니다.
 sdr_max_tracks | 동시에 디코딩하는 신호 수
-sdr_rtty | RTTY도 디코딩
-sdr_rtty_tip | 170 Hz 차이의 두 음(mark는 높은 음, 자동 반전 없음)은 CW가 아니라 RTTY(45.45, 50, 75 보)로 디코딩되고 스팟에도 RTTY로 표시됩니다. 다음 시작부터 적용되며 처리량이 조금 늘어납니다.
+sdr_max_tracks_tip | 이 컴퓨터의 자동 값은 {}개입니다(프로세서 코어 수에 따라 다름). 최대 {}개. 디코더마다 프로세서를 사용하며, 프로그램이 따라가지 못하면 스스로 수를 줄입니다.
 band_centre | 중심(kHz)
 band_centre_tip | 수신기가 덮는 스트림의 중심입니다. 96 kS/s에서는 양쪽 약 45 kHz까지의 신호가 보입니다.
 band_status | {}개 발견 · {}개 디코딩 중
+band_slow | 컴퓨터가 따라가지 못함: 디코더 최대 {}개
+band_slow_tip | 수신이 밀려서 프로그램이 디코더 수를 {}개에서 {}개로 줄입니다. 다시 따라가게 되면 도로 늘립니다. 자주 그러면 정지한 뒤 SDR 탭에서 디코더 수나 샘플링 속도를 낮추세요.
 band_seen | 표시 {}–{} kHz, 폭 {} kHz
 band_back_to | {} kHz로 돌아가기
 band_listening | 수신 중: {} kHz
 band_listen_stop | 중지
+band_moved | 지금 그 국은 {} kHz에 있습니다
+band_follow | 따라가기
+band_away | 수신기 없음 {}초
 band_click_tip | 그림이나 표의 신호를 클릭하면 들을 수 있습니다.
 band_volume | 음량
 band_empty | 아직 신호가 없습니다. 신호가 몇 초 동안 키잉되면 목록에 나타납니다.
@@ -1047,7 +1068,6 @@ band_col_text | 디코딩된 텍스트
 band_state_decoding | 디코딩 중
 band_state_ended | 종료됨
 band_state_skipped | 빈 디코더 없음
-band_state_shed | 교체됨
 band_state_broken | 중단됨
 sdr_page_use | 브리지를 통한 SDR 수신
 sdr_page_tip | 이 컴퓨터의 SDR 수신기입니다. 페이지는 브리지 `cw-cli bridge --sdr`에서 오디오를 읽으며 직접 아무것도 열지 않습니다.

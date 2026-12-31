@@ -2455,7 +2455,7 @@ impl CwApp {
 
     /// The mode of the receiver that is on, for the list of contests (T52.8).
     fn contest_receiver(&self) -> ContestMode {
-        ContestMode::of_receiver(self.rtty_receives())
+        ContestMode::of_receiver(self.contest_uses_rtty())
     }
 
     /// The name of a contest as the list and the closed box show it: `Custom` for no id, the name with `unverified` and, for an entry of the
@@ -2503,7 +2503,7 @@ impl CwApp {
         ui.end_row();
         let of_rtty = e.mode == cw_lang::contest::ContestMode::Rtty
             && e.decoder_rule != cw_lang::contest::DecoderRule::Unknown;
-        if self.rtty_receives() && !of_rtty {
+        if self.contest_uses_rtty() && !of_rtty {
             // a rule about CW decoders is not shown as a rule of RTTY (L7-U6); some RTTY contests have one of their own
             ui.colored_label(self.theme.text_dim, txt().rule_rtty);
             return;
@@ -2972,6 +2972,15 @@ mod tests {
 
     /// Clicks on `label` in the Context tab and returns the texts drawn after it.
     fn click_text(app: &mut CwApp, label: &str) -> Vec<String> {
+        click_in(app, label, |app, ui| app.tab_context(ui))
+    }
+
+    /// Clicks on `label` in what `draw` draws and returns the texts drawn after it.
+    fn click_in(
+        app: &mut CwApp,
+        label: &str,
+        draw: impl Fn(&mut CwApp, &mut egui::Ui),
+    ) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::glyphs::install(&ctx);
         let mut texts: Vec<(String, egui::Rect)> = Vec::new();
@@ -2990,13 +2999,13 @@ mod tests {
                 (4, Some(p)) => vec![button(p, false)],
                 _ => Vec::new(),
             };
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| app.tab_context(ui));
+            let mut out = ctx.run_ui(input, |ui| draw(app, ui));
             out.textures_delta.clear();
             texts = (out.shapes.iter())
                 .filter_map(|s| match &s.shape {
@@ -3015,6 +3024,86 @@ mod tests {
             }
         }
         texts.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// R2 of version 0.0.8: whoever had "Also decode RTTY" on in v0.0.7 is told that it is gone, until "Band" has been told what to read or a
+    /// run has shown the note.
+    #[test]
+    fn whoever_had_also_decode_rtty_on_is_told_that_it_is_gone() {
+        let note = txt().band_no_both;
+        let old: crate::sdr::SdrSettings =
+            serde_json::from_str(r#"{"mode":"band","rtty":true}"#).unwrap();
+        let mut app = band_app("no-both");
+        let told = |app: &CwApp| app.band_contest_notes().contains(&note);
+        let written = |app: &CwApp| {
+            let s = serde_json::to_string(&app.extra.sdr).unwrap();
+            s.contains(r#""rtty""#)
+        };
+        assert!(!told(&app) && !written(&app), "a new file");
+        let again = |app: &mut CwApp| {
+            app.extra.sdr.had_both = old.had_both;
+            app.extra.sdr.band_rtty = false;
+            assert!(told(app) && written(app));
+        };
+        // over the table of a stopped band the bar and Ctrl+Y say what the next Start reads
+        app.start_band_with(true);
+        app.wait_for_start();
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        app.stop_band();
+        app.band_ui.stopped = true; // (no signal in so short a run, so no table by itself)
+        assert!(app.band_is_next());
+        // what ends it: every way of saying what "Band" reads, also of saying what it reads already
+        type Choice<'a> = (&'a str, Box<dyn Fn(&mut CwApp)>);
+        let settings = |name: &'static str| -> Box<dyn Fn(&mut CwApp)> {
+            Box::new(move |app: &mut CwApp| {
+                click_in(app, name, |app, ui| app.tab_sdr(ui));
+            })
+        };
+        let bar: Box<dyn Fn(&mut CwApp)> = Box::new(|app: &mut CwApp| {
+            click_in(app, txt().mode_rtty, |app, ui| app.top_bar(ui));
+        });
+        let choices: [Choice; 4] = [
+            ("Ctrl+Y", Box::new(CwApp::toggle_rtty)),
+            ("CW in the settings, chosen already", settings("CW")),
+            ("RTTY in the settings", settings("RTTY")),
+            ("RTTY in the bar", bar),
+        ];
+        for (what, choose) in &choices {
+            again(&mut app);
+            choose(&mut app);
+            app.extra.sdr.band_rtty = false;
+            assert!(!told(&app) && !written(&app), "{what}");
+        }
+        // the lit button of the bar
+        app.extra.sdr.had_both = true;
+        app.extra.sdr.band_rtty = true;
+        click_in(&mut app, txt().mode_rtty, |app, ui| app.top_bar(ui));
+        assert!(app.extra.sdr.band_rtty && !app.extra.sdr.had_both);
+        // an RTTY contest is told first
+        let j = r#"{"version":1,"contests":[{"id":"r","name":"Romeo","mode":"rtty","exchange":{"zone":true},"source":"t","verified":"2026-12-01"}]}"#;
+        let cat = cw_lang::contest::Catalogue::from_json(j, std::path::Path::new(".")).unwrap();
+        app.contest_entries = cat.entries;
+        app.extra.contest_id = "r".into();
+        again(&mut app);
+        assert_eq!(app.band_contest_notes(), [txt().band_rtty_contest, note]);
+        app.extra.contest_id.clear();
+        // it stands in the bar of a CW run, which Start does not end and Stop does
+        again(&mut app);
+        app.start_band_with(true);
+        app.wait_for_start();
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        let strip = crate::band_ui::texts_of(1600.0, |ui| app.band_strip(ui));
+        assert!(strip.iter().any(|t| t == note), "{strip:?}");
+        app.stop_band();
+        assert!(!told(&app) && !written(&app), "seen in a run");
+        // a run that read RTTY could not show it
+        app.extra.sdr.had_both = true;
+        app.extra.sdr.band_rtty = true;
+        app.start_band_with(true);
+        app.wait_for_start();
+        assert!(app.band.is_some(), "{:?}", app.ui_error);
+        app.stop_band();
+        assert!(app.extra.sdr.had_both);
     }
 
     /// T67.16: while the second opinion is in force the N1MM tab says that N1MM gets the first reading.
@@ -3698,9 +3787,9 @@ mod tests {
             [true, false],
             "Start would run the band"
         );
-        app.extra.sdr.rtty = true;
+        app.extra.sdr.band_rtty = true;
         assert_eq!(said(&mut app, rtty), [false; 2]);
-        app.extra.sdr.rtty = false;
+        app.extra.sdr.band_rtty = false;
         app.extra.sdr.mode = crate::sdr::MODE_RECEIVER.into();
         assert_eq!(said(&mut app, rtty), [false; 2], "another mode");
         // without the context nothing of the contest reaches the decoders, so nothing waits

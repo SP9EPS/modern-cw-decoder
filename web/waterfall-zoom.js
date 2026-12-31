@@ -35,6 +35,76 @@ export class FinePicture {
     this.live = null; // the column being made of the finer rows that come with the spectrum: {no, rows, db}
     this.canvas = document.createElement('canvas');
     this.dirty = false;
+    // FUNC8.5: while a stopped picture is seen, the columns of the live one wait here ({history, cols, seq, db}); the fields above are those that are seen
+    this.stash = null;
+  }
+
+  /** Runs `act` on the columns of the live picture, whichever picture is seen. */
+  onLive(act) {
+    if (!this.stash) return act();
+    const seen = this.swap(this.stash);
+    this.stash = null;
+    try {
+      return act();
+    } finally {
+      this.stash = this.swap(seen);
+    }
+  }
+
+  /** Puts `set` in the place of the columns that are seen and gives those back. */
+  swap(set) {
+    const was = { history: this.history, cols: this.cols, seq: this.seq, db: this.db };
+    Object.assign(this, set);
+    return was;
+  }
+
+  /**
+   * The picture that is seen: a stopped one, `{history, columns: [{seq, no, rows}]}` whose newest column is `columns.at(-1)`, or the live one (null). The
+   * columns that the other picture already has are copied; those that miss are asked for.
+   */
+  see(past) {
+    if (!past && !this.stash) return;
+    const live = this.stash ?? this.swap({});
+    const before = this.stash ? this.swap({}) : null;
+    this.stash = null;
+    if (!past) {
+      this.swap(live);
+      if (this.piece && !this.db) this.restore([before]);
+    } else {
+      const cols = Array.from({ length: ROWS }, () => ({ seq: 0, no: 0, rows: 0, done: false }));
+      for (const c of past.columns) cols[mod(c.seq)] = { seq: c.seq, no: c.no, rows: c.rows, done: false };
+      this.swap({ history: past.history, cols, seq: past.columns.at(-1)?.seq ?? 0, db: null });
+      if (this.piece) this.restore([before, live]);
+      // the finer columns of the live picture are not kept while it is not seen (they are made again from the sound): the memory of one picture, not two
+      this.stash = { ...live, db: null };
+      for (const c of live.cols) c.done = false;
+    }
+    if (this.piece) this.tell();
+    this.dirty = true;
+  }
+
+  /** New finer levels for the columns that are seen: copied from a set that has them (`others`), else something stands in until they come. */
+  restore(others) {
+    const n = this.piece.cols;
+    this.db = new Float32Array(ROWS * n);
+    for (const c of this.cols) {
+      if (c.seq === 0) continue;
+      c.done = false;
+      const from = others.map((s) => s && { db: s.db, c: s.cols[mod(c.seq)] }).find((s) => s?.db?.length === ROWS * n && s.c.seq === c.seq && s.c.done);
+      if (from) {
+        this.db.set(from.db.subarray(mod(c.seq) * n, (mod(c.seq) + 1) * n), mod(c.seq) * n);
+        c.done = true;
+      } else this.standIn(c, null);
+    }
+  }
+
+  /** The levels of these columns of the stopped picture have come: what stands in for the finer ones is made of them. */
+  arrived(seqs) {
+    if (!this.piece) return;
+    for (const s of seqs) {
+      const c = this.cols[mod(s)];
+      if (c.seq === s && !c.done) this.standIn(c, null);
+    }
   }
 
   /** The piece for `view`, or none (null: nobody is zoomed in). What was there stays until the columns of the new piece come. */
@@ -91,14 +161,22 @@ export class FinePicture {
     l.rows += 1;
   }
 
-  /** The history has a new column of `rows` decoder rows up to the row `no` (0: it has no sound). */
+  /** The history of the live picture has a new column of `rows` decoder rows up to the row `no` (0: it has no sound). */
   column(no, rows) {
+    const { ask, dirty } = this;
+    const stopped = this.stash !== null;
+    this.onLive(() => this.addColumn(no, rows));
+    // the picture that is seen stands: nothing of it is drawn or asked for anew
+    if (stopped) Object.assign(this, { ask, dirty });
+  }
+
+  addColumn(no, rows) {
     this.seq += 1;
     const c = this.cols[mod(this.seq)];
     Object.assign(c, { seq: this.seq, no, rows, done: false });
     const live = this.live;
     this.live = null;
-    if (!this.piece) return;
+    if (!this.piece || !this.db) return; // (the live picture behind a stopped one has no finer levels)
     if (live && live.no === no && live.rows === rows) {
       this.put(c, live.db, 0);
       return;
@@ -155,6 +233,7 @@ export class FinePicture {
     for (let age = 0; age < this.history.rows; age++) {
       const c = this.cols[mod(this.seq - age + ROWS)];
       if (c.seq !== this.seq - age || c.seq === 0) return;
+      if (!c.done && this.history.blank?.[this.placeOf(c)]) continue;
       const { lo, span } = this.history.scaleAt(this.placeOf(c), range, auto);
       yield { age, at: mod(c.seq) * this.piece.cols, lo: lo - QUIETER_DB, span: span + QUIETER_DB };
     }
@@ -225,25 +304,40 @@ export function addGestures(wf) {
   const { canvas } = wf;
   const MOUSE_PX = 4;
   const FINGER_PX = 10;
+  const TIME_PX = 12; // a drag of the mouse along time begins this far from the press; a shorter one is a click where it was pressed
   /** Where the point is along the frequency, a part of the picture. */
   const along = ({ x, y }) => {
     const b = wf.picBox;
     return wf.horizontal ? (y - b.t) / (b.b - b.t) : (x - b.l) / (b.r - b.l);
   };
   const hzAt = (view, p) => view[0] + along(p) * (view[1] - view[0]);
-  let grab = null; // the mouse: {hz, x, y, moved}
+  let grab = null; // the mouse: {hz, x, y, moved, time}
+  /** How far a pointer has gone towards the past, in pictures: up in the vertical view, to the right in the horizontal one. */
+  const older = (dx, dy) => (wf.horizontal ? dx / (wf.picBox.r - wf.picBox.l) : -dy / wf.picBox.deep);
+  /** Whether a movement goes along time more than along frequency. */
+  const alongTime = (dx, dy) => (wf.horizontal ? Math.abs(dx) > Math.abs(dy) : Math.abs(dy) > Math.abs(dx));
   canvas.addEventListener('pointerdown', (e) => {
     grab = null;
     if (e.pointerType === 'touch' || e.button !== 0 || wf.selectMode || !wf.picBox) return;
-    grab = { hz: hzAt(wf.shownView(), wf.pointOf(e)), x: e.clientX, y: e.clientY, moved: false };
+    wf.pressedAt = null;
+    grab = { at: wf.pointOf(e), hz: hzAt(wf.shownView(), wf.pointOf(e)), x: e.clientX, y: e.clientY, moved: false, waits: false };
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!grab) return;
     if (!grab.moved && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < MOUSE_PX) return;
     if (!grab.moved) {
+      // the direction of a drag is decided once: along the frequency at once, along time only further from the press (FUNC8.5)
+      grab.time = alongTime(e.clientX - grab.x, e.clientY - grab.y);
+      grab.waits = grab.time && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < TIME_PX;
+      if (grab.waits) return;
       grab.moved = true;
       canvas.setPointerCapture?.(e.pointerId);
       canvas.classList.add('panning');
+      if (grab.time) wf.backDrag(true, 0);
+    }
+    if (grab.time) {
+      wf.backDrag(false, older(e.clientX - grab.x, e.clientY - grab.y));
+      return;
     }
     const view = wf.shownView();
     wf.moveTo(panView(view, grab.hz - hzAt(view, wf.pointOf(e))));
@@ -251,6 +345,7 @@ export function addGestures(wf) {
   const end = () => {
     // the click that ends a drag tunes nothing
     if (grab?.moved) wf.noClick = true;
+    else if (grab?.waits) wf.pressedAt = grab.at;
     grab = null;
     canvas.classList.remove('panning');
   };
@@ -301,7 +396,7 @@ export function addGestures(wf) {
     if (at.length === 2) {
       if (e.cancelable) e.preventDefault(); // the page must not zoom
       touch = { hz: hzAt(view, middle(at)), dist: apart(at), width: view[1] - view[0] };
-    } else if (at.length === 1 && !wf.selectMode) touch = { one: at[0], hz: hzAt(view, at[0]), moved: false };
+    } else if (at.length === 1 && !wf.selectMode) touch = { one: at[0], hz: hzAt(view, at[0]), moved: false, time: false };
   }, { passive: false });
   canvas.addEventListener('touchmove', (e) => {
     if (!touch) return;
@@ -314,18 +409,25 @@ export function addGestures(wf) {
       wf.noClick = true;
       return;
     }
-    if (!touch.one || at.length !== 1 || wf.horizontal) return; // in the horizontal picture one finger scrolls the page
+    // one finger: in a stopped picture it also moves along time; in a live one it scrolls the page as before (in the horizontal picture always)
+    if (!touch.one || at.length !== 1 || (wf.horizontal && !wf.stopped)) return;
     const [dx, dy] = [at[0].x - touch.one.x, at[0].y - touch.one.y];
     if (!touch.moved) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < FINGER_PX) return;
-      if (Math.abs(dy) > Math.abs(dx)) {
+      touch.time = wf.stopped && alongTime(dx, dy);
+      if (!touch.time && (wf.horizontal || Math.abs(dy) > Math.abs(dx))) {
         touch = null; // the page scrolls
         return;
       }
       touch.moved = true;
+      if (touch.time) wf.backDrag(true, 0);
     }
     if (e.cancelable) e.preventDefault();
     wf.noClick = true;
+    if (touch.time) {
+      wf.backDrag(false, older(dx, dy));
+      return;
+    }
     const view = wf.shownView();
     wf.moveTo(panView(view, touch.hz - hzAt(view, at[0])));
   }, { passive: false });

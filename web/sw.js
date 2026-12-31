@@ -10,7 +10,7 @@ importScripts('./dist/build-id.js');
 
 const CACHE = `cw-${self.CW_BUILD}`;
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'lines.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-looks.js', 'waterfall-zoom.js', 'zoom.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
+  './', 'index.html', 'style.css', 'app.js', 'strings.js', 'transcript.js', 'lines.js', 'tnc.js', 'waterfall.js', 'waterfall-levels.js', 'waterfall-back.js', 'waterfall-looks.js', 'waterfall-zoom.js', 'zoom.js', 'cards.js', 'chipslots.js', 'segmented.js', 'cardkit.js',
   'decoder-worker.js', 'second-worker.js',
   ...['de', 'es', 'fr', 'it', 'pt-BR', 'pt', 'ru', 'uk', 'cs', 'nl', 'sv', 'ja', 'zh', 'ko'].map((l) => `lang/${l}.js`),
   ...['ja', 'zh', 'ko'].map((l) => `fonts/NotoSansCJK-names-${l}.woff2`), 'capture-processor.js', 'monitor.js', 'tone-shift.js', 'monitor-processor.js', 'magnify.js', 'magnify-ui.js', 'learn.js', 'keybar.js', 'stations.js', 'radar.js', 'radar-map.js', 'wflabel.js', 'wf-letters.js', 'exchcard.js', 'film.js', 'film-save.js', 'replay-ui.js', 'cqplace.js', 'trace.js', 'autopace.js', 'hand.js', 'wav.js', 'iq-info.js', 'waterfall-wide.js', 'shortcuts.js', 'bar-plan.js', 'about.js', 'levelword.js', 'rxstate.js', 'rig.js', 'settings.js', 'usage.js', 'sdr.js', 'sdr-pump.js', 'sdr-worker.js', 'spots.js', 'manifest.webmanifest',

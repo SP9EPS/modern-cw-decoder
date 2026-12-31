@@ -52,7 +52,7 @@ pub struct Pace {
 
 impl Pace {
     /// A server that is asked (`rigctld`, `flrig`).
-    const SERVER: Self = Self {
+    pub(crate) const SERVER: Self = Self {
         retry: RETRY_PAUSE,
         read_back: TUNE_READ_BACK,
         tolerance_hz: TUNE_TOLERANCE_HZ,
@@ -757,8 +757,15 @@ impl crate::app::CwApp {
 
     /// The radio's frequency at a tick of the axis, when the setting asks for it and the QRG is fresh; else the axis has its audio labels.
     pub(crate) fn rig_axis_hz(&self, audio_hz: f64) -> Option<f64> {
+        if !self.extra.rig_axis_rf {
+            return None;
+        }
+        // a stopped picture has the frequencies of its own time (FUNC8.5), whatever the radio does now
+        if self.state.past.is_some() {
+            return self.axis_then()?.rf(audio_hz);
+        }
         // while a tuning waits for the radio the axis stays in audio: never an old RF axis with the new frequency
-        if !self.extra.rig_axis_rf || self.rig_pending.is_some() {
+        if self.rig_pending.is_some() {
             return None;
         }
         let r = self.rig_reading().filter(|r| !r.stale())?;
@@ -768,9 +775,10 @@ impl crate::app::CwApp {
     /// "Tune radio here" (T40.6): only the operator's action gets here (the menu of the waterfall). The rules of [`plan_tune`] decide; a
     /// refusal is a note in the status bar and nothing is sent. The radio is set by the link's thread; the confirmation is taken in
     /// [`CwApp::sync_rig`].
-    pub(crate) fn rig_tune_here(&mut self, audio_hz: f64) {
+    /// Whether the radio was asked.
+    pub(crate) fn rig_tune_here(&mut self, audio_hz: f64) -> bool {
         if self.rig_pending.is_some() {
-            return;
+            return false;
         }
         let connected = self.rig_connected();
         let reading = self.radio_reading();
@@ -785,6 +793,7 @@ impl crate::app::CwApp {
         };
         let plan = plan_tune(self.extra.rig_tune, connected, reading, audio_hz, &conv);
         self.start_tune(plan, TuneKind::Here);
+        self.rig_pending.is_some()
     }
 
     /// Whether a radio (not a typed frequency) is the source.
@@ -1482,6 +1491,7 @@ impl crate::app::CwApp {
     pub(crate) fn follow_radio(&mut self) {
         self.take_tune_outcome();
         self.dial_step();
+        self.note_dial();
         self.feed_tx_gate();
     }
 

@@ -311,7 +311,7 @@ impl SpotsOut {
             eprintln!(
                 "spots: {} line(s) sent, {} dropped by the limits, {} client(s) turned away",
                 st.sent,
-                st.dropped_rate + st.dropped_queue + st.dropped_invalid,
+                st.dropped_queue + st.dropped_invalid,
                 st.rejected
             );
             s.server.stop();

@@ -1,6 +1,6 @@
 //! The neural channel decoder (T5.3).
 
-use crate::context::{ContextBuf, WordEnd, DEFAULT_BEAM, DEFAULT_N_BEST, END_BLANK_FRAMES};
+use crate::context::{ContextBuf, WordEnd, DEFAULT_BEAM, DEFAULT_N_BEST};
 use crate::error::DecodeError;
 use crate::greedy::GreedyCtc;
 use crate::model::Model;
@@ -111,21 +111,26 @@ struct WordOvers {
     open: Option<f64>,
     /// The times of the ends that end a word, not taken yet, the oldest first.
     over: Vec<f64>,
+    /// The end of this run of blanks has been opened.
+    told: bool,
 }
 
 impl WordOvers {
     /// Call once per output frame, whose time is `t`. `blank_run`: the blank frames of the greedy decoder up to this one, 0 = a character; `space`: this
-    /// character is a space; `quiet`: the frames since the key was down.
-    fn frame(&mut self, t: f64, blank_run: u64, space: bool, quiet: u64) {
+    /// character is a space; `quiet`: the frames since the key was down; `ends`: the transmission does not go on at this frame
+    /// ([`ContextBuf::ends_at`]).
+    fn frame(&mut self, t: f64, blank_run: u64, space: bool, quiet: u64, ends: bool) {
         if blank_run == 0 {
+            self.told = false;
             let over = space || self.paused;
             self.over.extend(self.open.take().filter(|_| over));
             self.paused = false;
             return;
         }
         self.paused |= quiet >= WORD_OVER_QUIET_FRAMES || blank_run >= WORD_OVER_FRAMES;
-        if blank_run == END_BLANK_FRAMES {
+        if ends && !self.told {
             self.open = Some(t);
+            self.told = true;
         }
         if self.paused {
             self.over.extend(self.open.take());
@@ -144,6 +149,30 @@ impl WordOvers {
         }
         let n = self.over.partition_point(|&t| t <= upto_s);
         Some(self.over.drain(..n).collect())
+    }
+}
+
+/// Gives one output frame to the context and to the finder of the ends of words. `blank_run` and `space` are those of the greedy decoder, `quiet` the
+/// frames since the key was down. The context says whether a transmission ends here, for both.
+fn judge_row(
+    context: &mut Option<ContextBuf>,
+    overs: &mut Option<WordOvers>,
+    (index, logits): (u64, &[f32]),
+    (blank_run, space, quiet): (u64, bool, u64),
+) {
+    let Some(c) = context else {
+        return;
+    };
+    c.heard_key(quiet);
+    c.frame(index, logits, blank_run);
+    if let Some(w) = overs {
+        w.frame(
+            out_time(index),
+            blank_run,
+            space,
+            quiet,
+            c.ends_at(blank_run),
+        );
     }
 }
 
@@ -438,9 +467,6 @@ impl ChannelDecoder for NeuralDecoder {
             for c in out.get(first_new..).unwrap_or_default() {
                 pace.letter(c.token, c.time_s);
             }
-            if let Some(c) = context {
-                c.frame(o.index, o.logits, greedy.blank_run());
-            }
             // key-down: any of the 4 key-mask logits of the output frame above 0 (p > 0.5)
             let key_down = o.key.iter().any(|&k| k > 0.0);
             if key_down {
@@ -451,11 +477,14 @@ impl ChannelDecoder for NeuralDecoder {
             } else {
                 *key_quiet += 1;
             }
+            let (blank_run, space) = (greedy.blank_run(), greedy.in_space());
+            judge_row(
+                context,
+                overs,
+                (o.index, o.logits),
+                (blank_run, space, *key_quiet),
+            );
             word_gap.frame(blank_before, greedy.blank_run(), key_down, out, first_new);
-            if let Some(w) = overs {
-                let t = out_time(o.index);
-                w.frame(t, greedy.blank_run(), greedy.in_space(), *key_quiet);
-            }
             // once per silent stretch: both counters only grow by one per output frame
             if reset_on && greedy.blank_run().min(*key_quiet) == SILENCE_RESET_FRAMES {
                 reset = true;
@@ -618,6 +647,10 @@ impl ChannelDecoder for NeuralDecoder {
         }
     }
 
+    fn search_here(&mut self) {
+        self.context = self.context.take().map(|c| c.inline(true));
+    }
+
     fn set_keep_rows(&mut self, keep: bool) {
         if let Some(c) = &mut self.context {
             c.set_keep_rows(keep);
@@ -634,6 +667,7 @@ impl ChannelDecoder for NeuralDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::END_BLANK_FRAMES;
 
     /// Feeds `WordGap` a script: `'.'` blank and quiet, `'k'` blank with key-down, a letter or
     /// `'_'` (space) one frame of that character. A character is given out when its run ends.
@@ -682,7 +716,7 @@ mod tests {
             for _ in 0..n {
                 blank = if c == '.' || c == 'k' { blank + 1 } else { 0 };
                 quiet = if c == '.' || c == '_' { quiet + 1 } else { 0 };
-                w.frame(t, blank, c == '_', quiet);
+                w.frame(t, blank, c == '_', quiet, blank >= END_BLANK_FRAMES);
                 t += 1.0;
             }
         }
@@ -733,6 +767,111 @@ mod tests {
         let mut w = overs_run(&slow[..3]);
         w.flush();
         assert_eq!(w.take(1e9).map(|v| v.len()), Some(1));
+    }
+
+    /// A context of a conversation that is read in parts, with the rule of the key or without it.
+    fn talking(keyed: bool) -> ContextBuf {
+        use crate::second::tests::reader;
+        use crate::second::{HeardCalls, SecondConfig, WordTree};
+        let table = Arc::new(cw_lang::CharTable::every_letter());
+        let words = Arc::new(WordTree::new(["THE"], &table, 0.5));
+        let cfg = SecondConfig {
+            keyed,
+            ..SecondConfig::talk()
+        };
+        let second = reader(cfg, &["SP9XYZ"]).with_talk(table, words);
+        ContextBuf::new(Arc::new(cw_lang::NullScorer))
+            .rolling(true)
+            .second(Arc::new(second), HeardCalls::default(), 1.0)
+            .in_parts(true)
+            .inline(true)
+    }
+
+    /// Gives the context and the finder of the ends the rows `0..upto`, as the decoder does: letters at the rows `letters`, the key heard up to the row
+    /// `heard`. `look` is called after every row.
+    fn rows_into(
+        d: &mut NeuralDecoder,
+        letters: &[u64],
+        heard: u64,
+        upto: u64,
+        mut look: impl FnMut(&mut NeuralDecoder, u64),
+    ) {
+        let (mut blank_run, mut quiet) = (0, 0);
+        for j in 0..upto {
+            let is_letter = letters.contains(&j);
+            blank_run = if is_letter { 0 } else { blank_run + 1 };
+            quiet = if j <= heard { 0 } else { quiet + 1 };
+            let mut logits = [0.0f32; cw_core::consts::VOCAB];
+            let token = match is_letter {
+                true => usize::from(cw_core::token::encode("E").unwrap()[0]),
+                false => usize::from(cw_core::token::BLANK),
+            };
+            logits[token] = 20.0;
+            let row = (j, &logits[..]);
+            judge_row(&mut d.context, &mut d.overs, row, (blank_run, false, quiet));
+            look(d, j);
+        }
+    }
+
+    fn talking_decoder(keyed: bool) -> NeuralDecoder {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/model-tiny");
+        let model = Model::load(std::path::Path::new(dir)).unwrap();
+        let mut d = NeuralDecoder::new(Arc::new(model));
+        d.context = Some(talking(keyed));
+        d.overs = Some(WordOvers::default());
+        d
+    }
+
+    #[test]
+    fn the_end_of_a_word_is_opened_at_the_row_at_which_the_transmission_ends() {
+        // (letters, the last row with the key, the row of the end)
+        let (usual, most, up) = (END_BLANK_FRAMES, 188, WORD_OVER_QUIET_FRAMES);
+        for (keyed, letters, heard, end) in [
+            (false, &[0][..], 600, usual),
+            (true, &[0], 10, usual),
+            (true, &[0], 100, 100 + up),
+            (true, &[0], 600, most),
+            (true, &[0, 150], 600, 150 + most),
+        ] {
+            let mut d = talking_decoder(keyed);
+            let mut opened = Vec::new();
+            rows_into(&mut d, letters, heard, end + up + 1, |d, j| {
+                let w = d.overs.as_ref().unwrap();
+                if opened.is_empty() && (w.open.is_some() || !w.over.is_empty()) {
+                    opened.push((j, w.open.or_else(|| w.over.first().copied()).unwrap()));
+                }
+            });
+            assert_eq!(
+                opened,
+                [(end, out_time(end))],
+                "{keyed} {letters:?} {heard}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_that_the_context_tells_is_the_one_that_is_judged_as_the_end_of_a_word() {
+        // (rows of the letters, the last row with the key, the ends of the transmissions, the end of the word)
+        for (keyed, letters, heard, ends, over) in [
+            // a slow station: 1.7 s without a letter and the key heard, then its last letter, and the key is heard a little longer
+            (true, &[0, 110][..], 130, &[204][..], 204),
+            (false, &[0, 110], 130, &[94, 204], 204),
+            // the key is heard for a while after the last letter: the end comes later, for both
+            (true, &[0], 100, &[163], 163),
+            (false, &[0], 100, &[94], 94),
+        ] {
+            let mut d = talking_decoder(keyed);
+            let (mut told, mut transmissions) = (Vec::new(), Vec::new());
+            rows_into(&mut d, letters, heard, 400, |d, _| {
+                told.extend(d.take_judged().map(|t| t.over_s).unwrap_or_default());
+                d.take_revisions(&mut Vec::new());
+                d.take_transmissions(&mut transmissions);
+            });
+            assert_eq!(told, [out_time(over)], "{keyed} {letters:?}");
+            let got: Vec<f64> = transmissions.iter().map(|t| t.t_end).collect();
+            let want: Vec<f64> = ends.iter().map(|&j| out_time(j)).collect();
+            assert_eq!(got, want, "{keyed} {letters:?}");
+        }
     }
 
     #[test]
@@ -1168,6 +1307,18 @@ mod memory_tests {
         ChannelMemory {
             words: vec![(1.0, "SP9ABC".to_string())],
         }
+    }
+
+    /// T44.36: the searches of a decoder that is told so run on the calling thread; by default each has a thread of its own.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn search_here_moves_the_searches_to_the_calling_thread() {
+        let mut d = NeuralDecoder::new(tiny()).with_context(Arc::new(cw_lang::NullScorer));
+        assert!(!d.context.as_ref().unwrap().is_inline());
+        d.search_here();
+        assert!(d.context.as_ref().unwrap().is_inline());
+        // without a context there is nothing to search
+        NeuralDecoder::new(tiny()).search_here();
     }
 
     #[test]

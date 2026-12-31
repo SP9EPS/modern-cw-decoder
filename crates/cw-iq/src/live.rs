@@ -34,6 +34,9 @@ use std::sync::Arc;
 /// One IQ frame (I, Q).
 pub type Frame = (f32, f32);
 
+/// Frequency hits retained per track during continuous reception. The median remains exact until the first compaction.
+pub const CONTINUOUS_HITS_KEPT: usize = 4096;
+
 /// A newcomer replaces the weakest decoded track only when it is this much stronger (dB of mean peak-to-floor ratio).
 pub const SHED_MARGIN_DB: f64 = 3.0;
 /// A track within this many Hz of a wanted frequency ([`LiveBand::set_wanted`]) gets a decoder before the others.
@@ -270,6 +273,8 @@ pub struct LiveConfig {
     /// Look for RTTY signals too (T44.19): pairs of tones 170 Hz apart in the spectrum are decoded as RTTY and CW detections on
     /// them are left out. `false` = the band is exactly what it was without this option.
     pub rtty: bool,
+    /// Decode RTTY exclusively, with the larger pair detector used for contest reception.
+    pub rtty_only: bool,
     /// Most hits kept per track for its median frequency ([`WideDetector::limit_hits_kept`]); `None` = all (the default), which
     /// grows by about 110 KB an hour for a signal that never ends.
     pub hits_kept: Option<usize>,
@@ -297,6 +302,7 @@ impl LiveConfig {
             row_bins: false,
             mean_s: 0.0,
             rtty: false,
+            rtty_only: false,
             hits_kept: None,
             afc: AfcRange::default(),
             gate_db: INSTANT_GATE_DB,
@@ -349,9 +355,14 @@ pub struct Signal {
     pub decoded: bool,
 }
 
+/// Whether a track at `bb_hz` is one of the wanted ones.
+fn is_wanted(wanted: &[f64], bb_hz: f64) -> bool {
+    wanted.iter().any(|w| (w - bb_hz).abs() <= WANTED_HZ)
+}
+
 /// The rank of a track when the decoders are given out: its level, with the wanted ones before all the others.
 fn rank(wanted: &[f64], bb_hz: f64, snr: f64) -> f64 {
-    if wanted.iter().any(|w| (w - bb_hz).abs() <= WANTED_HZ) {
+    if is_wanted(wanted, bb_hz) {
         snr + WANTED_BONUS_DB
     } else {
         snr
@@ -443,13 +454,13 @@ fn lead_start(t_first: f64, fs: f64) -> u64 {
     ((t_first - WINDOW_BEFORE_S).max(0.0) * fs).round() as u64
 }
 
-fn common_of(cfg: &LiveConfig, model: Arc<Model>) -> Arc<Common> {
+fn common_of(cfg: &LiveConfig, model: Option<Arc<Model>>) -> Arc<Common> {
     let segment = (cfg.segment_s * f64::from(cfg.sample_rate)) as u64 / FEED_CHUNK * FEED_CHUNK;
     Arc::new(Common {
         model,
         sample_rate: cfg.sample_rate,
         center_hz: cfg.center_hz,
-        context: cfg.context.as_ref().map(|c| Arc::new(c.side_by_side())),
+        context: (cfg.context.as_ref()).map(|c| Arc::new(c.side_by_side().searched_in_place())),
         segment: segment.max(FEED_CHUNK),
         afc: cfg.afc,
     })
@@ -458,6 +469,16 @@ fn common_of(cfg: &LiveConfig, model: Arc<Model>) -> Arc<Common> {
 impl LiveBand {
     /// A decoder for a stream from frame 0. Fails when the rate cannot be converted or the model cannot be used.
     pub fn new(cfg: LiveConfig, model: Arc<Model>) -> Result<Self, IqError> {
+        Self::with_model(cfg, Some(model))
+    }
+
+    /// Starts an RTTY-only band without loading a CW model.
+    pub fn new_rtty(mut cfg: LiveConfig) -> Result<Self, IqError> {
+        cfg.rtty_only = true;
+        Self::with_model(cfg, None)
+    }
+
+    fn with_model(cfg: LiveConfig, model: Option<Arc<Model>>) -> Result<Self, IqError> {
         check_decoding_rate(cfg.sample_rate)?;
         let spec = WideSpectrum::new(cfg.sample_rate)?;
         Self::with_spectrum(cfg, model, spec)
@@ -472,7 +493,7 @@ impl LiveBand {
 
     fn with_spectrum(
         cfg: LiveConfig,
-        model: Arc<Model>,
+        model: Option<Arc<Model>>,
         mut spec: WideSpectrum,
     ) -> Result<Self, IqError> {
         let fs = f64::from(cfg.sample_rate);
@@ -487,7 +508,13 @@ impl LiveBand {
         } else {
             1
         };
-        let rtty = if cfg.rtty {
+        let rtty = if cfg.rtty_only {
+            Some(RttyBand::with_max_pairs(
+                cfg.sample_rate,
+                USABLE_FRACTION * fs,
+                crate::capacity::Budget::band(8).max,
+            )?)
+        } else if cfg.rtty {
             Some(RttyBand::new(cfg.sample_rate, USABLE_FRACTION * fs)?)
         } else {
             None
@@ -570,8 +597,10 @@ impl LiveBand {
         decoded.unwrap_or_else(|| tone_of(self.cfg.afc, waited, median, present))
     }
 
-    /// Sets the baseband frequencies whose CW tracks get a decoder before the others (the multipliers of the spots, FUNC2.6). With an
-    /// empty list, the default, the decoders go by the level alone. The caller sets them again after a retune.
+    /// Sets the baseband frequencies whose tracks, CW or RTTY, get a decoder before the others and lose it after them (the multipliers
+    /// of the spots, FUNC2.6; the station that is listened to in the program). A CW track counts by the tone of its decoder, an RTTY one
+    /// by the middle of its pair. With an empty list, the default, the decoders go by the level alone. The caller sets them again after
+    /// a retune.
     pub fn set_wanted(&mut self, bb_hz: Vec<f64>) {
         self.wanted = bb_hz;
     }
@@ -611,20 +640,22 @@ impl LiveBand {
             .map_or((-h, h), |(lo, hi)| (lo.max(-h), hi.min(h)))
     }
 
-    /// The SNR of the weakest track decoded now, CW or RTTY.
-    fn weakest_snr(&self) -> Option<f64> {
+    /// The weakest track decoded now, CW or RTTY: its number and its rank (its level, with the wanted ones before all the others).
+    fn weakest(&self) -> Option<(u32, f64)> {
+        let wanted = &self.wanted;
         self.active
-            .values()
-            .map(|a| a.snr)
-            .chain(
-                self.rtty
+            .iter()
+            .map(|(&id, a)| (id, rank(wanted, a.work.last_tone(), a.snr)))
+            .chain(self.rtty.iter().flat_map(|r| {
+                r.tracks
                     .iter()
-                    .flat_map(|r| r.tracks.values().map(|t| t.snr)),
-            )
-            .min_by(f64::total_cmp)
+                    .map(|(&id, t)| (id, rank(wanted, t.bb_hz, t.snr)))
+            }))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
     }
 
-    /// Ends the weakest decoded tracks (reason [`CloseReason::Shed`]) until at most `n` are decoded.
+    /// Ends the weakest decoded tracks (reason [`CloseReason::Shed`]) until at most `n` are decoded; the wanted ones
+    /// ([`LiveBand::set_wanted`]) go last.
     pub fn shed_to(&mut self, n: usize, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
         let mut plan = Plan::default();
         self.plan_shed(n, &mut plan);
@@ -634,20 +665,14 @@ impl LiveBand {
     /// Plans what [`LiveBand::shed_to`] does.
     pub(crate) fn plan_shed(&mut self, n: usize, plan: &mut Plan) {
         while self.active_tracks() > n {
-            let weakest = self
-                .active
-                .iter()
-                .map(|(&id, a)| (id, a.snr))
-                .chain(
-                    self.rtty
-                        .iter()
-                        .flat_map(|r| r.tracks.iter().map(|(&id, t)| (id, t.snr))),
-                )
-                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
-                .map(|(id, _)| id);
-            let Some(id) = weakest else { break };
+            let Some((id, _)) = self.weakest() else { break };
             if id >= crate::rttyband::RTTY_ID_BASE {
                 self.rtty_close(id, CloseReason::Shed, self.total, plan);
+                if self.cfg.rtty_only {
+                    if let Some(r) = self.rtty.as_mut() {
+                        r.queue_again(id, self.total);
+                    }
+                }
                 continue;
             }
             let lasts = self.last_hits();
@@ -810,14 +835,14 @@ impl LiveBand {
         for j in &mut plan.jobs {
             j.run(&mut self.tools.audio);
         }
-        plan.finish(out, &mut self.active)
+        plan.finish(out, &mut self.active, self.rtty.as_mut())
     }
 
     /// Ends a step of fixed length ([`crate::bandpool`]): takes the tracks back from its plan, whose jobs are done, and reports what
     /// happened. The tracks tell each other what they have heard.
     pub(crate) fn collect(&mut self, plan: Plan, out: &mut Vec<LiveEvent>) -> Result<(), IqError> {
         self.share_heard();
-        plan.finish(out, &mut self.active)
+        plan.finish(out, &mut self.active, self.rtty.as_mut())
     }
 
     /// Adds `frames` (the first has the number `at`) to the power sums of the level.
@@ -914,9 +939,21 @@ impl LiveBand {
         let afc = self.cfg.afc;
         let mut rtty = self.rtty.take();
         let rtty_n = rtty.as_ref().map_or(0, |r| r.tracks.len());
-        while let Some(start) = self.spec.next_row(&self.hist, &mut tools.row) {
+        let scan_wide = !self.cfg.rtty_only || with_rows || mean_rows > 0;
+        if !scan_wide {
+            if let Some(r) = rtty.as_mut() {
+                r.follow(&self.hist, self.total);
+            }
+        }
+        while let Some(start) = if !scan_wide {
+            None
+        } else {
+            self.spec.next_row(&self.hist, &mut tools.row)
+        } {
             let row = &tools.row.row[..];
-            det.push_row(start, row);
+            if !self.cfg.rtty_only {
+                det.push_row(start, row);
+            }
             let row_end = start + n;
             if let Some(r) = rtty.as_mut() {
                 r.follow(&self.hist, row_end);
@@ -1233,6 +1270,9 @@ impl LiveBand {
             return Ok(());
         };
         let notes = r.take_notes();
+        if self.cfg.rtty_only {
+            r.refresh_levels();
+        }
         self.rtty = Some(r);
         for note in notes {
             match note {
@@ -1242,10 +1282,11 @@ impl LiveBand {
                     }
                 }
                 Note::Vanished { id, at } => {
-                    let waiting = self
-                        .rtty
-                        .as_mut()
-                        .is_some_and(|r| r.pending.remove(&id).is_some());
+                    self.seen.remove(&id);
+                    let waiting = self.rtty.as_mut().is_some_and(|r| {
+                        r.resume_at.remove(&id);
+                        r.pending.remove(&id).is_some()
+                    });
                     if !waiting {
                         self.rtty_close(id, CloseReason::Ended, at, plan);
                     }
@@ -1253,7 +1294,7 @@ impl LiveBand {
             }
         }
         // finds waiting for a slot or for the level
-        let waiting: Vec<(u32, crate::rttyscout::RttyFind, u64)> = self
+        let mut waiting: Vec<(u32, crate::rttyscout::RttyFind, u64)> = self
             .rtty
             .as_ref()
             .map(|r| {
@@ -1263,6 +1304,14 @@ impl LiveBand {
                     .collect()
             })
             .unwrap_or_default();
+        let wanted = &self.wanted;
+        if self.cfg.rtty_only {
+            let level = |f: &crate::rttyscout::RttyFind| rank(wanted, f.center_bb_hz, f.snr_db);
+            waiting.sort_by(|a, b| level(&b.1).total_cmp(&level(&a.1)).then(a.0.cmp(&b.0)));
+        } else {
+            // in the order of their numbers, the wanted ones first
+            waiting.sort_by_key(|w| !is_wanted(wanted, w.1.center_bb_hz));
+        }
         for (id, f, at) in waiting {
             if self
                 .cfg
@@ -1276,12 +1325,24 @@ impl LiveBand {
             };
             if self.active_tracks() >= self.cfg.max_tracks {
                 // like a CW newcomer: only a clearly stronger one takes the place of the weakest track
-                let weakest = self.weakest_snr();
+                let level = rank(
+                    &self.wanted,
+                    f.center_bb_hz,
+                    f.snr_db + crate::rttyband::SNR_OFFSET_DB,
+                );
                 if self.cfg.max_tracks == 0
-                    || !weakest.is_some_and(|w| {
-                        f.snr_db + crate::rttyband::SNR_OFFSET_DB > w + SHED_MARGIN_DB
-                    })
+                    || !self
+                        .weakest()
+                        .is_some_and(|(_, w)| level > w + SHED_MARGIN_DB)
                 {
+                    if self.cfg.rtty_only && self.seen.insert(id, Seen::Skipped).is_none() {
+                        self.found += 1;
+                        plan.event(LiveEvent::Skipped {
+                            track: id,
+                            bb_hz: f.center_bb_hz,
+                            snr_db: f.snr_db + crate::rttyband::SNR_OFFSET_DB,
+                        });
+                    }
                     continue;
                 }
                 let n = self.active_tracks() - 1;
@@ -1291,8 +1352,13 @@ impl LiveBand {
                 .max(self.hist.start())
                 .min(at);
             if let Some(r) = self.rtty.as_mut() {
-                r.pending.remove(&id);
+                let f0 = f0.max(r.resume_at.get(&id).copied().unwrap_or_default());
                 r.open(id, &f, f0, self.cfg.sample_rate, gain)?;
+                r.pending.remove(&id);
+                r.resume_at.remove(&id);
+            }
+            if self.cfg.rtty_only && self.seen.insert(id, Seen::Active).is_none() {
+                self.found += 1;
             }
             plan.event(LiveEvent::Opened {
                 track: id,
@@ -1308,8 +1374,21 @@ impl LiveBand {
             .as_ref()
             .map(|r| r.tracks.keys().copied().collect())
             .unwrap_or_default();
-        for id in ids {
-            self.rtty_feed(id, lim, plan);
+        if self.cfg.rtty_only {
+            if let Some(r) = self.rtty.as_mut() {
+                for id in ids {
+                    if r.tracks.get(&id).is_some_and(|track| track.fed < lim) {
+                        if let Some(track) = r.tracks.remove(&id) {
+                            let frames = self.hist.since(track.fed);
+                            plan.rtty_job(track, frames, self.fs, lim);
+                        }
+                    }
+                }
+            }
+        } else {
+            for id in ids {
+                self.rtty_feed(id, lim, plan);
+            }
         }
         Ok(())
     }
@@ -1332,21 +1411,25 @@ impl LiveBand {
                 break;
             };
             let step = r.feed(id, from, frames, fs);
-            Self::rtty_events(id, step, plan);
+            let mut events = Vec::new();
+            Self::rtty_events(id, step, &mut events);
+            for event in events {
+                plan.event(event);
+            }
         }
         self.rtty = Some(r);
     }
 
-    fn rtty_events(id: u32, step: crate::rttyband::Step, plan: &mut Plan) {
+    pub(crate) fn rtty_events(id: u32, step: crate::rttyband::Step, out: &mut Vec<LiveEvent>) {
         if let Some(baud) = step.chosen {
-            plan.event(LiveEvent::RttyInfo {
+            out.push(LiveEvent::RttyInfo {
                 track: id,
                 shift_hz: 170.0,
                 baud,
             });
         }
         for ch in step.chars {
-            plan.event(LiveEvent::Engine(TrackEvent {
+            out.push(LiveEvent::Engine(TrackEvent {
                 track: id,
                 time_s: ch.time_s,
                 event: EngineEvent::Char { channel: id, ch },
@@ -1366,7 +1449,11 @@ impl LiveBand {
         self.rtty_feed(id, at, plan);
         if let Some(r) = self.rtty.as_mut() {
             let step = r.close(id, self.fs);
-            Self::rtty_events(id, step, plan);
+            let mut events = Vec::new();
+            Self::rtty_events(id, step, &mut events);
+            for event in events {
+                plan.event(event);
+            }
         }
         plan.event(LiveEvent::Closed {
             track: id,

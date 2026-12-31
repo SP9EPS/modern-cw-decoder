@@ -7,13 +7,18 @@ FOLDER_OF_ZIPS holds the daily files of the archive as they come (`20261015.zip`
 on the number of jobs.
 
 Which callsigns: those heard by at least SKIMMERS skimmers on one day, on at least DAYS days, that have the form of a callsign and at most the share
-SHARE of whose spots another callsign explains. A spot is explained when at the same time (5 minutes to either side) and place (0.5 kHz to either
+SHARE of whose spots another callsign explains. The form may have a stroke: before the callsign a prefix of one to four letters or digits
+(DL/SP9XYZ), behind it an ending of one to four (SP9XYZ/P, SP9XYZ/QRP, SP9XYZ/3), or both; three to fourteen characters altogether. A spot is explained when at the same time (5 minutes to either side) and place (0.5 kHz to either
 side) three times as many skimmers heard another callsign, one letter off or with this one inside: then this one is that station, misread.
-Those of them that MASTER.SCP does not have are all in the file, those that it has when they have a weight.
+The file holds every one of them, and every callsign of MASTER.SCP, that at least SKIMMERS skimmers heard on any day, the weekend included.
 
-The weight: the sum over the days from Monday to Friday of the skimmers that heard the callsign (a day with fewer than SKIMMERS does not count), less
-the explained share of its spots of that day, and besides ADD of the mean of all that were heard, because a station that only answers is in no spot.
-The line with `*` is that last part alone: the weight of a callsign without spots. Whole numbers, half up."""
+The weight: S of some days is the sum over them of the skimmers that heard the callsign (a day with fewer than SKIMMERS does not count), less the
+explained share of its spots of that day. "Lately" are the last LATELY days from Monday to Friday of the archive, "before" the earlier ones from Monday
+to Friday. The weight is S(lately) + EARLIER x S(before) x LATELY / (number of days before) + ADD of the mean of S(lately) of the callsigns heard lately
+that have no stroke or are in MASTER.SCP (a stroke of another one does not change the weight of any other), because a station that only answers is in
+no spot. All weights are multiplied so that this last part is LEAST. Whole numbers, half up.
+The line with `*` is the weight of a callsign of MASTER.SCP that is not in the file: 0, nobody heard it, it is not expected.
+"""
 import argparse
 import csv
 import io
@@ -27,12 +32,15 @@ from multiprocessing import Pool
 from pathlib import Path
 
 SKIMMERS, DAYS, SHARE = 3, 2, 0.2
-ADD = 0.1
-FORM = re.compile(r"(?:[A-Z]{1,2}|[0-9][A-Z]{1,2}|[A-Z][0-9])[0-9]{1,4}[A-Z]{1,4}$")
+LATELY, EARLIER, ADD = 30, 0.25, 0.01
+# the weight of a callsign that was heard only at weekends
+LEAST = 10
+# no longer than 14: the program takes no longer callsign, and one bad line makes it refuse the whole file
+FORM = re.compile(r"(?=.{3,14}$)(?:[A-Z0-9]{1,4}/)?(?:[A-Z]{1,2}|[0-9][A-Z]{1,2}|[A-Z][0-9])[0-9]{1,4}[A-Z]{1,4}(?:/[A-Z0-9]{1,4})?$")
 HEAD = """\
 # Callsigns heard on the amateur bands, with weights: a second list beside MASTER.SCP, for ordinary contacts outside contests.
 # Made from data of the Reverse Beacon Network (https://www.reversebeacon.net), {days}.
-# A line holds a callsign and its weight. The line with * is the weight of a callsign of MASTER.SCP that is not in this file.
+# A line holds a callsign and its weight. The line with * is the weight of a callsign of MASTER.SCP that is not in this file: 0 = nobody heard it, it is not expected.
 # Made by tools/scp/active.py, do not edit by hand.
 """
 MONTHS = "January February March April May June July August September October November December".split()
@@ -113,19 +121,31 @@ def new_ones(days, scp):
     return {c for c, (n, looked, explained) in sums.items() if n >= DAYS and explained <= SHARE * max(looked, 1) and FORM.match(c) and c not in scp}
 
 
-def weights(days, names):
-    """({callsign: weight}, the weight of the others) for the callsigns `names`, before rounding."""
-    n = Counter()
-    for name in sorted(days):
-        if datetime.strptime(name, "%Y%m%d").weekday() > 4:
-            continue
-        for call, (skimmers, looked, explained) in days[name].items():
-            if call in names:
-                n[call] += skimmers * (1 - explained / max(1, looked))
-    if not n:
+def weights(days, names, scp=frozenset()):
+    """({callsign: weight}, the part of every weight that is there without any spot) for those of the callsigns `names` that were heard on a day, before the
+    scale and the rounding; `scp` = those of MASTER.SCP."""
+    working = [d for d in sorted(days) if datetime.strptime(d, "%Y%m%d").weekday() < 5]
+
+    def heard(some):
+        n = Counter()
+        for name in some:
+            for call, (skimmers, looked, explained) in days[name].items():
+                if call in names:
+                    n[call] += skimmers * (1 - explained / max(1, looked))
+        return n
+
+    lately, before = heard(working[-LATELY:]), heard(working[:-LATELY])
+    earlier = len(working[:-LATELY])
+    # a callsign with a stroke that only the archive has does not move the mean, so no other weight changes by it
+    counted = [x for c, x in lately.items() if x > 0 and ("/" not in c or c in scp)]
+    if not counted:
         raise ValueError("no callsign was heard from Monday to Friday")
-    add = sum(n.values()) / len(n) * ADD
-    return {c: x + add for c, x in n.items()}, add
+    add = sum(counted) / len(counted) * ADD
+    own = {}
+    for c in set().union(*days.values()) & names:
+        old = EARLIER * before[c] * LATELY / earlier if earlier else 0
+        own[c] = lately[c] + old + add
+    return own, add
 
 
 def whole(x):
@@ -143,9 +163,8 @@ def in_words(first, last):
 def the_list(days, scp, first, last):
     """The text of the file."""
     new = new_ones(days, scp)
-    own, rest = weights(days, scp | new)
-    rows = {c: own.get(c, rest) for c in new | own.keys()}
-    lines = [f"* {whole(rest)}\n"] + [f"{c} {whole(rows[c])}\n" for c in sorted(rows)]
+    own, add = weights(days, scp | new, scp)
+    lines = ["* 0\n"] + [f"{c} {whole(own[c] * LEAST / add)}\n" for c in sorted(own)]
     return HEAD.format(days=in_words(first, last)) + "".join(lines)
 
 

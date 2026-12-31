@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
+cw-lang = { workspace = true }
 cw-sim = { workspace = true }
 cw-testkit = { workspace = true }
 

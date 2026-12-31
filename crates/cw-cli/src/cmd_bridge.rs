@@ -285,7 +285,7 @@ impl Bridge {
                         "port": s.server.port(),
                         "clients": st.logged_in,
                         "sent": st.sent,
-                        "dropped": st.dropped_rate + st.dropped_queue + st.dropped_invalid,
+                        "dropped": st.dropped_queue + st.dropped_invalid,
                     }),
                 )
             }

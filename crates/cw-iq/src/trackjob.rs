@@ -8,7 +8,8 @@
 use crate::decode::{Ctx, Work};
 use crate::error::IqError;
 use crate::history::{Frames, BLOCK};
-use crate::live::{CloseReason, LiveEvent};
+use crate::live::{CloseReason, LiveBand, LiveEvent};
+use crate::rttyband::{RttyBand, RttyTrack};
 use crate::spectrum::RowBuffers;
 use crate::trackdec::{AfcRange, TrackContext};
 use cw_decode::Model;
@@ -24,7 +25,7 @@ pub(crate) struct Tools {
 
 /// What the decoders of all tracks of a band have in common.
 pub(crate) struct Common {
-    pub(crate) model: Arc<Model>,
+    pub(crate) model: Option<Arc<Model>>,
     pub(crate) sample_rate: u32,
     pub(crate) center_hz: Option<f64>,
     pub(crate) context: Option<Arc<TrackContext>>,
@@ -40,9 +41,12 @@ impl Common {
         (f0 + self.segment) / BLOCK * BLOCK
     }
 
-    fn ctx(&self, gain: f64, at: u64) -> Ctx<'_> {
-        Ctx {
-            model: &self.model,
+    fn ctx(&self, gain: f64, at: u64) -> Result<Ctx<'_>, IqError> {
+        Ok(Ctx {
+            model: self
+                .model
+                .as_ref()
+                .ok_or_else(|| IqError::Invalid("CW track requires a CW model".into()))?,
             sample_rate: self.sample_rate,
             gain,
             center_hz: self.center_hz,
@@ -52,7 +56,7 @@ impl Common {
             nbest: false,
             keep_events: true,
             afc: self.afc,
-        }
+        })
     }
 }
 
@@ -150,14 +154,14 @@ impl TrackJob {
                 };
                 a.end(&self.common, &self.frames, &e, audio, &mut self.fed)?;
                 // a station that moved is no longer where its track was opened (T70.6)
-                a.moved(&self.common.ctx(a.gain, end), end);
+                a.moved(&self.common.ctx(a.gain, end)?, end);
                 a.work.move_to(end);
                 let moves = std::mem::take(&mut a.work.moves);
                 a.work = Work::live(a.work.id, a.work.tone, a.snr, end);
                 a.work.moves = moves;
                 a.fed = end;
             }
-            let ctx = self.common.ctx(a.gain, self.total);
+            let ctx = self.common.ctx(a.gain, self.total)?;
             a.feed(&ctx, &self.frames, to, audio)?;
             a.report(&mut self.fed);
         }
@@ -205,7 +209,7 @@ impl Active {
         // a track that is taken away in the middle of a transmission: many may end in one step, so none of them waits for a second
         // opinion about a part of a text. The last frames that are fed finish the decoder, so it is said before.
         self.work.cut = !matches!(e.reason, CloseReason::Ended | CloseReason::Finish);
-        let ctx = common.ctx(self.gain, e.at);
+        let ctx = common.ctx(self.gain, e.at)?;
         self.feed(&ctx, frames, e.f1, audio)?;
         if self.work.done.is_none() {
             self.work.finish(&ctx, audio);
@@ -242,6 +246,52 @@ impl Active {
     }
 }
 
+/// Independent decoder work for a CW track or an RTTY pair.
+pub(crate) enum Job {
+    Cw(TrackJob),
+    Rtty(RttyJob),
+}
+
+impl Job {
+    pub(crate) fn size(&self) -> u64 {
+        match self {
+            Self::Cw(job) => job.size(),
+            Self::Rtty(job) => job.to.saturating_sub(job.track.fed),
+        }
+    }
+
+    pub(crate) fn run(&mut self, audio: &mut Vec<f32>) {
+        match self {
+            Self::Cw(job) => job.run(audio),
+            Self::Rtty(job) => job.run(audio),
+        }
+    }
+}
+
+pub(crate) struct RttyJob {
+    track: Box<RttyTrack>,
+    frames: Frames,
+    fs: f64,
+    to: u64,
+    events: Vec<LiveEvent>,
+}
+
+impl RttyJob {
+    fn run(&mut self, audio: &mut Vec<f32>) {
+        self.track.fed = self.track.fed.max(self.frames.start());
+        while self.track.fed < self.to {
+            let from = self.track.fed;
+            let end = ((from / BLOCK + 1) * BLOCK).min(self.to);
+            let Some(frames) = self.frames.get(from, end) else {
+                break;
+            };
+            let step = self.track.feed(from, frames, self.fs, audio);
+            LiveBand::rtty_events(self.track.id, step, &mut self.events);
+        }
+        self.frames = Frames::default();
+    }
+}
+
 /// One place in the order of the events of a step.
 enum Piece {
     Event(LiveEvent),
@@ -257,7 +307,7 @@ enum Piece {
 #[derive(Default)]
 pub(crate) struct Plan {
     /// The work. All of it must have run before the plan goes back to the band.
-    pub(crate) jobs: Vec<TrackJob>,
+    pub(crate) jobs: Vec<Job>,
     order: Vec<Piece>,
     /// Tracks to be fed that have no job yet: `track -> (up to this frame, place in the order)`.
     feeds: BTreeMap<u32, (u64, usize)>,
@@ -332,7 +382,18 @@ impl Plan {
         if job.end.is_some() {
             self.order.push(Piece::Ended(k));
         }
-        self.jobs.push(job);
+        self.jobs.push(Job::Cw(job));
+    }
+
+    pub(crate) fn rtty_job(&mut self, track: RttyTrack, frames: Frames, fs: f64, to: u64) {
+        self.order.push(Piece::Fed(self.jobs.len()));
+        self.jobs.push(Job::Rtty(RttyJob {
+            track: Box::new(track),
+            frames,
+            fs,
+            to,
+            events: Vec::new(),
+        }));
     }
 
     /// Appends the events in their order to `out` and puts the tracks that go on back into `active`. Gives the first error.
@@ -340,6 +401,7 @@ impl Plan {
         self,
         out: &mut Vec<LiveEvent>,
         active: &mut BTreeMap<u32, Box<Active>>,
+        mut rtty: Option<&mut RttyBand>,
     ) -> Result<(), IqError> {
         let Plan {
             mut jobs,
@@ -350,22 +412,31 @@ impl Plan {
         for p in order {
             match p {
                 Piece::Event(e) => out.push(e),
-                Piece::Fed(k) => {
-                    if let Some(j) = jobs.get_mut(k) {
-                        out.append(&mut j.fed);
-                    }
-                }
+                Piece::Fed(k) => match jobs.get_mut(k) {
+                    Some(Job::Cw(j)) => out.append(&mut j.fed),
+                    Some(Job::Rtty(j)) => out.append(&mut j.events),
+                    None => {}
+                },
                 Piece::Ended(k) => {
-                    if let Some(j) = jobs.get_mut(k) {
+                    if let Some(Job::Cw(j)) = jobs.get_mut(k) {
                         out.append(&mut j.ended);
                     }
                 }
                 Piece::Nothing => {}
             }
         }
-        for j in jobs {
-            active.extend(j.a.map(|a| (a.work.id, a)));
-            failed = failed.or(j.failed);
+        for job in jobs {
+            match job {
+                Job::Cw(j) => {
+                    active.extend(j.a.map(|a| (a.work.id, a)));
+                    failed = failed.or(j.failed);
+                }
+                Job::Rtty(j) => {
+                    if let Some(band) = rtty.as_deref_mut() {
+                        band.tracks.insert(j.track.id, *j.track);
+                    }
+                }
+            }
         }
         failed.map_or(Ok(()), Err)
     }
@@ -380,7 +451,7 @@ mod tests {
 
     fn common() -> Arc<Common> {
         Arc::new(Common {
-            model: load_model(Path::new("../../models/cw-v1-s-v7")).unwrap(),
+            model: Some(load_model(Path::new("../../models/cw-v1-s-v7")).unwrap()),
             sample_rate: 48_000,
             center_hz: None,
             context: None,
@@ -456,7 +527,7 @@ mod tests {
         }
         let mut out = Vec::new();
         let mut on = BTreeMap::new();
-        plan.finish(&mut out, &mut on).unwrap();
+        plan.finish(&mut out, &mut on, None).unwrap();
         assert_eq!(on.keys().copied().collect::<Vec<_>>(), [1]);
         assert_eq!((on[&1].fed, on[&1].work.f0), (total, 6 * BLOCK));
         let seg = Some(CloseReason::Segment);
@@ -501,7 +572,7 @@ mod tests {
         assert_eq!(plan.take_feeds().into_keys().collect::<Vec<_>>(), [3]);
         let list = |plan: Plan| {
             let mut out = Vec::new();
-            plan.finish(&mut out, &mut BTreeMap::new()).unwrap();
+            plan.finish(&mut out, &mut BTreeMap::new(), None).unwrap();
             out.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()
         };
         let want = [skipped(1), opened(3), opened(2)].map(|e| format!("{e:?}"));
@@ -529,7 +600,7 @@ mod tests {
         plan.jobs[0].run(&mut Vec::new());
         let mut out = Vec::new();
         let mut on = BTreeMap::new();
-        let res = plan.finish(&mut out, &mut on);
+        let res = plan.finish(&mut out, &mut on, None);
         assert!(on.is_empty() && out.is_empty());
         assert!(res.unwrap_err().to_string().contains("not on record"));
     }
@@ -541,7 +612,7 @@ mod tests {
         use cw_engine::EngineEvent;
         // the tiny network is sure of nothing
         let common = Common {
-            model: load_model(&root("testdata/model-tiny")).unwrap(),
+            model: Some(load_model(&root("testdata/model-tiny")).unwrap()),
             sample_rate: 48_000,
             center_hz: None,
             context: Some(Arc::new(context())),
@@ -554,7 +625,7 @@ mod tests {
         let again = |reason: CloseReason, fed_to: u64| {
             let (mut out, mut audio) = (Vec::new(), Vec::new());
             let mut a = active(1, 0);
-            let ctx = common.ctx(1.0, total);
+            let ctx = common.ctx(1.0, total).unwrap();
             a.feed(&ctx, &h.since(0), fed_to, &mut audio).unwrap();
             let e = End {
                 reason,

@@ -28,6 +28,9 @@ pub const SPEED_MIN: u32 = 1;
 pub const SPEED_MAX: u32 = 31;
 /// The peak of a row is the bin this far up the sorted row: 0.99 is the loudest 1 % of the bins.
 const PEAK_FRACTION: f64 = 0.99;
+/// Columns whose numbers, times and levels are remembered for the past (FUNC8.5): as many as blocks of the kept sound, so that the slowest and the
+/// fastest speed reach as far back as the sound does.
+pub const LOG: u64 = cw_engine::zoom::SOUND_BLOCKS as u64;
 /// Manual range: the dark end sits this far under the noise floor, dB (as the engine's picture).
 const MANUAL_MARGIN_DB: f32 = 5.0;
 /// Auto range: the dark end sits this far under the noise floor, dB.
@@ -215,6 +218,31 @@ pub struct Column<'a> {
     /// Its levels, dB, and the smoothed floor, peak and floor of the active part.
     pub db: &'a [f32],
     pub levels: (f32, f32, f32),
+    /// Whether `db` is there: false for a column of a stopped picture that is not made yet, or cannot be.
+    pub made: bool,
+}
+
+/// What is remembered of a column once it has left the picture: enough to make it anew from the kept sound.
+#[derive(Clone, Copy, Debug)]
+struct Logged {
+    /// The number of its newest decoder row and how many it has.
+    no: u64,
+    rows: u32,
+    /// When it began, stream seconds; NaN when that belongs to no stream time any more.
+    start_s: f64,
+    /// The smoothed levels it was drawn with.
+    levels: (f32, f32, f32),
+}
+
+/// Whether the levels of a column of a stopped picture are there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Levels {
+    #[default]
+    Made,
+    /// Still to be made from the kept sound.
+    Missing,
+    /// Its sound is gone.
+    Gone,
 }
 
 /// The spectrum rows of the window in dB, with the smoothed noise floor and peak of each row, and the picture made from
@@ -252,6 +280,14 @@ pub struct WfHistory {
     row_nos: Vec<(u64, u32)>,
     /// The newest decoder row in dB (`COLS` bins): the edge flash reads it, whatever the speed (UX38-2, D-1).
     now_db: Vec<f32>,
+    /// The columns as far back as the sound goes, a ring by their numbers (FUNC8.5); empty until the first column and in a stopped picture.
+    log: Vec<Logged>,
+    /// For each row of the ring whether its levels are there; only a stopped picture has rows without.
+    state: Vec<Levels>,
+    /// A stopped picture: made of remembered columns, not of rows that come.
+    stopped: bool,
+    /// A stopped picture: the length of its newest column and the mean of its columns, seconds.
+    lengths_s: Option<(f64, f64)>,
 }
 
 impl Default for WfHistory {
@@ -274,6 +310,10 @@ impl Default for WfHistory {
             row_no: 0,
             row_nos: vec![(0, 0); ROWS],
             now_db: Vec::new(),
+            log: Vec::new(),
+            state: vec![Levels::Made; ROWS],
+            stopped: false,
+            lengths_s: None,
         }
     }
 }
@@ -349,7 +389,10 @@ impl WfHistory {
 
     /// Seconds of one column at the speed (T38.16): the time scale follows it.
     pub fn column_s(&self) -> f64 {
-        if self.rows_per_s == 0 {
+        if let Some((_, mean)) = self.lengths_s {
+            // a stopped picture keeps the columns it has: its time scale goes by them, not by the speed of the setting now
+            mean
+        } else if self.rows_per_s == 0 {
             COLUMN_S
         } else {
             1.0 / f64::from(self.rows_per_s)
@@ -359,7 +402,8 @@ impl WfHistory {
     /// The place of the stream time `t_s` on the horizontal picture, in columns from its left edge (the right edge is `ROWS`, a moment
     /// that has left the picture is negative; FUNC6.2). `None` for a moment that is forgotten or was never on it.
     pub fn place_of(&self, t_s: f64) -> Option<f64> {
-        self.times.x_of(t_s, self.column_s())
+        let newest = self.lengths_s.map_or_else(|| self.column_s(), |l| l.0);
+        self.times.x_of(t_s, newest)
     }
 
     /// The stream time at the left edge of the picture; `None` without columns.
@@ -371,6 +415,9 @@ impl WfHistory {
     pub fn forget_times(&mut self) {
         self.finish_column();
         self.times.forget();
+        for c in &mut self.log {
+            c.start_s = f64::NAN;
+        }
     }
 
     /// Writes one column of `bins` (linear power) made of `count` decoder rows up to the row `no`, which began at `start_s`, into the history.
@@ -406,6 +453,168 @@ impl WfHistory {
         self.rows = (self.rows + 1).min(ROWS);
         self.times.push(start_s);
         self.version += 1;
+        if self.log.is_empty() {
+            let none = Logged {
+                no: 0,
+                rows: 0,
+                start_s: f64::NAN,
+                levels: (0.0, 0.0, 0.0),
+            };
+            self.log = vec![none; LOG as usize];
+        }
+        self.log[(self.version % LOG) as usize] = Logged {
+            no,
+            rows: count,
+            start_s,
+            levels: self.levels[at],
+        };
+    }
+
+    /// What is remembered of the column number `seq`.
+    fn logged(&self, seq: u64) -> Option<&Logged> {
+        (seq > 0 && seq <= self.version && self.version - seq < LOG)
+            .then(|| self.log.get((seq % LOG) as usize))
+            .flatten()
+    }
+
+    /// The row of the ring in which the column number `seq` stands, if the picture has it.
+    fn slot(&self, seq: u64) -> Option<usize> {
+        let age = self.version.checked_sub(seq)?;
+        (seq > 0 && age < self.rows as u64).then(|| (self.head + ROWS - 1 - age as usize) % ROWS)
+    }
+
+    /// The number of the newest sound row of the column number `seq`; `None` when it is forgotten.
+    pub fn row_of(&self, seq: u64) -> Option<u64> {
+        self.logged(seq).map(|c| c.no)
+    }
+
+    /// The stream time at which the column number `seq` ends, seconds; `None` when it is forgotten or belongs to no stream time.
+    pub fn ends_s(&self, seq: u64) -> Option<f64> {
+        let c = self.logged(seq)?;
+        let end = c.start_s + f64::from(c.rows) * COLUMN_S;
+        end.is_finite().then_some(end)
+    }
+
+    /// The oldest column that a stopped picture can end with (FUNC8.5): the one that leaves the picture full of columns that can still be made
+    /// (`kept`: whether the sound of so many rows up to a row is there), where `across` columns are seen. `None` when less than a picture can be
+    /// made: the picture stays where it is.
+    pub fn oldest_end(&self, across: usize, kept: impl Fn(u64, u32) -> bool) -> Option<u64> {
+        let mut oldest = None;
+        let mut seq = self.version;
+        while let Some(c) = self.logged(seq) {
+            if !kept(c.no, c.rows) {
+                break;
+            }
+            oldest = Some(seq);
+            seq -= 1;
+        }
+        let end = oldest? + across.clamp(1, ROWS) as u64 - 1;
+        (end <= self.version).then_some(end)
+    }
+
+    /// Bytes of what going back in time added to a live picture: the log of the columns and the marks of the rows.
+    #[cfg(test)]
+    pub(crate) fn added_bytes(&self) -> usize {
+        self.log.capacity() * std::mem::size_of::<Logged>() + self.state.capacity()
+    }
+
+    /// Bytes of one picture.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        use std::mem::size_of_val;
+        std::mem::size_of::<WfHistory>()
+            + size_of_val(&self.db[..])
+            + size_of_val(&self.levels[..])
+            + size_of_val(&self.noise_db[..])
+            + size_of_val(&self.row_nos[..])
+            + size_of_val(&self.now_db[..])
+            + size_of_val(&self.state[..])
+            + ROWS * std::mem::size_of::<f64>() // the times of the columns
+    }
+
+    /// The stopped picture whose newest column is the number `end` (FUNC8.5): the columns that are still in this picture or in the stopped picture
+    /// `before` are copied, the others are to be made ([`WfHistory::make`]). Its numbers, times and levels are those that were remembered.
+    pub fn stopped_at(&self, end: u64, before: Option<&WfHistory>) -> WfHistory {
+        let end = end.min(self.version);
+        let mut p = WfHistory {
+            stopped: true,
+            rows_per_s: self.rows_per_s,
+            ..WfHistory::default()
+        };
+        let first = (end + 1).saturating_sub(ROWS as u64).max(1);
+        let first = (first..=end)
+            .find(|&s| self.logged(s).is_some())
+            .unwrap_or(end + 1);
+        let (mut n, mut sum_rows) = (0, 0u64);
+        let mut starts = Vec::with_capacity(ROWS);
+        for seq in first..=end {
+            let Some(c) = self.logged(seq) else {
+                continue;
+            };
+            let from = self.slot(seq).map(|at| (self, at)).or_else(|| {
+                let b = before?;
+                let at = b.slot(seq)?;
+                (b.state[at] == Levels::Made).then_some((b, at))
+            });
+            match from {
+                Some((h, at)) => {
+                    p.db[n * COLS..(n + 1) * COLS]
+                        .copy_from_slice(&h.db[at * COLS..(at + 1) * COLS]);
+                }
+                None => p.state[n] = Levels::Missing,
+            }
+            p.levels[n] = c.levels;
+            p.row_nos[n] = (c.no, c.rows);
+            sum_rows += u64::from(c.rows);
+            starts.push(c.start_s);
+            n += 1;
+        }
+        // columns before a new beginning of the time belong to none: only the newest run has its times
+        let known = starts
+            .iter()
+            .rposition(|t| !t.is_finite())
+            .map_or(0, |i| i + 1);
+        for &t in &starts[known..] {
+            p.times.push(t);
+        }
+        p.lengths_s = (n > 0).then(|| {
+            let newest = f64::from(p.row_nos[n - 1].1) * COLUMN_S;
+            (newest, sum_rows as f64 / n as f64 * COLUMN_S)
+        });
+        p.head = n % ROWS;
+        p.rows = n;
+        p.version = end;
+        p
+    }
+
+    /// Whether no column of the picture is still to be made.
+    pub fn whole(&self) -> bool {
+        !self.state.contains(&Levels::Missing)
+    }
+
+    /// Makes the missing columns of a stopped picture, the newest first: `make` puts the levels of the loudest of so many rows up to a row into its
+    /// buffer, or says that their sound is gone; `enough` is asked before each column. True while columns are still missing.
+    pub fn make(
+        &mut self,
+        mut make: impl FnMut(u64, u32, &mut [f32]) -> bool,
+        mut enough: impl FnMut() -> bool,
+    ) -> bool {
+        if !self.stopped {
+            return false;
+        }
+        for age in 0..self.rows {
+            let at = (self.head + ROWS - 1 - age) % ROWS;
+            if self.state[at] != Levels::Missing {
+                continue;
+            }
+            if enough() {
+                return true;
+            }
+            let (no, rows) = self.row_nos[at];
+            let made = make(no, rows, &mut self.db[at * COLS..(at + 1) * COLS]);
+            self.state[at] = if made { Levels::Made } else { Levels::Gone };
+        }
+        false
     }
 
     /// Number of rows pushed so far (the version of the picture).
@@ -431,6 +640,7 @@ impl WfHistory {
             rows,
             db: &self.db[at * COLS..(at + 1) * COLS],
             levels: self.levels[at],
+            made: self.state[at] == Levels::Made,
         })
     }
 
@@ -448,6 +658,9 @@ impl WfHistory {
         for age in 0..self.rows {
             let x = ROWS - 1 - age;
             let src = (self.head + ROWS - 1 - age) % ROWS;
+            if self.state[src] != Levels::Made {
+                continue;
+            }
             let (floor, peak, active) = self.levels[src];
             let (lo, span) = scale_of_active(floor, peak, active, range_db, auto);
             let age_frac = age as f32 / ROWS as f32;
@@ -465,7 +678,7 @@ impl WfHistory {
         let mut out = Vec::with_capacity(ROWS * COLS * 4);
         let ground = [style.bg[0], style.bg[1], style.bg[2], 255];
         for r in 0..ROWS {
-            if r >= self.rows {
+            if r >= self.rows || self.state[(self.head + ROWS - 1 - r) % ROWS] != Levels::Made {
                 for _ in 0..COLS {
                     out.extend_from_slice(&ground);
                 }
@@ -519,6 +732,9 @@ impl WfHistory {
             return vec![0.0; n];
         }
         let src = (self.head + ROWS - 1 - age) % ROWS;
+        if self.state[src] != Levels::Made {
+            return vec![0.0; n];
+        }
         let (floor, peak, active) = self.levels[src];
         let (lo, span) = scale_of_active(floor, peak, active, range_db, auto);
         let row = &self.db[src * COLS..(src + 1) * COLS];

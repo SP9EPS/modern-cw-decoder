@@ -1301,3 +1301,60 @@ fn a_callsign_that_a_revision_parts_from_a_cut_word_has_its_look() {
         assert_eq!(kinds, [Call, Plain, Call]);
     }
 }
+
+#[test]
+fn a_stopped_picture_has_no_word_that_begins_after_it() {
+    let mut rng = Rng::from_seed(85);
+    let mut log = log_of(&[1]);
+    log.set_picture_speed(0.0, 8.0);
+    let first = key("CQ TEST DL1ABC", 1.0, 25.0, &mut rng);
+    let later = key("5NN 14", 12.0, 25.0, &mut rng);
+    feed(&mut log, 1, 700.0, &first);
+    feed(&mut log, 1, 700.0, &key(" ", 9.0, 25.0, &mut rng));
+    feed(&mut log, 1, 700.0, &later);
+    let all = texts(&log.layout(&view(), &[], 0.0));
+    let past = texts(&log.layout_until(&view(), &[], 0.0, 10.0));
+    assert!(all.iter().any(|w| w == "5NN"), "{all:?}");
+    assert!(!past.iter().any(|w| w == "5NN" || w == "14"), "{past:?}");
+    assert!(past.iter().any(|w| w == "DL1ABC"), "{past:?}");
+
+    let lines = LineView {
+        letter_w: 7.2,
+        row_h: 10.5,
+        width: 900.0,
+        lo_hz: 300.0,
+        hi_hz: 1200.0,
+        uncertain_below: 0.6,
+        unreadable_below: None,
+        revised: true,
+        front: Vec::new(),
+    };
+    let words = |l: Vec<PictureLine>| -> Vec<String> {
+        l.iter()
+            .flat_map(|l| &l.words)
+            .map(|w| w.letters.iter().map(|l| l.text).collect())
+            .collect()
+    };
+    let live = words(log.lines(&lines, &[], 0.0));
+    let past = words(log.lines_past(&lines, &[], (0.0, 10.0)));
+    assert!(past.iter().any(|w| w == "DL1ABC"), "{past:?}");
+    assert!(!past.iter().any(|w| w == "5NN" || w == "14"), "{past:?}");
+    // the live places are as they were
+    assert_eq!(words(log.lines(&lines, &[], 0.0)), live);
+    assert!(live.iter().any(|w| w == "5NN"), "{live:?}");
+}
+
+/// The words of a held stretch outlive [`KEEP_S`]; without the hold they are forgotten as ever.
+#[test]
+fn a_held_stretch_is_not_forgotten() {
+    let count = |log: &LetterLog| log.stations.values().map(|s| s.items.len()).sum::<usize>();
+    for held in [None, Some((0.0, 10.0))] {
+        let mut log = LetterLog::default();
+        log.on_opened(1, Stamp::Start);
+        let ch = DecodedChar::new(cw_core::token::encode("E").unwrap()[0], 5.0, 0.9);
+        log.on_char(1, &ch, 700.0);
+        log.hold(held);
+        log.forget_old(10.0 + 2.0 * KEEP_S);
+        assert_eq!(count(&log) > 0, held.is_some());
+    }
+}

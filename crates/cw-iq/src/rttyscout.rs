@@ -100,6 +100,7 @@ pub struct RttyScout {
     floor: Vec<f32>,
     hits: VecDeque<Hit>,
     pairs: Vec<Pair>,
+    max_pairs: usize,
     next_id: u32,
 }
 
@@ -112,6 +113,10 @@ impl RttyScout {
 
     /// A scout for the rows of `spec` ([`RttyScout::spectrum`]), looking only at `|f| <= usable_hz`.
     pub fn new(spec: &WideSpectrum, usable_hz: f64) -> Self {
+        Self::with_max_pairs(spec, usable_hz, MAX_PAIRS)
+    }
+
+    pub(crate) fn with_max_pairs(spec: &WideSpectrum, usable_hz: f64, max_pairs: usize) -> Self {
         let (n, bin_hz) = (spec.n, spec.bin_hz());
         let half = (usable_hz - SHIFT_HZ / 2.0).max(0.0) / bin_hz;
         RttyScout {
@@ -127,6 +132,7 @@ impl RttyScout {
             floor: vec![1.0; n],
             hits: VecDeque::new(),
             pairs: Vec::new(),
+            max_pairs,
             next_id: 1,
         }
     }
@@ -233,28 +239,30 @@ impl RttyScout {
         }
         let bins = |hz: f64| hz / self.bin_hz / STEP_BINS;
         let (near, beside) = (bins(SAME_HZ), bins(BESIDE_HZ));
+        let mut latest = vec![None; self.count];
+        let mut count = vec![0u32; self.count + 2];
+        for h in &self.hits {
+            let at = &mut latest[h.mid];
+            if at.is_none_or(|(t, db)| h.t > t || (h.t == t && h.db > db)) {
+                *at = Some((h.t, h.db));
+            }
+            count[h.mid + 1] += 1;
+        }
         for p in &mut self.pairs {
             let mid =
                 (p.find.center_bb_hz / self.bin_hz + self.n as f64 / 2.0 - self.first) / STEP_BINS;
-            let mine = |h: &&Hit| (h.mid as f64 - mid).abs() <= near;
-            if let Some(last) = self.hits.iter().rev().find(mine) {
-                p.last_seen = last.t;
-                // the strongest of the middles of the latest window
-                p.find.snr_db = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .take_while(|h| h.t >= last.t)
-                    .filter(mine)
-                    .map(|h| h.db)
-                    .fold(f64::MIN, f64::max);
+            let first = ((mid - near).floor() as usize).min(self.count);
+            let end = ((mid + near).ceil() as usize + 1).min(self.count);
+            let last = (first..end)
+                .filter(|&i| (i as f64 - mid).abs() <= near)
+                .filter_map(|i| latest[i])
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            if let Some((at, snr)) = last {
+                p.last_seen = at;
+                p.find.snr_db = snr;
             }
         }
         self.pairs.retain(|p| now - p.last_seen <= DROP_AFTER_S);
-        let mut count = vec![0u32; self.count + 2];
-        for h in &self.hits {
-            count[h.mid + 1] += 1;
-        }
         // three neighbours together: a station lies between the middles looked at
         let sum: Vec<u32> = count.windows(3).map(|w| w.iter().sum()).collect();
         let mut order: Vec<usize> = (0..sum.len())
@@ -275,7 +283,10 @@ impl RttyScout {
         for p in peaks {
             let bb = self.hz(p as f64);
             let known = |x: &Pair| (x.find.center_bb_hz - bb).abs() <= 1.5 * SAME_HZ;
-            if self.pairs.len() >= MAX_PAIRS || self.pairs.iter().any(known) {
+            if self.pairs.len() >= self.max_pairs {
+                break;
+            }
+            if self.pairs.iter().any(known) {
                 continue;
             }
             let mine: Vec<&Hit> = self

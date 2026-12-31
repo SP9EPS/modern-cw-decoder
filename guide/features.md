@@ -157,6 +157,15 @@ The picture of the whole band (an SDR in Band mode, desktop app) zooms the same 
 
 <p align="center">Two stations 50 Hz apart: in the whole band (above) and after <b>Zoom in here</b> (below).</p>
 
+Missed a callsign? Stop the picture with the pause button under it or the **T** key and look back up to about four minutes: drag it along time, or press **−16 s** and
+**+16 s** (the step depends on the speed of the picture; hold one to go on). The decoder works on meanwhile. (In Band mode the picture of the whole band
+cannot be stopped.) A frame and a note say that the picture is stopped; **Live**, **T**, Esc or a click in the picture brings you back to now. With radio sync on, the stopped picture keeps the kHz of its
+time, and tuning from it still finds the station.
+
+<p align="center"><img src="../assets/screenshots/web-back-light.png" alt="The stopped waterfall of five stations in a contest: a frame around the picture, a note in the corner that it ends 1:04 ago, decoded words beside each trace, and under it the buttons Live, −8 s and +8 s" width="760"></p>
+
+<p align="center">The picture stopped and moved back by about a minute; <b>Live</b> returns.</p>
+
 ### Letters on the waterfall
 
 **What it gives you.** You see at a glance which signal says what: the decoded letters stand on the
@@ -178,7 +187,7 @@ vertical **Ridges** look.
 **What it gives you.** Experienced operators read the rhythm and the context; the decoder
 does too. A few seconds after the first reading, a language model and the Super Check Partial callsign
 database (SCP) can correct the text. **Changed letters and digits are underlined, and the first
-reading of such a word is one hover away.** A space that was only moved has no mark.
+reading of such a word is one hover away.** A space that was added, removed or moved has no mark.
 
 <p align="center"><img src="../assets/screenshots/web-corrected-light.png" alt="Two callsigns and a number corrected a moment later: the corrected characters are underlined, and the first reading shows when you hover over them" width="760"></p>
 
@@ -270,7 +279,9 @@ Only the callsign goes to the clipboard.
   mode, an IQ file), it reads after the end of a transmission: a station that sends without a pause is read about once a
   minute there.
 - **It prefers callsigns that it knows.** A callsign that is not in the database may turn into a similar one that is. In a
-  conversation a callsign may also turn into a similar one that was given before, and a callsign may be split or joined.
+  conversation a callsign may also turn into a similar one that was given before, even one that is not in the database and was
+  copied wrong that time, and a callsign may be split or joined. Outside contests and DX the decoder expects only callsigns heard on
+  the bands in the last year, also with your own MASTER.SCP.
   Look at the first reading before you log a callsign that you do not expect.
 - **It costs processor time:** about 0.12 s of one core for a transmission of 10 seconds, and in **All** that much for each station. The desktop app gives it at
   most half of the processor; a piece whose turn does not come within half a second (3 seconds in **All**) keeps its first reading,
@@ -837,7 +848,7 @@ does not transmit and sends nothing to the radio except the tuning you asked for
 
 **What it gives you.** The program can decode IQ straight from an SDR receiver, in two modes:
 **Receiver**, which works like an SSB receiver (you set the dial frequency and tune one station),
-and **Band**, which finds every CW signal in the SDR's passband and decodes each (up to 32 at once).
+and **Band**, which finds every CW signal in the SDR's passband and decodes each one: up to 512 at once. By itself it uses 32, 128 or 256 decoders, depending on the number of processor cores; by hand (Settings, **SDR**) you can set up to twice as many.
 You can also record the IQ stream.
 
 **How to use** (desktop app)
@@ -862,7 +873,7 @@ device yet.
 
 <table>
   <tr>
-    <td width="50%"><img src="../assets/screenshots/app-settings-sdr-light.png" alt="Settings, SDR tab of the desktop app: source, mode, receiver, dial frequency and gain"></td>
+    <td width="50%"><img src="../assets/screenshots/app-settings-sdr-light.png" alt="Settings, SDR tab of the desktop app: source, Band mode, how many signals are decoded at once, CW or RTTY, receiver, centre frequency and gain"></td>
     <td width="50%"><img src="../assets/screenshots/app-sdr-light.png" alt="The desktop app with a simulated SDR receiver: the bar with the dial, the band buttons and Record IQ, and the text of the station on the dial"></td>
   </tr>
   <tr>
@@ -873,7 +884,7 @@ device yet.
 
 **Good to know.** Audio from an SDR program through
 a virtual audio cable works like any other input. The web version has only the Receiver mode,
-through the local bridge. With **Also decode RTTY** the **Band** mode reads RTTY signals, too.
+through the local bridge. The **Band** mode reads **CW** or **RTTY**, as you choose.
 
 ### An SDR in the background
 
@@ -1056,7 +1067,9 @@ Shortcuts do not fire while a text field has the focus. The list is also in Sett
 | + / − | Waterfall speed |
 | Ctrl+↑/↓ | Zoom the waterfall in / out |
 | Ctrl+←/→ | Move the zoomed waterfall |
+| Shift+↑/↓ | Move the waterfall a step earlier / later (on the live picture Shift+↑ stops it) |
 | Ctrl+Home | Waterfall back to the chosen span (desktop app, Band mode: the whole band) |
+| T | Stop the waterfall and go back in time; once more: back to now |
 | Z | Magic Selection: mark a part of the waterfall, listen to it, read it again (arrows move, Shift+arrows resize, Enter, Space, S, Esc) |
 | [ / ] | Reveal delay in Learn |
 | R | Show all text in Learn |

@@ -1142,7 +1142,9 @@ fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
         };
         let (here, made) = run(None, usize::MAX);
         assert!(here.len() >= 3 && made == 0, "{here:?}");
-        for late in [0, 30] {
+        // (20 blocks are 0.85 s: an answer that comes after more than 1.0 s belongs to a slow computer, on which no word waits for the next
+        // stretch, so the revisions would differ, T67.79)
+        for late in [0, 20] {
             let (there, made) = run(Some(late), usize::MAX);
             assert_eq!(there, here);
             // (without segments the last one may still be open at the end)
@@ -1150,7 +1152,7 @@ fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
         }
         // it stops answering
         let half = audio.len() / 341 / 2;
-        assert_eq!(run(Some(30), half).0, here);
+        assert_eq!(run(Some(20), half).0, here);
         // ... and never answered in time before (T67.33e): the first reading stays where it was too late, and everything after the stop is the same
         let (there, made) = run(Some(400), half);
         assert!(made <= 1, "{made}");
@@ -1168,7 +1170,21 @@ fn the_page_gets_the_same_revisions_when_another_worker_makes_the_readings() {
         // what comes in their place is the same part with the text of the context
         for t in there_v.iter().filter(|t| !here_v.contains(t)) {
             assert!(t["second"].is_null(), "{t}");
-            let same = |h: &&&Value| ["t_start", "t_end", "raw"].iter().all(|k| h[k] == t[k]);
+            let same = |h: &&&Value| {
+                if ["t_start", "t_end", "raw"].iter().all(|k| h[k] == t[k]) {
+                    return true;
+                }
+                // a word that waited (T67.79): the read revision ends before it, the unread one still has the letters up to the border, and the
+                // revision after the read one begins with them
+                let [raw, had] = [t, **h].map(|v| v["raw"].as_str().unwrap());
+                let next = here_v.iter().skip_while(|v| *v != **h).nth(1);
+                json == rolling
+                    && h["t_start"] == t["t_start"]
+                    && h["t_end"].as_f64() < t["t_end"].as_f64()
+                    && raw.strip_prefix(had).zip(next).is_some_and(|(rest, n)| {
+                        !rest.is_empty() && n["raw"].as_str().unwrap().starts_with(rest)
+                    })
+            };
             assert_eq!(left.iter().filter(same).count(), 1, "{t}");
         }
     }
